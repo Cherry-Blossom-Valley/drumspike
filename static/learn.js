@@ -293,7 +293,7 @@ async function lnGuardWithRefused(answers, refused, from, markId, label, at, top
   const ownLine = cuts ? `${who}: Learn takes ${own.learn_out_after} of ${own.hits} hits out (before: ${own.learn_out_before})` : `${who}: Learn adds ${lnGuardAdds(own)} hits (before: ${own.hits_before})`;
   const a = await askConfirm({ title: "Learn changes many hits",
     msg: `${ownLine}. ${refused.map(x => lnRefusedLine(x.p, x.rr)).join(". ")}. The examples may be mixed up.`,
-    buttons: [{ label: "Keep on all audio files", act: "all", cls: "primary" }, { label: "Keep on this audio file only", act: "keep" }, { label: "Undo", act: "undo" }] });
+    buttons: [{ label: "Keep on all audio files", act: "all" }, { label: "Keep on this audio file only", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] });   // the default (primary) is the same choice as in the dialog of one file: Undo
   if (a === "undo") { await LN.chain; undo(); return; }
   if (a === "all") {
     await lnQueue(async () => {
@@ -394,9 +394,14 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
       for (const g of gaps) {
         const ids = force && g.ref ? g.ref.ids : g.ids;   // Apply anyway sends the marks the line showed, no others
         const rr = await B.learnAdopt(S.sid, g.to, g.from, ids, force);
-        if (rr.refused) { refusals.push(await lnRefuse(g.to, g.from, ids, rr)); continue; }
-        const b = lnApply(rr.track, rr.learn, rr);
-        steps.push(lnStep(rr, b, "Apply Learn Marks")); answers.push(rr);
+        let got = rr;
+        if (rr.refused) {
+          const o = await lnRefuse(g.to, g.from, ids, rr);
+          if (!o.stored) { refusals.push(o.text); continue; }
+          got = o.rr;   // a second ask stored the copy: it is a step of this action
+        }
+        const b = lnApply(got.track, got.learn, got);
+        steps.push(lnStep(got, b, "Apply Learn Marks")); answers.push(got);
         delete LN.refused[`${g.to}|${g.from}`];
       }
     } catch (e) { setMsg(`Apply Learn marks failed: ${errText(e)}`, "error"); }
@@ -408,21 +413,17 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
     lnGuardAll(answers.filter(a => !a.forced));   // a forced copy was the user's decision: no second question
   });
 }
-async function lnRefuse(to, from, ids, rr) {   // #607: remember a refusal of the service (this page session): the line of the hint, its ids and its count
+async function lnRefuse(to, from, ids, rr) {   // #607: the service refused a copy (rr). Answers {rr, text} for a refusal (rr: the answer of the LAST call, text: its line) or {rr, stored: true} when a second ask stored the copy. It pushes no undo step: the caller puts a stored step into the group of its action
   const key = `${to}|${from}`, old = LN.refused[key];
-  let all = [...new Set([...(old ? old.ids : []), ...(ids || [])])];
-  if (old && all.length > old.ids.length) {   // a second refused mark for the same file: the count of both together comes from the service (the sum of two counts is not exact when the marks take out the same hits)
+  const all = [...new Set([...(old ? old.ids : []), ...(ids || [])])];
+  if (old && all.some(id => !(ids || []).includes(id)) && HT.fault !== "no-union-ask") {   // a second refused mark for the same file: the count of both together comes from the service (the sum of two counts is not exact when the marks take out the same hits). Not asked again when this call already carried every id
     const again = await B.learnAdopt(S.sid, to, from, all);
-    if (again.refused) rr = again;
-    else {   // both marks together are under the limit: the service stored the copy
-      const b = lnApply(again.track, again.learn, again);
-      pushUndo(lnStep(again, b, "Apply Learn Marks")); delete LN.refused[key];
-      return "";
-    }
+    if (!again.refused) { delete LN.refused[key]; return { rr: again, stored: true }; }   // both marks together are under the limit: the service stored the copy
+    rr = again;
   }
   const text = lnRefusalText(to, rr);
   if (HT.fault !== "forget-refusal") LN.refused[key] = { ids: all, text };
-  return text;
+  return { rr, text };
 }
 function lnOutCounts(target) {   // owner check 2026-10-15: count only what Learn changes; hits the bleed rules or the loudness cut already took out are not "filtered"
   const evs = S.events[target] || [], other = x => (!!x.cut || !!x.bleed) && !isManual(x);
@@ -463,16 +464,22 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
         for (const p of peers) {
           cur = p;
           const rr = await B.learnAdopt(S.sid, p, r.track, [markId]);
-          if (rr.refused) { refusals.push(await lnRefuse(p, r.track, [markId], rr)); refused.push({ p, rr }); continue; }   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
-          const b = lnApply(rr.track, rr.learn, rr);
-          steps.push(lnStep(rr, b, label, at)); answers.push(rr);
+          let got = rr;
+          if (rr.refused) {   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
+            const o = await lnRefuse(p, r.track, [markId], rr);
+            if (!o.stored) { refusals.push(o.text); refused.push({ p, rr: o.rr }); continue; }
+            got = o.rr;   // a second ask (both marks of this file together) stored the copy: a step and an answer of this action
+            if (HT.fault === "stored-but-listed") { refusals.push(lnRefusalText(p, rr)); refused.push({ p, rr }); }   // the fault run: the old bug
+          }
+          const b = lnApply(got.track, got.learn, got);
+          steps.push(lnStep(got, b, label, at)); answers.push(got);
         }
       } catch (e) { peerErr = `${lnFileText(cur)}: not applied: ${errText(e)}`; }
       if (refusals.length) peerErr = [peerErr, ...refusals].filter(Boolean).join(". ");
       pushGroup(label, steps);
       const topEntry = S.undo[S.undo.length - 1];
       if (refusals.length) updateStatus();   // #607: the hint of the refused file, with Apply anyway
-      if (refused.length && (lnGuardCuts(r) || lnGuardAdds(r))) lnGuardWithRefused(answers, refused, r.track, markId, label, at, topEntry);   // #607: one question for the own file and the refused files
+      if (refused.length && (lnGuardCuts(r) || lnGuardAdds(r))) lnGuardWithRefused(answers, refused, r.track, markId, label, at, topEntry).catch(e => setMsg(`Learn: ${errText(e)}`, "error"));   // #607: one question for the own file and the refused files
       else lnGuardAll(answers);
     } else { lnPush(r, before, label, at); lnGuard(r); }
     lnSetSel(null);

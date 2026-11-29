@@ -683,3 +683,99 @@ def test_a_peer_that_cannot_be_checked_shows_that_in_the_line(host):
     assert want in text, text
     assert want in host.locator("#hostLearnNote").inner_text()
     host.evaluate("() => { LN.refused = {}; }")
+
+
+# ---------------------------------------------------------------- #607 fix round 2
+
+def test_a_second_ask_that_stores_the_copy_is_a_step_of_the_action_and_the_file_is_not_listed(big):
+    """Mark 1 is refused on file B (kept on A only). Mark 2 asks again with both marks; the TEST DRIVER turns that second ask into a call with
+    force (the request body is rewritten, the answer is the real answer of the service), so the service stores the copy. A real fixture where
+    the union fits and each mark alone does not cannot be made with this kit."""
+    import json
+    sid = sid_of(big)
+    mark(big, A, 0.5, "K")
+    mark(big, A, 1.0, "Shift+K")
+    dialog(big)
+    click_dialog(big, "Keep on this audio file only")
+    idle(big)
+    assert big.evaluate("() => Object.keys(LN.refused).length") == 1
+    before = (hits(big, B), learn_of(big, sid, B))
+    asked = []
+
+    def rewrite(route):
+        body = route.request.post_data_json
+        forced = len(body.get("ids", [])) == 2 and not body.get("force")
+        asked.append({"ids": body.get("ids"), "rewritten": forced})
+        if forced:
+            body["force"] = True
+            route.continue_(post_data=json.dumps(body))
+        else:
+            route.continue_()
+
+    big.route("**/invoke/track_learn_adopt", rewrite)
+    n0 = big.evaluate("() => S.undo.length")
+    mark(big, A, 2.0, "Shift+K")
+    big.wait_for_function("(n) => S.events[n].some(e => e.filtered)", arg=B)
+    if big.locator("#confirmModal:not(.hidden)").count():   # the own file may ask on its own
+        assert "audio file 2 of 2" not in big.locator("#confirmMsg").inner_text(), "the stored file is not listed as refused"
+        click_dialog(big, "Keep")
+    big.unroute("**/invoke/track_learn_adopt")
+    assert len([a for a in asked if a["rewritten"]]) == 1 and len(asked) == 2, asked
+    text = big.locator("#stMsg").inner_text()
+    assert "audio file 2:" in text and "not applied" not in text, text
+    assert big.evaluate("() => Object.keys(LN.refused).length") == 0 and big.evaluate("() => document.getElementById('hostLearnNote')") is None
+    assert big.evaluate("() => S.undo.length") == n0 + 1, "ONE undo entry for the action, no hidden push"
+    assert top(big)[0] == "group" and top(big)[1] == [A, B], top(big)
+    assert len(grey(big, B)) > 0
+    big.evaluate("() => undo()")
+    big.wait_for_function("(n) => S.undo.length === n", arg=n0)
+    idle(big)
+    assert (hits(big, B), learn_of(big, sid, B)) == before, "one undo restores the peer to its state before the action"
+
+
+def test_the_default_button_of_the_dialog_with_refused_files_is_undo_as_in_the_dialog_of_one_file(big):
+    mark(big, A, 0.5, "K")
+    mark(big, A, 1.0, "Shift+K")
+    _, buttons = dialog(big)
+    assert buttons[0] == "Keep on all audio files"
+    assert big.locator("#confirmActions button.primary").all_inner_texts() == ["Undo"]
+    click_dialog(big, "Keep on this audio file only")
+
+
+def test_the_default_button_of_the_standalone_dialog_is_undo(plain):
+    plain.evaluate("() => { lnGuard({ filter: {}, track: 'Kick In', learn_out_before: 0, learn_out_after: 30, hits: 40, hits_before: 40 }); }")
+    dialog(plain)
+    assert plain.locator("#confirmActions button.primary").all_inner_texts() == ["Undo"]
+    click_dialog(plain, "Keep")
+
+
+def test_a_refusal_is_not_asked_again_with_the_ids_it_just_carried(big):
+    got = big.evaluate("""async () => {
+      const calls = [], orig = B.learnAdopt;
+      B.learnAdopt = async (...a) => { calls.push(a[3]); return { refused: true, would_out: 20, would_add: 0, would_hits: 28, hits_before: 28 }; };
+      try {
+        LN.refused = { 'Kick Sub|Kick In': { ids: ['m2'], text: 'x' } };
+        await lnRefuse('Kick Sub', 'Kick In', ['m2', 'm3'], { refused: true, would_out: 10, would_hits: 28 });   // this call carried every id
+        const same = calls.length;
+        await lnRefuse('Kick Sub', 'Kick In', ['m4'], { refused: true, would_out: 10, would_hits: 28 });        // a new mark: one ask with the union
+        return [same, calls.length, calls[0], LN.refused['Kick Sub|Kick In'].text];
+      } finally { B.learnAdopt = orig; LN.refused = {}; }
+    }""")
+    assert got[0] == 0, "no second ask with the ids that just refused"
+    assert got[1] == 1 and sorted(got[2]) == ["m2", "m3", "m4"], got
+    assert "take out 20 of 28 hits" in got[3], "the line uses the answer of the last call"
+
+
+def test_apply_asks_the_service_once_for_a_file(big):
+    mark(big, A, 0.5, "K")
+    mark(big, A, 1.0, "Shift+K")
+    dialog(big)
+    click_dialog(big, "Keep on this audio file only")
+    idle(big)
+    big.evaluate("() => { LN.refused = {}; updateStatus(); }")   # the page forgot the refusal (a reload): the plain Apply
+    calls = []
+    big.on("request", lambda r: calls.append(r.url) if r.url.endswith("/invoke/track_learn_adopt") else None)
+    big.locator("#hostLearnNote a.hostLearnApply").click()
+    idle(big)
+    assert len(calls) == 1, calls
+    assert "Apply anyway" in big.locator("#hostLearnNote").inner_text()
