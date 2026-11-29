@@ -147,7 +147,8 @@ pub async fn track_learn_set(
 ///
 /// 400 when `name` and `from` are one track, an id is not a mark of `from`, or a kind would hold more than the
 /// maximum number of examples. 404 when the project or a track is unknown. 409 when the project is open
-/// read-only, or a track is offline.
+/// read-only, or a track is offline. A copy that would take out or add more hits than the guard allows is
+/// refused (an answer with `refused: true`, nothing stored) unless `force` is true (this call only).
 #[tauri::command]
 pub async fn track_learn_adopt(
     svc: State<'_, Service>,
@@ -155,9 +156,10 @@ pub async fn track_learn_adopt(
     name: String,
     from: String,
     ids: Option<Vec<String>>,
+    force: Option<bool>,
 ) -> Result<Value, AppError> {
     blocking(&svc, "track_learn_adopt", move |s| {
-        s.track_learn_adopt(&sid, &name, &from, ids.as_deref())
+        s.track_learn_adopt_with(&sid, &name, &from, ids.as_deref(), force.unwrap_or(false))
     })
     .await
 }

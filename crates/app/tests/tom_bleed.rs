@@ -1043,3 +1043,167 @@ fn the_pair_rule_is_off_when_rule_cd_is_off_for_fewer_than_two_played_toms() {
             .contains("fewer than two played")
     );
 }
+
+// ---- #607: the dry run of a Learn copy on a tom close mic ----
+
+fn live_out(ev: &[Value]) -> (usize, usize) {
+    let live: Vec<&Value> = ev.iter().filter(|e| e["cut"] != true && e["bleed"] != true).collect();
+    (live.len(), live.iter().filter(|e| e["filtered"] == true).count())
+}
+
+/// A project of the three toms analysed by the job (the hits are the analysis's, with the Bleed marks of the job).
+fn analysed_toms(svc: &Service, root: &std::path::Path) -> String {
+    let (x, _, _) = toms();
+    let dir = project(
+        root,
+        "Toms",
+        &[
+            spec("t1", "tom", x[0].clone()),
+            spec("t2", "tom", x[1].clone()),
+            spec("t3", "tom", x[2].clone()),
+        ],
+    );
+    let sid = open(svc, &dir);
+    svc.analyze_start(&sid, None, None, None).unwrap();
+    wait_done(svc, &sid);
+    sid
+}
+
+/// The learn and the hits of every track of the project, and whether the project is dirty (a refusal changes none).
+fn everything(svc: &Service, sid: &str) -> Value {
+    let t = svc.tracks_get(sid).unwrap();
+    let mut out = Map::new();
+    for n in t["tracks"].as_object().unwrap().keys() {
+        out.insert(n.clone(), json!({"learn": t["tracks"][n]["learn"], "events": events(svc, sid, n), "detector": t["tracks"][n]["detector"]}));
+    }
+    json!({"tracks": out, "dirty": svc.project_get(sid).unwrap()["dirty"]})
+}
+
+/// #607 F1 (a): a copy to a tom close mic is checked on the hits as the store leaves them, after the tom bleed step. The Add
+/// rule brings 12 quiet hits into the peer; the step marks them Bleed (they leave the output), so the live count does not
+/// grow and the copy is allowed. A dry run without the step counts 12 added hits and refuses.
+#[test]
+fn a_copy_to_a_tom_peer_is_checked_after_the_tom_bleed_step() {
+    let root = tmp("m15_tom_a");
+    let svc = service_dsp();
+    svc.set_home(root.join("home"));
+    let sid = analysed_toms(&svc, &root);
+    let ev = events(&svc, &sid, "t2");
+    let live: Vec<f64> = ev
+        .iter()
+        .filter(|e| e["bleed"] != true)
+        .map(|e| e["t"].as_f64().unwrap())
+        .collect();
+    svc.track_learn_mark(&sid, "t2", "this", None, Some(live[0])).unwrap();
+    let ad = svc.track_learn_adopt(&sid, "t1", "t2", None).unwrap();
+    assert_ne!(ad["refused"], true, "the added hits are Bleed after the step: {ad}");
+    let stored = events(&svc, &sid, "t1");
+    assert_eq!(stored.len(), 24, "the Add rule brought in 12 hits");
+    assert_eq!(marked(&svc, &sid, "t1").len(), 12, "and the step marked them");
+    // the counts of the answer are the counts of the stored file
+    let (live_n, out_n) = live_out(&stored);
+    assert_eq!(
+        (
+            ad["hits"].as_u64().unwrap() as usize,
+            ad["learn_out_after"].as_u64().unwrap() as usize
+        ),
+        (live_n, out_n)
+    );
+    assert_eq!(ad["filter"]["events"], Value::Array(stored));
+}
+
+/// The pair of toms for the refusal tests: "t1" holds `n` hits of two kinds (kind P, 110 Hz, and kind Q, 190 Hz, alternating),
+/// "t2" holds 30 hits of kind P. Each hears the other 20 dB down. The job analyses both.
+fn tom_pair(svc: &Service, root: &std::path::Path) -> (String, Vec<f64>, Vec<f64>) {
+    let n = (SECONDS * f64::from(SR)) as usize;
+    let (mut x1, mut x2) = (vec![0.0f32; n], vec![0.0f32; n]);
+    let t1: Vec<f64> = (0..20).map(|i| 0.5 + 0.5 * f64::from(i)).collect();
+    let t2: Vec<f64> = (0..30).map(|i| 0.25 + 0.37 * f64::from(i)).collect();
+    for (i, &t) in t1.iter().enumerate() {
+        let (at, f) = ((t * f64::from(SR)) as usize, if i % 2 == 0 { 110.0 } else { 190.0 });
+        burst(&mut x1, at, 0.5, f);
+        burst(&mut x2, at + 48, 0.05, f);
+    }
+    for &t in &t2 {
+        let at = (t * f64::from(SR)) as usize;
+        burst(&mut x2, at, 0.5, 110.0);
+        burst(&mut x1, at + 48, 0.05, 110.0);
+    }
+    let mut s = 7u64;
+    for v in x1.iter_mut().chain(x2.iter_mut()) {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *v += 1e-4 * (((s >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0) as f32;
+    }
+    let dir = project(root, "Pair", &[spec("t1", "tom", x1), spec("t2", "tom", x2)]);
+    let sid = open(svc, &dir);
+    svc.analyze_start(&sid, None, None, None).unwrap();
+    wait_done(svc, &sid);
+    (sid, t1, t2)
+}
+
+fn pair_rule_on_t1(svc: &Service, sid: &str, t1: &[f64]) {
+    let near = |t: f64| {
+        events(svc, sid, "t1")
+            .iter()
+            .map(|e| e["t"].as_f64().unwrap())
+            .find(|x| (x - t).abs() < 0.02)
+            .unwrap()
+    };
+    svc.track_learn_mark(sid, "t1", "this", None, Some(near(t1[1])))
+        .unwrap();
+    svc.track_learn_mark(sid, "t1", "not", None, Some(near(t1[0]))).unwrap();
+}
+
+/// #607 F1 (b): a refusal on a tom peer stores nothing on ANY track: not the learn, not the hits, not the Bleed marks of the
+/// other tom mic, and the project is not dirty.
+#[test]
+fn a_refusal_on_a_tom_peer_stores_nothing_on_any_track() {
+    let root = tmp("m15_tom_b");
+    let svc = service_dsp();
+    svc.set_home(root.join("home"));
+    let (sid, t1, _) = tom_pair(&svc, &root);
+    pair_rule_on_t1(&svc, &sid, &t1);
+    svc.project_save(&sid).unwrap();
+    let before = everything(&svc, &sid);
+    let ad = svc.track_learn_adopt(&sid, "t2", "t1", None).unwrap();
+    assert_eq!(ad["refused"], true, "the rule takes the kind-P hits of t2 out: {ad}");
+    assert!(ad["would_out"].as_u64().unwrap() > 10);
+    assert_eq!(
+        everything(&svc, &sid),
+        before,
+        "a refusal changes no track and does not dirty the project"
+    );
+}
+
+/// #607 F1 (c): stale Bleed marks on the peer (marks the step clears). The marked hits are not live now, so a dry run that
+/// skips the step counts nothing out and lets the copy through; the store then runs the step, the marks go and the rule
+/// takes out the hits that count. The dry run runs the step on a copy and refuses.
+#[test]
+fn a_stale_bleed_mark_that_the_step_clears_does_not_hide_the_hits_from_the_check() {
+    let root = tmp("m15_tom_c");
+    let svc = service_dsp();
+    svc.set_home(root.join("home"));
+    let (sid, t1, _) = tom_pair(&svc, &root);
+    // the marks on t1 run the tom step on t2 too, so the stale marks come after them
+    pair_rule_on_t1(&svc, &sid, &t1);
+    let stale: Vec<Value> = events(&svc, &sid, "t2")
+        .into_iter()
+        .map(|mut e| {
+            e["bleed"] = json!(true);
+            e["by"] = json!(["x"]);
+            e
+        })
+        .collect();
+    svc.events_set(&sid, "t2", &Value::Array(stale)).unwrap();
+    assert!(marked(&svc, &sid, "t2").len() >= 30, "every hit of t2 is marked Bleed");
+    svc.project_save(&sid).unwrap();
+    let before = everything(&svc, &sid);
+    let ad = svc.track_learn_adopt(&sid, "t2", "t1", None).unwrap();
+    assert_eq!(
+        ad["refused"], true,
+        "the step clears the stale marks: the real out count passes the limit: {ad}"
+    );
+    assert_eq!(everything(&svc, &sid), before);
+}

@@ -1755,6 +1755,11 @@ pub static REGISTRY: &[CommandSpec] = &[
                 Ty::Any,
                 "The ids of the marks of `from` to copy (a list); without it every mark that NAME holds no copy of",
             ),
+            opt(
+                "force",
+                Ty::Bool,
+                "Store the copy although the rule would take out or add more hits than the guard allows (this call only; default false: the answer is `refused`)",
+            ),
         ],
         r#"{"type":"object","required":["adopted","from","learn","track","routed"]}"#,
         Doc,

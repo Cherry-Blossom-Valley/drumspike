@@ -250,6 +250,13 @@ pub(crate) struct PickInputs {
     pub(crate) dec: std::sync::Arc<crate::media::Decoded>,
 }
 
+/// #607: the hits of a Learn refilter, not stored. `merged` is what the store writes; `marked` is what the file holds
+/// after the tom bleed step has run on them (a tom close mic with `with_marks`), else `None`.
+pub(crate) struct RefilterPlan {
+    pub(crate) merged: Vec<Value>,
+    pub(crate) marked: Option<Vec<Value>>,
+}
+
 pub(crate) struct TrackState {
     pub(crate) source: Result<PathBuf, AppError>,
     /// The track's audio (the plain file or the timeline, #508): the re-pick and every reader
@@ -437,6 +444,21 @@ impl Service {
     /// hits; stored as `events_set` stores the page's hits. No new detection is stored and no pick rule runs
     /// again. #293: the DSP candidates replace the kept activations. Answers `{events, followers?}`.
     pub(crate) fn learn_refilter_track(&self, sid: &str, name: &str) -> Result<Value, AppError> {
+        let plan = self.learn_refilter_plan(sid, name, None, false)?;
+        self.learn_refilter_store(sid, name, &plan.merged)
+    }
+
+    /// #607: the hits [`Service::learn_refilter_track`] would store, computed and stored nowhere. `learn`: the rule to
+    /// pick with instead of the stored one (a dry run of a copy on a peer file); `None` reads the stored rule.
+    /// `with_marks`: also the hits as the store would leave them after the tom bleed step (`RefilterPlan::marked`),
+    /// for a tom close mic; the step runs on a copy and writes nothing.
+    pub(crate) fn learn_refilter_plan(
+        &self,
+        sid: &str,
+        name: &str,
+        learn: Option<&Map<String, Value>>,
+        with_marks: bool,
+    ) -> Result<RefilterPlan, AppError> {
         let PickInputs {
             op,
             st,
@@ -449,7 +471,11 @@ impl Service {
         let rows = dsp_detection_candidates(&cands, &cparams, weak_limit, &st.role);
         let scale = sensitivity::scale_of(sensitivity::sensitivity_of(&parsed.params.thresholds)) as f32;
         let mut dropped: Vec<f64> = Vec::new();
-        let (base, forced) = if let Some(learn) = learn_of_track(&op, name) {
+        let rule = match learn {
+            Some(l) => crate::learn::pick_runs(l).then(|| l.clone()),
+            None => learn_of_track(&op, name),
+        };
+        let (base, forced) = if let Some(learn) = rule {
             // P4-38e: the Learn hits the engineer deleted (times before the Hitpoint shift) stay out
             let shift_s = crate::learn::shift_s_of(lock(&op).track(name)?);
             dropped = crate::learn_filter::dropped_times(&learn)
@@ -489,7 +515,24 @@ impl Service {
         // P4-38d: the Add-rule hits of the base come in like the forced ones (the loudness cut marks them too)
         mark_cut_values(&mut base, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
         let merged = crate::learn_filter::refilter_merge(&self.events_of(sid, name)?, &base, &forced, &dropped);
-        let r = self.events_set(sid, name, &Value::Array(merged))?;
+        let role = lock(&op).track(name)?.role.clone();
+        let marked = (with_marks && crate::tom_bleed::is_tom_close_mic(name, role.as_deref()))
+            .then(|| {
+                let v = crate::tom_bleed::recorded_bleed_rule(
+                    &self.inner.config,
+                    lock(&op).track(name).ok()?.extra.get("detector"),
+                );
+                crate::tom_bleed::plan_hits(self, &op, name, v, &merged)
+            })
+            .flatten();
+        Ok(RefilterPlan { merged, marked })
+    }
+
+    /// #607: store the hits of [`Service::learn_refilter_plan`] as `events_set` stores the page's hits; the tom bleed
+    /// rule judges new hits as a re-pick does. Answers `{events, followers?}`.
+    pub(crate) fn learn_refilter_store(&self, sid: &str, name: &str, merged: &[Value]) -> Result<Value, AppError> {
+        let op = self.inner.registry.get(sid)?;
+        let r = self.events_set(sid, name, &Value::Array(merged.to_vec()))?;
         // P4-38d (#81): on a tom close mic the Add-rule hits are new picked hits: the tom bleed rule judges them
         // as a re-pick does
         let role = lock(&op).track(name)?.role.clone();
