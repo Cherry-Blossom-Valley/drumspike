@@ -41,6 +41,7 @@ Inside `track_learn_adopt`. The service decides. The page only shows.
 - A refused peer has no step in the group. One undo takes back the steps that exist.
 - An OLD page (the page of main, which does not know `refused`) takes the refusal as a copy of nothing: it applies the unchanged `learn` of the answer, pushes a step that changes nothing and prints "audio file 2: 0 of N hits" for that file. The refusal answer therefore carries the counts of the file as it is (`learn_out_before` = `learn_out_after`, `hits` = `hits_before`, no `filter`), so that line is true. It shows no success text with a wrong count. A test pins these fields.
 - The force is the argument of ONE call (`force: true`). It is no setting and no stored flag, and there is no "do not ask again". "Apply anyway" in the hint acts only on the refused files that the line shows at the click, never on a file the user did not see in it.
+- The Tauri wrapper `track_learn_adopt` (`apps/desktop/src-tauri/src/learn.rs`) takes `force` as an optional argument, because the registry test needs every row argument as a wrapper parameter. The list of commands that the plugin page may call (`ALLOWED`, `plugins/ara/src/editor.rs`) is by command name and needs no new entry.
 - `guard_limit` (cuts) and `guard_limit_adds` are new keys of every Learn answer. They are additive: no standalone test changes an expected value.
 
 ### 1.4 Cost (question 3)
