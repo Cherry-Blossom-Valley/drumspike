@@ -1520,27 +1520,37 @@ impl Service {
         let mut peek = mine.clone();
         build(&mut peek)?;
         let before = self.events_of(sid, &target).map_or((0, 0), |e| out_counts(&e));
-        let plan = (was_on || pick_runs(&peek)).then(|| self.learn_refilter_plan(sid, &target, Some(&peek)));
+        let plan = (was_on || pick_runs(&peek)).then(|| self.learn_refilter_plan(sid, &target, Some(&peek), true));
         let mut forced = false;
-        if let Some(Ok(merged)) = &plan {
-            let after = out_counts(merged);
-            let more_out = after.1.saturating_sub(before.1);
-            let more_add = after.0.saturating_sub(before.0);
-            let over = more_out as f64 > guard_limit(before.0.saturating_sub(before.1))
-                || more_add as f64 > guard_limit(before.0);
-            if over && !force {
-                let learn = {
-                    let g = lock(&op);
-                    learn_json(&g.track(&target)?.extra)
-                };
-                let mut out = json!({
-                    "adopted": 0, "refused": true, "from": origin, "learn": learn, "track": target, "routed": routed,
-                    "would_out": more_out, "would_add": more_add, "would_hits": after.0,
-                });
-                add_out_counts(&mut out, before, before);
-                return Ok(out);
+        // a refusal stores nothing: the answer carries the learn and the counts of the file as it is (an old page prints them)
+        let refusal = |extra: Value| -> Result<Value, AppError> {
+            let learn = {
+                let g = lock(&op);
+                learn_json(&g.track(&target)?.extra)
+            };
+            let mut out = json!({"adopted": 0, "refused": true, "from": origin, "learn": learn, "track": target, "routed": routed});
+            if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
             }
-            forced = over;
+            add_out_counts(&mut out, before, before);
+            Ok(out)
+        };
+        match &plan {
+            Some(Ok(p)) => {
+                // the counts of the file as the store leaves it: after the tom bleed step, which can mark and clear hits
+                let after = out_counts(p.marked.as_ref().unwrap_or(&p.merged));
+                let more_out = after.1.saturating_sub(before.1);
+                let more_add = after.0.saturating_sub(before.0);
+                let over = more_out as f64 > guard_limit(before.0.saturating_sub(before.1))
+                    || more_add as f64 > guard_limit(before.0);
+                if over && !force {
+                    return refusal(json!({"would_out": more_out, "would_add": more_add, "would_hits": after.0}));
+                }
+                forced = over;
+            }
+            // the check could not run (no kept detection, an analysis running, audio offline): without `force` nothing is stored
+            Some(Err(e)) if !force => return refusal(json!({"unchecked": true, "reason": e.message})),
+            _ => {}
         }
         let ((), learn) = self.learn_edit(sid, &target, build)?;
         let mut out = json!({"adopted": adopted, "from": origin, "learn": learn, "track": target, "routed": routed});
@@ -1548,7 +1558,7 @@ impl Service {
             out["forced"] = json!(true);
         }
         match plan {
-            Some(Ok(merged)) => match self.learn_refilter_store(sid, &target, &merged) {
+            Some(Ok(p)) => match self.learn_refilter_store(sid, &target, &p.merged) {
                 Ok(r) => {
                     let after = r["events"].as_array().map_or(before, |e| out_counts(e));
                     add_out_counts(&mut out, before, after);

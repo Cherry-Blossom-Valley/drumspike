@@ -250,6 +250,13 @@ pub(crate) struct PickInputs {
     pub(crate) dec: std::sync::Arc<crate::media::Decoded>,
 }
 
+/// #607: the hits of a Learn refilter, not stored. `merged` is what the store writes; `marked` is what the file holds
+/// after the tom bleed step has run on them (a tom close mic with `with_marks`), else `None`.
+pub(crate) struct RefilterPlan {
+    pub(crate) merged: Vec<Value>,
+    pub(crate) marked: Option<Vec<Value>>,
+}
+
 pub(crate) struct TrackState {
     pub(crate) source: Result<PathBuf, AppError>,
     /// The track's audio (the plain file or the timeline, #508): the re-pick and every reader
@@ -437,18 +444,21 @@ impl Service {
     /// hits; stored as `events_set` stores the page's hits. No new detection is stored and no pick rule runs
     /// again. #293: the DSP candidates replace the kept activations. Answers `{events, followers?}`.
     pub(crate) fn learn_refilter_track(&self, sid: &str, name: &str) -> Result<Value, AppError> {
-        let merged = self.learn_refilter_plan(sid, name, None)?;
-        self.learn_refilter_store(sid, name, &merged)
+        let plan = self.learn_refilter_plan(sid, name, None, false)?;
+        self.learn_refilter_store(sid, name, &plan.merged)
     }
 
     /// #607: the hits [`Service::learn_refilter_track`] would store, computed and stored nowhere. `learn`: the rule to
     /// pick with instead of the stored one (a dry run of a copy on a peer file); `None` reads the stored rule.
+    /// `with_marks`: also the hits as the store would leave them after the tom bleed step (`RefilterPlan::marked`),
+    /// for a tom close mic; the step runs on a copy and writes nothing.
     pub(crate) fn learn_refilter_plan(
         &self,
         sid: &str,
         name: &str,
         learn: Option<&Map<String, Value>>,
-    ) -> Result<Vec<Value>, AppError> {
+        with_marks: bool,
+    ) -> Result<RefilterPlan, AppError> {
         let PickInputs {
             op,
             st,
@@ -504,12 +514,18 @@ impl Service {
         mark_cut_values(&mut forced, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
         // P4-38d: the Add-rule hits of the base come in like the forced ones (the loudness cut marks them too)
         mark_cut_values(&mut base, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
-        Ok(crate::learn_filter::refilter_merge(
-            &self.events_of(sid, name)?,
-            &base,
-            &forced,
-            &dropped,
-        ))
+        let merged = crate::learn_filter::refilter_merge(&self.events_of(sid, name)?, &base, &forced, &dropped);
+        let role = lock(&op).track(name)?.role.clone();
+        let marked = (with_marks && crate::tom_bleed::is_tom_close_mic(name, role.as_deref()))
+            .then(|| {
+                let v = crate::tom_bleed::recorded_bleed_rule(
+                    &self.inner.config,
+                    lock(&op).track(name).ok()?.extra.get("detector"),
+                );
+                crate::tom_bleed::plan_hits(self, &op, name, v, &merged)
+            })
+            .flatten();
+        Ok(RefilterPlan { merged, marked })
     }
 
     /// #607: store the hits of [`Service::learn_refilter_plan`] as `events_set` stores the page's hits; the tom bleed

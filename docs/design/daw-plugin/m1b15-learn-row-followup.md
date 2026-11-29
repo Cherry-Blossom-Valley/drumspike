@@ -39,6 +39,9 @@ Inside `track_learn_adopt`. The service decides. The page only shows.
 - The answer of a stored copy is as today, plus `forced: true` when the force was needed. A refusal is an answer, not an error (a 400 would break the group of steps of the page).
 - Redo and the replay of an undo group do not call `adopt`. They call `track_learn_set_events` with the stored `learn` and hits of each step (`lnApplyOp`, `static/learn.js`). That call runs no pick and no check. It gives the same result as the first time, byte for byte, also for a forced peer, because the snapshot holds the copies and the hits. No force state needs to be stored.
 - A refused peer has no step in the group. One undo takes back the steps that exist.
+- The refusal answer has these keys: `refused: true`, `adopted: 0`, `from`, `learn`, `track`, `routed`, the counts of the unchanged file (`learn_out_before`, `learn_out_after`, `hits`, `hits_before`, `guard_limit`, `guard_limit_adds`), and either `would_out`, `would_add`, `would_hits` (over the limit) or `unchecked: true` and `reason` (the dry run could not run).
+- The check fails closed. When the dry run cannot run (no kept detection, an analysis running, the audio offline) and there is no `force`, nothing is stored on the peer and the answer is `refused` with `unchecked` and the `reason`. With `force` the behaviour of main stays (the rule is stored, the hits follow at the next pick, `filter_error` says why).
+- For a tom close mic the dry run counts the hits as the store leaves them: the plan runs the tom bleed step on a copy of the merged hits (`tom_bleed::plan_hits`, which shares `decide`, `marks_of` and `mark_hits` with the stored step), reads the stored hits of the other tom mics and writes nothing. A refusal on a tom peer therefore stores nothing on any track. The stored step keeps its arithmetic.
 - An OLD page (the page of main, which does not know `refused`) takes the refusal as a copy of nothing: it applies the unchanged `learn` of the answer, pushes a step that changes nothing and prints "audio file 2: 0 of N hits" for that file. The refusal answer therefore carries the counts of the file as it is (`learn_out_before` = `learn_out_after`, `hits` = `hits_before`, no `filter`), so that line is true. It shows no success text with a wrong count. A test pins these fields.
 - The force is the argument of ONE call (`force: true`). It is no setting and no stored flag, and there is no "do not ask again". "Apply anyway" in the hint acts only on the refused files that the line shows at the click, never on a file the user did not see in it.
 - The Tauri wrapper `track_learn_adopt` (`apps/desktop/src-tauri/src/learn.rs`) takes `force` as an optional argument, because the registry test needs every row argument as a wrapper parameter. The list of commands that the plugin page may call (`ALLOWED`, `plugins/ara/src/editor.rs`) is by command name and needs no new entry.
@@ -101,9 +104,10 @@ Without host mode no file has peers: `lnPeers` is empty, `track_learn_adopt` is 
 - `tests/e2e_app/test_host_learn_row.py::test_the_standalone_twin_marks_one_track_with_one_plain_undo_step_and_never_calls_adopt` (the call list has no `track_learn_adopt`)
 - `tests/e2e_app/test_host_learn_row.py::test_the_standalone_message_of_a_mark_is_the_old_one`
 - `crates/app/tests/learn_row.rs::a_file_without_copies_is_unchanged_and_adopting_leaves_the_origin_alone`
-- the whole `crates/app/src/learn/tests.rs` and `crates/app/tests/learn.rs` without a changed expected value (checked by `git diff origin/main -- tests crates/*/tests crates/*/src/**/tests.rs` showing only added tests), and `tools/identity.py` on the `golden` part: 0 items differ.
+- `tests/e2e_app/test_host_learn_row.py::test_the_standalone_twin_has_no_refusal_and_no_force` and `::test_the_standalone_guard_dialog_has_its_two_buttons`
+- `crates/app/src/learn/tests.rs`, `crates/app/tests/learn.rs` and `tests/e2e_app/test_learn_guard.py` without a changed expected value. The only existing tests that changed are the ones listed in section 8. `tools/identity.py` on the `golden` part: 0 items differ.
 
-One existing host test changes its expected value, because the feature it pins now refuses: `a_rule_of_another_instrument_is_visible_in_the_guard_counts_and_one_undo_brings_the_hits_back` calls `adopt` on a kicks-only peer and expects 100 of 101 out. In phase 2 it asserts the refusal and then repeats with `force: true`. This is a host test, not a standalone one.
+One existing host test changes its expected value, because the feature it pins now refuses: `a_rule_of_another_instrument_is_visible_in_the_guard_counts_and_one_undo_brings_the_hits_back` calls `adopt` on a kicks-only peer. It asserts the refusal (nothing stored) and then repeats with `force`. This is a host test, not a standalone one. The other host tests of #587 that store a copy call `track_learn_adopt_with(.., true)`: their copies take out half of a file, which the check refuses without force. Their expected values are unchanged.
 
 ### 1.8 Tests of phase 2, each with its fault (question 7)
 
@@ -122,6 +126,17 @@ One existing host test changes its expected value, because the feature it pins n
 | `tests/e2e_app/test_host_learn_row.py::test_a_page_that_sends_no_force_cannot_damage_a_peer` | The page test sends `adopt` without `force` through the backend and the hits of the peer stay as they were. |
 | `tests/e2e_app/test_host_learn_row.py::test_a_refused_peer_shows_in_the_does_not_follow_hint_also_after_the_page_forgot_the_refusal` | The hint is not shown for a refused peer. |
 | `tests/e2e_app/test_host_learn_row.py::test_the_guard_limit_of_the_page_is_the_one_of_the_answer` | The page keeps its own formula and a changed `guard_limit` has no effect. |
+
+### 1.9 One question for the own file and the refused files
+
+A Forget on bleed takes out about half of the hits of the own file and of a file of the same instrument. The own file then asks (the guard) and the peer is refused. The user gets one question:
+
+- When the guard asks for the own file AND one or more files were refused in the same action, one dialog lists the own file and each refused file with its count. Buttons: "Keep on all audio files" (first, default), "Keep on this audio file only", "Undo".
+- "Keep on all audio files" sends `force` for exactly the refused files and the mark ids of this action. The result stays ONE undo step: the group of the action is extended when it is still the top of the undo stack and nothing was undone (`S.redo` is empty). If not, the forced copies are a step of their own, "Apply Learn Marks".
+- "Keep on this audio file only" is Keep as before: the refusal line stays with "Apply anyway".
+- When only a peer is over the limit, there is no dialog, only the line with "Apply anyway".
+- The standalone dialog and its two buttons ("Keep", "Undo") are unchanged.
+- The page keeps one refusal per file and origin, with the union of the refused mark ids. After a second refused mark the count comes from the service again (the sum of two counts is not exact when the marks take out the same hits). "Apply anyway" sends only the ids of the refusal entry. The memory is cleared when a project loads (`lnReset`).
 
 ## 2. Part B: measures that decide the scope
 
@@ -179,6 +194,7 @@ Same words as today: "audio file" and "DAW track". One cause per line.
 | An example was removed on the origin | "audio file 2 of 3 of Drums still holds a copy of an example that was removed from audio file 1" |
 | An example changed kind (Flip) | "audio file 2 of 3 of Drums holds the old kind of an example of audio file 1" |
 | The copy was refused | "audio file 2 of 3 of Drums: not applied, the rule would take out 100 of 101 hits" (the button: "Apply anyway") |
+| The file could not be checked | "audio file 2 of 3 of Drums: not applied, the audio file could not be checked (reason)" (the button: "Apply anyway") |
 | The recipe changed | "audio file 2 of 3 of Drums holds copies that its recipe cannot use" |
 
 With several files and causes, the line counts them: "2 audio files of Drums do not follow its Learn marks" and the title (tooltip) names each file and cause. The button stays "Apply". For a refused peer the button of the line is "Apply anyway". The cause comes from `lnRowGaps`: `ids` not empty and no copy of that origin is "joined later"; a copy whose mark is gone is "removed"; the same id with another kind is "flip". A refusal is kept in memory of the page until the user acts.
@@ -238,3 +254,14 @@ It writes nothing into the project folder it was given. The note, the test and t
 
 - `crates/app/tests/learn_row.rs`: the calls of `track_learn_adopt` that mean "store the copy" in the #587 tests now call `track_learn_adopt_with(..., true)`. Their expected values are unchanged, because the same-instrument copies of those tests take out half of a file (more than the guard allows), which the new check refuses without force. `a_rule_of_another_instrument_is_visible_in_the_guard_counts_and_one_undo_brings_the_hits_back` asserts the refusal first, then repeats with force.
 - `tests/e2e_app/test_host_learn_row.py`: two assertions on the wording of the hint changed (R6): the file that joins later, and the hint after Remove Example.
+
+## 9. Limits
+
+- A store error after the learn is stored (the hits are not stored) is the behaviour of main: the answer has `filter_error` and the learn stays.
+- There is no lock between the dry run and the store. A write between them (an edit of the peer) is the same race as in main between the learn change and its re-pick.
+
+## 10. Tests of fix round 1
+
+- `crates/app/tests/tom_bleed.rs`: `a_copy_to_a_tom_peer_is_checked_after_the_tom_bleed_step`, `a_refusal_on_a_tom_peer_stores_nothing_on_any_track`, `a_stale_bleed_mark_that_the_step_clears_does_not_hide_the_hits_from_the_check`.
+- `crates/app/tests/learn_row.rs`: `a_peer_that_cannot_be_checked_is_refused_and_stores_nothing`.
+- `tests/e2e_app/test_host_learn_row.py`: `test_one_dialog_for_the_own_file_and_the_refused_file_and_keep_on_all_is_one_undo_step`, `test_keep_on_this_audio_file_only_leaves_the_refused_file_and_the_line`, `test_when_only_the_peer_is_over_the_limit_there_is_no_dialog_only_the_line`, `test_the_standalone_guard_dialog_has_its_two_buttons`, `test_two_refused_marks_make_one_line_and_the_button_applies_what_the_line_says`, `test_a_refusal_does_not_survive_the_load_of_another_project`, `test_a_peer_that_cannot_be_checked_shows_that_in_the_line`.

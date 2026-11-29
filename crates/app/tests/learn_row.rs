@@ -1031,7 +1031,14 @@ fn real_row() {
             .filter_map(Value::as_f64)
             .collect()
     };
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let root = tmp("real_row");
+    let _cleanup = Cleanup(root.clone()); // the temp copy goes at the end, also after a panic
     let copy = root.join("copy");
     copy_tree(std::path::Path::new(&project), &copy);
     let svc = service_dsp();
@@ -1123,11 +1130,37 @@ fn real_row() {
         checked += 1;
     }
     eprintln!("real_row: {checked} audio files checked, {applied} applied, {refused} refused");
-    assert!(checked >= 2, "real_row checked no peer file");
+    assert_eq!(
+        applied + refused,
+        files.len() - 1,
+        "every peer file was either applied or refused"
+    );
+    assert_eq!(checked, files.len(), "real_row checked every audio file it was given");
 }
 
 fn ms_of_real<T>(f: impl FnOnce() -> T) -> (T, f64) {
     let t = std::time::Instant::now();
     let r = f();
     (r, t.elapsed().as_secs_f64() * 1000.0)
+}
+
+/// #607 F5: the check fails closed. When the dry run cannot run (here the audio of the peer is offline), nothing is stored on
+/// the peer without `force`: the answer is `refused` with `unchecked` and a `reason`, and the learn and the hits are
+/// byte-equal.
+#[test]
+fn a_peer_that_cannot_be_checked_is_refused_and_stores_nothing() {
+    let r = row("m15_offline", 30, 0.3, 48_000, 48_000, None);
+    make_rule(&r, "a");
+    let wav = r.dir.parent().unwrap().join("daw").join("b.wav");
+    assert!(wav.exists(), "{}", wav.display());
+    std::fs::rename(&wav, wav.with_extension("gone")).unwrap();
+    r.svc.project_save(&r.sid).unwrap();
+    let (lb, eb) = (learn_of(&r, "b"), events(&r, "b"));
+    let ad = r.svc.track_learn_adopt(&r.sid, "b", "a", None).unwrap();
+    assert_eq!(ad["refused"], true, "{ad}");
+    assert_eq!(ad["unchecked"], true);
+    assert!(ad["reason"].as_str().is_some_and(|s| !s.is_empty()), "{ad}");
+    assert_eq!(ad["adopted"], 0);
+    assert_eq!((learn_of(&r, "b"), events(&r, "b")), (lb, eb));
+    assert_eq!(r.svc.project_get(&r.sid).unwrap()["dirty"], false);
 }

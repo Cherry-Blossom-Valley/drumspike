@@ -17,7 +17,7 @@ const LN_CSS = getComputedStyle(document.documentElement);   // the theme tokens
 const LN_NOT_TINT = "#b8706c";   // P4-6c: a "not" example that is still in the output (not the filtered grey)
 const LN_THIS = LN_CSS.getPropertyValue("--learn-this").trim() || "#4cc38a", LN_NOT = LN_CSS.getPropertyValue("--learn-not").trim() || "#e5534b", LN_SAME = 0.002, LN_BAR = 3, LN_PULSE_MS = 450;
 const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {} };
-function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; }
+function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; LN.refused = {}; }   // #607: a refusal belongs to the project it was made in
 function lnLearn(name) { const t = S.tracks[name]; return t && t.learn && Array.isArray(t.learn.marks) && t.learn.marks.length ? t.learn : null; }
 function lnTarget(name) { const t = S.tracks[name]; return t && t.follows && S.tracks[t.follows] ? t.follows : name; }   // a follower marks its source
 function lnCounts(learn) {
@@ -285,6 +285,38 @@ function lnRowText(answers) {   // the total and the count per audio file, after
     .map(a => `audio file ${HT.place(a.track).n}: ${a.learn_out_after || 0} of ${a.hits || 0}`).join(", ");
   return `Learn takes ${out} of ${hits} hits out of ${trackLabel(answers[0].track)} (${per})`;
 }
+function lnRefusedLine(file, rr) {   // #607: "audio file 2 of 3 of Drums: would take out x of y hits" for the dialog
+  return rr.unchecked ? `${lnFileText(file)}: could not be checked (${rr.reason})` : rr.would_out >= (rr.would_add || 0) ? `${lnFileText(file)}: would take out ${rr.would_out} of ${rr.would_hits} hits` : `${lnFileText(file)}: would add ${rr.would_add} hits to ${rr.hits_before}`;
+}
+async function lnGuardWithRefused(answers, refused, from, markId, label, at, topEntry) {   // #607: the guard of the own file and the refused files in ONE dialog
+  const own = answers[0], cuts = lnGuardCuts(own), who = lnFileText(own.track);
+  const ownLine = cuts ? `${who}: Learn takes ${own.learn_out_after} of ${own.hits} hits out (before: ${own.learn_out_before})` : `${who}: Learn adds ${lnGuardAdds(own)} hits (before: ${own.hits_before})`;
+  const a = await askConfirm({ title: "Learn changes many hits",
+    msg: `${ownLine}. ${refused.map(x => lnRefusedLine(x.p, x.rr)).join(". ")}. The examples may be mixed up.`,
+    buttons: [{ label: "Keep on all audio files", act: "all", cls: "primary" }, { label: "Keep on this audio file only", act: "keep" }, { label: "Undo", act: "undo" }] });
+  if (a === "undo") { await LN.chain; undo(); return; }
+  if (a === "all") {
+    await lnQueue(async () => {
+      const steps = [], got = [];
+      try {
+        for (const x of refused) {   // exactly the files that this action was refused on, with the marks of this action
+          const rr = await B.learnAdopt(S.sid, x.p, from, [markId], true);
+          const b = lnApply(rr.track, rr.learn, rr);
+          steps.push(lnStep(rr, b, label, at)); got.push(rr); delete LN.refused[`${x.p}|${from}`];
+        }
+      } catch (e) { setMsg(`Apply anyway failed: ${errText(e)}`, "error"); }
+      if (steps.length) {
+        const i = S.undo.length - 1;
+        if (S.undo[i] === topEntry && S.redo.length === 0) {   // still the top of the stack and nothing was undone: the action stays ONE undo step
+          if (topEntry.type === "group") topEntry.steps.push(...steps); else S.undo[i] = { type: "group", label, steps: [topEntry, ...steps] };
+        } else pushGroup("Apply Learn Marks", steps);   // not safe to extend: a step of its own
+        setMsg(`Learn kept on all audio files. ${lnRowText([...answers, ...got])}`);
+      }
+      updateStatus();
+    });
+  }
+  await lnGuardAll(answers.slice(1));
+}
 async function lnGuardAll(answers) { for (const a of answers) if (await lnGuard(a) === "undo") return; }   // the guard of Learn, for each audio file; one Undo takes the whole step back
 function lnRowGaps() {   // the audio files of a DAW track that do not follow the marks of another file of the track yet: [{to, from, ids, why}]; why: joined, removed, flip or refused
   if (!HT.on()) return [];
@@ -309,7 +341,8 @@ function lnRowGaps() {   // the audio files of a DAW track that do not follow th
   }
   return gaps;
 }
-function lnRefusalText(file, rr) {   // #607: one line for a copy that the service did not store: the file and the count
+function lnRefusalText(file, rr) {   // #607: one line for a copy that the service did not store: the file and the count (or why it could not be checked)
+  if (rr.unchecked) return `${lnFileText(file)}: not applied, the audio file could not be checked (${rr.reason})`;
   const why = rr.would_out > 0 && (rr.would_out >= (rr.would_add || 0)) ? `the rule would take out ${rr.would_out} of ${rr.would_hits} hits` : `the rule would add ${rr.would_add} hits to ${rr.hits_before}`;
   return `${lnFileText(file)}: not applied, ${why}`;
 }
@@ -359,8 +392,9 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
     const steps = [], answers = [], refusals = [];
     try {
       for (const g of gaps) {
-        const rr = await B.learnAdopt(S.sid, g.to, g.from, g.ids, force);
-        if (rr.refused) { refusals.push(lnRefuse(g.to, g.from, g.ids, rr)); continue; }
+        const ids = force && g.ref ? g.ref.ids : g.ids;   // Apply anyway sends the marks the line showed, no others
+        const rr = await B.learnAdopt(S.sid, g.to, g.from, ids, force);
+        if (rr.refused) { refusals.push(await lnRefuse(g.to, g.from, ids, rr)); continue; }
         const b = lnApply(rr.track, rr.learn, rr);
         steps.push(lnStep(rr, b, "Apply Learn Marks")); answers.push(rr);
         delete LN.refused[`${g.to}|${g.from}`];
@@ -374,9 +408,20 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
     lnGuardAll(answers.filter(a => !a.forced));   // a forced copy was the user's decision: no second question
   });
 }
-function lnRefuse(to, from, ids, rr) {   // #607: remember a refusal of the service (this page session): the line of the hint and its count
+async function lnRefuse(to, from, ids, rr) {   // #607: remember a refusal of the service (this page session): the line of the hint, its ids and its count
+  const key = `${to}|${from}`, old = LN.refused[key];
+  let all = [...new Set([...(old ? old.ids : []), ...(ids || [])])];
+  if (old && all.length > old.ids.length) {   // a second refused mark for the same file: the count of both together comes from the service (the sum of two counts is not exact when the marks take out the same hits)
+    const again = await B.learnAdopt(S.sid, to, from, all);
+    if (again.refused) rr = again;
+    else {   // both marks together are under the limit: the service stored the copy
+      const b = lnApply(again.track, again.learn, again);
+      pushUndo(lnStep(again, b, "Apply Learn Marks")); delete LN.refused[key];
+      return "";
+    }
+  }
   const text = lnRefusalText(to, rr);
-  if (HT.fault !== "forget-refusal") LN.refused[`${to}|${from}`] = { ids: ids || [], text };
+  if (HT.fault !== "forget-refusal") LN.refused[key] = { ids: all, text };
   return text;
 }
 function lnOutCounts(target) {   // owner check 2026-10-15: count only what Learn changes; hits the bleed rules or the loudness cut already took out are not "filtered"
@@ -413,20 +458,22 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     const peers = lnPeers(r.track), markId = r.mark && r.mark.id, label = kind === "this" ? "Learn This" : "Forget This", at = a.hit !== undefined ? a.hit : a.t0;
     let answers = [r], peerErr = "", cur = null;
     if (peers.length && markId) {   // #587: the other audio files of the DAW track take the mark, all in one undo step
-      const steps = [lnStep(r, before, label, at)], refusals = [];
+      const steps = [lnStep(r, before, label, at)], refusals = [], refused = [];
       try {
         for (const p of peers) {
           cur = p;
           const rr = await B.learnAdopt(S.sid, p, r.track, [markId]);
-          if (rr.refused) { refusals.push(lnRefuse(p, r.track, [markId], rr)); continue; }   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
+          if (rr.refused) { refusals.push(await lnRefuse(p, r.track, [markId], rr)); refused.push({ p, rr }); continue; }   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
           const b = lnApply(rr.track, rr.learn, rr);
           steps.push(lnStep(rr, b, label, at)); answers.push(rr);
         }
       } catch (e) { peerErr = `${lnFileText(cur)}: not applied: ${errText(e)}`; }
       if (refusals.length) peerErr = [peerErr, ...refusals].filter(Boolean).join(". ");
       pushGroup(label, steps);
+      const topEntry = S.undo[S.undo.length - 1];
       if (refusals.length) updateStatus();   // #607: the hint of the refused file, with Apply anyway
-      lnGuardAll(answers);
+      if (refused.length && (lnGuardCuts(r) || lnGuardAdds(r))) lnGuardWithRefused(answers, refused, r.track, markId, label, at, topEntry);   // #607: one question for the own file and the refused files
+      else lnGuardAll(answers);
     } else { lnPush(r, before, label, at); lnGuard(r); }
     lnSetSel(null);
     const w = lnWhat(r), off = !r.learn || r.learn.on !== true;
