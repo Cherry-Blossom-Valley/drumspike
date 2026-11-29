@@ -131,7 +131,9 @@ in the command registry decides; a command that only adds, only sets a value bac
   `track_learn_adopt {name, from, ids?}` copies the marks of the track `from` to the track `name`, for two audio files of one DAW track: the
   copy holds the feature vectors of the examples measured on the audio of `from`, so the Learn filter and the Add rule of `name` act on
   the same pattern. It changes which audio the score reads, not what counts as similar. A copy that exists is skipped; a call that
-  fails changes nothing.
+  fails changes nothing. Before the copy is stored the pick of `name` runs with the new rule in memory: when the copy would take out,
+  or add, more hits than the guard allows (`guard_limit` of the answer: 10 hits or a quarter of the hits, whichever is more), nothing is
+  stored and the answer is `refused: true` with `adopted: 0`, `would_out`, `would_add`, `would_hits`. `force: true` (this call only) stores it.
 - `track_velocity_set` also writes the new velocities and cut marks to the stored hits (`apply`, default true here; the page sends
   `apply: false` and applies the answer itself). It recomputes every velocity, so it comes before single-hit velocity edits.
 - Export: `export_all` takes `dest` (an absolute, existing, writable folder; default `Exports/` in the project folder), `midi_mode`

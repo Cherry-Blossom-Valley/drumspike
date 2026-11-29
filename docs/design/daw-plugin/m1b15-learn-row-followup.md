@@ -39,6 +39,9 @@ Inside `track_learn_adopt`. The service decides. The page only shows.
 - The answer of a stored copy is as today, plus `forced: true` when the force was needed. A refusal is an answer, not an error (a 400 would break the group of steps of the page).
 - Redo and the replay of an undo group do not call `adopt`. They call `track_learn_set_events` with the stored `learn` and hits of each step (`lnApplyOp`, `static/learn.js`). That call runs no pick and no check. It gives the same result as the first time, byte for byte, also for a forced peer, because the snapshot holds the copies and the hits. No force state needs to be stored.
 - A refused peer has no step in the group. One undo takes back the steps that exist.
+- An OLD page (the page of main, which does not know `refused`) takes the refusal as a copy of nothing: it applies the unchanged `learn` of the answer, pushes a step that changes nothing and prints "audio file 2: 0 of N hits" for that file. The refusal answer therefore carries the counts of the file as it is (`learn_out_before` = `learn_out_after`, `hits` = `hits_before`, no `filter`), so that line is true. It shows no success text with a wrong count. A test pins these fields.
+- The force is the argument of ONE call (`force: true`). It is no setting and no stored flag, and there is no "do not ask again". "Apply anyway" in the hint acts only on the refused files that the line shows at the click, never on a file the user did not see in it.
+- `guard_limit` (cuts) and `guard_limit_adds` are new keys of every Learn answer. They are additive: no standalone test changes an expected value.
 
 ### 1.4 Cost (question 3)
 
@@ -116,7 +119,7 @@ One existing host test changes its expected value, because the feature it pins n
 | `...::a_learn_this_that_adds_many_hits_to_a_peer_is_refused` | Planted file with many missed candidates: the adds side is not read. |
 | `tests/e2e_app/test_host_learn_row.py::test_a_refused_peer_shows_one_line_and_apply_anyway_is_one_undo_step` | The line lacks the file or the counts; the button is missing; "Apply anyway" makes two undo steps. |
 | `tests/e2e_app/test_host_learn_row.py::test_a_page_that_sends_no_force_cannot_damage_a_peer` | The page test sends `adopt` without `force` through the backend and the hits of the peer stay as they were. |
-| `tests/e2e_app/test_host_learn_row.py::test_a_refused_peer_shows_in_the_does_not_follow_hint` | The hint is not shown for a refused peer. |
+| `tests/e2e_app/test_host_learn_row.py::test_a_refused_peer_shows_in_the_does_not_follow_hint_also_after_the_page_forgot_the_refusal` | The hint is not shown for a refused peer. |
 | `tests/e2e_app/test_host_learn_row.py::test_the_guard_limit_of_the_page_is_the_one_of_the_answer` | The page keeps its own formula and a changed `guard_limit` has no effect. |
 
 ## 2. Part B: measures that decide the scope
@@ -139,12 +142,7 @@ Setup: 8 DAW tracks of 4 audio files each (32 files of 80 kicks and 80 thumps, 1
 
 One example costs about 2 240 bytes. At 63 examples one answer stays under 300 KB. It passes 300 KB at the cap: 64 examples of each kind give about 287 KB of `learn` alone, and a dense peer of 3000 hits adds about 120 KB of hits (40 bytes a hit). So one answer is about 400 KB at the cap on a dense file. The `tracks_get` answer is the bigger problem: 3.4 MB for 8 tracks.
 
-Smallest fix, proposed (about 60 lines, the page and the files on disk do not change):
-
-- The vectors (`fps`, `atk`) are the weight. The page never reads them. Every answer and every undo snapshot of the page carries `row` entries as `{id, from, kind, at, n}` (no `fps`, no `atk`). The project file keeps the full object.
-- `track_learn_set(_events)` (undo, redo) restores the vectors: for a copy it finds in the stored row of the file (same `id`, `from`, `kind`, `at`) it keeps the stored vectors; for a copy that is missing it measures it again on the audio of `from` (a decode that is cached; about 60 ms for 63 examples, from the 475 ms against 412 ms above).
-- Result by the numbers above: one answer about 12 KB, one undo step about 25 KB, `tracks_get` about 0.25 MB.
-- The project file stays 6.4 MB for this extreme project. It is data on disk, loaded once. No change.
+Decision (coordinator ruling R3): NO code for point 2 in this ticket. The numbers stay here. The idea of leaving the vectors out of answers and undo snapshots (`row` entries as `{id, from, kind, at, n}`) is NOT accepted in this ticket, because an undo must give back the old bytes without a new measure of the vectors. It becomes its own ticket. The estimate for that ticket, from the numbers above: one answer about 12 KB, one undo step about 25 KB, `tracks_get` about 0.25 MB. The project file stays 6.4 MB for this extreme project (data on disk, loaded once).
 
 A smaller step that does not help enough: rounding the vectors to 4 decimals saves about a quarter and needs the decision proof of point 3 again. Not proposed.
 
@@ -157,7 +155,7 @@ Setup: the dense kit of #587, two files with the same audio. File a holds the ow
 | 400 + 400 | 1200 | 0.00000 | 0 | 0 |
 | 1500 + 1500 | 3002 | 0.00000 | 0 | 0 |
 
-The count is 0. On the synthetic kit the vectors are the same: `candidate_features` anchors every time at the nearest peak (`anchor`), so an example time and a frame time near it give one vector. Point 3 needs no code on this evidence. The note records the limit: a synthetic kit has clean peaks. Section 3.3 gives the check on real sessions, with the same count printed.
+The count is 0. On the synthetic kit the vectors are the same: `candidate_features` anchors every time at the nearest peak (`anchor`), so an example time and a frame time near it give one vector. Point 3 needs no code on this evidence (coordinator ruling R4: no code, the numbers and the limit stay in this note). The note records the limit: a synthetic kit has clean peaks. Section 3.3 gives the check on real sessions, with the same count printed.
 
 ## 3. Part C: points 4, 5, 6
 
@@ -165,10 +163,10 @@ The count is 0. On the synthetic kit the vectors are the same: `candidate_featur
 
 Re-analyze Selection (`crates/app/src/reanalyze.rs`, rule 5) judges new hits by example TIMES only (`example_times`, a "this" within 30 ms is learned, a "not" within 30 ms is filtered). It reads no score, for own marks too. So the copies, which hold vectors and no times, cannot join it. Two options:
 
-- A (small, proposed): after the range pick, when the file holds `learn.row`, the service marks the new hits with the normal Learn pick of the file (`learn_refilter`), which scores with own marks and copies. It runs once per Re-analyze, only for files with copies. Roughly 25 lines of Rust and one test. It must be proved in phase 2 that the kept candidates cover the range; if they do not, fall back to B.
-- B (fallback): the status line says "N new hits in the range were not judged by the copies of this audio file". About 10 lines of JS.
+- A (NOT in this ticket, coordinator ruling R5): after the range pick, the service marks the new hits with the normal Learn pick of the file. It changes what Re-analyze stores, so it goes to the follow-up ticket.
+- B (built here): after Re-analyze Selection on a file that holds copies, the status line adds "N new hits in the range were not judged by the copies of this audio file". It shows only when the file holds copies (host mode) and N is above 0. The standalone page never shows it. About 3 lines of JS (`runReanalyzeSelection`, `static/analysis.js`).
 
-A change of the recipe length (`method`): `Foreign::of` leaves out a vector whose length is not `recipe.len()`. Nothing tells the user. Proposal: `learn_json` (`learn.rs`) adds `row_unused: n` (the count of copy vectors that the current recipe cannot use), and `lnRowNote` shows the hint when it is above 0 (wording in 3.2). About 15 lines of Rust, 10 of JS, one test for each side.
+A change of the recipe length (`method`): `Foreign::of` leaves out a vector whose length is not `recipe.len()`. Built here, in the page: `lnRowUnused(track)` counts the copy vectors whose length is not the length of the recipe of the file (`LN_RECIPE_LEN` in `static/learn.js`: 191 for `patch-2`, 83 for `mfcc-2`; the test `the_recipe_lengths_of_the_page_table_are_the_recipes` keeps the table equal to the recipes). `lnRowNote` shows the hint (wording in 3.2). It needs no service key, so the stored `learn` object gets no derived key. The hint has no button, because "Apply" would copy nothing new.
 
 ### 3.2 Point 5: wording of the hint
 
@@ -186,18 +184,20 @@ With several files and causes, the line counts them: "2 audio files of Drums do 
 
 ### 3.3 Point 6: the check on real sessions
 
-I do not run it. The command for the coordinator, to be built in phase 2 as an ignored test (a measure, not a gate stage):
+I do not run it on internal data. The command for the coordinator (an ignored test, a measure, not a gate stage; smoke-tested on a synthetic project):
 
-`DRUMSPIKE_ROW_PROJECT=<a copy of a project on scratch> DRUMSPIKE_ROW_LABELS=<labelled hits of that project> cargo test -p drumspike-app --release --test learn_row -- --ignored --nocapture real_row`
+`DRUMSPIKE_ROW_PROJECT=<a project folder> DRUMSPIKE_ROW_FILES=<track1,track2,...> DRUMSPIKE_ROW_LABELS=<labels.json> cargo test -p drumspike-app --release --test learn_row -- --ignored --nocapture real_row`
 
-What it does: it opens the copy. For a tom or kick DAW track with several audio files, it makes one Forget This on bleed on one file, runs the dry run and the copy for each peer, and prints only aggregates:
+What it does: it needs three variables (the project folder, the tracks of one DAW track with the origin first, and a JSON file of labelled hit times per track) and fails with a message when one is missing, when a named track is not in the project, or when it checks fewer than two audio files. It opens its own copy in a temp folder. It marks the first labelled hit of the first file as Learn This and its first unlabelled hit as Forget This (bleed), then copies the rule to each other file without `force`, and prints only aggregates:
 
-- per audio file (numbered, no name): hits, hits out before and after, the check result (applied or refused), `x` of `y`;
-- the count of out hits that match a labelled hit within 20 ms (wrongly removed hits), per audio file and in total;
-- the number of candidate decisions that differ between the cached frame vector and the copied vector (point 3, section 2.2);
-- the milliseconds of the dry run.
+- per audio file (numbered, no name): hits, hits out before and after, applied or refused, `x` of `y`, the limit, and the milliseconds of the dry run or the step;
+- for a refused file, what `force` would take out;
+- the count of out hits that lie within 20 ms of a labelled hit (wrongly removed hits), per audio file;
+- the number of audio files checked, applied and refused.
 
-It writes no file into the project and changes no session. The note, the test and the printout hold no session name and no path.
+The comparison of the cached frame vector with the copied vector (point 3) is NOT in `real_row`: it needs the same audio twice in one project. The synthetic count of 2.2 stays the only number for point 3.
+
+It writes nothing into the project folder it was given. The note, the test and the printout hold no session name and no path.
 
 ## 4. What this ticket does NOT do
 
@@ -214,7 +214,7 @@ It writes no file into the project and changes no session. The note, the test an
 2. The message counts the change of this step (`x more`), not the total. Reading: the change, as the guard does.
 3. The force is not stored. Reading: no store, the next mark is measured against the current hits and asks only when it is large.
 4. One limit for cuts and adds, read from the service. Reading: yes, no second rule.
-5. Size fix by leaving the vectors out of answers. Reading: do it if the coordinator accepts the rebuild of vectors on undo; if not, only the `tracks_get` answer drops them.
+5. Size: no code here (R3). Reading in the note: the fix is its own ticket, because an undo must give back the old bytes without a new measure.
 6. Point 3 needs no code on the synthetic kit. Reading: the real-session count of 3.3 may re-open it.
 
 ## 6. Cannot be measured here
@@ -222,3 +222,18 @@ It writes no file into the project and changes no session. The note, the test an
 - The add side of a peer check with a real peer (missed candidates): the synthetic kit has none.
 - Cached against copied vectors on real audio: internal data only.
 - The time of a dry run on a real 10 min track with room noise: the synthetic kit has clean peaks.
+
+## 7. Rulings of the coordinator (phase 2)
+
+- R1: Part A is accepted as written, with all readings (a refusal is an answer, "x more of y", the force is not stored, one limit from the service, the own file is not checked, the floor of 10).
+- R2: an old page shows a true count for a refused file (1.3); the force is one call only; "Apply anyway" acts only on the refused files of the line; `guard_limit` is additive.
+- R3: point 2 has no code in this ticket. The size fix is its own ticket (no rebuild of vectors on undo).
+- R4: point 3 has no code. The numbers and the limit stay in 2.2.
+- R5: point 4 is option B only (the status line after Re-analyze Selection) plus the recipe hint. Option A goes to the follow-up ticket.
+- R6: the wording table of 3.2 is built. Each line is under about 90 characters where the names allow.
+- R7: `real_row` is built as an ignored measure (3.3). It fails on a missing variable or on 0 files, and it never writes into the project folder.
+
+## 8. What phase 2 changed in existing tests
+
+- `crates/app/tests/learn_row.rs`: the calls of `track_learn_adopt` that mean "store the copy" in the #587 tests now call `track_learn_adopt_with(..., true)`. Their expected values are unchanged, because the same-instrument copies of those tests take out half of a file (more than the guard allows), which the new check refuses without force. `a_rule_of_another_instrument_is_visible_in_the_guard_counts_and_one_undo_brings_the_hits_back` asserts the refusal first, then repeats with force.
+- `tests/e2e_app/test_host_learn_row.py`: two assertions on the wording of the hint changed (R6): the file that joins later, and the hint after Remove Example.

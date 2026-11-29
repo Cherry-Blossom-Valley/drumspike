@@ -16,7 +16,7 @@
 const LN_CSS = getComputedStyle(document.documentElement);   // the theme tokens, read once (never in a frame)
 const LN_NOT_TINT = "#b8706c";   // P4-6c: a "not" example that is still in the output (not the filtered grey)
 const LN_THIS = LN_CSS.getPropertyValue("--learn-this").trim() || "#4cc38a", LN_NOT = LN_CSS.getPropertyValue("--learn-not").trim() || "#e5534b", LN_SAME = 0.002, LN_BAR = 3, LN_PULSE_MS = 450;
-const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "" };
+const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {} };
 function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; }
 function lnLearn(name) { const t = S.tracks[name]; return t && t.learn && Array.isArray(t.learn.marks) && t.learn.marks.length ? t.learn : null; }
 function lnTarget(name) { const t = S.tracks[name]; return t && t.follows && S.tracks[t.follows] ? t.follows : name; }   // a follower marks its source
@@ -236,12 +236,14 @@ function lnGuardLimit(liveBefore) { return Math.max(10, 0.25 * liveBefore); }   
 function lnGuardCuts(r) {   // the number of hits the step takes out beyond the limit lnGuardLimit, else 0
   if (!r || !r.filter || !Number.isFinite(r.learn_out_after) || !Number.isFinite(r.learn_out_before)) return 0;
   const more = r.learn_out_after - r.learn_out_before, liveBefore = (r.hits_before || 0) - r.learn_out_before;
-  return more > lnGuardLimit(liveBefore) ? more : 0;
+  const limit = Number.isFinite(r.guard_limit) && HT.fault !== "own-limit" ? r.guard_limit : lnGuardLimit(liveBefore);   // #607: the limit is the service's number; the formula is the fallback of an answer without it
+  return more > limit ? more : 0;
 }
 function lnGuardAdds(r) {   // P4-38b: the hits the step ADDS beyond max(10, 25 % of the live hits before), else 0
   if (!r || !Number.isFinite(r.hits) || !Number.isFinite(r.hits_before)) return 0;
   const more = r.hits - r.hits_before;
-  return more > Math.max(10, 0.25 * r.hits_before) ? more : 0;
+  const limit = Number.isFinite(r.guard_limit_adds) && HT.fault !== "own-limit" ? r.guard_limit_adds : Math.max(10, 0.25 * r.hits_before);   // #607
+  return more > limit ? more : 0;
 }
 function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins that queue. #587: answers "undo" when the user chose Undo, else nothing
   const adds = lnGuardAdds(r), who = lnFileText(r.track);
@@ -270,6 +272,7 @@ function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins
    (track_learn_adopt: the service measures its examples on the audio of the file where it was made), so Learn This and Forget This
    act on the whole track. One action is ONE undo step: the group of the steps of the files. With one file, and in the standalone page,
    lnPeers is empty and nothing here runs. Design: docs/design/daw-plugin/m1b14-learn-row.md. */
+const LN_RECIPE_LEN = {"patch-2": 191, "mfcc-2": 83};   // #607: the length of a feature vector of each recipe (crates/app/tests/learn_row.rs keeps it equal to the recipes)
 function lnRowCopies(track) { const row = HT.on() && S.tracks[track] && S.tracks[track].learn && S.tracks[track].learn.row; return Array.isArray(row) ? row.reduce((n, x) => n + (Array.isArray(x.fps) ? x.fps.length : 0), 0) : 0; }
 function lnPeers(track) { return HT.on() ? HT.srcsOf(track).filter(n => n !== track && S.tracks[n] && !S.tracks[n].follows) : []; }   // the other audio files of the DAW track
 function lnFileText(track) {   // the file in the words of a DAW: its place on the DAW track (the key of the file is never shown); the key itself with the mode off
@@ -283,7 +286,7 @@ function lnRowText(answers) {   // the total and the count per audio file, after
   return `Learn takes ${out} of ${hits} hits out of ${trackLabel(answers[0].track)} (${per})`;
 }
 async function lnGuardAll(answers) { for (const a of answers) if (await lnGuard(a) === "undo") return; }   // the guard of Learn, for each audio file; one Undo takes the whole step back
-function lnRowGaps() {   // the audio files of a DAW track that do not follow the marks of another file of the track yet: [{to, from, ids}]
+function lnRowGaps() {   // the audio files of a DAW track that do not follow the marks of another file of the track yet: [{to, from, ids, why}]; why: joined, removed, flip or refused
   if (!HT.on()) return [];
   const gaps = [];
   for (const e of HT.view) {
@@ -295,43 +298,86 @@ function lnRowGaps() {   // the audio files of a DAW track that do not follow th
         const ids = (((S.tracks[from] || {}).learn || {}).marks || []).filter(m => !row.some(x => x.from === from && x.id === m.id && x.kind === m.kind)).map(m => m.id);
         const marks = ((S.tracks[from] || {}).learn || {}).marks || [];
         const same = (a, b) => (a || []).length === (b || []).length && (a || []).every((v, i) => Math.abs(v - b[i]) < 1e-9);
-        const stale = row.some(x => x.from === from && !marks.some(m => m.id === x.id && m.kind === x.kind && same(m.at, x.at)));   // a copy whose mark the origin has not any more: Apply takes it back
-        if (ids.length || stale) gaps.push({ to, from, ids });
+        const gone = row.find(x => x.from === from && !marks.some(m => m.id === x.id && m.kind === x.kind && same(m.at, x.at)));   // a copy whose mark the origin has not any more: Apply takes it back
+        if (!ids.length && !gone) continue;
+        let why = gone ? (marks.some(m => m.id === gone.id && m.kind !== gone.kind) ? "flip" : "removed") : "joined";
+        const ref = LN.refused[`${to}|${from}`];
+        if (ref && ids.length && ref.ids.some(id => ids.includes(id))) why = "refused";   // #607: the service refused this copy; the page remembers until the user acts
+        gaps.push({ to, from, ids, why, ref: why === "refused" ? ref : null });
       }
     }
   }
   return gaps;
 }
+function lnRefusalText(file, rr) {   // #607: one line for a copy that the service did not store: the file and the count
+  const why = rr.would_out > 0 && (rr.would_out >= (rr.would_add || 0)) ? `the rule would take out ${rr.would_out} of ${rr.would_hits} hits` : `the rule would add ${rr.would_add} hits to ${rr.hits_before}`;
+  return `${lnFileText(file)}: not applied, ${why}`;
+}
+function lnRowUnused(track) {   // #607: the copy vectors of a file that its recipe cannot use (a vector of another length than the recipe's)
+  const l = HT.on() && S.tracks[track] && S.tracks[track].learn;
+  if (!l || !Array.isArray(l.row)) return 0;
+  const want = LN_RECIPE_LEN[l.method] || LN_RECIPE_LEN["patch-2"];
+  return l.row.reduce((n, x) => n + (Array.isArray(x.fps) ? x.fps.filter(v => !Array.isArray(v) || v.length !== want).length : 0), 0);
+}
+function lnGapText(g) {   // #607: the hint of one audio file, by cause (same words as the status line: "audio file", "DAW track")
+  const f = lnFileText(g.to), from = `audio file ${(HT.place(g.from) || {}).n || 1}`;
+  if (g.why === "refused") return g.ref.text;
+  if (g.why === "removed") return `${f} holds a copy of an example removed from ${from}`;
+  if (g.why === "flip") return `${f} holds the old kind of an example of ${from}`;
+  return `${f} has no copy of the Learn marks of this DAW track yet`;
+}
 function lnRowNote() {   // the status line: a file that joined the DAW track later does not follow its marks until the user says so (nothing changes by itself)
   if (typeof document === "undefined") return;
   let el = document.getElementById("hostLearnNote");
-  const files = new Set(lnRowGaps().map(g => g.to)).size;
-  if (!files) { if (el) el.remove(); return; }
+  const gaps = lnRowGaps(), plain = gaps.filter(g => g.why !== "refused"), refused = gaps.filter(g => g.why === "refused");
+  const unused = HT.on() ? [...new Set(HT.view.flatMap(e => e.srcs))].filter(n => lnRowUnused(n) > 0) : [];
+  for (const k of Object.keys(LN.refused)) if (!refused.some(g => `${g.to}|${g.from}` === k) && !gaps.some(g => `${g.to}|${g.from}` === k)) delete LN.refused[k];   // the copy is there now
+  if (!plain.length && !refused.length && !unused.length) { if (el) el.remove(); return; }
   if (!el) {
     el = document.createElement("span"); el.id = "hostLearnNote"; el.style.color = "#8a93a3";
     const st = document.getElementById("hostOutsideNote") || document.getElementById("stSel"); st.parentNode.insertBefore(el, st.nextSibling);
-    el.append(document.createElement("span"), document.createTextNode(" "), Object.assign(document.createElement("a"), { href: "#", className: "hostLearnApply", textContent: "Apply", onclick: ev => { ev.preventDefault(); lnApplyRow(); } }));
   }
-  el.firstChild.textContent = ` · ${files} audio ${files === 1 ? "file" : "files"} of this track ${files === 1 ? "does" : "do"} not follow its Learn marks yet`;
-  el.title = "A Learn mark is copied to the other audio files of its DAW track when it is made. A file that came to the track later has no copy. Apply copies the marks to it (one undo step)";
+  const link = (cls, text, fn) => Object.assign(document.createElement("a"), { href: "#", className: cls, textContent: text, onclick: ev => { ev.preventDefault(); fn(); } });
+  const parts = [];
+  const files = new Set(plain.map(g => g.to)).size;
+  if (plain.length) {
+    const text = files === 1 ? lnGapText(plain[0]) : `${files} audio files of this DAW track do not follow its Learn marks yet`;
+    parts.push(document.createTextNode(` · ${text} `), link("hostLearnApply", "Apply", () => lnApplyRow()));
+  }
+  if (refused.length) {
+    parts.push(document.createTextNode(` · ${refused.map(lnGapText).join("; ")} `), link("hostLearnForce", "Apply anyway", () => lnApplyRow(true)));
+  }
+  for (const n of unused) parts.push(document.createTextNode(` · ${lnFileText(n)} holds copies that its recipe cannot use`));
+  el.replaceChildren(...parts);
+  el.title = "A Learn mark is copied to the other audio files of its DAW track when it is made. A file that came to the track later has no copy. Apply copies the marks to it (one undo step). A copy that would take out or add many hits is not applied until you say Apply anyway"
+    + (files > 1 ? ". " + plain.map(lnGapText).join("; ") : "");
 }
-function lnApplyRow() {   // the button of the note: copy the marks to the files that lack them, one undo step
-  const gaps = lnRowGaps();
+function lnApplyRow(force) {   // the button of the note: copy the marks to the files that lack them, one undo step. Apply anyway (force) acts only on the refused files that the note shows
+  const gaps = lnRowGaps().filter(g => force ? g.why === "refused" : g.why !== "refused");
   if (!gaps.length) return false;
   return lnQueue(async () => {
-    const steps = [], answers = [];
+    const steps = [], answers = [], refusals = [];
     try {
       for (const g of gaps) {
-        const rr = await B.learnAdopt(S.sid, g.to, g.from, g.ids);
+        const rr = await B.learnAdopt(S.sid, g.to, g.from, g.ids, force);
+        if (rr.refused) { refusals.push(lnRefuse(g.to, g.from, g.ids, rr)); continue; }
         const b = lnApply(rr.track, rr.learn, rr);
         steps.push(lnStep(rr, b, "Apply Learn Marks")); answers.push(rr);
+        delete LN.refused[`${g.to}|${g.from}`];
       }
     } catch (e) { setMsg(`Apply Learn marks failed: ${errText(e)}`, "error"); }
-    if (!steps.length) return;
-    pushGroup("Apply Learn Marks", steps);
-    setMsg(`Learn marks applied to ${steps.length === 1 ? "one audio file" : `${steps.length} audio files`}. ${lnRowText([...new Map(answers.map(a => [a.track, a])).values()])}`);
-    lnGuardAll(answers);
+    if (!steps.length && !refusals.length) return;
+    if (steps.length) pushGroup("Apply Learn Marks", steps);
+    const done = steps.length ? `Learn marks applied to ${steps.length === 1 ? "one audio file" : `${steps.length} audio files`}. ${lnRowText([...new Map(answers.map(a => [a.track, a])).values()])}` : "";
+    setMsg([done, ...refusals].filter(Boolean).join(". "), refusals.length ? "error" : undefined);
+    updateStatus();
+    lnGuardAll(answers.filter(a => !a.forced));   // a forced copy was the user's decision: no second question
   });
+}
+function lnRefuse(to, from, ids, rr) {   // #607: remember a refusal of the service (this page session): the line of the hint and its count
+  const text = lnRefusalText(to, rr);
+  if (HT.fault !== "forget-refusal") LN.refused[`${to}|${from}`] = { ids: ids || [], text };
+  return text;
 }
 function lnOutCounts(target) {   // owner check 2026-10-15: count only what Learn changes; hits the bleed rules or the loudness cut already took out are not "filtered"
   const evs = S.events[target] || [], other = x => (!!x.cut || !!x.bleed) && !isManual(x);
@@ -367,16 +413,19 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     const peers = lnPeers(r.track), markId = r.mark && r.mark.id, label = kind === "this" ? "Learn This" : "Forget This", at = a.hit !== undefined ? a.hit : a.t0;
     let answers = [r], peerErr = "", cur = null;
     if (peers.length && markId) {   // #587: the other audio files of the DAW track take the mark, all in one undo step
-      const steps = [lnStep(r, before, label, at)];
+      const steps = [lnStep(r, before, label, at)], refusals = [];
       try {
         for (const p of peers) {
           cur = p;
           const rr = await B.learnAdopt(S.sid, p, r.track, [markId]);
+          if (rr.refused) { refusals.push(lnRefuse(p, r.track, [markId], rr)); continue; }   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
           const b = lnApply(rr.track, rr.learn, rr);
           steps.push(lnStep(rr, b, label, at)); answers.push(rr);
         }
       } catch (e) { peerErr = `${lnFileText(cur)}: not applied: ${errText(e)}`; }
+      if (refusals.length) peerErr = [peerErr, ...refusals].filter(Boolean).join(". ");
       pushGroup(label, steps);
+      if (refusals.length) updateStatus();   // #607: the hint of the refused file, with Apply anyway
       lnGuardAll(answers);
     } else { lnPush(r, before, label, at); lnGuard(r); }
     lnSetSel(null);

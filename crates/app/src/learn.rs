@@ -20,7 +20,7 @@
 //! | `track_learn_forget {sid, name}` | remove every mark of the track |
 //! | `track_learn_set {sid, name, learn}` | store the whole `learn` object (the page's undo and redo) |
 //! | `track_learn_scores {sid, name}` | P4-6b: the scores of the candidates and the examples ([`crate::learn_score`]) |
-//! | `track_learn_adopt {sid, name, from, ids?}` | #587: copy the marks of the audio file `from` to the audio file `name` of the same DAW track |
+//! | `track_learn_adopt {sid, name, from, ids?, force?}` | #587: copy the marks of the audio file `from` to the audio file `name` of the same DAW track; #607: refused (nothing stored) when the rule would take out or add more hits than the guard allows, unless `force` |
 //!
 //! #587: `learn.row` (optional, only a DAW track makes it) holds the copies of marks that other audio files of the same
 //! DAW track made: `[{id, from, kind, fps: [[f32...]], atk: [ms...]}]`. `fps` are the raw feature vectors of the
@@ -87,6 +87,18 @@ const RISE_PIECES: usize = 2400;
 /// The feature recipe the scorer names: the DSP recipe of #293 (the model's `patch-1` is gone; an
 /// old learn object that names it falls back to this one, see `track_learn_scores`).
 pub const METHOD: &str = "patch-2";
+
+/// #607: the hits one Learn step may take out (or add) before the guard asks: this many, or [`GUARD_RATIO`] of the hits
+/// before, whichever is more. The page's guard (`lnGuardLimit`) and the check before a copy to a peer file read this one rule.
+pub const GUARD_MIN: f64 = 10.0;
+/// #607: see [`GUARD_MIN`].
+pub const GUARD_RATIO: f64 = 0.25;
+
+/// #607: the limit of the guard for `live` hits before the step ([`GUARD_MIN`], [`GUARD_RATIO`]).
+#[must_use]
+pub fn guard_limit(live: usize) -> f64 {
+    GUARD_MIN.max(GUARD_RATIO * live as f64)
+}
 
 fn kind_ok(kind: &str) -> Result<(), AppError> {
     match kind {
@@ -1347,6 +1359,26 @@ impl Service {
         from: &str,
         ids: Option<&[String]>,
     ) -> Result<Value, AppError> {
+        self.track_learn_adopt_with(sid, name, from, ids, false)
+    }
+
+    /// [`Service::track_learn_adopt`] with `force` (#607). Before the copy is stored, the pick of `name` runs with the new
+    /// rule in memory (a dry run; the same pick is stored when the copy is allowed, so the copy costs one pick). When the
+    /// step would take out, or add, more hits than the guard allows ([`guard_limit`], the rule of the page's guard) and
+    /// `force` is not set, nothing is stored: the answer is `{refused: true, adopted: 0, would_out, would_add, would_hits,
+    /// ...}` with the counts of the unchanged file. `force` is the argument of this one call and is not stored.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::track_learn_adopt`]; a refusal is an answer, not an error.
+    pub fn track_learn_adopt_with(
+        &self,
+        sid: &str,
+        name: &str,
+        from: &str,
+        ids: Option<&[String]>,
+        force: bool,
+    ) -> Result<Value, AppError> {
         let (target, routed) = self.learn_target(sid, name)?;
         let (origin, _) = self.learn_target(sid, from)?;
         if origin == target {
@@ -1422,7 +1454,7 @@ impl Service {
             }
         }
         let adopted: usize = entries.iter().map(|e| e["fps"].as_array().map_or(0, Vec::len)).sum();
-        let ((), learn) = self.learn_edit(sid, &target, |l| {
+        let build = |l: &mut Map<String, Value>| -> Result<(), AppError> {
             let not_before = counts(l).1 + row_counts(l).1;
             let mut row: Vec<Value> = l.get("row").and_then(Value::as_array).cloned().unwrap_or_default();
             // a copy of a mark that the origin has not any more (removed, or changed kind or examples) goes: the rule follows its origin
@@ -1483,9 +1515,56 @@ impl Service {
                 l.insert("auto".into(), json!(true));
             }
             Ok(())
-        })?;
+        };
+        // #607: the dry run. The rule of `name` after the copy, built in memory (a cap error stops here, nothing stored)
+        let mut peek = mine.clone();
+        build(&mut peek)?;
+        let before = self.events_of(sid, &target).map_or((0, 0), |e| out_counts(&e));
+        let plan = (was_on || pick_runs(&peek)).then(|| self.learn_refilter_plan(sid, &target, Some(&peek)));
+        let mut forced = false;
+        if let Some(Ok(merged)) = &plan {
+            let after = out_counts(merged);
+            let more_out = after.1.saturating_sub(before.1);
+            let more_add = after.0.saturating_sub(before.0);
+            let over = more_out as f64 > guard_limit(before.0.saturating_sub(before.1))
+                || more_add as f64 > guard_limit(before.0);
+            if over && !force {
+                let learn = {
+                    let g = lock(&op);
+                    learn_json(&g.track(&target)?.extra)
+                };
+                let mut out = json!({
+                    "adopted": 0, "refused": true, "from": origin, "learn": learn, "track": target, "routed": routed,
+                    "would_out": more_out, "would_add": more_add, "would_hits": after.0,
+                });
+                add_out_counts(&mut out, before, before);
+                return Ok(out);
+            }
+            forced = over;
+        }
+        let ((), learn) = self.learn_edit(sid, &target, build)?;
         let mut out = json!({"adopted": adopted, "from": origin, "learn": learn, "track": target, "routed": routed});
-        self.learn_refilter(sid, &target, was_on, &mut out);
+        if forced {
+            out["forced"] = json!(true);
+        }
+        match plan {
+            Some(Ok(merged)) => match self.learn_refilter_store(sid, &target, &merged) {
+                Ok(r) => {
+                    let after = r["events"].as_array().map_or(before, |e| out_counts(e));
+                    add_out_counts(&mut out, before, after);
+                    out["filter"] = r;
+                }
+                Err(e) => {
+                    add_out_counts(&mut out, before, before);
+                    out["filter_error"] = json!(e.message);
+                }
+            },
+            Some(Err(e)) => {
+                add_out_counts(&mut out, before, before);
+                out["filter_error"] = json!(e.message);
+            }
+            None => add_out_counts(&mut out, before, before),
+        }
         Ok(out)
     }
 
@@ -1570,6 +1649,9 @@ fn add_out_counts(out: &mut Value, before: (usize, usize), after: (usize, usize)
     out["learn_out_after"] = json!(after.1);
     out["hits"] = json!(after.0);
     out["hits_before"] = json!(before.0);
+    // #607: the limit of the guard for this step, so the page asks by the service's number
+    out["guard_limit"] = json!(guard_limit(before.0.saturating_sub(before.1)));
+    out["guard_limit_adds"] = json!(guard_limit(before.0));
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, AppError> {
@@ -1643,7 +1725,12 @@ pub fn dispatch(svc: &Service, cmd: &str, args: &Value) -> Option<Result<Value, 
                     ),
                     Some(_) => return Err(AppError::bad("wrong argument `ids` (list of strings)")),
                 };
-                svc.track_learn_adopt(sid, name, arg_str(args, "from")?, ids.as_deref())
+                let force = match args.get("force") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(AppError::bad("wrong argument `force` (boolean)")),
+                };
+                svc.track_learn_adopt_with(sid, name, arg_str(args, "from")?, ids.as_deref(), force)
             }
             "track_learn_set" => svc.track_learn_set_events(
                 sid,

@@ -6,6 +6,8 @@ act on the whole track, and one action is ONE undo step (a group of the steps of
 (GET /?host_mode=1) and send the rows the plugin sends. Every host-mode test has a standalone twin that proves the standalone page did not change, and
 a fault run (HT.fault) that breaks the rule it tests. The fixture is synthetic: real hits (short attacks, loud) and bleed-like hits (long attacks,
 softer) in two audio files. The design is docs/design/daw-plugin/m1b14-learn-row.md."""
+import re
+
 import pytest
 
 from app_support import inspect_track, invoke, open_project
@@ -200,7 +202,7 @@ def test_a_file_that_joins_the_track_later_does_not_follow_until_the_user_applie
     take(host_app, rows(both=True, gen=2))
     host_app.wait_for_function("() => document.getElementById('hostLearnNote')")
     note = host_app.locator("#hostLearnNote").inner_text()
-    assert "1 audio file of this track does not follow its Learn marks yet" in note and "Apply" in note, note
+    assert "audio file 2 of 2 of Drums has no copy of the Learn marks of this DAW track yet" in note and "Apply" in note, note   # #607: the hint names the file and the cause
     assert not grey(host_app, B), "nothing changes by itself"
     assert not (learn_of(host_app, sid, B) or {}).get("row")
     n0 = host_app.evaluate("() => S.undo.length")
@@ -339,7 +341,7 @@ def test_after_remove_example_on_the_origin_a_hint_shows_and_apply_takes_the_cop
     host.evaluate("([n, id]) => learnRemove(n, id)", [A, mid])
     idle(host)
     host.wait_for_function("() => document.getElementById('hostLearnNote')")
-    assert "does not follow its Learn marks yet" in host.locator("#hostLearnNote").inner_text()
+    assert "holds a copy of an example removed from audio file 1" in host.locator("#hostLearnNote").inner_text()   # #607: the cause in the words of the hint
     host.locator("#hostLearnNote a.hostLearnApply").click()
     idle(host)
     host.wait_for_function("() => !document.getElementById('hostLearnNote')")
@@ -361,3 +363,169 @@ def test_after_a_partial_remove_example_the_hint_shows_and_apply_copies_the_mark
     idle(host)
     host.wait_for_function("() => !document.getElementById('hostLearnNote')")
     assert len(learn_of(host, sid, B)["row"][0]["fps"]) == len(m["at"]) - 1
+
+
+# ---------------------------------------------------------------- #607: the check before the copy
+
+DUR_B = 9.0
+B_ONSETS = [round(0.5 + 0.55 * i, 3) for i in range(14)]   # 14 hits of the bleed kind only: a Forget on bleed in file A takes all of them out
+
+
+def build_mixed(make_project, tmp_path, tag="Mixed"):
+    """File A holds real hits and bleed; file B holds bleed-like hits only (another instrument on the same DAW track)."""
+    src = tmp_path / f"src_{tag}"
+    src.mkdir()
+    on = sorted(REAL + BLEED)
+    xa, _ = synth_track(on, DUR, gains_db=[-4.0 if t in REAL else -9.0 for t in on],
+                        attacks_ms=[0.5 if t in REAL else 12.0 for t in on], phases=[0.0 if t in REAL else 0.35 for t in on])
+    xb, _ = synth_track(B_ONSETS, DUR_B, gains_db=[-9.0] * len(B_ONSETS), attacks_ms=[12.0] * len(B_ONSETS), phases=[0.35] * len(B_ONSETS))
+    specs = [(A, write_wav(src / f"{A}.wav", xa), "kick", 36, None), (B, write_wav(src / f"{B}.wav", xb), "kick", 36, None)]
+    return make_project.builder.build_project(tmp_path / f"projects_{tag}", tag, specs, "copied")
+
+
+def mixed_rows():
+    return {"gen": 1, "song_end": 20.0, "gone": [], "rows": [{"id": "q1", "name": "Drums", "srcs": [A, B], "clips": [
+        {"src": A, "a": 0.0, "b": DUR, "s": 0.0, "k": 1.0}, {"src": B, "a": 0.0, "b": DUR_B, "s": 10.0, "k": 1.0}]}]}
+
+
+@pytest.fixture
+def mixed(host_app, make_project, tmp_path):
+    host_open(host_app, build_mixed(make_project, tmp_path))
+    take(host_app, mixed_rows())
+    analyse(host_app)
+    sens150(host_app)
+    yield host_app
+    host_app.evaluate("() => { HT.rows = []; HT.gen = 0; HT.fault = ''; HT.rebuild(); HT.paint(); LN.refused = {}; }")
+
+
+def learn_then_forget(page):
+    mark(page, A, 0.5, "K")
+    mark(page, A, 1.0, "Shift+K")
+
+
+def out_in_service(page, n):
+    return len([e for e in invoke(page, "events_get", sid=sid_of(page), name=n)["events"] if e.get("filtered")])
+
+
+RE_REFUSED = re.compile(r"audio file 2 of 2 of Drums: not applied, the rule would take out (\d+) of (\d+) hits")
+
+
+def refused_in(text, total):
+    m = RE_REFUSED.search(text)
+    assert m, text
+    assert int(m.group(2)) == total and int(m.group(1)) >= 10, text
+    return int(m.group(1))
+
+
+def test_a_refused_peer_shows_one_line_and_apply_anyway_is_one_undo_step(mixed):
+    sid = sid_of(mixed)
+    total = len(hits(mixed, B))
+    assert total >= 14
+    learn_then_forget(mixed)
+    assert near(grey(mixed, A), 1.0)
+    assert not grey(mixed, B), "the copy is not applied: file B keeps every hit"
+    assert out_in_service(mixed, B) == 0
+    text = mixed.locator("#stMsg").inner_text()
+    out = refused_in(text, total)
+    assert mixed.evaluate("() => _msgLevel") == "error"
+    note = mixed.locator("#hostLearnNote").inner_text()
+    assert refused_in(note, total) == out and "Apply anyway" in note, note
+    assert mixed.locator("#hostLearnNote a.hostLearnForce").count() == 1
+    n0 = mixed.evaluate("() => S.undo.length")
+    mixed.locator("#hostLearnNote a.hostLearnForce").click()
+    idle(mixed)
+    mixed.wait_for_function("() => !document.getElementById('hostLearnNote')")
+    assert len(grey(mixed, B)) == out, "Apply anyway: the rule takes the hits out"
+    assert mixed.evaluate("() => S.undo.length") == n0 + 1, "one undo step"
+    assert "Dialog" not in mixed.locator("body").inner_text() and mixed.locator("#askModal:visible").count() == 0, "a forced copy does not ask the guard again"
+    mixed.evaluate("() => undo()")
+    idle(mixed)
+    assert not grey(mixed, B), "one undo brings the hits of B back"
+    assert not any(e["kind"] == "not" for e in (learn_of(mixed, sid, B) or {}).get("row", []))
+
+
+def test_a_page_that_sends_no_force_cannot_damage_a_peer(mixed):
+    sid = sid_of(mixed)
+    learn_then_forget(mixed)
+    mid = [m["id"] for m in learn_of(mixed, sid, A)["marks"] if m["kind"] == "not"]
+    assert mid
+    r = mixed.evaluate("([a, b, ids]) => B.learnAdopt(S.sid, b, a, ids)", [A, B, mid])
+    assert r.get("refused") is True and r["adopted"] == 0, r
+    assert out_in_service(mixed, B) == 0, "the service stores nothing without force"
+    assert not any(e["kind"] == "not" for e in (learn_of(mixed, sid, B) or {}).get("row", []))
+
+
+def test_a_refused_peer_shows_in_the_does_not_follow_hint_also_after_the_page_forgot_the_refusal(mixed):
+    total = len(hits(mixed, B))
+    learn_then_forget(mixed)
+    refused_in(mixed.locator("#hostLearnNote").inner_text(), total)
+    # the page forgets the refusal (a reload): the hint is the plain one, and its Apply asks the service again
+    mixed.evaluate("() => { LN.refused = {}; updateStatus(); }")
+    note = mixed.locator("#hostLearnNote").inner_text()
+    assert "has no copy of the Learn marks of this DAW track yet" in note and "Apply anyway" not in note, note
+    mixed.locator("#hostLearnNote a.hostLearnApply").click()
+    idle(mixed)
+    note = mixed.locator("#hostLearnNote").inner_text()
+    refused_in(note, total)
+    assert "Apply anyway" in note and not grey(mixed, B), note
+
+
+def test_the_guard_limit_of_the_page_is_the_one_of_the_answer(mixed):
+    got = mixed.evaluate("""() => [
+      [0, 10, 40, 41, 400, 3000].map(lnGuardLimit),
+      lnGuardCuts({filter: {}, learn_out_before: 0, learn_out_after: 7, hits: 20, hits_before: 20, guard_limit: 5}),
+      lnGuardCuts({filter: {}, learn_out_before: 0, learn_out_after: 7, hits: 20, hits_before: 20}),
+      lnGuardAdds({hits: 27, hits_before: 20, guard_limit_adds: 5}),
+      lnGuardAdds({hits: 27, hits_before: 20})]""")
+    assert got[0] == [10, 10, 10, 10.25, 100, 750]
+    assert got[1] == 7, "the limit of the answer rules"
+    assert got[2] == 0, "an answer without a limit falls back to max(10, 25 %)"
+    assert got[3] == 7 and got[4] == 0
+
+
+def test_the_standalone_twin_has_no_refusal_and_no_force(plain):
+    calls = []
+    plain.on("request", lambda r: calls.append(r.url.rsplit("/invoke/", 1)[1]) if "/invoke/" in r.url else None)
+    mark(plain, A, 1.0, "Shift+K")
+    assert "track_learn_adopt" not in calls
+    assert plain.evaluate("() => document.getElementById('hostLearnNote')") is None
+    assert plain.evaluate("() => [lnRowGaps().length, Object.keys(LN.refused).length]") == [0, 0]
+    # the guard of a plain answer still reads its number from the service
+    assert plain.evaluate("() => lnGuardCuts({filter: {}, learn_out_before: 0, learn_out_after: 11, hits: 20, hits_before: 20, guard_limit: 10})") == 11
+
+
+# ---------------------------------------------------------------- #607: Re-analyze Selection and the recipe of the copies
+
+def test_re_analyze_selection_on_a_file_with_copies_says_how_many_new_hits_the_copies_did_not_judge(host):
+    mark(host, A, 1.0, "Shift+K")
+    assert learn_of(host, sid_of(host), B)["row"]
+    host.evaluate("() => runReanalyzeSelection({ track: 'Kick Sub', t0: 0.0, t1: 4.2 }, false)")
+    host.wait_for_function("() => /re-analyzed/.test(document.getElementById('stMsg').textContent)")
+    text = host.locator("#stMsg").inner_text()
+    assert "new hits in the range were not judged by the copies of this audio file" in text, text
+
+
+def test_the_standalone_re_analyze_selection_message_is_the_old_one(plain):
+    mark(plain, A, 1.0, "Shift+K")
+    plain.evaluate("() => runReanalyzeSelection({ track: 'Kick In', t0: 0.0, t1: 4.2 }, false)")
+    plain.wait_for_function("() => /re-analyzed/.test(document.getElementById('stMsg').textContent)")
+    assert "copies" not in plain.locator("#stMsg").inner_text()
+
+
+def test_copies_that_the_recipe_cannot_use_show_a_hint(host):
+    sid = sid_of(host)
+    mark(host, A, 1.0, "Shift+K")
+    assert host.evaluate("() => document.getElementById('hostLearnNote')") is None
+    assert host.evaluate("n => lnRowUnused(n)", B) == 0
+    host.evaluate("n => { S.tracks[n].learn = { ...S.tracks[n].learn, method: 'mfcc-2' }; updateStatus(); }", B)
+    assert host.evaluate("n => lnRowUnused(n)", B) > 0
+    note = host.locator("#hostLearnNote").inner_text()
+    assert "audio file 2 of 2 of Drums holds copies that its recipe cannot use" in note, note
+    assert host.locator("#hostLearnNote a").count() == 0, "no button: Apply would copy nothing new"
+
+
+def test_the_standalone_page_never_shows_the_copies_hint(plain):
+    mark(plain, A, 1.0, "Shift+K")
+    plain.evaluate("n => { S.tracks[n].learn = { ...S.tracks[n].learn, method: 'mfcc-2', row: [{ id: 'm9', from: 'x', kind: 'not', fps: [[0]], atk: [0], at: [0] }] }; updateStatus(); }", A)
+    assert plain.evaluate("() => lnRowUnused('Kick In')") == 0
+    assert plain.evaluate("() => document.getElementById('hostLearnNote')") is None
