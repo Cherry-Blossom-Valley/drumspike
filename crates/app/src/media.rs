@@ -436,15 +436,6 @@ impl Media {
         let slot = if let Some(slot) = held {
             slot
         } else {
-            // The owner of a finished decode removes its key only after the cache
-            // insert, so no slot here means the decode is in the cache already (a
-            // failed or an oversized decode is not). This second lookup closes the
-            // window between the two lookups of this request: without it, a request
-            // that lost that race decoded again, and the eight-thread test saw two
-            // decodes once under load (#58).
-            if let Some(d) = self.decoded_hit(&key) {
-                return Ok(d);
-            }
             // a parallel first request may have made the slot in between
             let mut map = lock(&self.inflight);
             Arc::clone(map.entry(key.clone()).or_default())
@@ -459,6 +450,16 @@ impl Media {
             map: &self.inflight,
             key: key.clone(),
         };
+        // We hold the empty slot, so no decode for the key is in flight: an earlier
+        // decode, if any, has fully finished, and its cache insert went in before its
+        // key was removed — the cache has it now. The first two lookups above can both
+        // miss it (the owner's insert lands after them), and the slot re-created here
+        // would decode the file again; this lookup under the slot lock closes that
+        // window (#58, #595). An oversized decode is not in the cache and decodes
+        // again, as it must.
+        if let Some(d) = self.decoded_hit(&key) {
+            return Ok(d);
+        }
         let d = Arc::new(decode(path, mode)?);
         // a test counter (the decode runs it counts are asserted by the tests, #519): it
         // does not run in a release build of the app
