@@ -640,8 +640,9 @@ struct DocShared {
     /// a read. The record and the round keep the copy of such a field while a read still
     /// answers the value of the refusal — no change of the user, the refusal left the service
     /// without the field — and apply a read that answers something else (the user changed the
-    /// field), which clears the entry. Lock order: the leaf beside the document data (the
-    /// worker writes it alone; nobody takes a document data lock and then this one).
+    /// field), which clears the entry. Lock order: taken BEFORE the document data locks (the
+    /// record and the round hold it across them); the worker writes it alone; nobody takes a
+    /// document data lock and then this one.
     doc_refused: Mutex<DocRefused>,
     /// #577 (Q4): the settings of the sources that the archive holds with no result, by source creation index; they wait for the first round of
     /// the source. The whole map is replaced by each restore, and `run_job` hands the entries of live sources to the service.
