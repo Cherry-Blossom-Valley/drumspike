@@ -9408,7 +9408,9 @@ def stage_doc_archive_export_store_fault() -> bool:
 DOC_MARKERS = [{"t": 1.5, "note": "check the flam"}, {"t": 0.5, "id": "m1"}]
 DOC_MARKERS_SORTED = sorted(DOC_MARKERS, key=lambda m: m["t"])
 DOC_ROW_HEIGHTS = {"Kick In": 1.5, "Snare Top": 2}
-DOC_TEMPO = {"bpm": 95.0, "steps": [{"t": 0.0, "bpm": 95.0}], "meter": [4, 4], "changes": [], "bar1_s": 0.0}
+# A step at t=0 is refused (the service validates a map like a page set: the top-level `bpm` is
+# the start tempo, a step must sit after 0), so the step sits at 1 s like a real second step.
+DOC_TEMPO = {"bpm": 95.0, "steps": [{"t": 1.0, "bpm": 95.0}], "meter": [4, 4], "changes": [], "bar1_s": 0.0}
 
 
 def doc_facts(label: str, archive: Path, fields: dict, extra: dict | None = None) -> dict:
