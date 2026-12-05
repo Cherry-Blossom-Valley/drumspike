@@ -22,6 +22,7 @@
 #                      and on the plugin inside the VST3, regions, archive, notes,
 #                      threads, conformance in the ARATestHost, files, pluginval,
 #                      clap-validator, universal, standalone, crate trio, workspace trio).
+#   ./check.sh stage <stage>...   only these stages of check.py, with the environment of `check`
 #   ./check.sh all     deps, build, check
 #   ./check.sh guard   only the start guard: fails when a fault or test switch of
 #                      switches.json is set in the caller's environment (every mode runs it)
@@ -218,9 +219,11 @@ build() {
 check() {
   # TOOLS and WS_TARGET pass through: check.py must see the workspace release dir even
   # though the exported CARGO_TARGET_DIR above points the plugin at its own ./target.
+  # $@ is the stage list of check.py (all when empty): `check.sh stage <stage>...` (#570,
+  # used by load_runs.sh) runs a stage with exactly this environment and interpreter.
   DS_SPIKE_TOOLS=$TOOLS WS_CARGO_TARGET_DIR=$WS_TARGET \
     DS_ARA_TESTHOST=$DEPS/build-examples/bin/Debug/ARATestHost ARA_API_DIR=$DEPS/ARA_SDK/ARA_API \
-    LIBCLANG_PATH=$CLT/usr/lib /usr/bin/python3 -I check.py all || return 1
+    LIBCLANG_PATH=$CLT/usr/lib /usr/bin/python3 -I check.py "${@:-all}" || return 1
 }
 
 # A fault or test switch of the plugin (switches.json, the one list the README and
@@ -246,6 +249,7 @@ case ${1:-all} in
   deps) deps || rc=1 ;;
   build) build || rc=1 ;;
   check) check || rc=1 ;;
+  stage) shift; [[ $# -gt 0 ]] || { echo "usage: check.sh stage <stage>..."; exit 64; }; check "$@" || rc=1 ;;
   all) deps || rc=1; [[ $rc = 0 ]] && build || rc=1; [[ $rc = 0 ]] && check || rc=1 ;;
   *) echo "usage: check.sh deps|build|check|all|guard"; rc=64 ;;
 esac
