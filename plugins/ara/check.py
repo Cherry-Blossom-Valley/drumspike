@@ -8155,6 +8155,8 @@ def delivery_parts(d: dict) -> dict:
             continue
         got = midi_note_times(mid)
         n_notes += len(got)
+        if len(got) == len(want):
+            d["midi_shift"] = max([d.get("midi_shift", 0.0)] + [round(abs(g - w) * rate, 2) for g, w in zip(got, want)])
         if len(got) != len(want) or any(abs(g - w) * rate > 1.0 for g, w in zip(got, sorted(want))):
             bad_midi.append((stem, len(got), len(want), [round((g - w) * rate, 2) for g, w in zip(got, want)][:6]))
         sp = wav_spikes(wav)
@@ -8166,6 +8168,19 @@ def delivery_parts(d: dict) -> dict:
             bad_ref.append((stem, sp["tref"]))
     parts["delivery-midi-positions"] = (not bad_midi and n_notes > 0,
                                         f"{n_notes} note-ons within 1 sample of the song position of their hit; differences: {bad_midi}")
+    if d.get("default_tempo"):
+        # #568 D1: in host mode an export never uses the tempo map that the plugin project stores: with no tempo from the host
+        # the MIDI files carry the default map (120 BPM, 4/4) and no other tempo or meter event, whatever the project holds
+        bad_tempo = []
+        for key in names:
+            stem = (r.get("display") or {}).get(key, key)
+            mid = folder / f"{stem}_spike.mid"
+            if mid.is_file():
+                _, tempi, sigs = midi_parse(mid)
+                if any(u != 500000 for u in tempi) or any((n, dn) != (4, 4) for _, n, dn in sigs):
+                    bad_tempo.append((stem, tempi[:4], sorted({(n, dn) for _, n, dn in sigs})))
+        parts["delivery-midi-tempo"] = (not bad_tempo and bool(names),
+                                        f"the tempo and meter events of the exported MIDI are the default map (500000 us per quarter, 4/4); differences: {bad_tempo}")
     parts["delivery-spike-positions"] = (not bad_spike and n_spikes > 0,
                                          f"{n_spikes} spikes at 0 samples difference from the song position; differences: {bad_spike}")
     parts["delivery-time-reference"] = (not bad_ref and n_spikes > 0, f"the bext time reference of every spike file is 0; differences: {bad_ref}")
@@ -9676,7 +9691,8 @@ def page_doc_data_facts(label: str, env: dict | None = None, pass_name: str = "m
     if archive.exists():
         archive.unlink()
     rc, _text, rows = run_phase(label, "doc-data-close", CLAP, env, ["--archive", str(archive), "--arg", pass_name])
-    set_rows = [r for r in rows if r.get("kind") == "doc-data-set"]
+    # the keys `pass` and `error` are inside `report` of the row: `page_reports` gives that part
+    set_rows = page_reports(rows, "doc-data-set")
     stored = json.loads(archive.read_text()) if archive.exists() else {}
     got = {k: stored.get(k) for k in ("export", "markers", "row_heights")}
     back = doc_facts(f"{label}-restore", archive, {}) if archive.exists() else {"rc": 1, "doc": {}}
@@ -9805,17 +9821,29 @@ def stage_doc_tempo_delivery() -> bool:
         return pass_fail("doc-tempo-delivery", False, "no host or bundle: run check.sh build")
     d = song_delivery_run("doc-tempo", env={"DS_ARA_SCENARIO": "doc-data:" + json.dumps({"tempo_map": DOC_TEMPO_WILD})})
     d["region"] = DELIVERY_REGION
-    return print_parts("", delivery_parts(d), ["delivery-ran", "delivery-notempo", "delivery-midi-positions", "delivery-spike-positions", "delivery-audio-positions"])
+    d["default_tempo"] = True
+    return print_parts("", delivery_parts(d), ["delivery-ran", "delivery-notempo", "delivery-midi-tempo", "delivery-midi-positions", "delivery-spike-positions", "delivery-audio-positions"])
 
 
 def stage_doc_tempo_delivery_fault() -> bool:
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("doc-tempo-delivery-fault", False, "no host or bundle: run check.sh build")
-    # the plugin uses a map that is not the host's: the positions of the exports move
-    d = song_delivery_run("fault-doc-tempo", {"DS_ARA_DELIVERY_FAULT": "invent-map", "DS_ARA_SCENARIO": "doc-data:" + json.dumps({"tempo_map": DOC_TEMPO_WILD})})
+    # the old answer of the plugin (no tempo from the host: the app falls back to the map that the project stores, here the wild one): the
+    # note-ons move by far more than the limit of 1 sample, and the MIDI carries the wild tempo and meter events
+    d = song_delivery_run("fault-doc-tempo", {"DS_ARA_DELIVERY_FAULT": "stored-map", "DS_ARA_SCENARIO": "doc-data:" + json.dumps({"tempo_map": DOC_TEMPO_WILD})})
     d["region"] = DELIVERY_REGION
-    return fault_part("doc-tempo-delivery-fault", delivery_parts(d), "delivery-midi-positions", "the export followed a map that is not the host's")
-
+    d["default_tempo"] = True
+    parts = delivery_parts(d)
+    good_pos, pos_ev = parts["delivery-midi-positions"]
+    good_tempo, tempo_ev = parts["delivery-midi-tempo"]
+    shift = d.get("midi_shift", 0.0)
+    # the check must see a real shift (the old fault moved the notes by 1.2 samples against a limit of 1): far above the limit
+    return pass_fail(
+        "doc-tempo-delivery-fault",
+        not good_pos and not good_tempo and shift > 1000.0,
+        f"the fault run (the export followed the stored map) makes delivery-midi-positions and delivery-midi-tempo fail; the largest "
+        f"shift of a note-on is {shift} samples (limit 1): {pos_ev}; {tempo_ev}",
+    )
 
 
 def late_job_run(label: str, env: dict | None = None) -> dict:
