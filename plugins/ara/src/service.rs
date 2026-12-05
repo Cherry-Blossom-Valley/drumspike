@@ -518,6 +518,11 @@ pub struct PageHandle {
     /// The sid of the document's open project (the editor and the worker ask whether a job of
     /// the page runs without taking the `DocService` lock).
     sid: std::sync::Mutex<Option<String>>,
+    /// #568: a job of the page is queued or running as far as the shell saw (set at
+    /// `analyze_start`, cleared when a status call answers `done`). The close of the last editor
+    /// uses it to decide whether a watcher has to record the result of the job (the page can no
+    /// longer do it); the watcher asks the service for the real state.
+    page_job: std::sync::atomic::AtomicBool,
     /// The events of the service (`project-dirty`, `track-layer`) as a numbered log; the page
     /// reads them with its own number, so an editor that opens later misses none it needs.
     pub log: std::sync::Arc<drumspike_app::bridge::EventLog>,
@@ -551,6 +556,18 @@ impl PageHandle {
     #[must_use]
     pub fn sid(&self) -> Option<String> {
         self.sid.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// #568: the shell saw a job of the page start (`true`) or one answer `done` (`false`).
+    pub fn note_page_job(&self, running: bool) {
+        self.page_job.store(running, Ordering::SeqCst);
+    }
+
+    /// #568: a job of the page may still be queued or running (the cheap shell hint; the watcher
+    /// asks the service for the real state before it records).
+    #[must_use]
+    pub fn page_job_maybe(&self) -> bool {
+        self.page_job.load(Ordering::SeqCst)
     }
 
     pub(crate) fn set(&self, svc: Option<Service>) {
@@ -1477,6 +1494,43 @@ impl DocService {
         }
         if let Some(b) = export.get("compensate").and_then(Value::as_bool) {
             let _ = svc.export_compensate_set(&sid, b);
+        }
+        refused
+    }
+
+    /// #568: the document-level data of an archive go back into the project. Each field passes the
+    /// same call the page makes (`markers_set`, `row_heights_set`, `tempo_map_set`), so a hostile
+    /// archive gets the refusals of a hostile page. Returns the names of the refused fields.
+    pub fn restore_document_data(
+        &mut self,
+        markers: &[Value],
+        row_heights: &Map<String, Value>,
+        tempo_map: Option<&Value>,
+    ) -> Vec<String> {
+        let (Ok(sid), Ok(svc)) = (self.ensure_open(), self.service()) else {
+            let mut refused = Vec::new();
+            if !markers.is_empty() {
+                refused.push("markers".into());
+            }
+            if !row_heights.is_empty() {
+                refused.push("row_heights".into());
+            }
+            if tempo_map.is_some() {
+                refused.push("tempo_map".into());
+            }
+            return refused;
+        };
+        let mut refused = Vec::new();
+        if !markers.is_empty() && svc.markers_set(&sid, markers).is_err() {
+            refused.push("markers".to_string());
+        }
+        if !row_heights.is_empty() && svc.row_heights_set(&sid, &Value::Object(row_heights.clone())).is_err() {
+            refused.push("row_heights".to_string());
+        }
+        if let Some(map) = tempo_map {
+            if svc.tempo_map_set(&sid, map).is_err() {
+                refused.push("tempo_map".to_string());
+            }
         }
         refused
     }

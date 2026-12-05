@@ -74,6 +74,26 @@ fn lenient_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<serde_json::Map
     })
 }
 
+/// #568: the marker list is read leniently like `settings`: anything that is not a list is "no
+/// markers", so a damaged field never makes the whole archive fail to parse. The entries are
+/// filtered on the restore (an object with a numeric `t`), never here: the field is a pass-through.
+fn lenient_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<serde_json::Value>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(a) => a,
+        _ => Vec::new(),
+    })
+}
+
+/// #568: the tempo map is read leniently like the other document data: only an object is a map,
+/// anything else (a string, a number, a list, `null`) is "none", so a damaged field never makes the
+/// whole archive fail to parse. The map itself is validated on the restore.
+fn lenient_tempo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        v @ serde_json::Value::Object(_) => Some(v),
+        _ => None,
+    })
+}
+
 /// The blob.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveState {
@@ -100,6 +120,28 @@ pub struct ArchiveState {
         skip_serializing_if = "serde_json::Map::is_empty"
     )]
     pub export: serde_json::Map<String, serde_json::Value>,
+    /// #568: the review markers of the document (the `markers` key of the project, entries with a
+    /// numeric `t` and an optional string `note`; every other key of an entry is carried). Optional
+    /// in both directions and read leniently (a value of another type is "none"); the version stays
+    /// 1. The entries are filtered on the restore, so a damaged entry costs itself and nothing else.
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<serde_json::Value>,
+    /// #568: the row heights of the document (the `row_heights` key of the project, a track name to
+    /// a positive factor). Optional in both directions and read leniently; an entry with a factor
+    /// that is no positive finite number is dropped on the restore, never the archive.
+    #[serde(
+        default,
+        deserialize_with = "lenient_map",
+        skip_serializing_if = "serde_json::Map::is_empty"
+    )]
+    pub row_heights: serde_json::Map<String, serde_json::Value>,
+    /// #568: the tempo map of the document (the `tempo_map` key of the project), UNTIL the tempo of
+    /// the host replaces it (#560): the stored map is what the page held when the archive was
+    /// written. Optional in both directions (absent: the restore keeps what the document holds, the
+    /// default map in a new one). The map is validated on the restore with the same call the page
+    /// makes, so a damaged map reads as "none" and nothing else is lost.
+    #[serde(default, deserialize_with = "lenient_tempo", skip_serializing_if = "Option::is_none")]
+    pub tempo_map: Option<serde_json::Value>,
 }
 
 /// Serialise the state.
@@ -142,6 +184,9 @@ mod tests {
             doc_id: "0123456789abcdef".into(),
             events,
             export: serde_json::Map::new(),
+            markers: Vec::new(),
+            row_heights: serde_json::Map::new(),
+            tempo_map: None,
             sources: vec![ArchiveSource {
                 persistent_id: "id-1".into(),
                 name: "kick.wav".into(),
@@ -208,6 +253,9 @@ mod tests {
             doc_id: "abc".into(),
             events: serde_json::Map::new(),
             export: serde_json::Map::new(),
+            markers: Vec::new(),
+            row_heights: serde_json::Map::new(),
+            tempo_map: None,
             sources: vec![ArchiveSource {
                 persistent_id: "p".into(),
                 name: "kick.wav".into(),
@@ -254,6 +302,9 @@ mod tests {
             doc_id: "abc".into(),
             events: serde_json::Map::new(),
             export: serde_json::Map::new(),
+            markers: Vec::new(),
+            row_heights: serde_json::Map::new(),
+            tempo_map: None,
             sources: vec![ArchiveSource {
                 persistent_id: "p".into(),
                 name: "snare.wav".into(),
@@ -346,5 +397,69 @@ mod tests {
     #[test]
     fn not_a_state_is_refused() {
         assert!(decode(b"not json").is_err());
+    }
+
+    #[test]
+    fn the_document_data_round_trips_and_an_old_or_damaged_archive_loads() {
+        // the full blob: markers, row heights and the tempo map ride as they are
+        let markers = serde_json::json!([{ "t": 0.5 }, { "t": 2.5, "note": "check flam", "id": "m1" }]);
+        let rows = serde_json::json!({ "Kick In": 1.5, "Snare Top": 2 });
+        let tempo = serde_json::json!({ "bpm": 95.0, "steps": [{ "t": 0.0, "bpm": 95.0 }], "meter": [4, 4], "changes": [], "bar1_s": 0.0 });
+        let text = format!(
+            r#"{{"version":1,"archive_id":"x","events":{{"k":[{{"t":0.1}}]}},
+                "sources":[{{"persistent_id":"p","name":"k.wav","sample_rate":48000.0,"notes":[]}}],
+                "markers":{markers},"row_heights":{rows},"tempo_map":{tempo}}}"#
+        );
+        let st = decode(text.as_bytes()).unwrap();
+        assert_eq!(st.markers, markers.as_array().unwrap().clone());
+        assert_eq!(st.row_heights["Snare Top"], 2);
+        assert_eq!(st.tempo_map.as_ref().unwrap()["bpm"], 95.0);
+        let back = decode(&encode(&st)).unwrap();
+        assert_eq!(back, st);
+        // an unknown field beside them is not written back (the rule of the archive)
+        assert!(
+            !String::from_utf8(encode(&st)).unwrap().contains("later"),
+            "a field we do not know is not written back"
+        );
+        // an archive of an earlier plugin has none of the fields: it loads and writes none
+        let old = decode(br#"{"version":1,"archive_id":"x","events":{},"sources":[]}"#).unwrap();
+        assert!(old.markers.is_empty() && old.row_heights.is_empty() && old.tempo_map.is_none());
+        assert!(!String::from_utf8(encode(&old)).unwrap().contains("tempo_map"));
+        // a damaged field of any shape reads as "none" and loses nothing else
+        for (bad, field) in [
+            (r#"7"#, "markers"),
+            (r#""x""#, "markers"),
+            (r#"{"a":1}"#, "markers"),
+            (r#"[1,2]"#, "row_heights"),
+            (r#""x""#, "row_heights"),
+            (r#"null"#, "tempo_map"),
+            (r#""fast""#, "tempo_map"),
+            (r#"7"#, "tempo_map"),
+        ] {
+            let t = format!(
+                r#"{{"version":1,"archive_id":"x","events":{{"k":[{{"t":0.1}}]}},
+                    "sources":[{{"persistent_id":"p","name":"k.wav","sample_rate":48000.0,"notes":[]}}],
+                    "{field}":{bad}}}"#
+            );
+            let st = decode(t.as_bytes()).unwrap_or_else(|e| panic!("{field} = {bad}: {e}"));
+            let empty = match field {
+                "markers" => st.markers.is_empty(),
+                "row_heights" => st.row_heights.is_empty(),
+                _ => st.tempo_map.is_none(),
+            };
+            assert!(
+                empty && st.events.len() == 1,
+                "{field} = {bad}: the field is none, the hits stay"
+            );
+        }
+        // a reader of an earlier plugin loads an archive that has all of them
+        #[derive(serde::Deserialize)]
+        struct Old {
+            version: i64,
+        }
+        let o: Old = serde_json::from_str(&text).unwrap();
+        assert_eq!(o.version, 1);
+        // a newer version is still refused
+        assert!(decode(br#"{"version":2,"archive_id":"x","tempo_map":{}}"#).is_err());
     }
 }

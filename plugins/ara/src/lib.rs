@@ -617,6 +617,16 @@ struct DocShared {
     /// M1d3 (#577): the export settings of the document as the archive keeps them (`formats`, `midi_mode`, `compensate`); empty until the
     /// page sets them or a restore brings them. Lock order: events, settings, export.
     export: Mutex<serde_json::Map<String, Value>>,
+    /// #568: the review markers of the document as the archive keeps them; empty until the page sets
+    /// them or a restore brings them. Lock order: events, settings, export, markers, row_heights,
+    /// tempo_map (the document data are leaf locks of the same store).
+    markers: Mutex<Vec<Value>>,
+    /// #568: the row heights of the document as the archive keeps them (a track name to a positive
+    /// factor); empty until the page sets them or a restore brings them.
+    row_heights: Mutex<serde_json::Map<String, Value>>,
+    /// #568: the tempo map of the document as the archive keeps it, UNTIL the tempo of the host
+    /// replaces it (#560); `None` until the page sets a non-default map or a restore brings one.
+    tempo_map: Mutex<Option<Value>>,
     /// #577 (Q4): the settings of the sources that the archive holds with no result, by source creation index; they wait for the first round of
     /// the source. The whole map is replaced by each restore, and `run_job` hands the entries of live sources to the service.
     kept_seq: Mutex<HashMap<usize, serde_json::Map<String, Value>>>,
@@ -787,6 +797,9 @@ impl DocShared {
             cache,
             page: svc.page_handle(),
             export: Mutex::new(serde_json::Map::new()),
+            markers: Mutex::new(Vec::new()),
+            row_heights: Mutex::new(serde_json::Map::new()),
+            tempo_map: Mutex::new(None),
             kept_seq: Mutex::new(HashMap::new()),
             round_regions: Mutex::new(HashMap::new()),
             round_samples: Mutex::new(HashMap::new()),
@@ -955,6 +968,9 @@ impl DocShared {
         let fresh_settings = self.read_settings(svc, sid);
         let export_before = self.export.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fresh_export = read_export(svc, sid);
+        // #568: the document data of the archive follow the service at each edit too, read before
+        // the locks (the service calls take no lock of the document)
+        let (fresh_markers, fresh_rows, fresh_tempo) = read_doc_data(svc, sid);
         let mut all = serde_json::Map::new();
         for s in members.iter().filter(|s| !s.removed.load(Ordering::SeqCst)) {
             let Some(track) = s.track.lock().ok().and_then(|t| t.clone()) else {
@@ -1009,6 +1025,10 @@ impl DocShared {
             &export_before,
             fresh_export,
         );
+        // #568: the document data are set with them, after the export (the order of the store)
+        *self.markers.lock().unwrap_or_else(|e| e.into_inner()) = fresh_markers;
+        *self.row_heights.lock().unwrap_or_else(|e| e.into_inner()) = fresh_rows;
+        *self.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) = fresh_tempo;
         if *cur == all {
             return Ok(false);
         }
@@ -1720,10 +1740,61 @@ impl DocShared {
     }
 
     /// #599: an editor of this document closed. The last one starts the grace period after which the worker removes the audio sets (the close does no file
-    /// work). A document that never made a preparation has nothing to remove: none is made here.
+    /// work). A document that never made a preparation has nothing to remove: none is made here. #568: a job of the page that still runs gets a watcher,
+    /// because a page that is gone can no longer record its result (the status poll is gone) and the next store of the host would miss it.
     fn editor_closed(self: &Arc<Self>) {
         if let Some(p) = self.prep.get() {
             p.editors_closed();
+        }
+        self.sync_late_page_job();
+    }
+
+    /// #568: the last editor closed while a job of the page was queued or running: a watcher waits
+    /// for the end of the job on its own thread and runs the record then (the same read that a
+    /// status poll of the page would trigger, `record_page_edit`), so the next archive of the host
+    /// carries the result. The watcher ends when the job answers, when the controller is being
+    /// destroyed, or after ten minutes; it never touches the host and never waits on the main
+    /// thread. (Fault `no-late-sync`: no watcher, the way of an earlier plugin.)
+    fn sync_late_page_job(self: &Arc<Self>) {
+        if !self.page.page_job_maybe() || crate::test_switch("DS_ARA_DOC_FAULT").as_deref() == Ok("no-late-sync") {
+            return;
+        }
+        let (Some(svc), Some(sid)) = (self.page.service(), self.page.sid()) else {
+            return;
+        };
+        let doc = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("drumspike-ara-late-sync".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+                loop {
+                    if doc.closing.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let st = svc.analyze_status(&sid);
+                    match st["state"].as_str() {
+                        Some("done") => break,
+                        Some("queued" | "running") => {}
+                        // idle (the job is gone), an error or a closed registry: nothing to record
+                        _ => return,
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if doc.closing.load(Ordering::SeqCst) {
+                    return;
+                }
+                let row = match doc.record_page_edit(&svc, &sid) {
+                    Ok(changed) => json!({"event": "late_job_synced", "doc": doc.id(), "changed": changed}),
+                    Err(e) => json!({"event": "late_job_sync_failed", "doc": doc.id(), "error": e}),
+                };
+                session().log(row.to_string());
+                session().write_out();
+            });
+        if spawned.is_err() {
+            session().log(json!({"event": "late_sync_unspawned", "doc": self.id()}).to_string());
         }
     }
 
@@ -3288,6 +3359,8 @@ impl Session {
         };
         // #577 (S10): the export settings follow the service at each round too (the scenario `export-last:<json>` of the check sets them
         // through the same call as the page, so the store stage proves the store direction)
+        // #568: so do the document data (the scenario `doc-data:<json>` sets the markers, the row heights and the tempo map
+        // through the same calls the page makes, together with the export settings)
         let export_before = doc.export.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fresh_export = match (doc.page.service(), doc.page.sid()) {
             (Some(svc), Some(sid)) => {
@@ -3299,9 +3372,32 @@ impl Session {
                     a["sid"] = Value::from(sid.clone());
                     let _ = svc.export_last_set(&sid, &a);
                 }
+                if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
+                    v.strip_prefix("doc-data:")
+                        .and_then(|j| serde_json::from_str::<Value>(j).ok())
+                }) {
+                    if let Some(list) = args.get("markers").and_then(Value::as_array) {
+                        let _ = svc.markers_set(&sid, list);
+                    }
+                    if let Some(rows) = args.get("row_heights") {
+                        let _ = svc.row_heights_set(&sid, rows);
+                    }
+                    if let Some(map) = args.get("tempo_map") {
+                        let _ = svc.tempo_map_set(&sid, map);
+                    }
+                    if let Some(e) = args.get("export") {
+                        let mut a = e.clone();
+                        a["sid"] = Value::from(sid.clone());
+                        let _ = svc.export_last_set(&sid, &a);
+                    }
+                }
                 read_export(&svc, &sid)
             }
             _ => None,
+        };
+        let (fresh_markers, fresh_rows, fresh_tempo) = match (doc.page.service(), doc.page.sid()) {
+            (Some(svc), Some(sid)) => read_doc_data(&svc, &sid),
+            _ => (Vec::new(), serde_json::Map::new(), None),
         };
         let mut published = if events_late {
             None
@@ -3412,6 +3508,10 @@ impl Session {
             &export_before,
             fresh_export,
         );
+        // #568: the document data are set with them, after the export (the order of the store)
+        *doc.markers.lock().unwrap_or_else(|e| e.into_inner()) = fresh_markers;
+        *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()) = fresh_rows;
+        *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) = fresh_tempo;
         drop(st);
         drop(ev);
         for f in old_files {
@@ -3660,6 +3760,19 @@ impl Session {
                 if !refused.is_empty() {
                     session().log(
                         json!({"event": "restore_refused", "what": "export settings", "fields": refused}).to_string(),
+                    );
+                }
+            }
+            // #568: the document data too, through the same calls the page makes; each value of the
+            // copies is already allow-listed, so a refusal here names a whole field
+            if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("restore-drop") {
+                let markers = worker_doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let rows = worker_doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let tempo = worker_doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let refused = svc.restore_document_data(&markers, &rows, tempo.as_ref());
+                if !refused.is_empty() {
+                    session().log(
+                        json!({"event": "restore_refused", "what": "document data", "fields": refused}).to_string(),
                     );
                 }
             }
@@ -5456,6 +5569,48 @@ fn read_export(svc: &drumspike_app::Service, sid: &str) -> Option<serde_json::Ma
     Some(out)
 }
 
+/// #568: the document-level data that the archive keeps, read from the service with the same calls
+/// the page makes: the review markers, the row heights and the tempo map of the project. A call that
+/// fails or a value that does not fit gives "none" for that field alone, so the archive never loses
+/// a field because of another one. The tempo map is kept only when it is not the default one (the
+/// default map removes the document key, and an absent field restores as "keep what the document
+/// holds"). (Fault `drop`: nothing is kept.)
+fn read_doc_data(
+    svc: &drumspike_app::Service,
+    sid: &str,
+) -> (Vec<Value>, serde_json::Map<String, Value>, Option<Value>) {
+    if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() == Ok("drop") {
+        return (Vec::new(), serde_json::Map::new(), None);
+    }
+    let markers = svc
+        .markers_get(sid)
+        .ok()
+        .and_then(|m| m["markers"].as_array().cloned())
+        .map(|list| {
+            list.into_iter()
+                .filter(|e| e.is_object() && e.get("t").and_then(Value::as_f64).is_some())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let rows = svc
+        .row_heights_get(sid)
+        .ok()
+        .and_then(|r| r["heights"].as_object().cloned())
+        .map(|m| {
+            m.into_iter()
+                .filter(|(_, v)| v.as_f64().is_some_and(|f| f.is_finite() && f > 0.0))
+                .collect::<serde_json::Map<String, Value>>()
+        })
+        .unwrap_or_default();
+    let tempo = svc
+        .tempo_map_get(sid)
+        .ok()
+        .filter(|got| got["default"].as_bool() != Some(true))
+        .and_then(|got| got["map"].as_object().cloned())
+        .map(Value::Object);
+    (markers, rows, tempo)
+}
+
 // ---------------------------------------------------------------- archiving
 
 /// The document archive ID of this plugin's factory.
@@ -5544,6 +5699,7 @@ unsafe extern "C" fn dc_storeObjectsToArchive(
         let events = events_guard.clone();
         drop(settings_guard);
         drop(events_guard);
+        // #568: the document data are read after the events and the settings (the order of the locks)
         let blob = state::encode(&state::ArchiveState {
             version: state::ARCHIVE_VERSION,
             archive_id: ARCHIVE_ID.into(),
@@ -5551,6 +5707,9 @@ unsafe extern "C" fn dc_storeObjectsToArchive(
             events,
             sources,
             export: ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            markers: ctl.doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            row_heights: ctl.doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            tempo_map: ctl.doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         });
         if ctl.host.is_null() {
             return 0;
@@ -5625,6 +5784,49 @@ unsafe extern "C" fn dc_restoreObjectsFromArchive(
             }
         }
         *ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()) = st.export.clone();
+        // #568: the document data are taken only value by value (an allow-list like the export
+        // settings): a damaged entry costs itself and nothing else, and the report says how many
+        // were dropped. (Fault `restore-drop`: nothing is taken, the way of an earlier plugin.)
+        if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("restore-drop") {
+            let good_markers: Vec<Value> = st
+                .markers
+                .iter()
+                .filter(|e| e.is_object() && e.get("t").and_then(Value::as_f64).is_some())
+                .cloned()
+                .collect();
+            if good_markers.len() != st.markers.len() {
+                s.log(
+                    json!({"event": "restore_refused", "what": "markers",
+                        "count": st.markers.len() - good_markers.len()})
+                    .to_string(),
+                );
+            }
+            *ctl.doc.markers.lock().unwrap_or_else(|e| e.into_inner()) = good_markers;
+            let good_rows: serde_json::Map<String, Value> = st
+                .row_heights
+                .iter()
+                .filter(|(_, v)| v.as_f64().is_some_and(|f| f.is_finite() && f > 0.0))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if good_rows.len() != st.row_heights.len() {
+                s.log(
+                    json!({"event": "restore_refused", "what": "row heights",
+                        "count": st.row_heights.len() - good_rows.len()})
+                    .to_string(),
+                );
+            }
+            *ctl.doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()) = good_rows;
+            let tempo_ok = st
+                .tempo_map
+                .as_ref()
+                .map(|m| drumspike_core::tempo::TempoMap::from_json(m).is_ok())
+                .unwrap_or(true);
+            if !tempo_ok {
+                s.log(json!({"event": "restore_refused", "what": "tempo map"}).to_string());
+            }
+            *ctl.doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) =
+                if tempo_ok { st.tempo_map.clone() } else { None };
+        }
         // the events of the archive that name a track the plugin can keep (a name that is
         // no path); the others are dropped and the report says how many
         let events_ok: Vec<(&String, &Value)> = st

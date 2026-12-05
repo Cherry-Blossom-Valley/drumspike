@@ -1,0 +1,115 @@
+# The document-level data of the archive (#568)
+
+Ticket #568, umbrella #503 (the DAW plugin program), part of M1 (#510). Found in the review of #558
+(two of its known limits: the document-level data is not in the archive, and an analysis that the
+page started and that ends after the editor was closed is stored only at the next change). The code
+places are those of the base commit `3d4adf3f` (origin/main). A fact that we did not measure says so.
+
+Goal: a reopen of the DAW session restores what the user set in the document — the review markers,
+the row heights, the export settings and (until #560) the tempo map — and the result of an analysis
+that ends after the editor was closed reaches the next archive.
+
+## 1. The list of the document-level data, and what stays meaningful in a DAW
+
+| Data | Where it lives in the project | Stays meaningful in a DAW? |
+|---|---|---|
+| Export settings (`export_last`: `formats`, `midi_mode`, `compensate`) | the project document (`doc.extra`) | yes: the user's formats and MIDI mode are a choice of the document, not of the host. Stored since M1d3 (#577), field `export`; `scope`, `track`, `dest` are never stored. Nothing new here; the stages of this ticket cover it again (gate line 2 names it). |
+| Review markers (`markers`) | the project document, a pass-through key (entries with a numeric `t` and an optional string `note`; extra keys carried) | yes: the review notes of the document. |
+| Row heights (`row_heights`) | the project document, a pass-through key (a track name to a positive factor) | yes: a view choice of the document. The global Track height of the page is a setting of the page, not of the document, and stays out (the rule of the follow options in M1d3). |
+| Tempo map (`tempo_map`) | the project document (the default map removes the key) | until #560 replaces it: the tempo of the host will replace the tempo map of the project (the exports already read the tempo of the host from the musical contexts, M1c1, and do not change). Until then the map is stored, so a reopen does not lose the user's edits of the map. When #560 lands, this field stops being written and the stored ones are dropped on the read. |
+
+Not stored: the name of the document, the track order (the DAW owns it), the page's own view state
+(zoom, scroll, follow options), the prepared files, `export-folders.json` (a file next to the
+project, and its rule is #532/#579, not the archive).
+
+## 2. The archive fields
+
+Three new optional top-level fields of `state::ArchiveState`, exactly by the rule of M1d1/M1d3: the
+version stays 1, no bump; every field is `#[serde(default)]` and skipped when empty, read leniently
+(a value of another type is "none", never a failed archive); there is no `deny_unknown_fields`, so a
+reader of an earlier plugin ignores them and a newer archive with more fields loads (the unknown
+fields are not written back). The committed fixture `fixtures/archive-v1.ara` (an archive of M1a)
+loads as before.
+
+- `markers`: the list as the project holds it. Read leniently (anything that is no list is "none").
+- `row_heights`: the map as the project holds it. Read leniently (anything that is no object is "none").
+- `tempo_map`: the map of the project, only when it is not the default one (the default map removes
+  the document key; an absent field restores as "keep what the document holds", which is the default
+  map in a new document). Read leniently in the blob (a value of another type is "none") and
+  validated on the restore.
+
+The allow-list on the restore (the same shape as `settings` and `export` before): the restore takes
+an entry of `markers` only when it is an object with a numeric `t`; an entry of `row_heights` only
+when its factor is a positive finite number; the `tempo_map` only when it parses as a tempo map
+(the same call the page makes). A damaged entry costs itself, a damaged field costs the field, and
+nothing else is lost; each drop writes one `restore_refused` row with a count.
+
+## 3. Where the data come from and where they go
+
+The plugin holds the three in `DocShared` (`markers`, `row_heights`, `tempo_map`) next to `export`,
+with the lock order events, settings, export, markers, row_heights, tempo_map.
+
+- Read (the same calls the page makes): `markers_get`, `row_heights_get`, `tempo_map_get` on the
+  service of the document, in one reader `read_doc_data` beside `read_export`. A call that fails or
+  a value that does not fit gives "none" for that field alone. Read at every page edit
+  (`record_page_edit`, F2) and at the publication of every round (S10), so a store that comes at any
+  moment carries the data. The tempo map is kept only when `tempo_map_get` answers `default: false`.
+- Store: `dc_storeObjectsToArchive` copies the three into the blob, after the events and the
+  settings (the lock order above).
+- Restore: `dc_restoreObjectsFromArchive` validates and sets the copies on the calling thread (an
+  archive that the host stores right after the restore carries them), then the worker applies them
+  in `restore_project` through `DocService::restore_document_data`, which calls `markers_set`,
+  `row_heights_set` and `tempo_map_set` — the same calls the page makes, so a hostile archive gets
+  the refusals of a hostile page, and a refused field is dropped with one `restore_refused` row.
+
+## 4. The analysis that ends after the editor was closed
+
+Today: the page starts a job (`analyze_start` through the shell) and polls `analyze_status`; the
+poll that answers `done` triggers the record (`changed_after`), so the events of the document follow
+at once. When the editor closes before the job ends, no poll happens again, and the result is
+recorded only at the next change (the second known limit of #558).
+
+Now: the shell counts the jobs of the page (`PageHandle::note_page_job`, set at `analyze_start`,
+cleared when a status call answers `done`). The close of the last editor of the document
+(`editor_closed`) starts a watcher thread when a job may still run: it polls the status of the job
+every 50 ms on its own thread (never the main thread, never the audio thread), and when the job
+answers `done` it runs the same record that a status poll of the page would have run
+(`record_page_edit`), so the events, the notes, the settings and the document data of the document
+follow before the next store of the host. The watcher ends when the job answers with something else
+(idle, an error, a closed registry), when the controller is being destroyed, or after ten minutes.
+One row `late_job_synced` says that it ran (and whether something changed). The watcher holds its
+own clone of the service, so the close of the editor that cleared the page handle does not matter;
+a destroy that races the record makes the record fail into one row, never a panic. Two editors of
+one document: the poll of the one that stays open records the result as before, and a second record
+of the watcher is a no-op read.
+
+## 5. Stages and fault runs
+
+| Stage | Proves | Fault run (switch) and the reason it fails |
+|---|---|---|
+| unit tests in the crate (`crate` stage) | the three fields round-trip; an archive of an earlier plugin loads and writes none; a damaged field of any shape reads as "none" and the hits stay; a newer version is refused | none (the fault runs of the same rules are the stages below) |
+| `doc-archive-document` | the markers, row heights and tempo map of a stored archive are back in the project after a restore in a new process (entries without a `t`, a factor that is no positive number and a map that does not parse are dropped, one refusal row each, and the hits are still there); an archive without the fields restores as today | `DS_ARA_DOC_FAULT=restore-drop`: the project has no markers |
+| `doc-archive-document-store` | the plugin sets the document data as the page does (the scenario `doc-data:<json>` goes through `markers_set`, `row_heights_set`, `tempo_map_set`, `export_last_set`), the archive holds all four, and a new process restores them | `DS_ARA_DOC_FAULT=drop`: the archive holds none of the three |
+| `editor-late-job` | the page sets a detection setting that changes the events of the next analysis and starts a job; the host closes the editor at the report; the record of the plugin runs (`late_job_synced`, the bounded wait of the host saw it), the next archive holds the events of the job (not the ones before), and a new process restores them | `DS_ARA_DOC_FAULT=no-late-sync`: no record runs, the archive holds the events from before the job |
+
+`DS_ARA_DOC_FAULT` (kind fault) and the new values of `DS_ARA_SCENARIO` and `DS_ARA_EDITOR_MODE`
+are registered in `switches.json`; the README table is made from it (`check.py write-readme`).
+
+## 6. Standalone and scope
+
+No change outside `plugins/ara/` and `docs/design/daw-plugin/`: the page, the app and the crates are
+untouched (the three service commands exist since P4-40g and #167). The standalone app never reads
+an ARA archive. The gate keeps its safety rules: no stage starts a system drag, posts a system
+event, shows a real panel or writes a system pasteboard; the watcher of section 4 is a thread of
+the plugin that calls the service of its own document and no host function.
+
+## 7. Open questions
+
+1. The page's own view state (zoom, scroll) stays out of the archive: it is not data of the
+   document. If the owner wants it restored, that is another ticket with its own fields.
+2. The tempo map is stored until #560. When the tempo of the host replaces the map, the field
+   stops being written; an archive that still carries one is read and ignored then (one line in the
+   reader, the version stays 1).
+3. A host that stores the archive while the watcher of section 4 is inside its record: the record
+   holds the document locks in the store order, so the store waits or sees the state before or
+   after, never a mix (the same rule as the publication of a round).

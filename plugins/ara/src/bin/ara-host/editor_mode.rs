@@ -991,6 +991,9 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 | "deliver" | "exportrows" => Some(mode.as_str()),
                 // the edit mode ends with the event report that follows the edit report
                 "edit" => Some("edit-events"),
+                // #568: the mode ends at the report that the page job was started (the editor
+                // closes then; the job ends later)
+                "edit-close" => Some("analyse-started"),
                 "analyse-race" => Some("analyse"),
                 "edit-round" | "open-first" | "edit-region" => Some("follow"),
                 // the page reports the names it got, the host renames and moves, the page reports again
@@ -1559,6 +1562,26 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 );
             }
             ((*gui).destroy.expect("gui.destroy"))(plugin);
+            if mode == "edit-close" && got {
+                // #568: the editor is closed while the job of the page runs. The plugin records
+                // the result of the job on its own (the watcher of #568); the wait is bounded and
+                // false before its action: the row of the record decides, never a sleep.
+                let t = Instant::now();
+                let mut seen = false;
+                while t.elapsed() < Duration::from_secs(45) {
+                    pump(&app);
+                    doc_pump(&doc);
+                    if count_rows("late_job_synced", None) > 0 {
+                        seen = true;
+                        break;
+                    }
+                }
+                println!(
+                    "{{\"event\":\"late_sync_wait\",\"seen\":{},\"ms\":{}}}",
+                    seen,
+                    t.elapsed().as_millis()
+                );
+            }
             if quick && round == 1 && got {
                 // inside the grace period: the editor opens again after a pause that is longer than a tick of the worker and much shorter than the period
                 let t = Instant::now();
