@@ -3483,14 +3483,15 @@ impl Session {
             .to_string(),
         );
         let row = format!(
-            "{{\"event\":\"service\",\"analysis_ms\":{},\"analysis_thread\":\"{:?}\",\"tracks\":\"{}\",\"doc\":\"{}\",\"decode_counts\":{},\"events\":{}}}",
+            "{{\"event\":\"service\",\"analysis_ms\":{},\"analysis_thread\":\"{:?}\",\"tracks\":\"{}\",\"doc\":\"{}\",\"decode_counts\":{},\"events\":{},\"dropped_copies\":{}}}",
             result.analysis_ms,
             // the thread the job ran on: the gate proves it is not the request caller's
             std::thread::current().id(),
             result.project_tracks.join(", "),
             id,
             serde_json::to_string(&counts).unwrap_or_else(|_| "{}".into()),
-            service::events_line(&result.events)
+            service::events_line(&result.events),
+            serde_json::to_string(&result.dropped_copies).unwrap_or_else(|_| "[]".into())
         );
         if let Ok(mut sr) = self.service_row.lock() {
             *sr = Some(row);

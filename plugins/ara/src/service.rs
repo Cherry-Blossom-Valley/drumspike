@@ -291,6 +291,9 @@ pub struct JobResult {
     /// M1b10: the tracks whose role was asked of the audio in this round: (track, bytes read from the WAV, the
     /// role the hint gave).
     pub role_audio: Vec<(String, usize, Option<String>)>,
+    /// #610: the copies of Learn marks that the archive named without their vectors and the first round of a source left
+    /// out, as `<track>: <mark id> of <origin file>` (none for an archive of this build).
+    pub dropped_copies: Vec<String>,
 }
 
 impl JobResult {
@@ -324,6 +327,7 @@ impl JobResult {
             tracks: Vec::new(),
             regions: HashMap::new(),
             role_audio: Vec::new(),
+            dropped_copies: Vec::new(),
         }
     }
 }
@@ -1138,6 +1142,7 @@ impl DocService {
             }
         }
         let mut fresh: Vec<bool> = Vec::new();
+        let mut dropped_copies: Vec<String> = Vec::new();
         for (s, name) in new_sources.iter().zip(&names) {
             let at = placed.iter().position(|(_, q)| *q > s.seq).unwrap_or(placed.len());
             placed.insert(at, (name.clone(), s.seq));
@@ -1152,7 +1157,8 @@ impl DocService {
             // (`DS_ARA_DEFAULTS_FAULT=lose-kept` is the fault run: they are dropped, as main did)
             if let Some(kept) = self.kept.remove(&s.seq) {
                 if switch("DS_ARA_DEFAULTS_FAULT").as_deref() != Some("lose-kept") {
-                    if let Some(v) = overlay_settings(&record, &kept) {
+                    if let Some((v, left)) = overlay_settings_report(&record, &kept) {
+                        dropped_copies.extend(left.into_iter().map(|l| format!("{name}: {l}")));
                         record = v;
                     }
                 }
@@ -1322,6 +1328,7 @@ impl DocService {
                 .map(|(q, x)| (*q, (x.regions.clone(), x.sample_rate)))
                 .collect(),
             role_audio,
+            dropped_copies,
         })
     }
 
@@ -2778,6 +2785,39 @@ pub(crate) mod tests {
             "the vectors of the new service are the stored ones"
         );
         again.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #610 G2: the first round of a source that the archive held with no result lays the settings over the new record. A
+    /// light entry in them is dropped, and the round's result names it.
+    #[test]
+    fn a_light_entry_in_the_kept_settings_of_a_first_round_is_dropped_and_reported() {
+        let cache = scratch("kept-light");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let mut m = Map::new();
+        m.insert("volume_db".into(), json!(-5.0));
+        m.insert(
+            "learn".into(),
+            json!({"on": true, "threshold": 0.5, "auto": true, "method": "patch-2", "marks": [],
+                "row": [{"id": "m7", "from": "kick", "kind": "not", "at": [0.2], "n": 1, "dim": 191,
+                         "ref": "00000000000000000000000000000000"}]}),
+        );
+        doc.keep_settings(HashMap::from([(0, m)]));
+        let src = snapshot_of(&cache, &id, 0, "snare.wav");
+        let got = doc.analyse(std::slice::from_ref(&src), false).unwrap();
+        assert_eq!(got.dropped_copies, vec!["snare: m7 of kick".to_string()]);
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let rec = svc.tracks_get_full(&sid).unwrap();
+        assert!(
+            rec["tracks"]["snare"]["learn"].get("row").is_none(),
+            "the copy without vectors is gone"
+        );
+        assert_eq!(
+            rec["tracks"]["snare"]["volume_db"], -5.0,
+            "the rest of the settings is kept"
+        );
+        doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
 
