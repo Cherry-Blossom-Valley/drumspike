@@ -3469,12 +3469,14 @@ def update_parts(label: str, rc: int, lines: list, ref_old: bytes, ref_new: byte
     )
 
 
-def update_run(label: str, env: dict | None = None) -> tuple[int, list]:
+def update_run(label: str, env: dict | None = None, wait: str = HOST_WAIT) -> tuple[int, list]:
+    # #570: the host waits for the row of the new round (an event, up to `wait` seconds), not for a flag or a fixed time;
+    # the fault run (no new round comes) gives a shorter upper limit so that it does not wait the full time.
     new = alt_hat()
     rc, _text, lines = host_run(
         label,
         CLAP,
-        ["grow", "--files", *fixture_args(FILES), "--batch", str(len(FILES)), "--no-request", "--update-content", f"3:{new}", "--wait", PANIC_WAIT],
+        ["grow", "--files", *fixture_args(FILES), "--batch", str(len(FILES)), "--no-request", "--update-content", f"3:{new}", "--wait", wait],
         f"cache-{label}",
         extra=env,
     )
@@ -3506,7 +3508,7 @@ def stage_no_request_update_fault() -> bool:
     refs = update_refs()
     if refs is None:
         return pass_fail("no-request-update-fault", False, "a reference failed")
-    rc, lines = update_run("no-request-update-fault", {"DS_ARA_ROUND_FAULT": "ignore-update"})
+    rc, lines = update_run("no-request-update-fault", {"DS_ARA_ROUND_FAULT": "ignore-update"}, PANIC_WAIT)
     parts, evidence = update_parts("no-request-update-fault", rc, lines, *refs)
     return pass_fail(
         "no-request-update-fault",
@@ -5942,10 +5944,14 @@ def pb_samples_of(seconds: float) -> int:
 def pb_unusable(names: list, rc: int, rows: list, rep: dict, rec: dict, scenario: str) -> dict | None:
     """The parts all fail when the run did not happen: no page report, a hidden page, no record of the host."""
     steps = rep.get("steps", []) if rep else []
-    if not rep or rep.get("visibility") != "visible" or len(steps) < 5 or len(rep.get("samples", [])) < 100 or not rec:
+    # The frame samples (one per animation frame) feed the parts that follow the position over time. The "none"
+    # scenario reads no sample, so a loaded host that draws few frames must not fail it.
+    need_samples = 0 if scenario == "none" else 100
+    n_samples = len(rep.get("samples", [])) if rep else 0
+    if not rep or rep.get("visibility") != "visible" or len(steps) < 5 or n_samples < need_samples or not rec:
         why = (f"the page is {rep.get('visibility')}: the screen of this host is locked or its window occluded, so the page draws no frame"
                if rep and rep.get("visibility") != "visible" else
-               f"no usable run: rc={rc}, page report {bool(rep)}, {len(steps)} steps (want 5), {len(rep.get('samples', [])) if rep else 0} samples, "
+               f"no usable run: rc={rc}, page report {bool(rep)}, {len(steps)} steps (want 5 or more), {n_samples} samples (want {need_samples} or more), "
                f"host record {bool(rec)}")
         return {n: (False, why) for n in names}
     return None
