@@ -45,31 +45,39 @@ only when it is an object with a numeric `t` and an optional string `note` (the 
 `row_heights_set`), and the `tempo_map` only when it parses as a tempo map (the same call the page
 makes). One damaged entry refuses the WHOLE field — the service refuses the whole call too. On top
 of the service rule the restore applies the limits of a hostile archive: an entry over 4 KiB is
-refused, a list over 10 000 markers is refused whole. The limits are the rule of the restore only:
-the reads of the page's own sets apply the service rule alone, so a list the page set (one with a
-negative `t`, which `markers_set` takes, or a long one) is never refused on the read and the later
-markers of the user reach the archive (M2). Every refusal, and an empty or absent field, keeps what
+refused, a list over 10 000 markers is refused whole. The limits are one rule on both sides (P3):
+the record applies them too, so a list that the page set above the caps is never stored — the
+restore would refuse it whole at the reopen and the markers would be lost. At the record such a
+list keeps the last copy that fits and one `doc_record_over_cap` row names the field and its
+count. A negative `t` is still the rule of the service alone (M2): a list with one reaches the
+archive. Every refusal, and an empty or absent field, keeps what
 the document holds (the copies of a live document are not wiped), and the row of a refusal names how
 many entries the field carried (`count`).
 
 The reads that feed the copies follow the same rule (`read_doc_data`): a call that fails, a value
-that does not fit or a field over a limit gives `None` for that field alone — never an empty
-value. The copies are overwritten only from a read that succeeded, and only when the copy is still
+that does not fit or a field over a limit (the caps of P3) gives `None` for that field alone —
+never an empty value. The copies are overwritten only from a read that succeeded, and only when the copy is still
 the value the document held when the service was read (`merge_doc_data`, the rule of
 `merge_export`): a competing writer between the read and the apply wins, and a record between
 `dc_restore` and the apply of the worker keeps the restored data. So a failed `markers_get`,
-a field that the restore refused and a record that races the worker never wipe the document, and the
-next store never writes the loss.
+a field that the restore refused, a record that races the worker and a list that the page set
+above the caps never wipe the document, and the next store never writes the loss.
 
 Two rules of B1 close the window of the restore:
 
-- Restore pending: `dc_restore` sets a per-document state when it sets a copy, and the worker
-  clears it after `restore_document_data` — also when a field was refused. While it is set, the
-  record and the round publication merge none of the three fields: the service still holds the
-  values of before (for a fresh document, none), and a read of them would overwrite the copies
-  with those at the next store. The check is made before the read, so a read that happens after
-  the clear saw the applied values. A restore whose project failed to open leaves the state set:
-  the copies hold the values of the archive and the service was never applied.
+- Restore pending: `dc_restore` raises a per-document COUNT when it sets a copy — before the
+  first copy is written (P1), so a record that runs between the copies sees it — and the
+  worker lowers it after `restore_document_data`, also when a field was refused; a restore
+  that sets no copy lowers it again at once. Two restores that overlap count twice, so the
+  apply of the first one does not release the window of the second. While the count is up,
+  the record and the round publication merge none of the three fields: the service still
+  holds the values of before (for a fresh document, none), and a read of them would overwrite
+  the copies with those at the next store. The check is made before the read, so a read that
+  happens after the lower saw the applied values. When the project failed to open, the count
+  is cleared in the error branch too, with one `restore_pending_cleared` row (P2): no later
+  change of markers, row heights or tempo is stuck out of the archive with no trace — the
+  copies are guarded from there by the rule of `merge_doc_data` (the copy equals the value
+  the read saw).
 - A field that the service refused keeps its copy until the user changes that field: the worker
   remembers, per refused field, the value the service held at the refusal (in the shape of a
   read). The record and the round keep the copy while a read still answers that value, and apply
@@ -82,8 +90,9 @@ The plugin holds the three in `DocShared` (`markers`, `row_heights`, `tempo_map`
 with the lock order events, settings, export, markers, row_heights, tempo_map.
 
 - Read (the same calls the page makes): `markers_get`, `row_heights_get`, `tempo_map_get` on the
-  service of the document, in one reader `read_doc_data` beside `read_export`. A call that fails or
-  a value that does not fit gives "none" for that field alone. Read at every page edit
+  service of the document, in one reader `read_doc_data` beside `read_export`. A call that fails,
+  a value that does not fit or a list above the caps (P3) gives "none" for that field alone. Read
+  at every page edit
   (`record_page_edit`, F2) and at the publication of every round (S10), so a store that comes at any
   moment carries the data — while a restore is pending (the copies are set, the apply of the
   worker is not done) neither merges, and a field that the apply refused keeps its copy until a
@@ -92,10 +101,13 @@ with the lock order events, settings, export, markers, row_heights, tempo_map.
 - Store: `dc_storeObjectsToArchive` copies the three into the blob, after the events and the
   settings (the lock order above).
 - Restore: `dc_restoreObjectsFromArchive` validates and sets the copies on the calling thread (an
-  archive that the host stores right after the restore carries them), then the worker applies them
+  archive that the host stores right after the restore carries them), with the pending count
+  raised before the first copy (P1), then the worker applies them
   in `restore_project` through `DocService::restore_document_data`, which calls `markers_set`,
   `row_heights_set` and `tempo_map_set` — the same calls the page makes, so a hostile archive gets
-  the refusals of a hostile page, and a refused field is dropped with one `restore_refused` row.
+  the refusals of a hostile page, and a refused field is dropped with one `restore_refused` row;
+  the worker lowers the count after the apply, and the error branch of a failed project clears it
+  with one `restore_pending_cleared` row (P2).
 
 ## 4. The analysis that ends after the editor was closed
 
@@ -127,7 +139,7 @@ records the result as before, and a second record of the watcher is a no-op read
 
 | Stage | Proves | Fault run (switch) and the reason it fails |
 |---|---|---|
-| unit tests in the crate (`crate` stage) | the three fields round-trip; an archive of an earlier plugin loads and writes none; a damaged field of any shape reads as "none" and the hits stay; a newer version is refused; a failed read keeps the copy and a copy changed since the read is never overwritten; a field the restore refused keeps its copy while a read answers the value of the refusal, and a change of the user is applied and ends the refusal (B1); the allow-lists refuse a whole field on one damaged entry, and the limits of a hostile archive refuse at the restore only (M2: a negative `t` is the rule of the service) | none (the fault runs of the same rules are the stages below) |
+| unit tests in the crate (`crate` stage) | the three fields round-trip; an archive of an earlier plugin loads and writes none; a damaged field of any shape reads as "none" and the hits stay; a newer version is refused; a failed read keeps the copy and a copy changed since the read is never overwritten; a field the restore refused keeps its copy while a read answers the value of the refusal, and a change of the user is applied and ends the refusal (B1); a record between the copies of the restore cannot overwrite the fresh copy, and two restores that overlap count twice (P1); the clear of a failed restore lowers the count with one row (P2); a list above the caps is not taken at the record, the last copy that fits stays and one row names it (P3); the allow-lists refuse a whole field on one damaged entry, and the limits of a hostile archive refuse at the restore only (M2: a negative `t` is the rule of the service) | none (the fault runs of the same rules are the stages below) |
 | `doc-archive-document` | the markers, row heights and tempo map of a stored archive are back in the project after a restore in a new process (the hits are still there; a marker with a negative `t` round-trips, M2); a note that is no string restores ZERO markers (the rule of `markers_set`); a damaged entry refuses its whole field; a hostile archive (an oversized entry, a list over the count cap) restores nothing with one `restore_refused` row; an archive without the fields keeps what the document holds, and a second reopen without the fields keeps the markers the live project holds (N5) | `DS_ARA_DOC_FAULT=restore-drop`: the project has no markers |
 | `doc-archive-document-store` | the plugin sets the document data as the page does (the scenario `doc-data:<json>` goes through `markers_set`, `row_heights_set`, `tempo_map_set`, `export_last_set`), the archive holds all four, and a new process restores them | `DS_ARA_DOC_FAULT=drop`: the archive holds none of the three |
 | `doc-archive-document-read-fail` | a failed read of the document data fills and overwrites nothing (B1) | `DS_ARA_DOC_FAULT=read-fail`: the archive holds none of the three |
