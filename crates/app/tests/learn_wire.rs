@@ -402,7 +402,10 @@ fn a_restored_entry_without_vectors_is_refused_and_nothing_is_stored() {
     bad[0]["track"]["learn"]["row"] = json!([{"id": "m1", "from": w.names[0][0], "kind": "this"}]);
     let e = w.svc.tracks_restore(&w.sid, &bad).unwrap_err();
     assert_eq!(e.code, 400, "{e:?}");
-    assert!(w.doc()["tracks"].get(b).is_none(), "nothing was stored: the track is still out");
+    assert!(
+        w.doc()["tracks"].get(b).is_none(),
+        "nothing was stored: the track is still out"
+    );
     // the real snapshot still restores it
     w.svc.tracks_restore(&w.sid, &rm["snapshot"]).unwrap();
     assert_eq!(w.full_learn(b)["row"][0]["fps"].as_array().unwrap().len(), 63);

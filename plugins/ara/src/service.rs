@@ -458,7 +458,11 @@ fn overlay_settings_report(base: &Value, settings: &Map<String, Value>) -> Optio
         }
         v[k.as_str()] = val.clone();
     }
-    if let Some(row) = v.get_mut("learn").and_then(|l| l.get_mut("row")).and_then(Value::as_array_mut) {
+    if let Some(row) = v
+        .get_mut("learn")
+        .and_then(|l| l.get_mut("row"))
+        .and_then(Value::as_array_mut)
+    {
         row.retain(|e| {
             let full = e.get("fps").is_some();
             if !full {
@@ -476,7 +480,9 @@ fn overlay_settings_report(base: &Value, settings: &Map<String, Value>) -> Optio
             }
         }
     }
-    serde_json::from_value::<Track>(v.clone()).is_ok().then_some((v, left_out))
+    serde_json::from_value::<Track>(v.clone())
+        .is_ok()
+        .then_some((v, left_out))
 }
 
 /// What a restore produced.
@@ -2688,21 +2694,40 @@ pub(crate) mod tests {
 
     /// #610: two audio files of one DAW track, the first holds a mark, the second a copy of it. Returns the document, the
     /// two track names, their snapshots and the stored events.
-    fn two_files_with_copies(tag: &str) -> (DocService, PathBuf, String, [String; 2], [SourceSnapshot; 2], Vec<Value>) {
+    fn two_files_with_copies(
+        tag: &str,
+    ) -> (
+        DocService,
+        PathBuf,
+        String,
+        [String; 2],
+        [SourceSnapshot; 2],
+        Vec<Value>,
+    ) {
         let cache = scratch(tag);
         let id = new_doc_id();
         let mut doc = DocService::new(cache.clone(), id.clone());
-        let snaps = [snapshot_of(&cache, &id, 0, "kick a.wav"), snapshot_of(&cache, &id, 1, "kick b.wav")];
+        let snaps = [
+            snapshot_of(&cache, &id, 0, "kick a.wav"),
+            snapshot_of(&cache, &id, 1, "kick b.wav"),
+        ];
         let stored = doc.analyse(&snaps, false).unwrap();
         let names = [doc.tracks[0].0.clone(), doc.tracks[1].0.clone()];
         let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
-        svc.track_learn_mark(&sid, &names[0], "this", Some((0.0, 2.0)), None).unwrap();
-        svc.track_learn_adopt_with(&sid, &names[1], &names[0], None, true).unwrap();
+        svc.track_learn_mark(&sid, &names[0], "this", Some((0.0, 2.0)), None)
+            .unwrap();
+        svc.track_learn_adopt_with(&sid, &names[1], &names[0], None, true)
+            .unwrap();
         let events = names.iter().map(|n| stored.events[n.as_str()].clone()).collect();
         (doc, cache, id, names, snaps, events)
     }
 
-    fn restored_of(names: &[String; 2], snaps: &[SourceSnapshot; 2], events: &[Value], settings: [Map<String, Value>; 2]) -> Vec<RestoredTrack> {
+    fn restored_of(
+        names: &[String; 2],
+        snaps: &[SourceSnapshot; 2],
+        events: &[Value],
+        settings: [Map<String, Value>; 2],
+    ) -> Vec<RestoredTrack> {
         settings
             .into_iter()
             .enumerate()
@@ -2727,7 +2752,11 @@ pub(crate) mod tests {
         let n = held["row"][0]["fps"].as_array().unwrap().len();
         assert!(n >= 2, "the copy holds its vectors: {n}");
         let archive = settings_of(&svc, &sid, &names).unwrap();
-        assert_eq!(archive[names[1].as_str()]["learn"], held, "the archive holds the full entry");
+        assert_eq!(
+            archive[names[1].as_str()]["learn"],
+            held,
+            "the archive holds the full entry"
+        );
         doc.shutdown();
         let mut again = DocService::new(cache.clone(), id);
         let got = again
@@ -2735,7 +2764,10 @@ pub(crate) mod tests {
                 &names,
                 &snaps,
                 &events,
-                [map(archive[names[0].as_str()].clone()), map(archive[names[1].as_str()].clone())],
+                [
+                    map(archive[names[0].as_str()].clone()),
+                    map(archive[names[1].as_str()].clone()),
+                ],
             ))
             .unwrap();
         assert!(got.dropped_copies.is_empty(), "{:?}", got.dropped_copies);
@@ -2767,17 +2799,32 @@ pub(crate) mod tests {
                 &names,
                 &snaps,
                 &events,
-                [map(archive[names[0].as_str()].clone()), map(archive[names[1].as_str()].clone())],
+                [
+                    map(archive[names[0].as_str()].clone()),
+                    map(archive[names[1].as_str()].clone()),
+                ],
             ))
             .unwrap();
         assert_eq!(got.project_tracks.len(), 2, "no track is lost");
-        assert_eq!(got.dropped_copies, vec![format!("{}: {} of {}", names[1], e["id"].as_str().unwrap(), e["from"].as_str().unwrap())]);
+        assert_eq!(
+            got.dropped_copies,
+            vec![format!(
+                "{}: {} of {}",
+                names[1],
+                e["id"].as_str().unwrap(),
+                e["from"].as_str().unwrap()
+            )]
+        );
         let (svc2, sid2) = (again.svc.clone().unwrap(), again.sid.clone().unwrap());
         let rec = svc2.tracks_get_full(&sid2).unwrap();
         let rec = &rec["tracks"][names[1].as_str()];
         assert!(rec["learn"].get("row").is_none(), "the copy without vectors is gone");
         assert_eq!(rec["volume_db"], -4.0, "the rest of the track is kept");
-        assert_eq!(svc2.events_get(&sid2, &names[1]).unwrap()["events"], events[1], "so are its hits");
+        assert_eq!(
+            svc2.events_get(&sid2, &names[1]).unwrap()["events"],
+            events[1],
+            "so are its hits"
+        );
         again.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
