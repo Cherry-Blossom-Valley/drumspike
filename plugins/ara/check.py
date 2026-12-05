@@ -3469,12 +3469,14 @@ def update_parts(label: str, rc: int, lines: list, ref_old: bytes, ref_new: byte
     )
 
 
-def update_run(label: str, env: dict | None = None) -> tuple[int, list]:
+def update_run(label: str, env: dict | None = None, wait: str = HOST_WAIT) -> tuple[int, list]:
+    # #570: the host waits for the row of the new round (an event, up to `wait` seconds), not for a flag or a fixed time;
+    # the fault run (no new round comes) gives a shorter upper limit so that it does not wait the full time.
     new = alt_hat()
     rc, _text, lines = host_run(
         label,
         CLAP,
-        ["grow", "--files", *fixture_args(FILES), "--batch", str(len(FILES)), "--no-request", "--update-content", f"3:{new}", "--wait", PANIC_WAIT],
+        ["grow", "--files", *fixture_args(FILES), "--batch", str(len(FILES)), "--no-request", "--update-content", f"3:{new}", "--wait", wait],
         f"cache-{label}",
         extra=env,
     )
@@ -3506,7 +3508,7 @@ def stage_no_request_update_fault() -> bool:
     refs = update_refs()
     if refs is None:
         return pass_fail("no-request-update-fault", False, "a reference failed")
-    rc, lines = update_run("no-request-update-fault", {"DS_ARA_ROUND_FAULT": "ignore-update"})
+    rc, lines = update_run("no-request-update-fault", {"DS_ARA_ROUND_FAULT": "ignore-update"}, PANIC_WAIT)
     parts, evidence = update_parts("no-request-update-fault", rc, lines, *refs)
     return pass_fail(
         "no-request-update-fault",
