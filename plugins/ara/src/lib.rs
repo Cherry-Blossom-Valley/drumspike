@@ -3475,6 +3475,36 @@ impl Session {
         let markers_before = doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let rows_before = doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let tempo_before = doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // #568 S2: the scenarios that set the data as the page does run BEFORE the read, so this round publishes them
+        if let (Some(svc), Some(sid)) = (doc.page.service(), doc.page.sid()) {
+            if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
+                v.strip_prefix("export-last:")
+                    .and_then(|j| serde_json::from_str::<Value>(j).ok())
+            }) {
+                let mut a = args;
+                a["sid"] = Value::from(sid.clone());
+                let _ = svc.export_last_set(&sid, &a);
+            }
+            if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
+                v.strip_prefix("doc-data:")
+                    .and_then(|j| serde_json::from_str::<Value>(j).ok())
+            }) {
+                if let Some(list) = args.get("markers").and_then(Value::as_array) {
+                    let _ = svc.markers_set(&sid, list);
+                }
+                if let Some(rows) = args.get("row_heights") {
+                    let _ = svc.row_heights_set(&sid, rows);
+                }
+                if let Some(map) = args.get("tempo_map") {
+                    let _ = svc.tempo_map_set(&sid, map);
+                }
+                if let Some(e) = args.get("export") {
+                    let mut a = e.clone();
+                    a["sid"] = Value::from(sid.clone());
+                    let _ = svc.export_last_set(&sid, &a);
+                }
+            }
+        }
         // #568 B1: while a restore is pending (the copies are set, the apply of the worker is
         // not done), the read is skipped: the service still holds the values of before, and the
         // merge would overwrite the copies with them. The check is made before the read — a
@@ -3488,36 +3518,7 @@ impl Session {
             _ => (None, None, None),
         };
         let fresh_export = match (doc.page.service(), doc.page.sid()) {
-            (Some(svc), Some(sid)) => {
-                if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
-                    v.strip_prefix("export-last:")
-                        .and_then(|j| serde_json::from_str::<Value>(j).ok())
-                }) {
-                    let mut a = args;
-                    a["sid"] = Value::from(sid.clone());
-                    let _ = svc.export_last_set(&sid, &a);
-                }
-                if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
-                    v.strip_prefix("doc-data:")
-                        .and_then(|j| serde_json::from_str::<Value>(j).ok())
-                }) {
-                    if let Some(list) = args.get("markers").and_then(Value::as_array) {
-                        let _ = svc.markers_set(&sid, list);
-                    }
-                    if let Some(rows) = args.get("row_heights") {
-                        let _ = svc.row_heights_set(&sid, rows);
-                    }
-                    if let Some(map) = args.get("tempo_map") {
-                        let _ = svc.tempo_map_set(&sid, map);
-                    }
-                    if let Some(e) = args.get("export") {
-                        let mut a = e.clone();
-                        a["sid"] = Value::from(sid.clone());
-                        let _ = svc.export_last_set(&sid, &a);
-                    }
-                }
-                read_export(&svc, &sid)
-            }
+            (Some(svc), Some(sid)) => read_export(&svc, &sid),
             _ => None,
         };
         let mut published = if events_late {
@@ -3634,25 +3635,33 @@ impl Session {
         // (merge_doc_data), so a page edit inside the round is never clobbered. The refusals of
         // the restore ride along (B1): a field the restore refused keeps its copy until a read
         // answers something else than the value of the refusal (the user changed the field).
-        let mut refused = doc.doc_refused.lock().unwrap_or_else(|e| e.into_inner());
-        merge_doc_data(
-            &mut *doc.markers.lock().unwrap_or_else(|e| e.into_inner()),
-            &markers_before,
-            fresh_markers,
-            &mut refused.markers,
-        );
-        merge_doc_data(
-            &mut *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()),
-            &rows_before,
-            fresh_rows,
-            &mut refused.rows,
-        );
-        merge_doc_data(
-            &mut *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()),
-            &tempo_before,
-            fresh_tempo,
-            &mut refused.tempo,
-        );
+        // the fault `drop` (as in `record_page_edit`): the copies are emptied, so the stage `doc-archive-document-store-fault`
+        // sees a store that holds none of the three also on the path of a round
+        if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() == Ok("drop") {
+            *doc.markers.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
+            *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::Map::new();
+            *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else {
+            let mut refused = doc.doc_refused.lock().unwrap_or_else(|e| e.into_inner());
+            merge_doc_data(
+                &mut *doc.markers.lock().unwrap_or_else(|e| e.into_inner()),
+                &markers_before,
+                fresh_markers,
+                &mut refused.markers,
+            );
+            merge_doc_data(
+                &mut *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()),
+                &rows_before,
+                fresh_rows,
+                &mut refused.rows,
+            );
+            merge_doc_data(
+                &mut *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()),
+                &tempo_before,
+                fresh_tempo,
+                &mut refused.tempo,
+            );
+        }
         drop(st);
         drop(ev);
         for f in old_files {
@@ -5870,10 +5879,8 @@ fn read_doc_data(svc: &drumspike_app::Service, sid: &str) -> DocData {
             // record either: the restore would refuse it whole and the markers would be lost
             // at the reopen. The last copy that fits stays and one row says it.
             if hostile_markers(&list) {
-                session().log(
-                    json!({"event": "doc_record_over_cap", "what": "markers", "count": list.len()})
-                        .to_string(),
-                );
+                session()
+                    .log(json!({"event": "doc_record_over_cap", "what": "markers", "count": list.len()}).to_string());
                 None
             } else {
                 Some(list)
@@ -6024,7 +6031,7 @@ fn doc_pending_raise(c: &AtomicUsize) {
 }
 
 fn doc_pending_lower(c: &AtomicUsize) {
-    let _ = c.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    let _ = c.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
 }
 
 #[must_use]
@@ -6050,12 +6057,7 @@ fn doc_pending_clear_failed(doc: &DocShared, why: &str) {
 /// when the restore set no copy. Two restores that overlap count twice. `between_copies` runs
 /// right after the first copy was written: production passes a no-op, the unit test of P1
 /// places its record there. Returns whether a copy was set.
-fn restore_set_doc_copies(
-    doc: &DocShared,
-    st: &state::ArchiveState,
-    s: &Session,
-    between_copies: &dyn Fn(),
-) -> bool {
+fn restore_set_doc_copies(doc: &DocShared, st: &state::ArchiveState, s: &Session, between_copies: &dyn Fn()) -> bool {
     let mut copies_set = false;
     let mut first = true;
     if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("restore-drop") {
@@ -6074,10 +6076,9 @@ fn restore_set_doc_copies(
                         between_copies();
                     }
                 }
-                None => s.log(
-                    json!({"event": "restore_refused", "what": "markers", "count": st.markers.len()})
-                        .to_string(),
-                ),
+                None => {
+                    s.log(json!({"event": "restore_refused", "what": "markers", "count": st.markers.len()}).to_string())
+                }
             }
         }
         if !st.row_heights.is_empty() {
@@ -6101,7 +6102,6 @@ fn restore_set_doc_copies(
                 *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) = st.tempo_map.clone();
                 copies_set = true;
                 if first {
-                    first = false;
                     between_copies();
                 }
             } else {
@@ -7481,7 +7481,9 @@ mod tests {
         doc_pending_clear_failed(&doc, "again");
         let rows = session().rows.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
-            !rows.iter().any(|r| r.contains("restore_pending_cleared") && r.contains("again")),
+            !rows
+                .iter()
+                .any(|r| r.contains("restore_pending_cleared") && r.contains("again")),
             "a clear on zero writes no row"
         );
     }
@@ -7494,7 +7496,10 @@ mod tests {
         let (svc, sid, root) = temp_service("p3");
         // the page sets a list above the count cap: the service takes it
         let long: Vec<Value> = (0..=MAX_MARKERS).map(|i| json!({ "t": i as f64 })).collect();
-        assert!(svc.markers_set(&sid, &long).is_ok(), "the service takes a list above the caps");
+        assert!(
+            svc.markers_set(&sid, &long).is_ok(),
+            "the service takes a list above the caps"
+        );
         let (markers, _rows, _tempo) = read_doc_data(&svc, &sid);
         assert_eq!(markers, None, "a list above the count cap is not taken at the record");
         // one entry above the size cap
@@ -7518,11 +7523,13 @@ mod tests {
         // one row per refused read, with the count of the field
         let rows = session().rows.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
-            rows.iter().any(|r| r.contains("doc_record_over_cap") && r.contains("10001")),
+            rows.iter()
+                .any(|r| r.contains("doc_record_over_cap") && r.contains("10001")),
             "one row for the list over the count cap"
         );
         assert!(
-            rows.iter().any(|r| r.contains("doc_record_over_cap") && r.contains("\"count\":1")),
+            rows.iter()
+                .any(|r| r.contains("doc_record_over_cap") && r.contains("\"count\":1")),
             "one row for the entry over the size cap"
         );
         let _ = std::fs::remove_dir_all(&root);
