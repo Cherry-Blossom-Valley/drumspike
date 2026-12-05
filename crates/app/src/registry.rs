@@ -131,6 +131,8 @@ pub struct OpenProject {
     /// `Analysis/<name>/` is still on disk. The save that writes the document without a name deletes its folder;
     /// `tracks_restore` (the undo) takes a name off, a close without save drops the list with the project.
     pub pending_delete: Vec<String>,
+    /// #610: the full `learn.row` entries behind the light ones that answers show ([`crate::learn_wire`]); not in the document.
+    pub learn_store: crate::learn_wire::LearnStore,
 }
 
 impl OpenProject {
@@ -156,6 +158,7 @@ impl OpenProject {
             stale_noted: None,
             autosave_error: None,
             pending_delete: Vec::new(),
+            learn_store: crate::learn_wire::LearnStore::default(),
         };
         op.resolve();
         op
@@ -499,6 +502,9 @@ impl OpenProject {
             m.insert("layer_status".into(), Value::from(st.as_str()));
         }
         m.insert("n_events".into(), Value::from(self.n_events(name)));
+        if let Some(l) = m.get_mut("learn") {
+            *l = self.learn_store.light(l.take()); // #610: no vectors in the track list
+        }
         Ok(Value::Object(m))
     }
 

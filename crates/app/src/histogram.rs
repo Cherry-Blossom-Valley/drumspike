@@ -397,6 +397,18 @@ impl Service {
         name: &str,
         params: Option<&Map<String, Value>>,
     ) -> Result<PickInputs, AppError> {
+        self.pick_inputs_with(sid, name, params, true)
+    }
+
+    /// [`Service::pick_inputs`]; `idle_check` false skips the one check of a running analysis or store (#610: a caller
+    /// that holds the store guard itself, Re-analyze Selection, must not meet its own guard).
+    pub(crate) fn pick_inputs_with(
+        &self,
+        sid: &str,
+        name: &str,
+        params: Option<&Map<String, Value>>,
+        idle_check: bool,
+    ) -> Result<PickInputs, AppError> {
         let op = self.inner.registry.get(sid)?;
         resolve_shared(&op);
         let st = self.track_state(&op, name)?;
@@ -405,7 +417,9 @@ impl Service {
                 "track {name} follows {src}: it has no detection of its own"
             )));
         }
-        self.check_idle(sid)?;
+        if idle_check {
+            self.check_idle(sid)?;
+        }
         let params = params.cloned().or(st.params.clone());
         let mut parsed = parse_params(params.as_ref()).map_err(AppError::bad)?;
         if let Some(e) = &parsed.thresholds_error {
@@ -459,6 +473,19 @@ impl Service {
         learn: Option<&Map<String, Value>>,
         with_marks: bool,
     ) -> Result<RefilterPlan, AppError> {
+        self.learn_refilter_plan_on(sid, name, learn, with_marks, None)
+    }
+
+    /// [`Service::learn_refilter_plan`] over the hit list `hits` instead of the stored one (#610: Re-analyze Selection
+    /// plans over the hits it is about to store, and holds the store guard, so `Some` also skips the idle check).
+    pub(crate) fn learn_refilter_plan_on(
+        &self,
+        sid: &str,
+        name: &str,
+        learn: Option<&Map<String, Value>>,
+        with_marks: bool,
+        hits: Option<&[Value]>,
+    ) -> Result<RefilterPlan, AppError> {
         let PickInputs {
             op,
             st,
@@ -466,8 +493,12 @@ impl Service {
             parsed,
             kept,
             dec,
-        } = self.pick_inputs(sid, name, None)?;
+        } = self.pick_inputs_with(sid, name, None, hits.is_none())?;
         let Kept::Dsp(cands, cparams, weak_limit) = kept;
+        let current = match hits {
+            Some(h) => h.to_vec(),
+            None => self.events_of(sid, name)?,
+        };
         let rows = dsp_detection_candidates(&cands, &cparams, weak_limit, &st.role);
         let scale = sensitivity::scale_of(sensitivity::sensitivity_of(&parsed.params.thresholds)) as f32;
         let mut dropped: Vec<f64> = Vec::new();
@@ -482,7 +513,7 @@ impl Service {
                 .into_iter()
                 .map(|d| d + shift_s)
                 .collect();
-            let edited = crate::learn_filter::edited_times(&self.events_of(sid, name)?);
+            let edited = crate::learn_filter::edited_times(&current);
             let pick = crate::learn_filter::learn_pick(
                 &dec.samples,
                 dec.sr,
@@ -514,7 +545,7 @@ impl Service {
         mark_cut_values(&mut forced, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
         // P4-38d: the Add-rule hits of the base come in like the forced ones (the loudness cut marks them too)
         mark_cut_values(&mut base, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
-        let merged = crate::learn_filter::refilter_merge(&self.events_of(sid, name)?, &base, &forced, &dropped);
+        let merged = crate::learn_filter::refilter_merge(&current, &base, &forced, &dropped);
         let role = lock(&op).track(name)?.role.clone();
         let marked = (with_marks && crate::tom_bleed::is_tom_close_mic(name, role.as_deref()))
             .then(|| {

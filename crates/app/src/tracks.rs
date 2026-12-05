@@ -843,7 +843,10 @@ impl Service {
                 .and_then(|m| m.get_index_of(n))
                 .unwrap_or(0);
             let order_index = order_before.iter().position(|x| x == n).unwrap_or(0);
-            let track = serde_json::to_value(g.track(n)?).map_err(|e| AppError::internal(format!("{n}: {e}")))?;
+            let mut track = serde_json::to_value(g.track(n)?).map_err(|e| AppError::internal(format!("{n}: {e}")))?;
+            if let Some(l) = track.get_mut("learn") {
+                *l = g.learn_store.light(l.take()); // #610: the snapshot of a removed track holds no vectors
+            }
             let followers: Vec<String> = crate::follow::followers_of(&g, n)
                 .into_iter()
                 .filter(|f| !want.contains(f))
@@ -914,7 +917,11 @@ impl Service {
                 .ok_or_else(|| AppError::bad("a snapshot row needs a `name`"))?;
             check_track_name(name).map_err(|e| AppError::bad(e.to_string()))?;
             let place = |k: &str| r.get(k).and_then(Value::as_u64).map_or(usize::MAX, |v| v as usize);
-            let track: Track = serde_json::from_value(r.get("track").cloned().unwrap_or(Value::Null))
+            let mut rec = r.get("track").cloned().unwrap_or(Value::Null);
+            if let Some(l) = rec.get_mut("learn").filter(|l| l.get("row").is_some()) {
+                *l = lock(&op).learn_store.expand(l)?; // #610: a light snapshot gets its stored entries back
+            }
+            let track: Track = serde_json::from_value(rec)
                 .map_err(|e| AppError::bad(format!("{name}: the track record is bad: {e}")))?;
             let followers = r
                 .get("followers")

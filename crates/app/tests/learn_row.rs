@@ -138,6 +138,19 @@ fn out_of(r: &Row, name: &str, ts: &[f64]) -> usize {
     events(r, name).iter().filter(|e| is_out(e) && near(e, ts)).count()
 }
 
+/// #610: the `learn` object as the project file holds it, with the full `row` entries (the answers show them light).
+fn full_learn_of(r: &Row, name: &str) -> Value {
+    r.svc.project_save(&r.sid).unwrap();
+    let f = std::fs::read_dir(&r.dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| e.path().extension().is_some_and(|x| x == "drumspike"))
+        .unwrap()
+        .path();
+    let doc: Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+    doc["tracks"][name]["learn"].clone()
+}
+
 fn learn_of(r: &Row, name: &str) -> Value {
     r.svc.tracks_get(&r.sid).unwrap()["tracks"][name]["learn"].clone()
 }
@@ -508,7 +521,7 @@ fn an_own_mark_counts_the_copies_against_the_cap() {
     let t = first_of(&r, "b", &r.kicks);
     let e = r.svc.track_learn_mark(&r.sid, "b", "this", None, Some(t)).unwrap_err();
     assert!(e.message.contains("at most 64 this examples"), "{e:?}");
-    assert_eq!(learn_of(&r, "b"), learn, "a refused mark changes nothing");
+    assert_eq!(full_learn_of(&r, "b"), learn, "a refused mark changes nothing");
     // the other kind has room
     assert!(r.svc.track_learn_mark(&r.sid, "b", "not", None, Some(t)).is_ok());
 }
@@ -565,7 +578,7 @@ fn size_of_the_copies() {
         m["mark"]["at"].as_array().unwrap().len()
     );
     let ad = r.svc.track_learn_adopt_with(&r.sid, "b", "a", None, true).unwrap();
-    let with = learn_of(&r, "b");
+    let with = full_learn_of(&r, "b");
     let n: usize = with["row"][0]["fps"].as_array().unwrap().len();
     let mut without = with.clone();
     without.as_object_mut().unwrap().remove("row");
@@ -612,7 +625,7 @@ fn a_partial_remove_example_is_copied_again_with_the_next_adopt() {
         .collect();
     assert!(ats.len() >= 3, "{ats:?}");
     r.svc.track_learn_adopt_with(&r.sid, "b", "a", None, true).unwrap();
-    let n_before = learn_of(&r, "b")["row"][0]["fps"].as_array().unwrap().len();
+    let n_before = full_learn_of(&r, "b")["row"][0]["fps"].as_array().unwrap().len();
     r.svc.track_learn_remove(&r.sid, "a", &id, Some(ats[1])).unwrap();
     let m2 = r
         .svc
@@ -622,7 +635,7 @@ fn a_partial_remove_example_is_copied_again_with_the_next_adopt() {
     r.svc
         .track_learn_adopt_with(&r.sid, "b", "a", Some(std::slice::from_ref(&id2)), true)
         .unwrap();
-    let row_b = learn_of(&r, "b")["row"].as_array().unwrap().clone();
+    let row_b = full_learn_of(&r, "b")["row"].as_array().unwrap().clone();
     let copy = |i: &str| row_b.iter().find(|e| e["id"] == i).cloned();
     let old = copy(&id).expect("the copy of the changed mark is still there");
     assert_eq!(
@@ -1163,4 +1176,189 @@ fn a_peer_that_cannot_be_checked_is_refused_and_stores_nothing() {
     assert_eq!(ad["adopted"], 0);
     assert_eq!((learn_of(&r, "b"), events(&r, "b")), (lb, eb));
     assert_eq!(r.svc.project_get(&r.sid).unwrap()["dirty"], false);
+}
+
+// ---- #610: Re-analyze Selection reads the copies ----
+
+/// File "b" holds the copies of the rule "kicks are good, bleed clicks are not" that file "a" made; the whole file is picked
+/// again with `sens` first when it is given.
+fn copies_row(tag: &str, sens: Option<f64>) -> Row {
+    let r = row(tag, 40, 0.3, 48_000, 48_000, None);
+    if let Some(v) = sens {
+        set_sens(&r, v);
+        r.svc.analyze_start(&r.sid, None, None, None).unwrap();
+        wait_done(&r.svc, &r.sid);
+    }
+    make_rule(&r, "a");
+    r.svc.track_learn_adopt_with(&r.sid, "b", "a", None, true).unwrap();
+    r
+}
+
+fn set_sens(r: &Row, v: f64) {
+    let p = json!({"thresholds": drumspike_app::sensitivity::thresholds_of(v), "sensitivity": v, "min_gap_ms": 20,
+        "refine": true, "shift_samples": 0, "vel_lo_db": -40, "vel_hi_db": -6});
+    for n in ["a", "b"] {
+        r.svc
+            .track_params_set(&r.sid, n, p.as_object().unwrap(), false)
+            .unwrap();
+    }
+}
+
+fn in_range(e: &Value, t0: f64, t1: f64) -> bool {
+    let t = e["t"].as_f64().unwrap();
+    t >= t0 - 1e-9 && t <= t1 + 1e-9
+}
+
+/// The hits of the audio file that the copies judge: put the range hits back as the run before the rule left them, so the
+/// range run has something to judge. Returns the list the run started from.
+fn unjudged_start(r: &Row) -> Vec<Value> {
+    let ev = events(r, "b");
+    // the rule made the thumps grey; a hand write of the unmarked list is the state of a file the rule never reached
+    let plain: Vec<Value> = ev
+        .iter()
+        .map(|e| {
+            let mut e = e.clone();
+            e.as_object_mut().unwrap().remove("filtered");
+            e
+        })
+        .collect();
+    r.svc.events_set(&r.sid, "b", &Value::Array(plain.clone())).unwrap();
+    plain
+}
+
+#[test]
+fn a_range_run_on_a_file_with_copies_judges_the_new_hits_by_the_copies() {
+    let r = copies_row("m16_judge", None);
+    unjudged_start(&r);
+    let (t0, t1) = (2.0, 6.0);
+    let a = r.svc.reanalyze_selection(&r.sid, "b", t0, t1, false).unwrap();
+    let ev = events(&r, "b");
+    let clicks_in = ev.iter().filter(|e| in_range(e, t0, t1) && near(e, &r.clicks)).count();
+    let kicks_in = ev.iter().filter(|e| in_range(e, t0, t1) && near(e, &r.kicks)).count();
+    assert!(clicks_in >= 8 && kicks_in >= 8);
+    let out_clicks = ev
+        .iter()
+        .filter(|e| in_range(e, t0, t1) && near(e, &r.clicks) && is_out(e))
+        .count();
+    let out_kicks = ev
+        .iter()
+        .filter(|e| in_range(e, t0, t1) && near(e, &r.kicks) && is_out(e))
+        .count();
+    assert_eq!(
+        out_clicks, clicks_in,
+        "the copies of a Forget take the bleed hits of the range out"
+    );
+    assert_eq!(out_kicks, 0, "and keep the good ones");
+    assert_eq!(a["out"], json!(clicks_in), "{a}");
+    assert_eq!(
+        a["judged"].as_u64().unwrap() + a["unjudged"].as_u64().unwrap(),
+        a["n_new"].as_u64().unwrap(),
+        "{a}"
+    );
+    assert_eq!(a["unjudged"], 0, "the kept candidates cover the range: {a}");
+}
+
+#[test]
+fn the_hits_outside_the_range_stay_byte_equal_when_the_copies_judge() {
+    // the file was picked at sensitivity 120, the settings say 20 now: a whole-file pick would change the hits outside
+    let r = copies_row("m16_outside", Some(120.0));
+    set_sens(&r, 20.0);
+    let before = events(&r, "b");
+    let (t0, t1) = (3.0, 5.5);
+    r.svc.reanalyze_selection(&r.sid, "b", t0, t1, false).unwrap();
+    let after = events(&r, "b");
+    let outside = |v: &[Value]| v.iter().filter(|e| !in_range(e, t0, t1)).cloned().collect::<Vec<_>>();
+    assert!(!outside(&before).is_empty());
+    assert_eq!(
+        outside(&after),
+        outside(&before),
+        "nothing outside the range moves, goes or changes a flag"
+    );
+}
+
+#[test]
+fn edited_and_placed_hits_in_the_range_are_never_taken_out() {
+    let r = copies_row("m16_edited", None);
+    unjudged_start(&r);
+    // a hit that the user adds on a bleed spot of the range
+    let spot = r.clicks.iter().copied().find(|c| *c > 3.0).unwrap();
+    r.svc
+        .events_edit(&r.sid, "b", &[json!({"op": "add", "t": spot})])
+        .unwrap();
+    let a = r.svc.reanalyze_selection(&r.sid, "b", 2.0, 6.0, true).unwrap();
+    let ev = events(&r, "b");
+    let placed = ev
+        .iter()
+        .find(|e| (e["t"].as_f64().unwrap() - spot).abs() < 0.003)
+        .expect("the placed hit stays");
+    assert!(!is_out(placed), "{placed}");
+    assert!(a["out"].as_u64().unwrap() > 0, "the other bleed hits did go: {a}");
+}
+
+#[test]
+fn a_new_hit_that_the_pick_lacks_stays_and_is_counted_unjudged() {
+    let r = copies_row("m16_unjudged", None);
+    unjudged_start(&r);
+    // the kept candidates are gone (a changed source that was not analysed again): the pick cannot run
+    std::fs::remove_file(r.dir.join("Analysis/b/candidates.bin")).unwrap();
+    let n_before = events(&r, "b").iter().filter(|e| in_range(e, 2.0, 6.0)).count();
+    let a = r.svc.reanalyze_selection(&r.sid, "b", 2.0, 6.0, false).unwrap();
+    assert_eq!(a["judged"], 0, "{a}");
+    assert_eq!(a["unjudged"], a["n_new"], "{a}");
+    let n_after = events(&r, "b").iter().filter(|e| in_range(e, 2.0, 6.0)).count();
+    assert_eq!(n_after as u64, a["n_new"].as_u64().unwrap());
+    assert!(
+        n_after >= n_before - 1,
+        "no hit is lost: {n_before} before, {n_after} after"
+    );
+}
+
+#[test]
+fn the_answer_counts_judged_out_and_unjudged() {
+    let r = copies_row("m16_counts", None);
+    unjudged_start(&r);
+    let a = r.svc.reanalyze_selection(&r.sid, "b", 1.0, 8.0, false).unwrap();
+    for k in ["judged", "out", "unjudged"] {
+        assert!(a[k].is_u64(), "{k} in {a}");
+    }
+    assert!(a["out"].as_u64().unwrap() <= a["judged"].as_u64().unwrap());
+    let ev = events(&r, "b");
+    assert_eq!(
+        a["out"].as_u64().unwrap() as usize,
+        ev.iter().filter(|e| in_range(e, 1.0, 8.0) && is_out(e)).count()
+    );
+}
+
+#[test]
+fn a_range_run_on_a_file_without_copies_runs_no_pick() {
+    // file a holds its own marks only (the filter is on): the range run has no copies to read and answers as before
+    let r = row("m16_plain", 40, 0.3, 48_000, 48_000, None);
+    make_rule(&r, "a");
+    let a = r.svc.reanalyze_selection(&r.sid, "a", 2.0, 6.0, false).unwrap();
+    for k in ["judged", "out", "unjudged"] {
+        assert!(a.get(k).is_none(), "{k} in {a}");
+    }
+    let ev = events(&r, "a");
+    let clicks_in = ev
+        .iter()
+        .filter(|e| in_range(e, 2.0, 6.0) && near(e, &r.clicks))
+        .count();
+    let out_clicks = ev
+        .iter()
+        .filter(|e| in_range(e, 2.0, 6.0) && near(e, &r.clicks) && is_out(e))
+        .count();
+    assert!(clicks_in >= 8);
+    assert!(
+        out_clicks <= 1,
+        "rule 5 reads the example times only; no score pick ran: {out_clicks} of {clicks_in}"
+    );
+}
+
+#[test]
+fn a_range_run_while_the_store_guard_is_held_can_plan() {
+    // the run holds the store guard of the project; the plan must not meet its own guard (it would answer 409 busy)
+    let r = copies_row("m16_guard", None);
+    unjudged_start(&r);
+    let a = r.svc.reanalyze_selection(&r.sid, "b", 2.0, 6.0, false).unwrap();
+    assert!(a["judged"].as_u64().unwrap() > 0, "{a}");
 }
