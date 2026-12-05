@@ -16,7 +16,7 @@
 const LN_CSS = getComputedStyle(document.documentElement);   // the theme tokens, read once (never in a frame)
 const LN_NOT_TINT = "#b8706c";   // P4-6c: a "not" example that is still in the output (not the filtered grey)
 const LN_THIS = LN_CSS.getPropertyValue("--learn-this").trim() || "#4cc38a", LN_NOT = LN_CSS.getPropertyValue("--learn-not").trim() || "#e5534b", LN_SAME = 0.002, LN_BAR = 3, LN_PULSE_MS = 450;
-const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {} };
+const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {}, gone: false };
 function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; LN.refused = {}; }   // #607: a refusal belongs to the project it was made in
 function lnLearn(name) { const t = S.tracks[name]; return t && t.learn && Array.isArray(t.learn.marks) && t.learn.marks.length ? t.learn : null; }
 function lnTarget(name) { const t = S.tracks[name]; return t && t.follows && S.tracks[t.follows] ? t.follows : name; }   // a follower marks its source
@@ -273,7 +273,7 @@ function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins
    act on the whole track. One action is ONE undo step: the group of the steps of the files. With one file, and in the standalone page,
    lnPeers is empty and nothing here runs. Design: docs/design/daw-plugin/m1b14-learn-row.md. */
 const LN_RECIPE_LEN = {"patch-2": 191, "mfcc-2": 83};   // #607: the length of a feature vector of each recipe (crates/app/tests/learn_row.rs keeps it equal to the recipes)
-function lnRowCopies(track) { const row = HT.on() && S.tracks[track] && S.tracks[track].learn && S.tracks[track].learn.row; return Array.isArray(row) ? row.reduce((n, x) => n + (Array.isArray(x.fps) ? x.fps.length : 0), 0) : 0; }
+function lnRowCopies(track) { const row = HT.on() && S.tracks[track] && S.tracks[track].learn && S.tracks[track].learn.row; return Array.isArray(row) ? row.reduce((n, x) => n + (Number.isFinite(x.n) ? x.n : Array.isArray(x.fps) ? x.fps.length : 0), 0) : 0; }   // #610: an entry on the wire is light: `n` is its count of vectors
 function lnPeers(track) { return HT.on() ? HT.srcsOf(track).filter(n => n !== track && S.tracks[n] && !S.tracks[n].follows) : []; }   // the other audio files of the DAW track
 function lnFileText(track) {   // the file in the words of a DAW: its place on the DAW track (the key of the file is never shown); the key itself with the mode off
   const p = HT.place(track);
@@ -350,7 +350,7 @@ function lnRowUnused(track) {   // #607: the copy vectors of a file that its rec
   const l = HT.on() && S.tracks[track] && S.tracks[track].learn;
   if (!l || !Array.isArray(l.row)) return 0;
   const want = LN_RECIPE_LEN[l.method] || LN_RECIPE_LEN["patch-2"];
-  return l.row.reduce((n, x) => n + (Array.isArray(x.fps) ? x.fps.filter(v => !Array.isArray(v) || v.length !== want).length : 0), 0);
+  return l.row.reduce((n, x) => n + (Number.isFinite(x.dim) && Number.isFinite(x.n) ? (x.dim !== want ? x.n : 0) : Array.isArray(x.fps) ? x.fps.filter(v => !Array.isArray(v) || v.length !== want).length : 0), 0);   // #610: `dim` is the length of the vectors of a light entry
 }
 function lnGapText(g) {   // #607: the hint of one audio file, by cause (same words as the status line: "audio file", "DAW track")
   const f = lnFileText(g.to), from = `audio file ${(HT.place(g.from) || {}).n || 1}`;
@@ -712,16 +712,25 @@ function lnHistSetThreshold(name, th) {   // the release of a threshold drag: th
   return lnSetLearn(name, { threshold: v, auto: false }, `similarity threshold ${v.toFixed(2)}`);
 }
 
-function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn step. #587: with `wait` (a step inside a group) it answers true when the service applied it, so the group can take its steps back
+function lnLight(learn) { return !!learn && Array.isArray(learn.row) && learn.row.some(x => x && x.ref && !x.fps); }   // #610: copies shown without vectors (a DAW track only)
+function lnGoneTake() { const g = LN.gone; LN.gone = false; return g; }   // #610: the service no longer holds the copies of the last refused step
+function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn step. #587: with `wait` (a step inside a group) it answers true when the service applied it, so the group can take its steps back. #610: so does a step that holds light copies (a DAW track only): a refused one stays on its stack
   const learn = (reverse ? op.before : op.after) || null, events = reverse ? op.evBefore : op.evAfter;   // P4-6c: the snapshot, exactly
+  const light = lnLight(op.before) || lnLight(op.after);
   const p = lnQueue(async () => {
-    const r = await B.learnSet(S.sid, op.track, learn, events);
+    let r;
+    try { r = await B.learnSet(S.sid, op.track, learn, events); }
+    catch (e) {
+      if (!/no longer in memory/.test(errText(e))) throw e;
+      LN.gone = true; setMsg(`${reverse ? "Undo" : "Redo"} is not possible for this step: the Learn data of the DAW track is no longer in memory`, "error");   // #610: nothing was stored; the step stays on its stack
+      return false;
+    }
     lnApply(r.track, r.learn, r);
     if (LN.mark && !lnLearn(op.track)) lnSetMark(null);
     setMsg(`${reverse ? "undo" : "redo"}: Learn marks of ${op.track}`);
     return true;
   });
-  if (wait) return p;
+  if (wait || light) return p;
 }
 function learnFilter() {   // Hits > Learn Filter (a check item; the shell syncs it): the check box of the Learn row
   const name = lnTrackFor(), learn = name && lnLearn(lnTarget(name));

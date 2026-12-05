@@ -837,9 +837,9 @@ impl Service {
         } else {
             tr.extra.insert("learn".into(), Value::Object(learn));
         }
-        let now = learn_json(&tr.extra);
+        let full = learn_json(&tr.extra);
         g.mark_dirty();
-        Ok((out, now))
+        Ok((out, g.learn_store.light(full)))
     }
 
     /// `track_learn_mark {sid, name, kind, t0, t1 | hit}`: resolve the examples ([module rules](self))
@@ -907,7 +907,7 @@ impl Service {
         let shift_s = shift_s_of(lock(&op).track(&target)?);
         let none = |reason: &str| -> Result<Value, AppError> {
             let g = lock(&op);
-            let learn = learn_json(&g.track(&target)?.extra);
+            let learn = g.learn_store.light(learn_json(&g.track(&target)?.extra));
             Ok(json!({"marked": false, "reason": reason, "learn": learn, "track": target, "routed": routed}))
         };
         // #81: how the K-add of a range with no hit, candidate or 6 dB rise found its time ([`rise_log`])
@@ -1238,7 +1238,7 @@ impl Service {
             let g = lock(&op);
             let mut learn = learn_of(&g.track(&target)?.extra).unwrap_or_default();
             if forget_at(&mut learn, t0, t1, is_hit) == 0 {
-                let now = learn_json(&g.track(&target)?.extra);
+                let now = g.learn_store.light(learn_json(&g.track(&target)?.extra));
                 return Ok(json!({"removed": 0, "learn": now, "track": target, "routed": routed}));
             }
         }
@@ -1526,7 +1526,7 @@ impl Service {
         let refusal = |extra: Value| -> Result<Value, AppError> {
             let learn = {
                 let g = lock(&op);
-                learn_json(&g.track(&target)?.extra)
+                g.learn_store.light(learn_json(&g.track(&target)?.extra))
             };
             let mut out = json!({"adopted": 0, "refused": true, "from": origin, "learn": learn, "track": target, "routed": routed});
             if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
@@ -1578,6 +1578,39 @@ impl Service {
         Ok(out)
     }
 
+    /// #610: [`Service::tracks_get`] with the FULL `learn.row` entries (the vectors). For a caller that keeps an answer beyond one
+    /// life of the service, such as the plugin's document archive: a light entry names a store that a new service does not
+    /// have. Not a command, so the page and the agent API cannot reach it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::tracks_get`].
+    pub fn tracks_get_full(&self, sid: &str) -> Result<Value, AppError> {
+        let mut all = self.tracks_get(sid)?;
+        let op = self.inner.registry.get(sid)?;
+        let g = lock(&op);
+        if let Some(tracks) = all.get_mut("tracks").and_then(Value::as_object_mut) {
+            for t in tracks.values_mut() {
+                if let Some(l) = t.get_mut("learn").filter(|l| l.get("row").is_some()) {
+                    *l = g.learn_store.expand(l)?;
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// #610: `(entries, JSON bytes)` of the full `learn.row` entries that the open project `sid` keeps behind the light ones
+    /// ([`crate::learn_wire`]); a measure for the tests and the notes.
+    ///
+    /// # Errors
+    ///
+    /// A 404 `AppError` for an unknown project.
+    pub fn learn_store_size(&self, sid: &str) -> Result<(usize, usize), AppError> {
+        let op = self.inner.registry.get(sid)?;
+        let g = lock(&op);
+        Ok(g.learn_store.size())
+    }
+
     /// `track_learn_set {sid, name, learn}`: store the whole `learn` object (`null` removes the key): the undo and redo of a step. Checked by [`check_learn`]. Answers
     /// `{learn, track, routed}`.
     ///
@@ -1610,8 +1643,19 @@ impl Service {
         let new = match learn {
             Value::Null => Map::new(),
             Value::Object(m) => {
-                check_learn(m)?;
-                m.clone()
+                // #610: a light `row` entry (the page's undo) is swapped for the stored one before the checks
+                let full = if m.contains_key("row") {
+                    let op = self.inner.registry.get(sid)?;
+                    let g = lock(&op);
+                    g.learn_store.expand(learn)?
+                } else {
+                    learn.clone()
+                };
+                let Value::Object(m) = full else {
+                    unreachable!("an object expands to an object")
+                };
+                check_learn(&m)?;
+                m
             }
             _ => return Err(AppError::bad("`learn` must be an object or null")),
         };

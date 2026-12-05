@@ -141,8 +141,10 @@ async function groupApplyOp(op, reverse, apply) {   // all or nothing: a refused
   const nameOf = s => trackLabel(s.track || (s.where && s.where.track) || "");
   for (const s of list) {
     if (await run(s, reverse)) { done.push(s); continue; }
+    const gone = typeof lnGoneTake === "function" && lnGoneTake();   // #610: the service no longer holds the Learn copies of this step
     const stuck = [];   // #587: a step that cannot be taken back is reported, not dropped
     for (const d of done.reverse()) if (!(await run(d, !reverse))) stuck.push(d);
+    if (gone && !stuck.length) { setMsg(`${reverse ? "Undo" : "Redo"} is not possible for this step: the Learn data of the DAW track is no longer in memory`, "error"); return false; }   // one clear line, nothing lost, the step stays on its stack
     setMsg(`${reverse ? "undo" : "redo"}: a step of ${nameOf(s)} was refused; ${stuck.length ? `${stuck.length === 1 ? "a step" : `${stuck.length} steps`} before it could not be taken back (${stuck.map(nameOf).join(", ")}): check the hits` : "the steps before it were taken back"}`, stuck.length ? "error" : undefined);
     return false;
   }
