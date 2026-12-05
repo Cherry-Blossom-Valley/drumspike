@@ -9409,6 +9409,475 @@ def stage_doc_archive_export_store_fault() -> bool:
     return pass_fail("doc-archive-export-store-fault", not ok, f"the fault run (the store drops the export settings) was refused by the check: {ev}")
 
 
+# ---- #568: the document-level data of the archive (the markers, the row heights, the tempo map) ----
+
+DOC_MARKERS = [{"t": 1.5, "note": "check the flam"}, {"t": -0.5, "note": "before the start"}, {"t": 0.5, "id": "m1"}]
+DOC_MARKERS_SORTED = sorted(DOC_MARKERS, key=lambda m: m["t"])
+DOC_ROW_HEIGHTS = {"Kick In": 1.5, "Snare Top": 2}
+# A step at t=0 is refused (the service validates a map like a page set: the top-level `bpm` is
+# the start tempo, a step must sit after 0), so the step sits at 1 s like a real second step.
+DOC_TEMPO = {"bpm": 95.0, "steps": [{"t": 1.0, "bpm": 95.0}], "meter": [4, 4], "changes": [], "bar1_s": 0.0}
+
+
+def doc_facts(label: str, archive: Path, fields: dict, extra: dict | None = None, cache: str | None = None, keep_cache: bool = False) -> dict:
+    """Restore a copy of `archive` with `fields` written (field -> value, "keep": unchanged,
+    None: removed) in a NEW process and read the project document: rc, the document, the report rows.
+    `cache`/`keep_cache`: restore on an existing cache folder (the project of an earlier restore
+    stays — the second reopen of a DAW session)."""
+    blob = json.loads(archive.read_text())
+    for field, value in fields.items():
+        if value == "keep":
+            pass
+        elif value is None:
+            blob.pop(field, None)
+        else:
+            blob[field] = value
+    a = OUT / f"{label}.araarchive"
+    a.write_text(json.dumps(blob), encoding="utf-8")
+    rc, _t, _l = host_run(
+        label, CLAP, ["restore", "--files", *fixture_args(FILES), "--archive", str(a)],
+        cache or f"cache-{label}", extra=extra, keep_cache=keep_cache,
+    )
+    docs = project_docs(cache or f"cache-{label}")
+    doc = json.loads(docs[0].read_text()) if len(docs) == 1 else {}
+    return {"rc": rc, "doc": doc, "rows": report_rows(label)}
+
+
+def stage_doc_archive_document() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document", False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail("doc-archive-document", False, why)
+    # every field of the document data survives the restore into a new document, and the hits
+    # are still there
+    good = doc_facts(
+        "doc-archive-document-good",
+        archive,
+        {"markers": DOC_MARKERS, "row_heights": DOC_ROW_HEIGHTS, "tempo_map": DOC_TEMPO},
+    )
+    doc = good["doc"]
+    ok = pass_fail(
+        "doc-archive-document",
+        good["rc"] == 0
+        and doc.get("markers") == DOC_MARKERS_SORTED
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
+        and (doc.get("tempo_map") or {}).get("bpm") == 95.0
+        and len(doc.get("tracks") or {}) == len(FILES),
+        f"the document data of the archive are back in the project: markers {doc.get('markers')}, "
+        f"row heights {doc.get('row_heights')}, tempo map {doc.get('tempo_map')}, "
+        f"the hits are still there ({len(doc.get('tracks') or {})} tracks)",
+    )
+    # B2: the allow-list is the one of the service: a note that is no string refuses the WHOLE
+    # list (markers_set refuses the whole call), so zero markers are restored
+    mixed = doc_facts("doc-archive-document-note", archive, {"markers": [{"t": 1, "note": "ok"}, {"t": 2, "note": 5}]})
+    refused_m = [r for r in mixed["rows"] if r.get("event") == "restore_refused" and r.get("what") == "markers"]
+    ok = pass_fail(
+        "doc-archive-document-note",
+        mixed["rc"] == 0 and not mixed["doc"].get("markers") and len(refused_m) == 1,
+        f"a note that is no string refuses the whole list: markers {mixed['doc'].get('markers')}, {len(refused_m)} row(s)",
+    ) and ok
+    # a damaged entry refuses its whole field (the rule of the service), the hits stay
+    damaged = doc_facts(
+        "doc-archive-document-damaged",
+        archive,
+        {
+            "markers": [*DOC_MARKERS, {"no_t": 1}, {"t": "x"}],
+            "row_heights": {**DOC_ROW_HEIGHTS, "Bad": "tall", "Bad2": -1.0},
+        },
+    )
+    dm = [r for r in damaged["rows"] if r.get("event") == "restore_refused" and r.get("what") == "markers"]
+    dr = [r for r in damaged["rows"] if r.get("event") == "restore_refused" and r.get("what") == "row heights"]
+    ok = pass_fail(
+        "doc-archive-document-damaged",
+        damaged["rc"] == 0
+        and not damaged["doc"].get("markers")
+        and not damaged["doc"].get("row_heights")
+        and len(dm) == 1
+        and len(dr) == 1
+        and len(damaged["doc"].get("tracks") or {}) == len(FILES),
+        f"a damaged entry refuses its whole field (the hits stay): markers {damaged['doc'].get('markers')} "
+        f"({len(dm)} row(s)), row heights {damaged['doc'].get('row_heights')} ({len(dr)}), "
+        f"{len(damaged['doc'].get('tracks') or {})} tracks",
+    ) and ok
+    # N4: a hostile archive (an oversized entry, a list over the count cap) restores nothing and
+    # says so in one row with the count of the entries it carried. A negative t is no longer
+    # hostile (M2: the rule of the service), so the list here carries none.
+    hostile = doc_facts(
+        "doc-archive-document-hostile-limits",
+        archive,
+        {"markers": [{"t": 1.0, "note": "x" * 5000}, *({"t": i} for i in range(10001))]},
+    )
+    hl = [r for r in hostile["rows"] if r.get("event") == "restore_refused" and r.get("what") == "markers"]
+    ok = pass_fail(
+        "doc-archive-document-hostile-limits",
+        hostile["rc"] == 0 and not hostile["doc"].get("markers") and len(hl) == 1 and hl[0].get("count") == 10002,
+        f"a hostile archive (an oversized entry, 10002 markers) restores nothing: {hl}",
+    ) and ok
+    # an archive without the fields (or with an empty one) keeps what the document holds: nothing
+    # is invented, and the markers of a live document are not wiped by an absent field (N5)
+    old = doc_facts("doc-archive-document-old", archive, {"markers": None, "row_heights": None, "tempo_map": None})
+    doc_old = old["doc"]
+    ok = pass_fail(
+        "doc-archive-document-old",
+        old["rc"] == 0 and "markers" not in doc_old and "row_heights" not in doc_old and "tempo_map" not in doc_old,
+        f"an archive without the fields restores as today (no document data invented): markers {'markers' in doc_old}, "
+        f"rows {'row_heights' in doc_old}, tempo {'tempo_map' in doc_old}",
+    ) and ok
+    # N5: a restore with an absent field wipes nothing the live project holds: the same cache
+    # reopens twice — the first restore sets the fields, the second (the fields removed) keeps them
+    live_cache = "cache-doc-archive-document-live"
+    live_first = doc_facts(
+        "doc-archive-document-live",
+        archive,
+        {"markers": DOC_MARKERS, "row_heights": DOC_ROW_HEIGHTS, "tempo_map": DOC_TEMPO},
+        cache=live_cache,
+    )
+    live_second = doc_facts(
+        "doc-archive-document-live-keep",
+        archive,
+        {"markers": None, "row_heights": None, "tempo_map": None},
+        cache=live_cache,
+        keep_cache=True,
+    )
+    doc_keep = live_second["doc"]
+    ok = pass_fail(
+        "doc-archive-document-live-keep",
+        live_first["rc"] == 0
+        and live_second["rc"] == 0
+        and doc_keep.get("markers") == DOC_MARKERS_SORTED
+        and doc_keep.get("row_heights") == DOC_ROW_HEIGHTS
+        and (doc_keep.get("tempo_map") or {}).get("bpm") == 95.0,
+        f"a second reopen without the fields keeps what the live project holds: markers {doc_keep.get('markers')}, "
+        f"row heights {doc_keep.get('row_heights')}, tempo {(doc_keep.get('tempo_map') or {}).get('bpm')}",
+    ) and ok
+    # a damaged field of any shape reads as "none" and loses nothing else
+    bad = doc_facts(
+        "doc-archive-document-hostile",
+        archive,
+        {"markers": 7, "row_heights": [1, 2], "tempo_map": "fast"},
+    )
+    doc_bad = bad["doc"]
+    ok = pass_fail(
+        "doc-archive-document-hostile",
+        bad["rc"] == 0
+        and "markers" not in doc_bad
+        and "row_heights" not in doc_bad
+        and "tempo_map" not in doc_bad
+        and len(doc_bad.get("tracks") or {}) == len(FILES)
+        and all(t.get("events") for t in (doc_bad.get("tracks") or {}).values()),
+        f"damaged fields read as none and the hits stay: markers {'markers' in doc_bad}, rows {'row_heights' in doc_bad}, "
+        f"tempo {'tempo_map' in doc_bad}, {len(doc_bad.get('tracks') or {})} tracks with events",
+    ) and ok
+    # a tempo map that does not parse is refused like a hostile page value
+    tempo_bad = doc_facts("doc-archive-document-tempo-hostile", archive, {"tempo_map": {"bpm": "fast", "steps": [], "meter": [4, 4], "changes": [], "bar1_s": 0.0}})
+    return pass_fail(
+        "doc-archive-document-tempo-hostile",
+        tempo_bad["rc"] == 0 and "tempo_map" not in tempo_bad["doc"],
+        f"a tempo map that does not parse reads as none: tempo_map {'tempo_map' in tempo_bad['doc']}",
+    ) and ok
+
+
+def stage_doc_archive_document_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-fault", False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail("doc-archive-document-fault", False, why)
+    f = doc_facts(
+        "doc-archive-document-drop",
+        archive,
+        {"markers": DOC_MARKERS, "row_heights": DOC_ROW_HEIGHTS, "tempo_map": DOC_TEMPO},
+        {"DS_ARA_DOC_FAULT": "restore-drop"},
+    )
+    return pass_fail(
+        "doc-archive-document-fault",
+        not (f["rc"] == 0 and f["doc"].get("markers") == DOC_MARKERS_SORTED),
+        f"the fault run (the document data are not restored) was seen by the check: markers {f['doc'].get('markers')}",
+    )
+
+
+def doc_store_facts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """#568: the plugin sets the document data as the page does (the scenario `doc-data:<json>`
+    goes through the same calls), the archive is stored, and a NEW process restores them."""
+    archive = OUT / f"{label}.araarchive"
+    if archive.exists():
+        archive.unlink()
+    want = {
+        "export": {"formats": ["midi"], "midi_mode": "per_track", "compensate": True},
+        "markers": DOC_MARKERS,
+        "row_heights": DOC_ROW_HEIGHTS,
+        "tempo_map": DOC_TEMPO,
+    }
+    rc, _text, _lines = host_run(
+        f"{label}-store",
+        CLAP,
+        ["store", "--files", *fixture_args(FILES), "--archive", str(archive)],
+        f"cache-{label}-store",
+        extra={"DS_ARA_SCENARIO": "doc-data:" + json.dumps(want), **(extra or {})},
+    )
+    stored = json.loads(archive.read_text()) if archive.exists() else {}
+    got = {k: stored.get(k) for k in ("export", "markers", "row_heights", "tempo_map")}
+    back = doc_facts(f"{label}-restore", archive, {"export": "keep"}) if archive.exists() else {"rc": 1, "doc": {}}
+    doc = back["doc"]
+    tempo_stored = (got["tempo_map"] or {}).get("bpm") == 95.0 and len((got["tempo_map"] or {}).get("steps") or []) == 1
+    tempo_doc = (doc.get("tempo_map") or {}).get("bpm") == 95.0
+    ok = (
+        rc == 0
+        and got["markers"] == DOC_MARKERS_SORTED
+        and got["row_heights"] == DOC_ROW_HEIGHTS
+        and tempo_stored
+        and (got["export"] or {}).get("formats") == ["midi"]
+        and back["rc"] == 0
+        and doc.get("markers") == DOC_MARKERS_SORTED
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
+        and tempo_doc
+        and (doc.get("export_last") or {}).get("formats") == ["midi"]
+    )
+    return ok, (
+        f"store rc={rc}, the archive holds markers {len(got['markers'] or [])}, row heights {got['row_heights']}, "
+        f"a tempo map with bpm {(got['tempo_map'] or {}).get('bpm')} ({tempo_stored}), export {got['export']}; "
+        f"a new process restored markers {doc.get('markers')}, row heights {doc.get('row_heights')}, tempo {tempo_doc}, "
+        f"export {(doc.get('export_last') or {}).get('formats')}"
+    )
+
+
+def stage_doc_archive_document_store() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-store", False, "no host or no CLAP: run check.sh build first")
+    ok, ev = doc_store_facts("doc-archive-document-store")
+    return pass_fail("doc-archive-document-store", ok, "the document data reach the archive and come back in a new process: " + ev)
+
+
+def stage_doc_archive_document_store_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-store-fault", False, "no host or no CLAP: run check.sh build first")
+    ok, ev = doc_store_facts("doc-archive-document-store-drop", {"DS_ARA_DOC_FAULT": "drop"})
+    return pass_fail("doc-archive-document-store-fault", not ok, f"the fault run (the store drops the document data) was refused by the check: {ev}")
+
+
+def stage_doc_archive_document_read_fail() -> bool:
+    """B1: a failed read of the document data is None, never an empty value: a record fills and
+    overwrites nothing, so the archive holds none of the three (the fault is seen)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-read-fail", False, "no host or no CLAP: run check.sh build first")
+    ok, ev = doc_store_facts("doc-archive-document-read-fail", {"DS_ARA_DOC_FAULT": "read-fail"})
+    return pass_fail("doc-archive-document-read-fail", not ok, f"the fault run (a failed read fills nothing) was refused by the check: {ev}")
+
+
+def page_doc_data_facts(label: str, env: dict | None = None, pass_name: str = "markers-last") -> tuple[bool, str]:
+    """#568 N6: the PAGE sets the document data (the driver mode doc-data-close, the pass in
+    `--arg`), the host closes the editor and stores, a new process restores them. Pass
+    `markers-last` sets all three (markers last); `rows-last` sets the export settings and then
+    the row heights and no markers at all; `export-last` the row heights and then the export
+    settings: a change of ONE field must reach the next stored archive (the record of the plugin
+    follows every write of the project)."""
+    archive = OUT / f"{label}.araarchive"
+    if archive.exists():
+        archive.unlink()
+    rc, _text, rows = run_phase(label, "doc-data-close", CLAP, env, ["--archive", str(archive), "--arg", pass_name])
+    set_rows = [r for r in rows if r.get("kind") == "doc-data-set"]
+    stored = json.loads(archive.read_text()) if archive.exists() else {}
+    got = {k: stored.get(k) for k in ("export", "markers", "row_heights")}
+    back = doc_facts(f"{label}-restore", archive, {}) if archive.exists() else {"rc": 1, "doc": {}}
+    doc = back["doc"]
+    with_markers = pass_name == "markers-last"
+    ok = (
+        rc == 0
+        and bool(set_rows)
+        and not (set_rows[0].get("error") if set_rows else "no report")
+        and set_rows[0].get("pass") == pass_name
+        and got["row_heights"] == DOC_ROW_HEIGHTS
+        and (got["export"] or {}).get("formats") == ["midi"]
+        and (got["markers"] == DOC_MARKERS_SORTED if with_markers else not got["markers"])
+        and back["rc"] == 0
+        and (doc.get("markers") == DOC_MARKERS_SORTED if with_markers else not doc.get("markers"))
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
+        and (doc.get("export_last") or {}).get("formats") == ["midi"]
+    )
+    return ok, (
+        f"the page set the document data (pass {pass_name}, {len(set_rows)} report(s), error "
+        f"{set_rows[0].get('error') if set_rows else 'none'}), the archive holds markers "
+        f"{len(got['markers'] or [])}, row heights {got['row_heights']}, export {got['export']}; "
+        f"a new process restored markers {len(doc.get('markers') or [])}, row heights {doc.get('row_heights')}, "
+        f"export {(doc.get('export_last') or {}).get('formats')}"
+    )
+
+
+def stage_doc_archive_document_page() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-page", False, "no host or no CLAP: run check.sh build first")
+    # Pass 1 sets all three (markers last), pass 2 the row heights last with no markers at all,
+    # pass 3 the export settings last with no markers at all: a change of ONE of them must be in
+    # the next stored archive. A pass that fails is a defect of the plugin (the store direction),
+    # not of the order of the stage.
+    ok = True
+    for pass_name in ("markers-last", "rows-last", "export-last"):
+        good, ev = page_doc_data_facts(f"doc-archive-document-page-{pass_name}", None, pass_name)
+        ok = pass_fail(f"doc-archive-document-page-{pass_name}", good, ev) and ok
+    return ok
+
+
+def stage_doc_archive_document_page_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-page-fault", False, "no host or no CLAP: run check.sh build first")
+    ok, ev = page_doc_data_facts("doc-archive-document-page-drop", {"DS_ARA_DOC_FAULT": "drop"})
+    return pass_fail("doc-archive-document-page-fault", not ok, f"the fault run (the record empties the copies) was refused by the check: {ev}")
+
+
+def stage_doc_archive_document_pending() -> bool:
+    """#568 B1: the copies are set by a restore into a document that already has a service, and
+    the page makes ONE write in the window: the scenario `apply-after-record` holds the apply of
+    the worker until a record ran (the row `doc_record_pending` says it ran while pending), so
+    the record is IN the window and not after the apply. The copies stay and the next archive
+    holds them — the record must not overwrite them with the empty service."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-pending", False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail("doc-archive-document-pending", False, why)
+    out = OUT / "doc-archive-document-pending.araarchive"
+    if out.exists():
+        out.unlink()
+    env = {"DS_ARA_SCENARIO": "apply-after-record"}
+    rc, _text, _rows = run_phase(
+        "doc-archive-document-pending", "doc-data-close", CLAP, env,
+        ["--restore-archive", str(archive), "--archive", str(out), "--arg", "pending"],
+    )
+    seen = event_rows("doc-archive-document-pending", "doc_record_pending")
+    stored = json.loads(out.read_text()) if out.exists() else {}
+    back = doc_facts("doc-archive-document-pending-restore", out, {}) if out.exists() else {"rc": 1, "doc": {}}
+    doc = back["doc"]
+    ok = (
+        rc == 0
+        and len(seen) >= 1
+        and stored.get("markers") == DOC_MARKERS_SORTED
+        and stored.get("row_heights") == DOC_ROW_HEIGHTS
+        and back["rc"] == 0
+        and doc.get("markers") == DOC_MARKERS_SORTED
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
+    )
+    return pass_fail(
+        "doc-archive-document-pending",
+        ok,
+        f"the record of the page's write ran in the window of the restore ({len(seen)} row(s) doc_record_pending), "
+        f"the copies stayed: the archive holds markers {len(stored.get('markers') or [])}, "
+        f"row heights {stored.get('row_heights')}; a new process restored markers "
+        f"{len(doc.get('markers') or [])}, row heights {doc.get('row_heights')}",
+    )
+
+
+def stage_doc_archive_document_pending_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-pending-fault", False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail("doc-archive-document-pending-fault", False, why)
+    out = OUT / "doc-archive-document-pending-off.araarchive"
+    if out.exists():
+        out.unlink()
+    # the fault `pending-off`: the record of the window merges again (the way before B1) — it
+    # reads the empty service and writes the page's row heights over the copies, the markers of
+    # the archive are gone
+    env = {"DS_ARA_SCENARIO": "apply-after-record", "DS_ARA_DOC_FAULT": "pending-off"}
+    rc, _text, _rows = run_phase(
+        "doc-archive-document-pending-off", "doc-data-close", CLAP, env,
+        ["--restore-archive", str(archive), "--archive", str(out), "--arg", "pending"],
+    )
+    stored = json.loads(out.read_text()) if out.exists() else {}
+    ok = rc == 0 and not stored.get("markers") and stored.get("row_heights") == {"Snare Top": 3}
+    return pass_fail(
+        "doc-archive-document-pending-fault",
+        ok,
+        f"the fault run (the record of the window wiped the copies) was seen by the check: "
+        f"markers {len(stored.get('markers') or [])}, row heights {stored.get('row_heights')}",
+    )
+
+
+# A wild tempo map as a restore brings one into the project; the exports of the page must not
+# follow it in host mode (N7): the positions come from the host tempo, in song time from the
+# session start (M1c1 sets the song time base of the host for every export command).
+DOC_TEMPO_WILD = {"bpm": 300.0, "steps": [{"t": 0.5, "bpm": 300.0}, {"t": 2.0, "bpm": 60.0}], "meter": [7, 8], "changes": [], "bar1_s": 0.0}
+
+
+def stage_doc_tempo_delivery() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-tempo-delivery", False, "no host or bundle: run check.sh build")
+    d = song_delivery_run("doc-tempo", env={"DS_ARA_SCENARIO": "doc-data:" + json.dumps({"tempo_map": DOC_TEMPO_WILD})})
+    d["region"] = DELIVERY_REGION
+    return print_parts("", delivery_parts(d), ["delivery-ran", "delivery-notempo", "delivery-midi-positions", "delivery-spike-positions", "delivery-audio-positions"])
+
+
+def stage_doc_tempo_delivery_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-tempo-delivery-fault", False, "no host or bundle: run check.sh build")
+    # the plugin uses a map that is not the host's: the positions of the exports move
+    d = song_delivery_run("fault-doc-tempo", {"DS_ARA_DELIVERY_FAULT": "invent-map", "DS_ARA_SCENARIO": "doc-data:" + json.dumps({"tempo_map": DOC_TEMPO_WILD})})
+    d["region"] = DELIVERY_REGION
+    return fault_part("doc-tempo-delivery-fault", delivery_parts(d), "delivery-midi-positions", "the export followed a map that is not the host's")
+
+
+
+def late_job_run(label: str, env: dict | None = None) -> dict:
+    """#568: the page starts a job, the editor closes, the job ends: the next archive of the host
+    carries the events of the job, and a new process restores them."""
+    archive = OUT / f"{label}.ara"
+    if archive.exists():
+        archive.unlink()
+    rc, _summary, rows = run_phase(label, "edit-close", CLAP, env, ["--archive", str(archive)])
+    started = page_reports(rows, "analyse-started")
+    synced = [r for r in rows if r.get("event") == "late_job_synced"]
+    log = (OUT / f"host-{label}.log").read_text(errors="replace") if (OUT / f"host-{label}.log").exists() else ""
+    waits = [json.loads(ln) for ln in log.splitlines() if ln.startswith("{") and '"late_sync_wait"' in ln]
+    seen = any(w.get("seen") for w in waits)
+    name = started[0].get("name") if started else None
+    before = None
+    if started and started[0].get("before"):
+        try:
+            before = json.loads(started[0]["before"]).get("events")
+        except ValueError:
+            before = None
+    blob = {}
+    if archive.exists():
+        try:
+            blob = json.loads(archive.read_text())
+        except ValueError:
+            blob = {}
+    after = (blob.get("events") or {}).get(name) if name else None
+    changed = before is not None and after is not None and after != before
+    rrc, _b = restore_run(f"{label}-r", archive, f"cache-{label}-r") if archive.exists() else (1, {})
+    disk = disk_events(f"cache-{label}-r", name) if name else None
+    ok = (
+        rc == 0
+        and bool(started)
+        and not started[0].get("error")
+        and bool(synced)
+        and seen
+        and changed
+        and rrc == 0
+        and disk == after
+    )
+    ev = (
+        f"rc={rc}, the job started ({len(started)} report(s)), the editor closed, the record ran "
+        f"({len(synced)} row(s), the wait saw it: {seen}); the archive holds the events of the job "
+        f"({changed}: {len(after or [])} hits now, {len(before or [])} before), a new process restored them ({disk == after})"
+    )
+    return {"editor-late-job": (ok, ev)}
+
+
+def stage_editor_late_job() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-late-job", False, "no reference or host")
+    return print_parts("", late_job_run("editor-late-job"))
+
+
+def stage_editor_late_job_fault() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-late-job-fault", False, "no reference or host")
+    parts = late_job_run("editor-fault-late-job", {"DS_ARA_DOC_FAULT": "no-late-sync"})
+    return fault_part("editor-late-job-fault", parts, "editor-late-job", "the plugin does not record the result of the page job after the editor closed")
+
+
 STAGES = {
     "fixture": stage_fixture,
     "reference": stage_reference,
@@ -9445,6 +9914,19 @@ STAGES = {
     "editor-defaults-fault": stage_editor_defaults_fault,
     "doc-archive-export-store": stage_doc_archive_export_store,
     "doc-archive-export-store-fault": stage_doc_archive_export_store_fault,
+    "doc-archive-document": stage_doc_archive_document,
+    "doc-archive-document-fault": stage_doc_archive_document_fault,
+    "doc-archive-document-store": stage_doc_archive_document_store,
+    "doc-archive-document-store-fault": stage_doc_archive_document_store_fault,
+    "doc-archive-document-read-fail": stage_doc_archive_document_read_fail,
+    "doc-archive-document-page": stage_doc_archive_document_page,
+    "doc-archive-document-page-fault": stage_doc_archive_document_page_fault,
+    "doc-archive-document-pending": stage_doc_archive_document_pending,
+    "doc-archive-document-pending-fault": stage_doc_archive_document_pending_fault,
+    "doc-tempo-delivery": stage_doc_tempo_delivery,
+    "doc-tempo-delivery-fault": stage_doc_tempo_delivery_fault,
+    "editor-late-job": stage_editor_late_job,
+    "editor-late-job-fault": stage_editor_late_job_fault,
     "defaults-units": stage_defaults_units,
     "defaults-units-fault": stage_defaults_units_fault,
     "doc-archive-fault": stage_doc_archive_fault,
@@ -9640,7 +10122,10 @@ ORDER = [
     "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
-    "doc-archive", "doc-archive-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault", "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
+    "doc-archive", "doc-archive-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
+    "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
+    "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
+    "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-panic", "doc-panic-fault",
@@ -9655,7 +10140,7 @@ ORDER = [
     "editor-open", "editor-fault", "editor-gui", "editor-gui-fault", "editor-shell", "editor-shell-fault",
     "editor-edit", "editor-edit-fault", "editor-threads", "editor-threads-fault",
     "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault",
-    "editor-edit-sync", "editor-edit-sync-fault", "editor-edit-destroy", "editor-edit-destroy-fault", "editor-regions-keep", "editor-regions-keep-fault", "editor-race-destroy", "editor-race-destroy-fault", "editor-shell-functions", "editor-shell-functions-fault", "editor-shell-report", "editor-shell-report-fault", "editor-no-request", "editor-no-request-fault",
+    "editor-edit-sync", "editor-edit-sync-fault", "editor-edit-destroy", "editor-edit-destroy-fault", "editor-late-job", "editor-late-job-fault", "editor-regions-keep", "editor-regions-keep-fault", "editor-race-destroy", "editor-race-destroy-fault", "editor-shell-functions", "editor-shell-functions-fault", "editor-shell-report", "editor-shell-report-fault", "editor-no-request", "editor-no-request-fault",
     "transport-handover", "transport-handover-fault", "editor-transport", "editor-transport-fault",
     "editor-transport-measure", "editor-transport-measure-fault", "editor-transport-none", "editor-transport-none-fault",
     "editor-transport-deactivate", "editor-transport-deactivate-fault",

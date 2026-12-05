@@ -10,6 +10,10 @@
 //!                          |edit-round|open-first|refuse|bigpost
 //!                          [--cycles N] [--archive <file>] [--arg <text>] [--no-ara]
 //!                          [--late-files <wav>...] [--wait-sync]
+//!                          [--restore-archive <file>]
+//! `--restore-archive <file>` (#568): the host holds the archive and restores it into the
+//! document (after the sources are added, before the editor opens) — the copies of the document
+//! data are set and the apply of the worker races the page of the editor.
 //! `--store-at-edit <file>`: the archive is stored the moment the page's edit report arrives
 //! (modes `edit`, `edit-destroy`, `edit-region`); `edit-destroy` then closes the editor and the
 //! document at once. `edit-region`: after the edit the host trims the region of the edited
@@ -645,6 +649,10 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     let mode = args_value(rest, "--editor-mode").unwrap_or_else(|| "ready".into());
     let cycles: usize = args_value(rest, "--cycles").and_then(|v| v.parse().ok()).unwrap_or(1);
     let archive = args_value(rest, "--archive");
+    // #568: the archive the host holds and restores into the document (the stage
+    // `doc-archive-document-pending`): the copies of the document data are set before the page
+    // of the editor boots, so its record races the apply of the worker
+    let restore_archive = args_value(rest, "--restore-archive");
     let no_ara = arg_flag(rest, "--no-ara");
     let late_files = args_list(rest, "--late-files");
     let wait_sync = arg_flag(rest, "--wait-sync");
@@ -812,7 +820,12 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 return 2;
             }
         };
-        let mut doc = match HostDoc::new(&lib) {
+        let mut doc = match match restore_archive.as_deref() {
+            Some(path) => std::fs::read(path)
+                .map_err(|e| format!("editor: no readable --restore-archive {path}: {e}"))
+                .and_then(|bytes| HostDoc::with_archive(&lib, bytes)),
+            None => HostDoc::new(&lib),
+        } {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("{e}");
@@ -821,6 +834,15 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         };
         if !files.is_empty() && mode != "open-first" {
             if let Err(e) = doc.add_and_analyse(files, "editor") {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+        if restore_archive.is_some() {
+            // #568: the restore sets the copies of the document data on the calling thread and
+            // the worker applies them (`restore_project`) — from here the page of the editor
+            // boots and its writes race the apply
+            if let Err(e) = doc.restore() {
                 eprintln!("{e}");
                 return 2;
             }
@@ -991,6 +1013,11 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 | "deliver" | "exportrows" => Some(mode.as_str()),
                 // the edit mode ends with the event report that follows the edit report
                 "edit" => Some("edit-events"),
+                // #568: the mode ends at the report that the page job was started (the editor
+                // closes then; the job ends later)
+                "edit-close" => Some("analyse-started"),
+                // #568 N6: the page has set the document data (the editor closes then, the host stores)
+                "doc-data-close" => Some("doc-data-set"),
                 "analyse-race" => Some("analyse"),
                 "edit-round" | "open-first" | "edit-region" => Some("follow"),
                 // the page reports the names it got, the host renames and moves, the page reports again
@@ -1559,6 +1586,26 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 );
             }
             ((*gui).destroy.expect("gui.destroy"))(plugin);
+            if mode == "edit-close" && got {
+                // #568: the editor is closed while the job of the page runs. The plugin records
+                // the result of the job on its own (the watcher of #568); the wait is bounded and
+                // false before its action: the row of the record decides, never a sleep.
+                let t = Instant::now();
+                let mut seen = false;
+                while t.elapsed() < Duration::from_secs(45) {
+                    pump(&app);
+                    doc_pump(&doc);
+                    if count_rows("late_job_synced", None) > 0 {
+                        seen = true;
+                        break;
+                    }
+                }
+                println!(
+                    "{{\"event\":\"late_sync_wait\",\"seen\":{},\"ms\":{}}}",
+                    seen,
+                    t.elapsed().as_millis()
+                );
+            }
             if quick && round == 1 && got {
                 // inside the grace period: the editor opens again after a pause that is longer than a tick of the worker and much shorter than the period
                 let t = Instant::now();

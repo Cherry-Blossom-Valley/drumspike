@@ -617,6 +617,35 @@ struct DocShared {
     /// M1d3 (#577): the export settings of the document as the archive keeps them (`formats`, `midi_mode`, `compensate`); empty until the
     /// page sets them or a restore brings them. Lock order: events, settings, export.
     export: Mutex<serde_json::Map<String, Value>>,
+    /// #568: the review markers of the document as the archive keeps them; empty until the page sets
+    /// them or a restore brings them. Lock order: events, settings, export, markers, row_heights,
+    /// tempo_map (the document data are leaf locks of the same store).
+    markers: Mutex<Vec<Value>>,
+    /// #568: the row heights of the document as the archive keeps them (a track name to a positive
+    /// factor); empty until the page sets them or a restore brings them.
+    row_heights: Mutex<serde_json::Map<String, Value>>,
+    /// #568: the tempo map of the document as the archive keeps it, UNTIL the tempo of the host
+    /// replaces it (#560); `None` until the page sets a non-default map or a restore brings one.
+    tempo_map: Mutex<Option<Value>>,
+    /// #568 B1: a restore set the copies of the document data and the worker has not applied
+    /// them to the service yet (`restore_document_data` in `restore_project`). While it is
+    /// set, the record and the round publication merge none of the three fields: the service
+    /// still holds the values of before (for a fresh document, none), and a read of them would
+    /// overwrite the copies with those — the markers of the archive would be gone at the next
+    /// store. P1: a COUNT of the restores whose copies are set, raised BEFORE the first copy
+    /// is written (a record that runs between the copies sees it and reads nothing) and
+    /// lowered when the restore set no copy and after the apply of the worker, also on a
+    /// refusal and when the project failed to open (P2). Two restores that overlap count
+    /// twice, so the apply of the first one does not release the window of the second.
+    restore_pending: AtomicUsize,
+    /// #568 B1: what the service held when a field of the restore was refused, in the shape of
+    /// a read. The record and the round keep the copy of such a field while a read still
+    /// answers the value of the refusal — no change of the user, the refusal left the service
+    /// without the field — and apply a read that answers something else (the user changed the
+    /// field), which clears the entry. Lock order: taken BEFORE the document data locks (the
+    /// record and the round hold it across them); the worker writes it alone; nobody takes a
+    /// document data lock and then this one.
+    doc_refused: Mutex<DocRefused>,
     /// #577 (Q4): the settings of the sources that the archive holds with no result, by source creation index; they wait for the first round of
     /// the source. The whole map is replaced by each restore, and `run_job` hands the entries of live sources to the service.
     kept_seq: Mutex<HashMap<usize, serde_json::Map<String, Value>>>,
@@ -691,6 +720,9 @@ struct DocShared {
     auto_retry: AtomicU64,
     /// M1c3 (#576): the preparation of the files that leave the plugin (made on first use, by `prep()`).
     prep: std::sync::OnceLock<Arc<prepare::Prep>>,
+    /// #568: the late-sync watcher of this document runs (one watcher per document: a close
+    /// while one runs starts no second one, the running watcher covers the later close).
+    late_watcher: std::sync::atomic::AtomicBool,
 }
 
 /// The regions and the rate to map the notes of a source with: those of the last round when
@@ -708,6 +740,12 @@ static IDS_IN_USE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The live documents of this process (the unload of the library cancels their rounds).
 static LIVE_DOCS: Mutex<Vec<std::sync::Weak<DocShared>>> = Mutex::new(Vec::new());
+
+/// #568 B1: set by every record while the scenario `apply-after-record` runs. The apply of the
+/// document data waits for it, so the record of the stage `doc-archive-document-pending`
+/// happens in the window of the restore (the copies are set, the service is not applied yet)
+/// and not after the apply.
+static DOC_RECORD_SEEN: AtomicBool = AtomicBool::new(false);
 
 /// The worker thread runs (it ends on `Msg::Quit`, at the unload of the library).
 static WORKER_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -787,6 +825,11 @@ impl DocShared {
             cache,
             page: svc.page_handle(),
             export: Mutex::new(serde_json::Map::new()),
+            markers: Mutex::new(Vec::new()),
+            row_heights: Mutex::new(serde_json::Map::new()),
+            tempo_map: Mutex::new(None),
+            restore_pending: AtomicUsize::new(0),
+            doc_refused: Mutex::new(DocRefused::default()),
             kept_seq: Mutex::new(HashMap::new()),
             round_regions: Mutex::new(HashMap::new()),
             round_samples: Mutex::new(HashMap::new()),
@@ -817,6 +860,7 @@ impl DocShared {
             states_gate: Arc::new(Mutex::new(selection::PushGate::default())),
             states_last: Mutex::new(None),
             auto_retry: AtomicU64::new(0),
+            late_watcher: std::sync::atomic::AtomicBool::new(false),
             prep: std::sync::OnceLock::new(),
             canceller: svc.canceller(),
             id: Mutex::new(id),
@@ -955,6 +999,38 @@ impl DocShared {
         let fresh_settings = self.read_settings(svc, sid);
         let export_before = self.export.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fresh_export = read_export(svc, sid);
+        // #568: the document data of the archive follow the service at each edit too, read before
+        // the locks (the service calls take no lock of the document). What the document held when
+        // the service was read is kept, so the apply below overwrites only a copy that is still
+        // the one the read saw.
+        let markers_before = self.markers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let rows_before = self.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tempo_before = self.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // #568 B1: while a restore is pending (the copies are set, the apply of the worker is
+        // not done), the read is skipped: the service still holds the values of before, and the
+        // merge would overwrite the copies with them. The check is made before the read — a
+        // read that happens after the worker lowered the count saw the applied values. The
+        // count is raised before the first copy of the restore is written (P1). (Fault
+        // `pending-off`: the old way — the record merges while the apply is pending.)
+        let pending = crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("pending-off")
+            && doc_pending_is(&self.restore_pending);
+        if pending {
+            session().log(
+                json!({"event": "doc_record_pending",
+                    "why": "a restore set the copies of the document data and the apply of the worker is not done"})
+                .to_string(),
+            );
+        }
+        // the scenario `apply-after-record` marks that a record ran (the apply of the stage
+        // `doc-archive-document-pending` waits for it, so the record happens in the window)
+        if crate::test_switch("DS_ARA_SCENARIO").as_deref() == Ok("apply-after-record") {
+            DOC_RECORD_SEEN.store(true, Ordering::SeqCst);
+        }
+        let (fresh_markers, fresh_rows, fresh_tempo) = if pending {
+            (None, None, None)
+        } else {
+            read_doc_data(svc, sid)
+        };
         let mut all = serde_json::Map::new();
         for s in members.iter().filter(|s| !s.removed.load(Ordering::SeqCst)) {
             let Some(track) = s.track.lock().ok().and_then(|t| t.clone()) else {
@@ -1009,6 +1085,37 @@ impl DocShared {
             &export_before,
             fresh_export,
         );
+        // #568: the document data are set with them, after the export (the order of the store) —
+        // only from a read that succeeded, never an empty value (merge_doc_data). The fault
+        // `drop` is the way of an earlier plugin: the copies are emptied, the archive keeps none.
+        if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() == Ok("drop") {
+            *self.markers.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
+            *self.row_heights.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::Map::new();
+            *self.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else {
+            // #568 B1: the refusals of the restore ride along (the leaf beside the document
+            // data): a field the restore refused keeps its copy until a read answers something
+            // else than the value of the refusal (the user changed the field)
+            let mut refused = self.doc_refused.lock().unwrap_or_else(|e| e.into_inner());
+            merge_doc_data(
+                &mut *self.markers.lock().unwrap_or_else(|e| e.into_inner()),
+                &markers_before,
+                fresh_markers,
+                &mut refused.markers,
+            );
+            merge_doc_data(
+                &mut *self.row_heights.lock().unwrap_or_else(|e| e.into_inner()),
+                &rows_before,
+                fresh_rows,
+                &mut refused.rows,
+            );
+            merge_doc_data(
+                &mut *self.tempo_map.lock().unwrap_or_else(|e| e.into_inner()),
+                &tempo_before,
+                fresh_tempo,
+                &mut refused.tempo,
+            );
+        }
         if *cur == all {
             return Ok(false);
         }
@@ -1720,10 +1827,82 @@ impl DocShared {
     }
 
     /// #599: an editor of this document closed. The last one starts the grace period after which the worker removes the audio sets (the close does no file
-    /// work). A document that never made a preparation has nothing to remove: none is made here.
+    /// work). A document that never made a preparation has nothing to remove: none is made here. #568: a job of the page that still runs gets a watcher,
+    /// because a page that is gone can no longer record its result (the status poll is gone) and the next store of the host would miss it.
     fn editor_closed(self: &Arc<Self>) {
         if let Some(p) = self.prep.get() {
             p.editors_closed();
+        }
+        self.sync_late_page_job();
+    }
+
+    /// #568: the last editor closed while a job of the page was queued or running: a watcher waits
+    /// for the end of the job on its own thread and runs the record then (the same read that a
+    /// status poll of the page would trigger, `record_page_edit`), so the next archive of the host
+    /// carries the result. After the record it runs what the page path runs after a record too:
+    /// the wake of the preparation and the change signal (`changed_after`). The watcher ends when
+    /// the job answers, when the controller is being destroyed, or after ten minutes; it never
+    /// touches the host and never waits on the main thread. There is ONE watcher per document: a
+    /// close while one runs starts no second one (it polls the job of the project and covers the
+    /// later close), and its end clears the page-job hint. (Fault `no-late-sync`: no watcher, the
+    /// way of an earlier plugin.)
+    fn sync_late_page_job(self: &Arc<Self>) {
+        if !self.page.page_job_maybe() || crate::test_switch("DS_ARA_DOC_FAULT").as_deref() == Ok("no-late-sync") {
+            return;
+        }
+        let (Some(svc), Some(sid)) = (self.page.service(), self.page.sid()) else {
+            return;
+        };
+        if self.late_watcher.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let doc = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("drumspike-ara-late-sync".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+                let mut recorded = false;
+                loop {
+                    if doc.closing.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let st = svc.analyze_status(&sid);
+                    match st["state"].as_str() {
+                        Some("done") => {
+                            let row = match doc.record_page_edit(&svc, &sid) {
+                                Ok(changed) => json!({"event": "late_job_synced", "doc": doc.id(), "changed": changed}),
+                                Err(e) => json!({"event": "late_job_sync_failed", "doc": doc.id(), "error": e}),
+                            };
+                            session().log(row.to_string());
+                            recorded = true;
+                            break;
+                        }
+                        Some("queued" | "running") => {}
+                        // idle (the job is gone), an error or a closed registry: nothing to record
+                        _ => break,
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                // the watcher is done: the slot is free for a later close and the hint is cleared
+                // (the flag of a job that never ends must not block a later watcher for ever)
+                doc.late_watcher.store(false, Ordering::SeqCst);
+                doc.page.note_page_job(false);
+                if recorded {
+                    // the same follow-up a status poll of the page runs after its record
+                    // (changed_after): the wake of the preparation and the change signal
+                    if let Some(p) = doc.prep.get() {
+                        p.command_done(false, true);
+                    }
+                    let _ = send(session(), Msg::PageSync(doc.clone()));
+                    session().write_out();
+                }
+            });
+        if spawned.is_err() {
+            self.late_watcher.store(false, Ordering::SeqCst);
+            session().log(json!({"event": "late_sync_unspawned", "doc": self.id()}).to_string());
         }
     }
 
@@ -3288,7 +3467,26 @@ impl Session {
         };
         // #577 (S10): the export settings follow the service at each round too (the scenario `export-last:<json>` of the check sets them
         // through the same call as the page, so the store stage proves the store direction)
+        // #568: so do the document data (the scenario `doc-data:<json>` sets the markers, the row heights and the tempo map
+        // through the same calls the page makes, together with the export settings)
         let export_before = doc.export.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // #568: what the document held when the service was read, so the apply after the round
+        // overwrites only a copy that is still the one the read saw
+        let markers_before = doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let rows_before = doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tempo_before = doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // #568 B1: while a restore is pending (the copies are set, the apply of the worker is
+        // not done), the read is skipped: the service still holds the values of before, and the
+        // merge would overwrite the copies with them. The check is made before the read — a
+        // read that happens after the worker lowered the count saw the applied values. The
+        // count is raised before the first copy of the restore is written (P1). (Fault
+        // `pending-off`: the old way — the publication merges while the apply is pending.)
+        let pending = crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("pending-off")
+            && doc_pending_is(&doc.restore_pending);
+        let (fresh_markers, fresh_rows, fresh_tempo) = match (doc.page.service(), doc.page.sid()) {
+            (Some(svc), Some(sid)) if !pending => read_doc_data(&svc, &sid),
+            _ => (None, None, None),
+        };
         let fresh_export = match (doc.page.service(), doc.page.sid()) {
             (Some(svc), Some(sid)) => {
                 if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
@@ -3298,6 +3496,25 @@ impl Session {
                     let mut a = args;
                     a["sid"] = Value::from(sid.clone());
                     let _ = svc.export_last_set(&sid, &a);
+                }
+                if let Some(args) = crate::test_switch("DS_ARA_SCENARIO").ok().and_then(|v| {
+                    v.strip_prefix("doc-data:")
+                        .and_then(|j| serde_json::from_str::<Value>(j).ok())
+                }) {
+                    if let Some(list) = args.get("markers").and_then(Value::as_array) {
+                        let _ = svc.markers_set(&sid, list);
+                    }
+                    if let Some(rows) = args.get("row_heights") {
+                        let _ = svc.row_heights_set(&sid, rows);
+                    }
+                    if let Some(map) = args.get("tempo_map") {
+                        let _ = svc.tempo_map_set(&sid, map);
+                    }
+                    if let Some(e) = args.get("export") {
+                        let mut a = e.clone();
+                        a["sid"] = Value::from(sid.clone());
+                        let _ = svc.export_last_set(&sid, &a);
+                    }
                 }
                 read_export(&svc, &sid)
             }
@@ -3411,6 +3628,30 @@ impl Session {
             &mut doc.export.lock().unwrap_or_else(|x| x.into_inner()),
             &export_before,
             fresh_export,
+        );
+        // #568: the document data are set with them, after the export (the order of the store) —
+        // only from a read that succeeded, and only when nobody changed the copy since the read
+        // (merge_doc_data), so a page edit inside the round is never clobbered. The refusals of
+        // the restore ride along (B1): a field the restore refused keeps its copy until a read
+        // answers something else than the value of the refusal (the user changed the field).
+        let mut refused = doc.doc_refused.lock().unwrap_or_else(|e| e.into_inner());
+        merge_doc_data(
+            &mut *doc.markers.lock().unwrap_or_else(|e| e.into_inner()),
+            &markers_before,
+            fresh_markers,
+            &mut refused.markers,
+        );
+        merge_doc_data(
+            &mut *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()),
+            &rows_before,
+            fresh_rows,
+            &mut refused.rows,
+        );
+        merge_doc_data(
+            &mut *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()),
+            &tempo_before,
+            fresh_tempo,
+            &mut refused.tempo,
         );
         drop(st);
         drop(ev);
@@ -3672,6 +3913,57 @@ impl Session {
                     );
                 }
             }
+            // #568: the document data too, through the same calls the page makes; each value of the
+            // copies is already allow-listed, so a refusal here names a whole field
+            if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("restore-drop") {
+                // #568 B1: the scenario `apply-after-record` widens the window of the restore: the
+                // apply waits until a record ran against the document (the page's write of the
+                // stage `doc-archive-document-pending`), so the record of the stage happens
+                // BEFORE the apply and not after it. The wait is bounded: after 20 s the apply
+                // runs anyway (the stage fails then — the record never came).
+                if crate::test_switch("DS_ARA_SCENARIO").as_deref() == Ok("apply-after-record") {
+                    let t0 = std::time::Instant::now();
+                    while !DOC_RECORD_SEEN.load(Ordering::SeqCst) && t0.elapsed() < std::time::Duration::from_secs(20) {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+                let markers = worker_doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let rows = worker_doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let tempo = worker_doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let refused = svc.restore_document_data(&markers, &rows, tempo.as_ref());
+                if !refused.is_empty() {
+                    session().log(
+                        json!({"event": "restore_refused", "what": "document data", "fields": refused}).to_string(),
+                    );
+                    // #568 B1: a field that the service refused keeps its copy until the user
+                    // changes that field: the service still holds the value it had (for a fresh
+                    // document, none), and a record that reads it must not overwrite the copy
+                    // with it. Remember the value the service holds now, in the shape of a read:
+                    // the record keeps the copy while a read answers the same, and applies a read
+                    // that answers something else. A read that fails here answers the empty value
+                    // (the common case: the service of a fresh document holds none).
+                    if let (Some(s), Some(sid)) = (worker_doc.page.service(), worker_doc.page.sid()) {
+                        let (m, r, t) = read_doc_data(&s, &sid);
+                        let mut st = worker_doc.doc_refused.lock().unwrap_or_else(|e| e.into_inner());
+                        if refused.iter().any(|f| f == "markers") {
+                            st.markers = Some(m.unwrap_or_default());
+                        }
+                        if refused.iter().any(|f| f == "row_heights") {
+                            st.rows = Some(r.unwrap_or_default());
+                        }
+                        if refused.iter().any(|f| f == "tempo_map") {
+                            st.tempo = Some(t.unwrap_or_default());
+                        }
+                    }
+                }
+            }
+            // #568 B1: the apply is done (also when a field was refused): the record and the
+            // round publication may merge the document data again. The count is lowered by
+            // one — two restores that overlap count twice (P1). A restore whose `svc.restore`
+            // failed lowers it in the error branch instead (P2): the copies hold the values
+            // of the archive and the service was never applied, so a read of it must not
+            // overwrite them while the restore was under way.
+            doc_pending_lower(&worker_doc.restore_pending);
             Ok((result, svc.id().to_string(), svc.folder(), svc.home()))
         });
         match outcome {
@@ -3697,7 +3989,15 @@ impl Session {
                 }
                 self.log(row.to_string());
             }
-            Err(e) => self.log(format!("{{\"event\":\"restore_failed\",\"error\":{e:?}}}")),
+            Err(e) => {
+                // #568 P2: a restore whose project failed to open (and one whose worker panicked)
+                // must not leave the pending state set for good — no later change of markers, row
+                // heights or tempo would reach the archive, with no trace. The copies are guarded
+                // from here on by the rule of `merge_doc_data` (the copy equals the value the
+                // read saw): a read of the service answers what it holds, or none.
+                doc_pending_clear_failed(doc, &e);
+                self.log(format!("{{\"event\":\"restore_failed\",\"error\":{e:?}}}"));
+            }
         }
         self.write_out();
         doc.names_changed(false);
@@ -5466,6 +5766,133 @@ fn read_export(svc: &drumspike_app::Service, sid: &str) -> Option<serde_json::Ma
     Some(out)
 }
 
+/// #568: the most markers one archive field may carry, and the biggest single entry (a hostile
+/// archive must not make the restore scan or store without end). A field over a limit is refused
+/// whole, like a field with a damaged entry.
+const MAX_MARKERS: usize = 10_000;
+const MAX_MARKER_ENTRY: usize = 4_096;
+
+/// #568: the limits of a hostile archive on top of the rule of the service. They are checked
+/// at the restore (`dc_restoreObjectsFromArchive`) and at the record too (`read_doc_data`,
+/// P3): a list that the page set above the caps is not taken at the record either — the
+/// restore would refuse it whole and the markers would be lost at the reopen. A negative `t`
+/// is still the rule of the service alone (M2): it reaches the archive.
+fn hostile_markers(list: &[Value]) -> bool {
+    list.len() > MAX_MARKERS
+        || list
+            .iter()
+            .any(|e| serde_json::to_string(e).is_ok_and(|s| s.len() > MAX_MARKER_ENTRY))
+}
+
+/// The allow-list of the markers: the same rule the `markers_set` of the service applies (an
+/// object with a numeric `t` — the service takes a negative `t` too, so the plugin does not
+/// refuse it (M2) — and an optional string `note`). One damaged entry refuses the WHOLE list —
+/// the service refuses the whole list too, so the archive never holds a list that the page
+/// could not set.
+fn allowed_markers(list: &[Value]) -> Option<Vec<Value>> {
+    for e in list {
+        let ok =
+            e.is_object() && e.get("t").and_then(Value::as_f64).is_some() && e.get("note").is_none_or(Value::is_string);
+        if !ok {
+            return None;
+        }
+    }
+    Some(list.to_vec())
+}
+
+/// The allow-list of the row heights: the rule of `row_heights_set` (a positive finite factor).
+/// One damaged entry refuses the whole map, like the service refuses the whole call.
+fn allowed_rows(map: &serde_json::Map<String, Value>) -> Option<serde_json::Map<String, Value>> {
+    if map
+        .iter()
+        .any(|(_, v)| !v.as_f64().is_some_and(|f| f.is_finite() && f > 0.0))
+    {
+        return None;
+    }
+    Some(map.clone())
+}
+
+/// The rule of `merge_export` for the document data: a read that failed (`None`) keeps what the
+/// document holds — never an empty value — and a read that succeeded is applied only when nobody
+/// changed the copy since it was made (`cur == before`, the value the document held when the
+/// service was read). So one lost `markers_get` never wipes the document, and the next store
+/// never writes the loss. A field that the restore refused (`refused` is `Some(value)`, the
+/// value the service held at the refusal) keeps its copy while a read still answers that value;
+/// a read that answers something else is a change of the user, is applied and ends the refusal.
+fn merge_doc_data<T: PartialEq>(cur: &mut T, before: &T, fresh: Option<T>, refused: &mut Option<T>) {
+    if let Some(f) = fresh {
+        if *cur == *before && refused.as_ref() != Some(&f) {
+            *refused = None;
+            *cur = f;
+        }
+    }
+}
+
+/// #568 B1: the fields a restore refused, with the value the service held then (in the shape of
+/// a read — `read_doc_data`). An absent entry is a field that was not refused.
+#[derive(Default, Clone, PartialEq)]
+struct DocRefused {
+    markers: Option<Vec<Value>>,
+    rows: Option<serde_json::Map<String, Value>>,
+    /// The value in the shape of a read: `Some(None)` is the default map of the service.
+    tempo: Option<Option<Value>>,
+}
+
+/// The document-level data of one read: the markers, the row heights and the tempo map, each
+/// `None` when the read failed or the value does not fit (never an empty value).
+type DocData = (
+    Option<Vec<Value>>,
+    Option<serde_json::Map<String, Value>>,
+    Option<Option<Value>>,
+);
+
+/// #568: the document-level data that the archive keeps, read from the service with the same calls
+/// the page makes: the review markers, the row heights and the tempo map of the project. A call
+/// that fails or a value that does not fit the rule of the service gives "none" for that field
+/// alone (`None`), so the archive never loses a field because of another one and never wipes the
+/// copy with an empty value. The limits of a hostile archive are applied here too (P3): a list
+/// above the caps is not taken (one `doc_record_over_cap` row says it), so the archive never
+/// holds a list that the restore would refuse — the last copy that fits stays. The tempo map is
+/// kept only when it is not the default one (the default map removes the document key, and an
+/// absent field restores as "keep what the document holds"). (Faults `drop`: the copies are
+/// emptied at the record, `read-fail`: every read fails.)
+fn read_doc_data(svc: &drumspike_app::Service, sid: &str) -> DocData {
+    if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() == Ok("read-fail") {
+        return (None, None, None);
+    }
+    let markers = svc
+        .markers_get(sid)
+        .ok()
+        .and_then(|m| m["markers"].as_array().cloned())
+        .and_then(|list| allowed_markers(&list))
+        .and_then(|list| {
+            // #568 P3: one rule on both sides — a list above the caps is not taken at the
+            // record either: the restore would refuse it whole and the markers would be lost
+            // at the reopen. The last copy that fits stays and one row says it.
+            if hostile_markers(&list) {
+                session().log(
+                    json!({"event": "doc_record_over_cap", "what": "markers", "count": list.len()})
+                        .to_string(),
+                );
+                None
+            } else {
+                Some(list)
+            }
+        });
+    let rows = svc
+        .row_heights_get(sid)
+        .ok()
+        .and_then(|r| r["heights"].as_object().cloned())
+        .and_then(|map| allowed_rows(&map));
+    let tempo = svc
+        .tempo_map_get(sid)
+        .ok()
+        .filter(|got| got["default"].as_bool() != Some(true))
+        .and_then(|got| got["map"].as_object().cloned())
+        .map(Value::Object);
+    (markers, rows, Some(tempo))
+}
+
 // ---------------------------------------------------------------- archiving
 
 /// The document archive ID of this plugin's factory.
@@ -5554,6 +5981,7 @@ unsafe extern "C" fn dc_storeObjectsToArchive(
         let events = events_guard.clone();
         drop(settings_guard);
         drop(events_guard);
+        // #568: the document data are read after the events and the settings (the order of the locks)
         let blob = state::encode(&state::ArchiveState {
             version: state::ARCHIVE_VERSION,
             archive_id: ARCHIVE_ID.into(),
@@ -5561,6 +5989,9 @@ unsafe extern "C" fn dc_storeObjectsToArchive(
             events,
             sources,
             export: ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            markers: ctl.doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            row_heights: ctl.doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            tempo_map: ctl.doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         });
         if ctl.host.is_null() {
             return 0;
@@ -5582,6 +6013,106 @@ unsafe extern "C" fn dc_storeObjectsToArchive(
 /// The audio of a source is not the stored one: the archive knows the sample count (not 0) and it differs.
 fn audio_changed(stored: i64, now: i64) -> bool {
     stored > 0 && now > 0 && stored != now
+}
+
+/// #568 B1: the pending count of the document data is raised before the first copy of a
+/// restore is written (P1) and lowered when the restore set no copy, after the apply of the
+/// worker, and when the project failed to open (P2). A lower on zero is a no-op: the
+/// `restore-drop` fault and a worker without copies never underflow it.
+fn doc_pending_raise(c: &AtomicUsize) {
+    c.fetch_add(1, Ordering::SeqCst);
+}
+
+fn doc_pending_lower(c: &AtomicUsize) {
+    let _ = c.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+}
+
+#[must_use]
+fn doc_pending_is(c: &AtomicUsize) -> bool {
+    c.load(Ordering::SeqCst) > 0
+}
+
+/// #568 P2: the pending state of a restore whose project failed to open (or whose worker
+/// panicked) is cleared with one report row — left set, no later change of markers, row
+/// heights or tempo would reach the archive, with no trace. A clear on zero writes no row.
+fn doc_pending_clear_failed(doc: &DocShared, why: &str) {
+    if doc_pending_is(&doc.restore_pending) {
+        doc_pending_lower(&doc.restore_pending);
+        session().log(json!({"event": "restore_pending_cleared", "why": why}).to_string());
+    }
+}
+
+/// #568: the copies of the document data of one restore, with the pending count of B1 around
+/// them (P1): the count is raised BEFORE the first copy is written — a record that runs while
+/// the copies are written sees the pending state and does not read the old service (with the
+/// count set after the copies, the first version, such a record overwrites the fresh copy
+/// with the values of before and the markers are gone at the next store) — and lowered again
+/// when the restore set no copy. Two restores that overlap count twice. `between_copies` runs
+/// right after the first copy was written: production passes a no-op, the unit test of P1
+/// places its record there. Returns whether a copy was set.
+fn restore_set_doc_copies(
+    doc: &DocShared,
+    st: &state::ArchiveState,
+    s: &Session,
+    between_copies: &dyn Fn(),
+) -> bool {
+    let mut copies_set = false;
+    let mut first = true;
+    if crate::test_switch("DS_ARA_DOC_FAULT").as_deref() != Ok("restore-drop") {
+        doc_pending_raise(&doc.restore_pending);
+        if !st.markers.is_empty() {
+            match if hostile_markers(&st.markers) {
+                None
+            } else {
+                allowed_markers(&st.markers)
+            } {
+                Some(good) => {
+                    *doc.markers.lock().unwrap_or_else(|e| e.into_inner()) = good;
+                    copies_set = true;
+                    if first {
+                        first = false;
+                        between_copies();
+                    }
+                }
+                None => s.log(
+                    json!({"event": "restore_refused", "what": "markers", "count": st.markers.len()})
+                        .to_string(),
+                ),
+            }
+        }
+        if !st.row_heights.is_empty() {
+            match allowed_rows(&st.row_heights) {
+                Some(good) => {
+                    *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()) = good;
+                    copies_set = true;
+                    if first {
+                        first = false;
+                        between_copies();
+                    }
+                }
+                None => s.log(
+                    json!({"event": "restore_refused", "what": "row heights", "count": st.row_heights.len()})
+                        .to_string(),
+                ),
+            }
+        }
+        if let Some(map) = &st.tempo_map {
+            if drumspike_core::tempo::TempoMap::from_json(map).is_ok() {
+                *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) = st.tempo_map.clone();
+                copies_set = true;
+                if first {
+                    first = false;
+                    between_copies();
+                }
+            } else {
+                s.log(json!({"event": "restore_refused", "what": "tempo map"}).to_string());
+            }
+        }
+        if !copies_set {
+            doc_pending_lower(&doc.restore_pending);
+        }
+    }
+    copies_set
 }
 
 unsafe extern "C" fn dc_restoreObjectsFromArchive(
@@ -5635,6 +6166,16 @@ unsafe extern "C" fn dc_restoreObjectsFromArchive(
             }
         }
         *ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()) = st.export.clone();
+        // #568: the document data are taken value by value through an allow-list (the rule of the
+        // service `markers_set` and `row_heights_set`), so the restore never takes a list that
+        // the page could not set; on top of it the limits of a hostile archive apply (an entry
+        // over the size cap, a list over the count cap). One damaged entry refuses the WHOLE
+        // field, like the service refuses the whole call — the refusal, an empty list and an
+        // absent field all keep what the document holds (the copies of a live document are not
+        // wiped), and one `restore_refused` row says how many entries the field carried. The
+        // pending count of B1 is raised around the copies (P1). (Fault `restore-drop`: nothing
+        // is taken, the way of an earlier plugin.)
+        restore_set_doc_copies(&ctl.doc, &st, s, &|| {});
         // the events of the archive that name a track the plugin can keep (a name that is
         // no path); the others are dropped and the report says how many
         let events_ok: Vec<(&String, &Value)> = st
@@ -6736,6 +7277,299 @@ mod tests {
         let list = vec![json!({"t": 0.75, "v": 100})];
         assert_eq!(service::notes_for(&list, &round.0, round.1, i64::MAX).len(), 1);
         assert_eq!(service::notes_for(&list, &[rec(0.0, 0.5)], 48_000.0, i64::MAX).len(), 0);
+    }
+
+    /// B1: a failed read is `None` and keeps what the document holds; a read that succeeded is
+    /// applied only when nobody changed the copy since it was made.
+    #[test]
+    fn a_failed_read_keeps_the_copy_and_a_changed_copy_is_never_overwritten() {
+        let mut cur = vec![json!({"t": 1.0})];
+        let before = cur.clone();
+        let mut refused = None;
+        merge_doc_data(&mut cur, &before, None, &mut refused);
+        assert_eq!(cur, vec![json!({"t": 1.0})], "a failed read keeps the copy");
+        let fresh = vec![json!({"t": 2.0})];
+        merge_doc_data(&mut cur, &before, Some(fresh), &mut refused);
+        assert_eq!(cur, vec![json!({"t": 2.0})], "a read that succeeded applies");
+        let mut cur = vec![json!({"t": 1.0})];
+        let before = vec![json!({"t": 0.0})];
+        let fresh = vec![json!({"t": 2.0})];
+        merge_doc_data(&mut cur, &before, Some(fresh), &mut refused);
+        assert_eq!(
+            cur,
+            vec![json!({"t": 1.0})],
+            "a copy changed since the read is left alone"
+        );
+        // the tempo copy: a failed read keeps, the default map of the service removes the copy
+        let mut cur: Option<Value> = Some(json!({"bpm": 95.0}));
+        let before = cur.clone();
+        let mut refused = None;
+        merge_doc_data(&mut cur, &before, None, &mut refused);
+        assert_eq!(cur.clone().and_then(|v| v["bpm"].as_f64()), Some(95.0));
+        merge_doc_data(&mut cur, &before, Some(None), &mut refused);
+        assert_eq!(cur, None, "the default map of the service removes the copy");
+    }
+
+    /// B1: a field that the restore refused keeps its copy while a read still answers the value
+    /// the service held at the refusal; a read that answers something else is the change of the
+    /// user, is applied and ends the refusal.
+    #[test]
+    fn a_refused_field_keeps_its_copy_until_the_user_changes_it() {
+        // the archive's markers are in the copies; the service refused the field and holds none
+        let mut cur = vec![json!({"t": 1.0})];
+        let before = cur.clone();
+        let mut refused = Some(Vec::new());
+        // a record while the service still holds the value of the refusal: the copy stays
+        merge_doc_data(&mut cur, &before, Some(Vec::new()), &mut refused);
+        assert_eq!(
+            cur,
+            vec![json!({"t": 1.0})],
+            "the empty read of the refused field keeps the copy"
+        );
+        assert_eq!(
+            refused,
+            Some(Vec::new()),
+            "the refusal holds while the read is the same"
+        );
+        // the user sets markers: the read differs from the value of the refusal, it is applied
+        let fresh = vec![json!({"t": 2.0})];
+        merge_doc_data(&mut cur, &before, Some(fresh.clone()), &mut refused);
+        assert_eq!(cur, fresh, "the change of the user is applied");
+        assert_eq!(refused, None, "the refusal is over");
+        // and a later read applies again: the refusal is gone
+        let mut cur = fresh;
+        let before = cur.clone();
+        let mut refused = None;
+        merge_doc_data(&mut cur, &before, Some(Vec::new()), &mut refused);
+        assert!(cur.is_empty(), "an ordinary empty read applies once more");
+        // a refused field whose service held a value (a live document): that value is no change
+        // of the user either — the copy of the archive stays
+        let mut cur = vec![json!({"t": 9.0})];
+        let before = cur.clone();
+        let mut refused = Some(vec![json!({"t": 3.0})]);
+        merge_doc_data(&mut cur, &before, Some(vec![json!({"t": 3.0})]), &mut refused);
+        assert_eq!(
+            cur,
+            vec![json!({"t": 9.0})],
+            "the pre-restore value of the service is no change"
+        );
+        assert_eq!(refused, Some(vec![json!({"t": 3.0})]));
+    }
+
+    // ------------------------------------------------------------- #568 P1 to P3
+
+    /// A temp service with one open empty project (the reads and the sets of the test answer
+    /// it; nothing is written below the cache folder of the plugin).
+    fn temp_service(tag: &str) -> (drumspike_app::Service, String, PathBuf) {
+        use drumspike_app::{Service, ServiceConfig};
+        use drumspike_core::project::{new_project, save_project};
+        let root = std::env::temp_dir().join(format!("ds-ara-568-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut p = new_project(&root, "Doc").unwrap();
+        save_project(&mut p).unwrap();
+        let svc = Service::new(ServiceConfig::default());
+        svc.set_home(root.join("home"));
+        let sid = svc.project_open(&p.dir.display().to_string()).unwrap()["sid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (svc, sid, root)
+    }
+
+    /// P1: a record that runs while the copies of the restore are being written sees the
+    /// pending state (raised before the first copy) and does not read the old service. With
+    /// the first version — the count set after the copies — this record reads the empty
+    /// service, overwrites the fresh copy and the test fails (red).
+    #[test]
+    fn a_record_between_the_copies_cannot_overwrite_the_fresh_copy() {
+        let doc = DocShared::new();
+        let (svc, sid, root) = temp_service("p1");
+        let merged = Arc::new(AtomicBool::new(false));
+        let d = doc.clone();
+        let flag = merged.clone();
+        let record = std::thread::spawn(move || {
+            // the record runs as soon as the first copy of the restore is written
+            let t0 = std::time::Instant::now();
+            loop {
+                if !d.markers.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                    break;
+                }
+                assert!(
+                    t0.elapsed() < std::time::Duration::from_secs(30),
+                    "the restore never wrote its first copy"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let _ = d.record_page_edit(&svc, &sid);
+            flag.store(true, Ordering::SeqCst);
+        });
+        let st = state::ArchiveState {
+            version: state::ARCHIVE_VERSION,
+            archive_id: String::new(),
+            doc_id: String::new(),
+            events: serde_json::Map::new(),
+            sources: Vec::new(),
+            export: serde_json::Map::new(),
+            markers: vec![json!({"t": 1.0}), json!({"t": 2.0})],
+            row_heights: serde_json::Map::new(),
+            tempo_map: None,
+        };
+        // the restore writes its first copy and waits (the hook; a no-op in production) until
+        // the record of the window has run
+        let hook_flag = merged.clone();
+        let wait_record = move || {
+            let t0 = std::time::Instant::now();
+            while !hook_flag.load(Ordering::SeqCst) {
+                assert!(
+                    t0.elapsed() < std::time::Duration::from_secs(30),
+                    "the record of the window never ran"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        assert!(restore_set_doc_copies(&doc, &st, session(), &wait_record));
+        record.join().unwrap();
+        assert_eq!(
+            *doc.markers.lock().unwrap_or_else(|e| e.into_inner()),
+            st.markers,
+            "the copy of the archive stayed: the record of the window read nothing"
+        );
+        assert!(
+            doc_pending_is(&doc.restore_pending),
+            "the apply of the worker is still pending"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P1: two restores that overlap count twice — the apply of the first one does not
+    /// release the window of the second — and a lower on zero is a no-op (no underflow).
+    #[test]
+    fn two_overlapping_restores_count_twice_and_a_lower_on_zero_is_a_no_op() {
+        let c = AtomicUsize::new(0);
+        doc_pending_raise(&c);
+        doc_pending_raise(&c);
+        assert!(doc_pending_is(&c), "two restores are pending");
+        doc_pending_lower(&c);
+        assert!(
+            doc_pending_is(&c),
+            "the apply of the first restore must not release the window of the second"
+        );
+        doc_pending_lower(&c);
+        assert!(!doc_pending_is(&c), "the second apply ends the pending state");
+        doc_pending_lower(&c);
+        assert!(!doc_pending_is(&c), "a lower on zero does not underflow");
+    }
+
+    /// P2: the clear of a failed restore lowers the count and writes one row; a second clear
+    /// on zero writes no row.
+    #[test]
+    fn a_failed_restore_clears_the_pending_state_with_one_row() {
+        let doc = DocShared::new();
+        doc_pending_raise(&doc.restore_pending);
+        doc_pending_clear_failed(&doc, "the project failed to open: no folder");
+        assert!(
+            !doc_pending_is(&doc.restore_pending),
+            "the failed restore left no pending state"
+        );
+        let rows = session().rows.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("restore_pending_cleared") && r.contains("the project failed to open")),
+            "one row says the clear"
+        );
+        drop(rows);
+        doc_pending_clear_failed(&doc, "again");
+        let rows = session().rows.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !rows.iter().any(|r| r.contains("restore_pending_cleared") && r.contains("again")),
+            "a clear on zero writes no row"
+        );
+    }
+
+    /// P3: one rule on both sides — a list above the caps is not taken at the record either:
+    /// the read answers none, the last copy that fits stays, and one row per refused read
+    /// names the field and its count.
+    #[test]
+    fn a_list_above_the_caps_is_not_taken_at_the_record() {
+        let (svc, sid, root) = temp_service("p3");
+        // the page sets a list above the count cap: the service takes it
+        let long: Vec<Value> = (0..=MAX_MARKERS).map(|i| json!({ "t": i as f64 })).collect();
+        assert!(svc.markers_set(&sid, &long).is_ok(), "the service takes a list above the caps");
+        let (markers, _rows, _tempo) = read_doc_data(&svc, &sid);
+        assert_eq!(markers, None, "a list above the count cap is not taken at the record");
+        // one entry above the size cap
+        let big = json!({"t": 1.0, "note": "x".repeat(MAX_MARKER_ENTRY + 1)});
+        assert!(
+            svc.markers_set(&sid, &[big]).is_ok(),
+            "the service takes an entry above the size cap"
+        );
+        let (markers, _rows, _tempo) = read_doc_data(&svc, &sid);
+        assert_eq!(markers, None, "an entry above the size cap is not taken at the record");
+        // a list that fits is taken
+        assert!(svc.markers_set(&sid, &[json!({"t": 1.0})]).is_ok());
+        let (markers, _rows, _tempo) = read_doc_data(&svc, &sid);
+        assert_eq!(markers, Some(vec![json!({"t": 1.0})]), "a list that fits is taken");
+        // the record keeps the last copy that fits: a refused read is none and keeps it
+        let mut cur = vec![json!({"t": 0.5})];
+        let before = cur.clone();
+        let mut refused = None;
+        merge_doc_data(&mut cur, &before, None, &mut refused);
+        assert_eq!(cur, vec![json!({"t": 0.5})], "the last copy that fits stays");
+        // one row per refused read, with the count of the field
+        let rows = session().rows.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            rows.iter().any(|r| r.contains("doc_record_over_cap") && r.contains("10001")),
+            "one row for the list over the count cap"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("doc_record_over_cap") && r.contains("\"count\":1")),
+            "one row for the entry over the size cap"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// B2 + M2: the allow-list of the markers is the rule of `markers_set` (an object with a
+    /// numeric `t` — the service takes a negative `t` too — and an optional string `note`); one
+    /// damaged entry refuses the WHOLE list, and the limits of a hostile archive refuse at the
+    /// restore only.
+    #[test]
+    fn the_marker_allow_list_is_the_one_of_the_service_and_refuses_the_whole_list() {
+        let good = vec![
+            json!({"t": 1.5, "note": "check the flam"}),
+            json!({"t": 0.5, "id": "m1"}),
+        ];
+        assert_eq!(allowed_markers(&good).map(|l| l.len()), Some(2));
+        // a note that is no string refuses the whole list, like markers_set
+        let mixed = vec![json!({"t": 1.0, "note": "ok"}), json!({"t": 2.0, "note": 5})];
+        assert_eq!(allowed_markers(&mixed), None);
+        assert_eq!(allowed_markers(&[json!({"no_t": 1})]), None, "no numeric t");
+        // M2: the service takes a negative t, so the plugin does not refuse it — one such marker
+        // in the page must not stop the later markers of the user from reaching the archive
+        assert_eq!(
+            allowed_markers(&[json!({"t": -1.0})]).map(|l| l.len()),
+            Some(1),
+            "a negative t is the rule of the service"
+        );
+        // the limits of a hostile archive are the rule of the restore, not of the read
+        assert!(
+            hostile_markers(&[json!({"t": 1.0, "note": "x".repeat(MAX_MARKER_ENTRY + 1)})]),
+            "an entry over the size cap is hostile"
+        );
+        let many: Vec<Value> = (0..=MAX_MARKERS).map(|i| json!({ "t": i as f64 })).collect();
+        assert!(hostile_markers(&many), "a list over the count cap is hostile");
+        assert!(!hostile_markers(&good), "the rule of the service alone is not hostile");
+        // an empty list is allowed by the helper; the restore skips it (an absent field keeps
+        // what the document holds), and the read side stores it as an absent field
+        assert_eq!(allowed_markers(&[]), Some(Vec::new()));
+    }
+
+    /// B2: the row heights refuse the whole map on one damaged entry, like `row_heights_set`.
+    #[test]
+    fn the_row_height_allow_list_refuses_the_whole_map_on_one_damaged_entry() {
+        let good = serde_json::Map::from_iter([("Kick In".to_string(), json!(1.5))]);
+        assert_eq!(allowed_rows(&good).map(|m| m.len()), Some(1));
+        let bad = serde_json::Map::from_iter([("Kick In".to_string(), json!(1.5)), ("Bad".to_string(), json!("tall"))]);
+        assert_eq!(allowed_rows(&bad), None);
     }
 
     fn entry(id: &str, name: &str) -> state::ArchiveSource {
