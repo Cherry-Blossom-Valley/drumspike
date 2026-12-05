@@ -40,6 +40,7 @@ pub mod layer;
 pub mod learn;
 pub mod learn_filter;
 pub mod learn_score;
+pub mod learn_wire;
 pub mod lifecycle;
 pub mod lock;
 pub mod markers;
