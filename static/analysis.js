@@ -109,7 +109,7 @@ async function runReanalyzeSelection(s, keep) {
       before: { events: before }, after: { events: (S.events[name] || []).map(e => ({ ...e })) } });
     setDirtyState(true);   // the service stored the merged hits
     invalidateHits(name); refreshCounts(name); updateStatus();
-    const late = lnRowCopies(name) > 0 && r.n_new > 0 ? `. ${r.n_new} new ${r.n_new === 1 ? "hit" : "hits"} in the range ${r.n_new === 1 ? "was" : "were"} not judged by the copies of this audio file` : "";   // #607: a Re-analyze Selection reads the own example times only; nothing without copies (no DAW track, no host mode)
+    const outText = r.out > 0 ? `. ${r.out} of ${r.judged} new ${r.judged === 1 ? "hit is" : "hits are"} out by the Learn marks of this audio file` : "", lateText = r.unjudged > 0 ? `${r.out > 0 ? " and " : ". "}${r.unjudged} new ${r.unjudged === 1 ? "hit" : "hits"} in the range ${r.unjudged === 1 ? "was" : "were"} not judged by the copies of this audio file` : "", late = outText + lateText;   // #610: the copies judge the new hits of the range; the service counts `judged`, `out` and `unjudged` (none without copies: no DAW track, no host mode)
     setMsg(r.info + late);   // rule 7: the track, the range and "N hits replaced by M"
     reloadFollowers(Array.isArray(r.followers) ? r.followers : followersOf(name));
     if (INS.name === name) syncInspector(true);

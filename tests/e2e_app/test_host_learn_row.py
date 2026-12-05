@@ -355,14 +355,14 @@ def test_after_a_partial_remove_example_the_hint_shows_and_apply_copies_the_mark
     host.keyboard.press("K")
     idle(host)
     m = learn_of(host, sid, A)["marks"][0]
-    assert len(m["at"]) >= 3 and len(learn_of(host, sid, B)["row"][0]["fps"]) == len(m["at"])
+    assert len(m["at"]) >= 3 and learn_of(host, sid, B)["row"][0]["n"] == len(m["at"])
     host.evaluate("([n, id, at]) => B.learnRemove(S.sid, n, id, at).then(r => lnApply(r.track, r.learn, r))", [A, m["id"], m["at"][1]])
     host.evaluate("() => updateStatus()")
     host.wait_for_function("() => document.getElementById('hostLearnNote')")
     host.locator("#hostLearnNote a.hostLearnApply").click()
     idle(host)
     host.wait_for_function("() => !document.getElementById('hostLearnNote')")
-    assert len(learn_of(host, sid, B)["row"][0]["fps"]) == len(m["at"]) - 1
+    assert learn_of(host, sid, B)["row"][0]["n"] == len(m["at"]) - 1
 
 
 # ---------------------------------------------------------------- #607: the check before the copy
@@ -496,13 +496,48 @@ def test_the_standalone_twin_has_no_refusal_and_no_force(plain):
 
 # ---------------------------------------------------------------- #607: Re-analyze Selection and the recipe of the copies
 
-def test_re_analyze_selection_on_a_file_with_copies_says_how_many_new_hits_the_copies_did_not_judge(host):
+def reanalyze_b(page, extra=""):
+    page.evaluate("() => runReanalyzeSelection({ track: 'Kick Sub', t0: 0.0, t1: 4.2 }, false)")
+    page.wait_for_function("() => /re-analyzed/.test(document.getElementById('stMsg').textContent)")
+    return page.locator("#stMsg").inner_text()
+
+
+def test_re_analyze_selection_on_a_file_with_copies_says_how_many_new_hits_the_copies_took_out(host):
     mark(host, A, 1.0, "Shift+K")
     assert learn_of(host, sid_of(host), B)["row"]
-    host.evaluate("() => runReanalyzeSelection({ track: 'Kick Sub', t0: 0.0, t1: 4.2 }, false)")
-    host.wait_for_function("() => /re-analyzed/.test(document.getElementById('stMsg').textContent)")
-    text = host.locator("#stMsg").inner_text()
-    assert "new hits in the range were not judged by the copies of this audio file" in text, text
+    text = reanalyze_b(host)
+    assert re.search(r"\d+ of \d+ new hits? (is|are) out by the Learn marks of this audio file", text), text
+    assert "not judged" not in text, text
+    assert near(grey(host, B), 1.0), "the copies judged the new bleed hit of the range"
+
+
+def test_the_unjudged_line_shows_only_when_the_service_says_so(host):
+    mark(host, A, 1.0, "Shift+K")
+    host.evaluate("""() => { const f = B.reanalyzeSelection; B.reanalyzeSelection = async (...a) => ({ ...(await f(...a)), unjudged: 2, judged: 0, out: 0 }); }""")
+    text = reanalyze_b(host)
+    assert "2 new hits in the range were not judged by the copies of this audio file" in text, text
+
+
+def test_when_hits_are_out_and_unjudged_the_line_shows_both_counts(host):
+    mark(host, A, 1.0, "Shift+K")
+    host.evaluate("""() => { const f = B.reanalyzeSelection; B.reanalyzeSelection = async (...a) => ({ ...(await f(...a)), unjudged: 2, judged: 5, out: 3 }); }""")
+    text = reanalyze_b(host)
+    assert "3 of 5 new hits are out by the Learn marks of this audio file and 2 new hits in the range were not judged by the copies of this audio file" in text, text
+
+
+def test_re_analyze_selection_on_a_file_with_copies_is_one_undo_step_with_the_old_bytes(host):
+    sid = sid_of(host)
+    mark(host, A, 1.0, "Shift+K")
+    before = hits(host, B)
+    n0 = host.evaluate("() => S.undo.length")
+    reanalyze_b(host)
+    assert top(host)[0] == "reanalyze" and top(host)[2] == n0 + 1, "one step"
+    host.evaluate("() => undo()")
+    host.wait_for_function("(n) => S.undo.length === n", arg=n0)
+    host.evaluate("() => flushEvents()")
+    assert hits(host, B) == before, "undo gives the hits back, flags included"
+    stored = invoke(host, "events_get", sid=sid, name=B)["events"]
+    assert [[e["t"], bool(e.get("filtered"))] for e in stored] == before, "and so does the service"
 
 
 def test_the_standalone_re_analyze_selection_message_is_the_old_one(plain):
@@ -779,3 +814,55 @@ def test_apply_asks_the_service_once_for_a_file(big):
     idle(big)
     assert len(calls) == 1, calls
     assert "Apply anyway" in big.locator("#hostLearnNote").inner_text()
+
+
+# ---------------------------------------------------------------- #610: the copies are light on the wire
+
+def test_the_page_holds_no_vectors_and_one_undo_restores_the_copies(host):
+    sid = sid_of(host)
+    mark(host, A, 1.0, "Shift+K")
+    e = host.evaluate("n => S.tracks[n].learn.row[0]", B)
+    assert "fps" not in e and "atk" not in e and e["n"] >= 1 and len(e["ref"]) == 32, e
+    assert host.evaluate("() => JSON.stringify(S.undo[S.undo.length - 1]).length") < 10000, "an undo step holds no vectors"
+    grey_before = grey(host, B)
+    host.evaluate("() => undo()")
+    host.wait_for_function("() => S.undo.length === 0 || S.redo.length === 1")
+    idle(host)
+    assert not (learn_of(host, sid, B) or {}).get("row")
+    host.evaluate("() => redo()")
+    host.wait_for_function("() => S.redo.length === 0")
+    idle(host)
+    assert learn_of(host, sid, B)["row"][0]["n"] == e["n"], "redo got the stored vectors back"
+    assert grey(host, B) == grey_before
+
+
+def test_the_copies_count_and_the_recipe_hint_read_the_light_entry(host):
+    mark(host, A, 1.0, "Shift+K")
+    n = host.evaluate("n => S.tracks[n].learn.row[0].n", B)
+    assert host.evaluate("n => lnRowCopies(n)", B) == n >= 1
+    assert host.evaluate("n => lnRowUnused(n)", B) == 0
+    host.evaluate("n => { S.tracks[n].learn = { ...S.tracks[n].learn, method: 'mfcc-2' }; }", B)
+    assert host.evaluate("n => lnRowUnused(n)", B) == n
+
+
+def test_an_undo_after_the_service_forgot_the_copies_says_so_and_keeps_the_step(host):
+    sid = sid_of(host)
+    mark(host, A, 1.0, "Shift+K")
+    mark(host, A, 2.0, "Shift+K")
+    before = learn_of(host, sid, B)
+    n = host.evaluate("() => S.undo.length")
+    # the first undo needs the copies of the first mark: its light entry names a store entry the service does not hold
+    host.evaluate("""() => { const st = S.undo[S.undo.length - 1].steps.find(x => x.track === 'Kick Sub'); st.before.row.forEach(x => { x.ref = '0'.repeat(32); }); }""")
+    host.evaluate("() => undo()")
+    host.wait_for_function("() => /Undo is not possible for this step/.test(document.getElementById('stMsg').textContent)")
+    idle(host)
+    assert "the Learn data of the DAW track is no longer in memory" in host.locator("#stMsg").inner_text()
+    assert host.evaluate("() => [S.undo.length, S.redo.length]") == [n, 0], "the step stays on its stack"
+    assert learn_of(host, sid, B) == before, "nothing was stored"
+
+
+def test_the_standalone_twin_has_no_light_entry(plain):
+    mark(plain, A, 1.0, "Shift+K")
+    assert "ref" not in plain.evaluate("n => JSON.stringify(S.tracks[n].learn)", A)
+    assert plain.evaluate("() => lnLight(S.tracks['Kick In'].learn)") is False
+    assert plain.evaluate("() => lnApplyOp(S.undo[S.undo.length - 1], true) === undefined") is True, "a plain step answers nothing, as before"

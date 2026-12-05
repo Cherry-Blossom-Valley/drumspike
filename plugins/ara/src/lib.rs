@@ -3483,14 +3483,23 @@ impl Session {
             .to_string(),
         );
         let row = format!(
-            "{{\"event\":\"service\",\"analysis_ms\":{},\"analysis_thread\":\"{:?}\",\"tracks\":\"{}\",\"doc\":\"{}\",\"decode_counts\":{},\"events\":{}}}",
+            "{{\"event\":\"service\",\"analysis_ms\":{},\"analysis_thread\":\"{:?}\",\"tracks\":\"{}\",\"doc\":\"{}\",\"decode_counts\":{},\"events\":{}{}}}",
             result.analysis_ms,
             // the thread the job ran on: the gate proves it is not the request caller's
             std::thread::current().id(),
             result.project_tracks.join(", "),
             id,
             serde_json::to_string(&counts).unwrap_or_else(|_| "{}".into()),
-            service::events_line(&result.events)
+            service::events_line(&result.events),
+            // #610: a key of the row, only when a copy was dropped (without one the row is the row of main, byte for byte)
+            if result.dropped_copies.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ",\"dropped_copies\":{}",
+                    serde_json::to_string(&result.dropped_copies).unwrap_or_else(|_| "[]".into())
+                )
+            }
         );
         if let Ok(mut sr) = self.service_row.lock() {
             *sr = Some(row);
@@ -3674,18 +3683,19 @@ impl Session {
                         *m = result.events.clone();
                     }
                 }
-                self.log(
-                    json!({
-                        "event": "doc_restored",
-                        "doc": id,
-                        "folder": folder.display().to_string(),
-                        "project_tracks": result.project_tracks,
-                        "decodes": result.decode_counts.values().sum::<usize>(),
-                        "service_home": home.display().to_string(),
-                        "events_json": service::events_line(&result.events),
-                    })
-                    .to_string(),
-                );
+                let mut row = json!({
+                    "event": "doc_restored",
+                    "doc": id,
+                    "folder": folder.display().to_string(),
+                    "project_tracks": result.project_tracks,
+                    "decodes": result.decode_counts.values().sum::<usize>(),
+                    "service_home": home.display().to_string(),
+                    "events_json": service::events_line(&result.events),
+                });
+                if !result.dropped_copies.is_empty() {
+                    row["dropped_copies"] = json!(result.dropped_copies); // #610: only when a copy was dropped
+                }
+                self.log(row.to_string());
             }
             Err(e) => self.log(format!("{{\"event\":\"restore_failed\",\"error\":{e:?}}}")),
         }

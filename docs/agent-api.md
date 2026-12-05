@@ -134,6 +134,11 @@ in the command registry decides; a command that only adds, only sets a value bac
   fails changes nothing. Before the copy is stored the pick of `name` runs with the new rule in memory: when the copy would take out,
   or add, more hits than the guard allows (`guard_limit` of the answer: 10 hits or a quarter of the hits, whichever is more), nothing is
   stored and the answer is `refused: true` with `adopted: 0`, `would_out`, `would_add`, `would_hits`. `force: true` (this call only) stores it.
+  #610: the copies in `learn.row` come in answers and in `tracks_get` without their vectors: an entry is `{id, from, kind, at, n, dim, ref}`
+  (`n` vectors of length `dim`; `ref` names the full entry, which the open project keeps). `track_learn_set` takes such an entry back (the
+  page's undo does) and stores the full entry that `ref` names; an unknown `ref` answers 409 and stores nothing; an entry whose `id`,
+  `from`, `kind`, `at`, `n` or `dim` differ from the stored one answers 400. A full entry (with `fps` and `atk`) is still accepted and
+  stored as sent. A project without copies answers the same bytes as before.
 - `track_velocity_set` also writes the new velocities and cut marks to the stored hits (`apply`, default true here; the page sends
   `apply: false` and applies the answer itself). It recomputes every velocity, so it comes before single-hit velocity edits.
 - Export: `export_all` takes `dest` (an absolute, existing, writable folder; default `Exports/` in the project folder), `midi_mode`
@@ -194,6 +199,10 @@ below) an agent sees and edits exactly what the window shows.
   `{track, t0, t1, replaced, n_new, events, info, followers?}`, with `events` the whole stored
   list and `info` the line the page shows (`Kick In: re-analyzed 0.900 to 2.100 s, 3 hits replaced
   by 4`). A follower is refused (409), as in `events_set`.
+  #610: on a file that holds copies of Learn marks (`learn.row`) and a running Learn filter, the normal Learn pick judges the new
+  hits of the range too: the answer adds `judged`, `out` (of them taken out by the filter, grey) and `unjudged` (new hits with no
+  pick hit, or no kept detection: they keep the flags of their own example times). Hits outside the range, edited hits and the
+  number of hits do not change. Without copies the answer has none of the three.
 - `events_get` gives `[{t, v, ...}]` (`t` in seconds, `v` velocity 1 to 127). `events_edit` ops address a hit by its position
   in that list before the call; an added or moved hit must lie within the track (0 s to its `duration`, else 400). A hit you add has `added: true`; a hit you move keeps its detected time in `orig`; an edited hit
   is never cut by the loudness cut. `{op: add, t, v, added: false, orig?}` puts a hit back as a detected one (the page's undo of a delete).
