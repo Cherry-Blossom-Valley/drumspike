@@ -2442,6 +2442,8 @@ fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 if add.is_some() {
                     enable(dc_ref_of(doc.inst), src, 0);
                 }
+                let rounds_before = report_row_count("job");
+                let with_add = add.is_some();
                 (dc.updateAudioSourceContent.expect("updateAudioSourceContent"))(
                     dc_ref_of(doc.inst),
                     src,
@@ -2463,6 +2465,17 @@ fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                     enable(dc_ref_of(doc.inst), src, 1);
                 }
                 let pairs = doc.pairs.clone();
+                if !with_add && rest.iter().any(|a| a == "--no-request") {
+                    // #570: a host that never requests has no "incomplete" flag to wait for right after the update
+                    // call (the plugin plans the new round a moment later, so a loaded machine let `wait_for` return
+                    // before it). Wait for the event instead: the row of the new round in the report (false before the
+                    // update above), bounded by `--wait`. No row in time is no error here: the check reads the rows.
+                    let deadline = Instant::now() + Duration::from_secs(WAIT_SECS.load(Ordering::SeqCst));
+                    while report_row_count("job") <= rounds_before && Instant::now() < deadline {
+                        pump(doc.inst);
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
                 wait_for(doc.inst, &pairs)?;
                 doc.print_all_notes("after-update", None);
             }
@@ -2670,13 +2683,18 @@ fn run_restore_readd(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     }
 }
 
-/// Whether the plugin's report file (`DS_ARA_OUT`, rewritten atomically) holds a row of this event.
-fn report_has_row(event: &str) -> bool {
+/// How many rows of this event the plugin's report file (`DS_ARA_OUT`, rewritten atomically) holds.
+fn report_row_count(event: &str) -> usize {
     let Some(path) = std::env::var("DS_ARA_OUT").ok().filter(|p| !p.is_empty()) else {
-        return false;
+        return 0;
     };
     let needle = format!("\"event\":\"{event}\"");
-    std::fs::read_to_string(path).is_ok_and(|t| t.lines().any(|l| l.contains(&needle)))
+    std::fs::read_to_string(path).map_or(0, |t| t.lines().filter(|l| l.contains(&needle)).count())
+}
+
+/// Whether the plugin's report file holds a row of this event.
+fn report_has_row(event: &str) -> bool {
+    report_row_count(event) > 0
 }
 
 /// `restore-busy`: another document starts a long analysis (`--busy synth:<secs>...`), then
