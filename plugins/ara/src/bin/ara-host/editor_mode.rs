@@ -10,6 +10,10 @@
 //!                          |edit-round|open-first|refuse|bigpost
 //!                          [--cycles N] [--archive <file>] [--arg <text>] [--no-ara]
 //!                          [--late-files <wav>...] [--wait-sync]
+//!                          [--restore-archive <file>]
+//! `--restore-archive <file>` (#568): the host holds the archive and restores it into the
+//! document (after the sources are added, before the editor opens) — the copies of the document
+//! data are set and the apply of the worker races the page of the editor.
 //! `--store-at-edit <file>`: the archive is stored the moment the page's edit report arrives
 //! (modes `edit`, `edit-destroy`, `edit-region`); `edit-destroy` then closes the editor and the
 //! document at once. `edit-region`: after the edit the host trims the region of the edited
@@ -645,6 +649,10 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     let mode = args_value(rest, "--editor-mode").unwrap_or_else(|| "ready".into());
     let cycles: usize = args_value(rest, "--cycles").and_then(|v| v.parse().ok()).unwrap_or(1);
     let archive = args_value(rest, "--archive");
+    // #568: the archive the host holds and restores into the document (the stage
+    // `doc-archive-document-pending`): the copies of the document data are set before the page
+    // of the editor boots, so its record races the apply of the worker
+    let restore_archive = args_value(rest, "--restore-archive");
     let no_ara = arg_flag(rest, "--no-ara");
     let late_files = args_list(rest, "--late-files");
     let wait_sync = arg_flag(rest, "--wait-sync");
@@ -812,7 +820,12 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 return 2;
             }
         };
-        let mut doc = match HostDoc::new(&lib) {
+        let mut doc = match match restore_archive.as_deref() {
+            Some(path) => std::fs::read(path)
+                .map_err(|e| format!("editor: no readable --restore-archive {path}: {e}"))
+                .and_then(|bytes| HostDoc::with_archive(&lib, bytes)),
+            None => HostDoc::new(&lib),
+        } {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("{e}");
@@ -821,6 +834,15 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         };
         if !files.is_empty() && mode != "open-first" {
             if let Err(e) = doc.add_and_analyse(files, "editor") {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+        if restore_archive.is_some() {
+            // #568: the restore sets the copies of the document data on the calling thread and
+            // the worker applies them (`restore_project`) — from here the page of the editor
+            // boots and its writes race the apply
+            if let Err(e) = doc.restore() {
                 eprintln!("{e}");
                 return 2;
             }

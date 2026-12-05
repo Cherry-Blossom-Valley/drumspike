@@ -9409,7 +9409,7 @@ def stage_doc_archive_export_store_fault() -> bool:
 
 # ---- #568: the document-level data of the archive (the markers, the row heights, the tempo map) ----
 
-DOC_MARKERS = [{"t": 1.5, "note": "check the flam"}, {"t": 0.5, "id": "m1"}]
+DOC_MARKERS = [{"t": 1.5, "note": "check the flam"}, {"t": -0.5, "note": "before the start"}, {"t": 0.5, "id": "m1"}]
 DOC_MARKERS_SORTED = sorted(DOC_MARKERS, key=lambda m: m["t"])
 DOC_ROW_HEIGHTS = {"Kick In": 1.5, "Snare Top": 2}
 # A step at t=0 is refused (the service validates a map like a page set: the top-level `bpm` is
@@ -9498,18 +9498,19 @@ def stage_doc_archive_document() -> bool:
         f"({len(dm)} row(s)), row heights {damaged['doc'].get('row_heights')} ({len(dr)}), "
         f"{len(damaged['doc'].get('tracks') or {})} tracks",
     ) and ok
-    # N4: a hostile archive (a negative t, an oversized entry, a list over the count cap)
-    # restores nothing and says so in one row with the count of the entries it carried
+    # N4: a hostile archive (an oversized entry, a list over the count cap) restores nothing and
+    # says so in one row with the count of the entries it carried. A negative t is no longer
+    # hostile (M2: the rule of the service), so the list here carries none.
     hostile = doc_facts(
         "doc-archive-document-hostile-limits",
         archive,
-        {"markers": [{"t": -1.0}, {"t": 1.0, "note": "x" * 5000}, *({"t": i} for i in range(10001))]},
+        {"markers": [{"t": 1.0, "note": "x" * 5000}, *({"t": i} for i in range(10001))]},
     )
     hl = [r for r in hostile["rows"] if r.get("event") == "restore_refused" and r.get("what") == "markers"]
     ok = pass_fail(
         "doc-archive-document-hostile-limits",
-        hostile["rc"] == 0 and not hostile["doc"].get("markers") and len(hl) == 1 and hl[0].get("count") == 10003,
-        f"a hostile archive (a negative t, an oversized entry, 10003 markers) restores nothing: {hl}",
+        hostile["rc"] == 0 and not hostile["doc"].get("markers") and len(hl) == 1 and hl[0].get("count") == 10002,
+        f"a hostile archive (an oversized entry, 10002 markers) restores nothing: {hl}",
     ) and ok
     # an archive without the fields (or with an empty one) keeps what the document holds: nothing
     # is invented, and the markers of a live document are not wiped by an absent field (N5)
@@ -9662,42 +9663,57 @@ def stage_doc_archive_document_read_fail() -> bool:
     return pass_fail("doc-archive-document-read-fail", not ok, f"the fault run (a failed read fills nothing) was refused by the check: {ev}")
 
 
-def page_doc_data_facts(label: str, env: dict | None = None) -> tuple[bool, str]:
-    """#568 N6: the PAGE sets the markers, the row heights and the export settings (the driver
-    mode doc-data-close), the host closes the editor and stores, a new process restores them."""
+def page_doc_data_facts(label: str, env: dict | None = None, pass_name: str = "markers-last") -> tuple[bool, str]:
+    """#568 N6: the PAGE sets the document data (the driver mode doc-data-close, the pass in
+    `--arg`), the host closes the editor and stores, a new process restores them. Pass
+    `markers-last` sets all three (markers last); `rows-last` sets the export settings and then
+    the row heights and no markers at all; `export-last` the row heights and then the export
+    settings: a change of ONE field must reach the next stored archive (the record of the plugin
+    follows every write of the project)."""
     archive = OUT / f"{label}.araarchive"
     if archive.exists():
         archive.unlink()
-    rc, _text, rows = run_phase(label, "doc-data-close", CLAP, env, ["--archive", str(archive)])
+    rc, _text, rows = run_phase(label, "doc-data-close", CLAP, env, ["--archive", str(archive), "--arg", pass_name])
     set_rows = [r for r in rows if r.get("kind") == "doc-data-set"]
     stored = json.loads(archive.read_text()) if archive.exists() else {}
     got = {k: stored.get(k) for k in ("export", "markers", "row_heights")}
     back = doc_facts(f"{label}-restore", archive, {}) if archive.exists() else {"rc": 1, "doc": {}}
     doc = back["doc"]
+    with_markers = pass_name == "markers-last"
     ok = (
         rc == 0
         and bool(set_rows)
         and not (set_rows[0].get("error") if set_rows else "no report")
-        and got["markers"] == DOC_MARKERS_SORTED
+        and set_rows[0].get("pass") == pass_name
         and got["row_heights"] == DOC_ROW_HEIGHTS
         and (got["export"] or {}).get("formats") == ["midi"]
+        and (got["markers"] == DOC_MARKERS_SORTED if with_markers else not got["markers"])
         and back["rc"] == 0
-        and doc.get("markers") == DOC_MARKERS_SORTED
+        and (doc.get("markers") == DOC_MARKERS_SORTED if with_markers else not doc.get("markers"))
         and doc.get("row_heights") == DOC_ROW_HEIGHTS
         and (doc.get("export_last") or {}).get("formats") == ["midi"]
     )
     return ok, (
-        f"the page set the document data ({len(set_rows)} report(s), error {set_rows[0].get('error') if set_rows else 'none'}), "
-        f"the archive holds markers {len(got['markers'] or [])}, row heights {got['row_heights']}, export {got['export']}; "
-        f"a new process restored markers {doc.get('markers')}, row heights {doc.get('row_heights')}, export {(doc.get('export_last') or {}).get('formats')}"
+        f"the page set the document data (pass {pass_name}, {len(set_rows)} report(s), error "
+        f"{set_rows[0].get('error') if set_rows else 'none'}), the archive holds markers "
+        f"{len(got['markers'] or [])}, row heights {got['row_heights']}, export {got['export']}; "
+        f"a new process restored markers {len(doc.get('markers') or [])}, row heights {doc.get('row_heights')}, "
+        f"export {(doc.get('export_last') or {}).get('formats')}"
     )
 
 
 def stage_doc_archive_document_page() -> bool:
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("doc-archive-document-page", False, "no host or no CLAP: run check.sh build first")
-    ok, ev = page_doc_data_facts("doc-archive-document-page")
-    return pass_fail("doc-archive-document-page", ok, "the document data set IN THE PAGE reach the archive and come back in a new process: " + ev)
+    # Pass 1 sets all three (markers last), pass 2 the row heights last with no markers at all,
+    # pass 3 the export settings last with no markers at all: a change of ONE of them must be in
+    # the next stored archive. A pass that fails is a defect of the plugin (the store direction),
+    # not of the order of the stage.
+    ok = True
+    for pass_name in ("markers-last", "rows-last", "export-last"):
+        good, ev = page_doc_data_facts(f"doc-archive-document-page-{pass_name}", None, pass_name)
+        ok = pass_fail(f"doc-archive-document-page-{pass_name}", good, ev) and ok
+    return ok
 
 
 def stage_doc_archive_document_page_fault() -> bool:
@@ -9705,6 +9721,75 @@ def stage_doc_archive_document_page_fault() -> bool:
         return pass_fail("doc-archive-document-page-fault", False, "no host or no CLAP: run check.sh build first")
     ok, ev = page_doc_data_facts("doc-archive-document-page-drop", {"DS_ARA_DOC_FAULT": "drop"})
     return pass_fail("doc-archive-document-page-fault", not ok, f"the fault run (the record empties the copies) was refused by the check: {ev}")
+
+
+def stage_doc_archive_document_pending() -> bool:
+    """#568 B1: the copies are set by a restore into a document that already has a service, and
+    the page makes ONE write in the window: the scenario `apply-after-record` holds the apply of
+    the worker until a record ran (the row `doc_record_pending` says it ran while pending), so
+    the record is IN the window and not after the apply. The copies stay and the next archive
+    holds them — the record must not overwrite them with the empty service."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-pending", False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail("doc-archive-document-pending", False, why)
+    out = OUT / "doc-archive-document-pending.araarchive"
+    if out.exists():
+        out.unlink()
+    env = {"DS_ARA_SCENARIO": "apply-after-record"}
+    rc, _text, _rows = run_phase(
+        "doc-archive-document-pending", "doc-data-close", CLAP, env,
+        ["--restore-archive", str(archive), "--archive", str(out), "--arg", "pending"],
+    )
+    seen = event_rows("doc-archive-document-pending", "doc_record_pending")
+    stored = json.loads(out.read_text()) if out.exists() else {}
+    back = doc_facts("doc-archive-document-pending-restore", out, {}) if out.exists() else {"rc": 1, "doc": {}}
+    doc = back["doc"]
+    ok = (
+        rc == 0
+        and len(seen) >= 1
+        and stored.get("markers") == DOC_MARKERS_SORTED
+        and stored.get("row_heights") == DOC_ROW_HEIGHTS
+        and back["rc"] == 0
+        and doc.get("markers") == DOC_MARKERS_SORTED
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
+    )
+    return pass_fail(
+        "doc-archive-document-pending",
+        ok,
+        f"the record of the page's write ran in the window of the restore ({len(seen)} row(s) doc_record_pending), "
+        f"the copies stayed: the archive holds markers {len(stored.get('markers') or [])}, "
+        f"row heights {stored.get('row_heights')}; a new process restored markers "
+        f"{len(doc.get('markers') or [])}, row heights {doc.get('row_heights')}",
+    )
+
+
+def stage_doc_archive_document_pending_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-document-pending-fault", False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail("doc-archive-document-pending-fault", False, why)
+    out = OUT / "doc-archive-document-pending-off.araarchive"
+    if out.exists():
+        out.unlink()
+    # the fault `pending-off`: the record of the window merges again (the way before B1) — it
+    # reads the empty service and writes the page's row heights over the copies, the markers of
+    # the archive are gone
+    env = {"DS_ARA_SCENARIO": "apply-after-record", "DS_ARA_DOC_FAULT": "pending-off"}
+    rc, _text, _rows = run_phase(
+        "doc-archive-document-pending-off", "doc-data-close", CLAP, env,
+        ["--restore-archive", str(archive), "--archive", str(out), "--arg", "pending"],
+    )
+    stored = json.loads(out.read_text()) if out.exists() else {}
+    ok = rc == 0 and not stored.get("markers") and stored.get("row_heights") == {"Snare Top": 3}
+    return pass_fail(
+        "doc-archive-document-pending-fault",
+        ok,
+        f"the fault run (the record of the window wiped the copies) was seen by the check: "
+        f"markers {len(stored.get('markers') or [])}, row heights {stored.get('row_heights')}",
+    )
 
 
 # A wild tempo map as a restore brings one into the project; the exports of the page must not
@@ -9834,6 +9919,8 @@ STAGES = {
     "doc-archive-document-read-fail": stage_doc_archive_document_read_fail,
     "doc-archive-document-page": stage_doc_archive_document_page,
     "doc-archive-document-page-fault": stage_doc_archive_document_page_fault,
+    "doc-archive-document-pending": stage_doc_archive_document_pending,
+    "doc-archive-document-pending-fault": stage_doc_archive_document_pending_fault,
     "doc-tempo-delivery": stage_doc_tempo_delivery,
     "doc-tempo-delivery-fault": stage_doc_tempo_delivery_fault,
     "editor-late-job": stage_editor_late_job,

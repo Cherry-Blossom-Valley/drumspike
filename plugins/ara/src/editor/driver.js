@@ -1057,17 +1057,25 @@
   /* ---- #568 N6: the page sets the document data itself (the gate line "set in the page") ----
      The values are the ones of the stage `doc-archive-document-page` in check.py. The report
      goes at once: the host closes the editor when it sees it, then stores.
-     markers_set is the LAST call: the record of the plugin follows a write of the project
-     (the pass-through keys row_heights_set and export_last_set record nothing), so the
-     document data of the record hold all three sets when the host stores. */
+     Every one of the three calls is a write of the project with the document effect, so the
+     record of the plugin follows each one (changed_after records every command that writes the
+     project). The order does not matter, and the passes `rows-last` and `export-last` write no
+     markers at all: a change of ONE field must reach the next stored archive. The pass
+     `pending` (the stage `doc-archive-document-pending`) makes one write while the copies of a
+     restore wait for the apply of the worker: its values differ from the ones of the archive,
+     so the stage sees whether the record merged or kept the copies. */
   async function docDataClose() {
-    var err = null;
+    var err = null, pass = T.arg || "markers-last";
+    var setExport = function () { return window.__TAURI__.core.invoke("export_last_set", { sid: S.sid, formats: ["midi"], midi_mode: "per_track", compensate: true }); };
+    var setRows = function (h) { return window.__TAURI__.core.invoke("row_heights_set", { sid: S.sid, heights: h }); };
+    var setMarkers = function () { return window.__TAURI__.core.invoke("markers_set", { sid: S.sid, markers: [{ t: 1.5, note: "check the flam" }, { t: -0.5, note: "before the start" }, { t: 0.5, id: "m1" }] }); };
     try {
-      await window.__TAURI__.core.invoke("export_last_set", { sid: S.sid, formats: ["midi"], midi_mode: "per_track", compensate: true });
-      await window.__TAURI__.core.invoke("row_heights_set", { sid: S.sid, heights: { "Kick In": 1.5, "Snare Top": 2 } });
-      await window.__TAURI__.core.invoke("markers_set", { sid: S.sid, markers: [{ t: 1.5, note: "check the flam" }, { t: 0.5, id: "m1" }] });
+      if (pass === "rows-last") { await setExport(); await setRows({ "Kick In": 1.5, "Snare Top": 2 }); }
+      else if (pass === "export-last") { await setRows({ "Kick In": 1.5, "Snare Top": 2 }); await setExport(); }
+      else if (pass === "pending") { await setRows({ "Snare Top": 3 }); }
+      else { await setExport(); await setRows({ "Kick In": 1.5, "Snare Top": 2 }); await setMarkers(); }
     } catch (e) { err = String(e && e.message || e); }
-    post({ kind: "doc-data-set", error: err });
+    post({ kind: "doc-data-set", error: err, pass: pass });
   }
 
   /* ---- M1b11: the lanes, the menu and the geometry, read from what the page DREW ---- */
