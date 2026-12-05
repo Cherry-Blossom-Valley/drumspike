@@ -2257,12 +2257,31 @@ def readd_disk(cache: str) -> dict:
     return out
 
 
-def readd_run(label: str, archive: Path, files: list, env: dict | None = None, by_name: bool = False, host_args: list | None = None) -> dict:
+def readd_run(label: str, archive: Path, files: list, env: dict | None = None, by_name: bool = False, host_args: list | None = None, damage: str | None = None) -> dict:
     """One restore in a NEW process with a fresh cache, the host reads the audio of every source it was given
-    (the DAW sequence of F6: the cache folder has no file of the source when the document is restored)."""
+    (the DAW sequence of F6: the cache folder has no file of the source when the document is restored).
+    `damage` (F7, #567): start from the cache folder of the run that stored the archive, as the closed session left it, then
+    `closed`: the whole folder is deleted, `audio-gone`: only the `audio` folder of each document is deleted (a purge of a part)."""
+    cache = f"cache-{label}"
+    if damage:
+        ok_store, _a, why = archive_store()
+        if not ok_store:
+            raise RuntimeError(why)
+        target = OUT / cache
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(OUT / "cache-doc-archive", target)
+        if damage == "closed":
+            shutil.rmtree(target)
+        elif damage == "audio-gone":
+            gone = list(target.glob("documents/*/audio"))
+            for d in gone:
+                shutil.rmtree(d)
+            if not gone:
+                raise RuntimeError("no audio folder in the stored cache: the case would prove nothing")
     rc, _text, lines = host_run(
         label, CLAP, ["restore", "--files", *fixture_args(files), "--archive", str(archive), "--enable-access", *(["--no-persistent-id"] if by_name else []), *(host_args or [])],
-        f"cache-{label}", extra=env,
+        cache, extra=env, keep_cache=bool(damage),
     )
     restored = event_rows(label, "doc_restored")
     repairs = event_rows(label, "track_repair")
@@ -2438,13 +2457,13 @@ def empty_cache_errors(label: str, f: dict) -> list:
     return bad
 
 
-def stage_doc_restore_empty_cache(fault: str | None = None) -> bool:
+def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None = None) -> bool:
     """F7 (#567), Gate line 2: an archive that holds hand edits and a hand-set role is restored in a NEW process with an
     EMPTY cache folder (`host_run` removes it) and the same audio from the host. The audio is read again from the host (a
     read that worked), no error row, the track is not offline (the project document on disk names a file of the right
     size with a head hash), the hits, the hand edit and the settings are those of the archive, and at most one round runs.
     Fault run (`no-repair`): the record of the track is not pointed at the new file, so the track stays offline (changed)."""
-    label = "doc-restore-empty-cache" + ("-fault" if fault else "")
+    label = "doc-restore-empty-cache" + (f"-{damage}" if damage else "") + ("-fault" if fault else "")
     if not HOST.exists() or not CLAP.exists():
         return pass_fail(label, False, "no host or no CLAP: run check.sh build first")
     ok_store, archive, why = archive_store()
@@ -2459,7 +2478,7 @@ def stage_doc_restore_empty_cache(fault: str | None = None) -> bool:
     edited = readd_archive("empty-cache", hand)
     eblob = json.loads(edited.read_text())
     env = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
-    f = readd_run(label, edited, FILES, env)
+    f = readd_run(label, edited, FILES, env, damage=damage)
     tracks = [s["track"] for s in eblob["sources"]]
     same, ev = readd_same(f, tracks, eblob["events"])
     got = {r["track"]: r for r in f["repairs"]}.get(track, {})
@@ -2488,6 +2507,22 @@ def stage_doc_restore_empty_cache(fault: str | None = None) -> bool:
 
 def stage_doc_restore_empty_cache_fault() -> bool:
     return stage_doc_restore_empty_cache("no-repair")
+
+
+def stage_doc_restore_empty_cache_closed() -> bool:
+    return stage_doc_restore_empty_cache(None, "closed")
+
+
+def stage_doc_restore_empty_cache_closed_fault() -> bool:
+    return stage_doc_restore_empty_cache("no-repair", "closed")
+
+
+def stage_doc_restore_empty_cache_audio_gone() -> bool:
+    return stage_doc_restore_empty_cache(None, "audio-gone")
+
+
+def stage_doc_restore_empty_cache_audio_gone_fault() -> bool:
+    return stage_doc_restore_empty_cache("no-repair", "audio-gone")
 
 
 def stage_doc_restore_empty_cache_late(fault: str | None = None) -> bool:
@@ -9577,6 +9612,10 @@ STAGES = {
     "doc-readd-fault": stage_doc_readd_fault,
     "doc-restore-empty-cache": stage_doc_restore_empty_cache,
     "doc-restore-empty-cache-fault": stage_doc_restore_empty_cache_fault,
+    "doc-restore-empty-cache-closed": stage_doc_restore_empty_cache_closed,
+    "doc-restore-empty-cache-closed-fault": stage_doc_restore_empty_cache_closed_fault,
+    "doc-restore-empty-cache-audio-gone": stage_doc_restore_empty_cache_audio_gone,
+    "doc-restore-empty-cache-audio-gone-fault": stage_doc_restore_empty_cache_audio_gone_fault,
     "doc-restore-empty-cache-late": stage_doc_restore_empty_cache_late,
     "doc-restore-empty-cache-late-fault": stage_doc_restore_empty_cache_late_fault,
     "doc-readd-unknown-fault": stage_doc_readd_unknown_fault,
@@ -9755,7 +9794,7 @@ ORDER = [
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault", "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
-    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
+    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
