@@ -311,7 +311,7 @@ expected line (it is a host test).
 
 | Test | Red when |
 |---|---|
-| `crates/app/tests/reanalyze.rs::a_range_run_on_a_file_with_copies_judges_the_new_hits_by_the_copies` | A file of kicks and bleed hits, the rule "bleed out" copied from another file. After the run the bleed hits of the range are `filtered`. Fault `no-judge`: they are not. |
+| `crates/app/tests/learn_row.rs::a_range_run_on_a_file_with_copies_judges_the_new_hits_by_the_copies` | A file of kicks and bleed hits, the rule "bleed out" copied from another file. After the run the bleed hits of the range are `filtered`. Fault `no-judge`: they are not. |
 | `...::the_hits_outside_the_range_stay_byte_equal_when_the_copies_judge` | The analysis at sensitivity 120, the run at 20: the hits outside equal the list before. Fault `whole-file-merge`: the plan is stored, outside hits change (352 in the measure). |
 | `...::edited_and_placed_hits_in_the_range_are_never_taken_out` | Keep edited on; an edited hit on a bleed spot keeps its flags. Fault: the copies filter it. |
 | `...::a_new_hit_that_the_pick_lacks_stays_and_is_counted_unjudged` | The candidate file is removed (case A): all new hits stay, `unjudged` equals `n_new`, rule 5 flags apply. Fault: the hits are dropped as `refilter_merge` does. |
@@ -352,3 +352,28 @@ expected line (it is a host test).
 - The time of the hash in `tracks_get` (estimated 17 ms for 24 entries; phase 2 measures).
 - Case B of 6.1 on real audio, and the pick time on a real dense file with room noise.
 - The redo, `tracks_get` and save times on the dense row.
+
+## 10. Rulings of the coordinator (phase 2) and what was built
+
+- R1: option a is built. Options b and c are not built. Option c stays above as "not now", with its numbers.
+- R2, unknown `ref`: a 409, nothing stored, no partial store (`an_unknown_ref_is_refused_and_nothing_is_stored`). The page keeps the step
+  on its stack and shows one line: "Undo is not possible for this step: the Learn data of the DAW track is no longer in memory"
+  (`test_an_undo_after_the_service_forgot_the_copies_says_so_and_keeps_the_step`). For a group the line replaces the generic one.
+- R2, bound of the store: the store drops no entry while the project is open, because the page's undo stack may need any entry and the
+  service cannot know which. It never drops an entry that a stored `learn` refers to. Measured on 8 x 4: 8 entries, 1 128 776 bytes at
+  the start; after 50 actions 89 entries, 4 522 909 bytes. The 50 actions here are the worst case: each marks a bleed hit inside the
+  range of the first mark, so the copy of that mark changes and is stored again (about 70 KB an action). The test bound is 8 MB. A
+  closed project frees the store.
+- R2, who gets full entries: answers are light for everyone in host mode. A full entry that is sent in is accepted and stored as sent
+  (`an_entry_with_vectors_is_still_accepted_and_stored_as_sent`). `docs/agent-api.md` says so.
+- R2, standalone: without `learn.row` every answer is the stored object byte for byte
+  (`a_learn_answer_without_copies_is_the_stored_object_byte_for_byte`). No expected value of a standalone test changed.
+- R3: built as section 6.2. No new dialog. The line of #607 shows only when `unjudged` is above 0.
+- R4: `pick_inputs_with(.., idle_check)` and `learn_refilter_plan_on(.., hits)` skip the one `check_idle` because the caller holds the
+  store guard (test `a_range_run_while_the_store_guard_is_held_can_plan`). Lock order, outer to inner: the store guard of the
+  project (`begin_write`, held by `reanalyze_selection`), then the project mutex (`lock(&op)`, taken in short parts, never held
+  across the plan), then the mutex of the copy store (a leaf: `light` and `expand` take no other lock). The plan takes the project
+  mutex itself and no store guard, so no lock is taken twice.
+- R5: the slow pick is not in this ticket. The numbers of section 3 stay as measured: one action on a row of 4 files with 3001
+  hits each takes 1779 ms, 432 ms for the mark and about 450 ms for each copy.
+- The plugin command list (`ALLOWED` in `plugins/ara/src/editor.rs`) needs no new entry: no new command was added.
