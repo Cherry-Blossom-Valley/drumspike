@@ -98,12 +98,12 @@ service keeps the full entries in a store of the open project: `ref` (SHA-256 of
 digits) to the full entry `{id, from, kind, fps, atk, at}`. The store is a field of `OpenProject` (`registry.rs`). It is not
 in the document and not in the project file.
 
-- Making the wire form: one function `learn_for_wire(&OpenProject, &Map) -> Value`. It adds each full entry to the store (if
+- Making the wire form: `LearnStore::light` (`crates/app/src/learn_wire.rs`). It adds each full entry to the store (if
   absent) and writes the light entry. It leaves a `learn` object without `row` as it is, byte for byte. It is called at
   `learn_json` (3 places), `public_track` (`tracks_get`) and the snapshot of `tracks_remove`.
-- Reading it back: one function `learn_from_wire`. A light entry (`ref`, no `fps`) is replaced by the stored full entry. The
+- Reading it back: `LearnStore::expand`. A light entry (`ref`, no `fps`) is replaced by the stored full entry. The
   full entry is rebuilt from the store only, so the bytes are the stored ones, whatever the page did to numbers. If `id`, `from`,
-  `kind` or `at` of the light entry differ from the stored entry, the call is a 400 (the page changed the entry: it must send
+  `kind`, `at`, `n` or `dim` of the light entry differ from the stored entry, the call is a 400 (the page changed the entry: it must send
   `fps`). An unknown `ref` is a 409 "the copies of this step are not in the service any more", nothing is stored. An entry
   WITH `fps` is accepted as today (agent, old page, test injection) and stored as sent. It is called at
   `track_learn_set_events` (before `check_learn`) and at `tracks_restore` (before the record is read).
@@ -190,7 +190,7 @@ For option a, the four questions of the brief:
 
 ## 4. Part A, question 4: standalone
 
-Without host mode no file has `learn.row`. `learn_for_wire` and `learn_from_wire` return a `learn` object without `row` as it is.
+Without host mode no file has `learn.row`. `LearnStore::light` and `LearnStore::expand` return a `learn` object without `row` as it is.
 No answer of the standalone app changes by one byte. The new code is not called with a `row`. Twin tests that pin it:
 
 - `crates/app/tests/learn_row.rs::a_file_without_copies_is_unchanged_and_adopting_leaves_the_origin_alone`
@@ -394,3 +394,47 @@ expected line (it is a host test).
 On the dense row (3001 hits per file) the 4 answers of one action are 420 099 B (before: 837 399 B); the action takes 1777 ms (before: 1779 ms).
 The times do not change, as predicted. The gain is memory and transfer. The 3 ms of the page engine for a 3.4 MB parse and the 0.8 MB heap of
 one undo step are gone with the vectors; the web view IPC was not measured.
+
+## 11. Review round 1 (head 43cc600): what changed
+
+- **F1, the plugin archive (data loss, fixed).** The plugin keeps a document archive beyond one life of the service. `settings_of`
+  (`plugins/ara/src/service.rs`) read `tracks_get`, and `learn` is a setting, so the archive kept LIGHT entries. After a reload of
+  the DAW session the new service has an empty store, so a light entry named a store that was not there. Fix: the service has
+  `Service::tracks_get_full` (not a command, so the page and the agent API cannot reach it). It is `tracks_get` with every `learn.row`
+  expanded from the store. `settings_of` uses it. Everything that the plugin keeps beyond one life of the service holds FULL
+  entries. The archive size for this field is back to the size of main: 141 176 bytes for each file with 63 copies, 3.4 MB for the
+  24 peer files of 8 x 4. That is accepted.
+  Places of `plugins/ara` that read an answer of the service (the lines are of head 43cc600):
+  - `service.rs:884` (`without_role_noops`): reads `role`, `role_source` of `tracks_get`: safe, no `learn`.
+  - `service.rs:1004` and `service.rs:1530`: `tracks_remove` with a snapshot, then `tracks_restore` of the same row in the same call
+    (the new record, else the old row back). The store of that service holds the entries (the snapshot made them light), and
+    nothing is kept across a restart: safe.
+  - `service.rs:1092`: reads `role` and `note` of `tracks_get`: safe.
+  - `service.rs:1567`: reads `status`, `role`, `note` of `tracks_get`: safe.
+  - `service.rs` `restore` and the first-round overlay: they lay the archive over a record with `overlay_settings`. With full
+    entries from the archive of this build this is safe. Fixed: the defence below.
+  - `settings_of`: fixed (`tracks_get_full`). Its callers (`lib.rs:913, 927, 937, 1006, 3409`) keep the map in the document.
+  - `prepare.rs:1119`: `tracks_get` for the follower refresh and the notes: no `learn`, safe.
+- **F1, the defence on restore.** An archive entry of `learn.row` without vectors (a light entry that an earlier build wrote) is no
+  copy. `overlay_settings_report` leaves it out, the track is made without that copy, and the log row `doc_restored` carries
+  `dropped_copies` (`<track>: <mark id> of <origin file>`). Nothing else of the track is lost. The page shows the "does not follow"
+  hint for that audio file, because the origin still holds the mark. Tests in the plugin crate:
+  `an_archive_keeps_the_copies_with_their_vectors_and_a_new_service_restores_them` (red with `DS_ARA_ARCHIVE_FAULT=light`, the
+  archive keeps the answer of `tracks_get` as it is) and `a_light_entry_in_an_archive_drops_only_that_copy_and_the_report_names_it`.
+  No stage of `check.py` was extended: a stage that stores and restores an archive in a new process would need more than about 80
+  lines. The two unit tests make a new service from the stored settings, which is the same step.
+- **F2.** `tracks_restore` checks a restored `learn` that holds a `row` with `check_learn`, after the expand. A hand-made entry
+  `{id, from, kind}` is a 400 and nothing is stored (`a_restored_entry_without_vectors_is_refused_and_nothing_is_stored`).
+- **F3.** The test `a_flag_that_an_own_forget_example_set_is_not_cleared_by_the_copies` builds a pair of hits 22 ms apart, an own
+  Forget example on the second one, so rule 5 takes the first one out by its example time. It is green without a change of the code:
+  the pick of the copies takes that hit out too. The code stays as it is. I could not build a case on a synthetic file in which the
+  plan calls a hit good that rule 5 took out by an example time.
+- **F4.** When `unjudged` and `out` are both above 0 the line shows both counts.
+- **F5.** The changed-entry test also covers `dim` and a missing `ref`. The rule of the counts: edited hits are not judged and
+  not counted, so `judged + unjudged` is `n_new` minus the edited hits of the range
+  (`the_answer_counts_judged_out_and_unjudged`, with one edited hit in the range).
+- **F6.** The content id hashes the numbers directly (`feed`, about 35 lines), with no JSON text. Equal content gives an equal
+  id. `tracks_get` of 8 x 4 takes 5.0 ms (it was 14.8 ms in the first version, 5.5 ms on main).
+- **Behaviour change in host mode.** An undo or a redo of a plain step whose `learn` holds light copies now waits for the service
+  (`lnApplyOp` answers its promise, as inside a group). A refused one leaves the step on its stack. A step without light copies,
+  and every standalone step, answers nothing, as before.
