@@ -1442,6 +1442,146 @@ fn pair_row(tag: &str) -> (Row, Vec<f64>) {
     )
 }
 
+/// #616: a row of FOUR audio files of one DAW track, all at 48 kHz: each holds `n` kicks and `n` clicks (the shape
+/// of the dense measure of #610, small here: the same input for the byte test and the measure).
+fn row4(tag: &str, n: usize, step: f64) -> Row {
+    let root = tmp(tag);
+    let svc = service_dsp();
+    svc.set_home(root.join("home"));
+    let (kicks, clicks) = grid(n, step);
+    let dur = kicks.last().unwrap() + 1.5;
+    let x = mix(&kick_signal(&kicks, dur, 48_000), &click_signal(&clicks, dur, 48_000));
+    let specs: Vec<Spec> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|&name| Spec {
+            name,
+            role: "kick",
+            note: 36,
+            x: x.clone(),
+            sr: 48_000,
+        })
+        .collect();
+    let dir = project(&root, "Row", &specs);
+    let sid = svc.project_open(&dir.display().to_string()).unwrap()["sid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    svc.analyze_start(&sid, None, None, None).unwrap();
+    wait_done(&svc, &sid);
+    Row {
+        dir,
+        svc,
+        sid,
+        kicks,
+        clicks,
+    }
+}
+
+/// #616: one Learn action on the row: one Learn This on file a and one copy on each other file (the page's Apply:
+/// `track_learn_mark`, then `track_learn_adopt` per peer, `force` so the measure never stops at the guard).
+fn one_action(r: &Row) -> String {
+    let m = r
+        .svc
+        .track_learn_mark(&r.sid, "a", "this", None, Some(first_of(r, "a", &r.kicks)))
+        .unwrap();
+    let id = m["mark"]["id"].as_str().unwrap().to_string();
+    for p in ["b", "c", "d"] {
+        r.svc
+            .track_learn_adopt_with(&r.sid, p, "a", Some(std::slice::from_ref(&id)), true)
+            .unwrap();
+    }
+    id
+}
+
+/// #616: the bytes of the project document after the action: the `.drumspike` JSON with the wall-clock keys
+/// (`created`, `modified`) and the absolute paths of the temporary root taken out. Two builds of the same input
+/// then compare byte for byte; the bytes of the serial path are the bytes that main gives.
+fn project_bytes(r: &Row) -> String {
+    r.svc.project_save(&r.sid).unwrap();
+    let f = std::fs::read_dir(&r.dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| e.path().extension().is_some_and(|x| x == "drumspike"))
+        .unwrap()
+        .path();
+    let s = String::from_utf8(std::fs::read(&f).unwrap()).unwrap();
+    let root = r.dir.parent().unwrap().to_string_lossy().to_string();
+    let mut v: Value = serde_json::from_str(s.replace(&root, "<root>").as_str()).unwrap();
+    strip_volatile(&mut v);
+    v.to_string()
+}
+
+/// #616: the keys that differ between two builds of the same project: the wall-clock times (`created`,
+/// `modified`, the `mtime` of the source records).
+fn strip_volatile(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.shift_remove("created");
+            o.shift_remove("modified");
+            o.shift_remove("mtime");
+            for x in o.values_mut() {
+                strip_volatile(x);
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                strip_volatile(x);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// #616: one action on a row of 4 audio files gives the same project bytes as the serial path (the bytes that main
+/// gives): `DRUMSPIKE_REFINE_SERIAL` keeps the one-by-one refinement of main, without it the refinements run on all
+/// cores. The pick runs in both orders with the same input, so the parallel split changed no byte.
+#[test]
+fn one_action_on_a_row_of_4_files_leaves_the_project_bytes_of_the_serial_path() {
+    unsafe { std::env::set_var("DRUMSPIKE_REFINE_SERIAL", "1") };
+    let serial = row4("lr4_bytes_serial", 20, 0.3);
+    let m = one_action(&serial);
+    let bytes_serial = project_bytes(&serial);
+    unsafe { std::env::remove_var("DRUMSPIKE_REFINE_SERIAL") };
+    let parallel = row4("lr4_bytes_parallel", 20, 0.3);
+    let m2 = one_action(&parallel);
+    let bytes_parallel = project_bytes(&parallel);
+    assert_eq!(m, m2, "the mark id is the same");
+    for p in ["b", "c", "d"] {
+        let row = full_learn_of(&parallel, p)["row"].as_array().expect("the copies exist").clone();
+        assert_eq!(row.len(), 1, "{p}: {row:?}");
+        assert!(row[0]["fps"].as_array().is_some_and(|f| !f.is_empty()), "{p} holds vectors");
+    }
+    assert_eq!(
+        bytes_parallel, bytes_serial,
+        "the project bytes of the parallel action are the serial bytes"
+    );
+}
+
+/// #616: the measure of the dense row (4 audio files of 10 minutes, 3001 hits each), run by hand in a release build:
+/// `cargo test -p drumspike-app --release --test learn_row measure_dense_row_of_4 -- --ignored --nocapture`.
+/// The action runs once on the serial path (`DRUMSPIKE_REFINE_SERIAL`, the time of main) and once in parallel,
+/// each on a fresh row of the same input, and prints both times and the ratio. The ratio is 2.0 or more on the
+/// same host (measured 2026-12-05, 20 cores: 2574 ms before, 744 ms after, ratio 3.46).
+#[test]
+#[ignore = "a measurement: four files of 10 minutes"]
+fn measure_dense_row_of_4_files_of_ten_minutes() {
+    use std::time::Instant;
+    unsafe { std::env::set_var("DRUMSPIKE_REFINE_SERIAL", "1") };
+    let before = row4("lr4_dense_serial", 3001, 0.2);
+    let t = Instant::now();
+    let _ = one_action(&before);
+    let before_ms = t.elapsed().as_secs_f64() * 1000.0;
+    unsafe { std::env::remove_var("DRUMSPIKE_REFINE_SERIAL") };
+    let after = row4("lr4_dense_parallel", 3001, 0.2);
+    let t = Instant::now();
+    let _ = one_action(&after);
+    let after_ms = t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "#616 one Learn action on a dense row of 4 files (3001 hits each): before {before_ms:.0} ms, after {after_ms:.0} ms, ratio {:.2}",
+        before_ms / after_ms
+    );
+}
+
 #[test]
 fn a_flag_that_an_own_forget_example_set_is_not_cleared_by_the_copies() {
     let (r, pairs) = pair_row("m16_rule5");
