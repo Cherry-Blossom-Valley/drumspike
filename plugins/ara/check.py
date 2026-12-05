@@ -2246,13 +2246,14 @@ def readd_archive(name: str, edit) -> Path:
     return out
 
 
-def readd_disk(cache: str, skip: frozenset = frozenset()) -> dict:
+def readd_disk(cache: str, skip: dict | None = None) -> dict:
     """Track -> (size of the source record, size of the file it names): what the project document on disk says.
     `skip`: documents that stood in the cache folder before the run (the stored session's own folder in a damage case);
-    they are not the run's document and their order against it is the order of random ids."""
+    they are not the run's document and their order against it is the order of random ids.
+    `skip` maps each to its mtime: a document that the run rewrote (the same folder, an audio-gone case) counts again."""
     out: dict = {}
     for doc in project_docs(cache):
-        if doc in skip:
+        if skip and doc in skip and doc.stat().st_mtime_ns == skip[doc]:
             continue
         for name, t in tracks_of_doc(doc).items():
             src = t.get("source") or ((t.get("segments") or [{}])[0].get("source")) or {}
@@ -2283,7 +2284,7 @@ def readd_run(label: str, archive: Path, files: list, env: dict | None = None, b
                 shutil.rmtree(d)
             if not gone:
                 raise RuntimeError("no audio folder in the stored cache: the case would prove nothing")
-    stood = frozenset(project_docs(cache)) if damage else frozenset()
+    stood = {d: d.stat().st_mtime_ns for d in project_docs(cache)} if damage else {}
     rc, _text, lines = host_run(
         label, CLAP, ["restore", "--files", *fixture_args(files), "--archive", str(archive), "--enable-access", *(["--no-persistent-id"] if by_name else []), *(host_args or [])],
         cache, extra=env, keep_cache=bool(damage),
