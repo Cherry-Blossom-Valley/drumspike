@@ -109,6 +109,20 @@ with the lock order events, settings, export, markers, row_heights, tempo_map.
   the worker lowers the count after the apply, and the error branch of a failed project clears it
   with one `restore_pending_cleared` row (P2).
 
+Two rules for what a restore may bring and keep (#568, D1 and D2):
+
+- D1, export tempo in host mode: an export never uses the tempo map that the plugin project stores
+  (a restore fills it, but it is the copy of the page, not a tempo of the host). With a tempo from
+  the host the export uses it. With none it uses the default map (120 BPM, 4/4). `HostTime::tempo`
+  in `deliver.rs` answers the default map and never `None`, so the app does not fall back to the
+  stored map. The app and the core stay as they are.
+- D2, a restore keeps what the project on disk holds for absent fields: `DocService::restore`
+  reads the project file before it writes the new one and carries over the markers, the row
+  heights, the tempo map, the export settings and the compensate flag. The fields that the archive
+  carries override them afterwards (`restore_document_data`, `restore_export`). The export settings
+  and the compensate flag live in the same document, and the same loss would hit them, so they
+  are carried too. A file that is missing or does not parse gives the empty start as before.
+
 ## 4. The analysis that ends after the editor was closed
 
 Today: the page starts a job (`analyze_start` through the shell) and polls `analyze_status`; the
@@ -140,13 +154,13 @@ records the result as before, and a second record of the watcher is a no-op read
 | Stage | Proves | Fault run (switch) and the reason it fails |
 |---|---|---|
 | unit tests in the crate (`crate` stage) | the three fields round-trip; an archive of an earlier plugin loads and writes none; a damaged field of any shape reads as "none" and the hits stay; a newer version is refused; a failed read keeps the copy and a copy changed since the read is never overwritten; a field the restore refused keeps its copy while a read answers the value of the refusal, and a change of the user is applied and ends the refusal (B1); a record between the copies of the restore cannot overwrite the fresh copy, and two restores that overlap count twice (P1); the clear of a failed restore lowers the count with one row (P2); a list above the caps is not taken at the record, the last copy that fits stays and one row names it (P3); the allow-lists refuse a whole field on one damaged entry, and the limits of a hostile archive refuse at the restore only (M2: a negative `t` is the rule of the service) | none (the fault runs of the same rules are the stages below) |
-| `doc-archive-document` | the markers, row heights and tempo map of a stored archive are back in the project after a restore in a new process (the hits are still there; a marker with a negative `t` round-trips, M2); a note that is no string restores ZERO markers (the rule of `markers_set`); a damaged entry refuses its whole field; a hostile archive (an oversized entry, a list over the count cap) restores nothing with one `restore_refused` row; an archive without the fields keeps what the document holds, and a second reopen without the fields keeps the markers the live project holds (N5) | `DS_ARA_DOC_FAULT=restore-drop`: the project has no markers |
+| `doc-archive-document` | the markers, row heights and tempo map of a stored archive are back in the project after a restore in a new process (the hits are still there; a marker with a negative `t` round-trips, M2); a note that is no string restores ZERO markers (the rule of `markers_set`); a damaged entry refuses its whole field; a hostile archive (an oversized entry, a list over the count cap) restores nothing with one `restore_refused` row; an archive without the fields keeps what the document holds, and a second reopen without the fields keeps the markers, row heights and tempo map the project holds (N5, D2) | `DS_ARA_DOC_FAULT=restore-drop`: the project has no markers |
 | `doc-archive-document-store` | the plugin sets the document data as the page does (the scenario `doc-data:<json>` goes through `markers_set`, `row_heights_set`, `tempo_map_set`, `export_last_set`), the archive holds all four, and a new process restores them | `DS_ARA_DOC_FAULT=drop`: the archive holds none of the three |
 | `doc-archive-document-read-fail` | a failed read of the document data fills and overwrites nothing (B1) | `DS_ARA_DOC_FAULT=read-fail`: the archive holds none of the three |
 | `doc-archive-document-page` | the document data are set IN THE PAGE (the driver mode `doc-data-close` invokes the calls of the page) in three passes: all three with the markers last; then the row heights last with NO markers written; then the export settings last with no markers written. A change of ONE field must be in the next stored archive (the record follows every write of the project), so a pass that fails is a defect of the plugin, not of the order of the stage | `DS_ARA_DOC_FAULT=drop`: the record empties the copies, the archive holds none |
 | `doc-archive-document-pending` | B1: the copies are set by a restore into a document that already has a service and the page makes ONE write in the window (the scenario `apply-after-record` holds the apply of the worker until a record ran; the row `doc_record_pending` says the record ran while pending): the copies stay and the next archive holds them, a new process restores them | `DS_ARA_DOC_FAULT=pending-off`: the record of the window reads the empty service and merges — the page's row heights stand in the archive and the markers are gone |
 | `editor-late-job` | the page sets a detection setting that changes the events of the next analysis and starts a job; the host closes the editor at the report; the record of the plugin runs (`late_job_synced`, the bounded wait of the host saw it), the next archive holds the events of the job (not the ones before), and a new process restores them | `DS_ARA_DOC_FAULT=no-late-sync`: no record runs, the archive holds the events from before the job |
-| `doc-tempo-delivery` | a wild tempo map sits in the project (as a restore brings one) and the exports of the page do not move in host mode: the MIDI and spike positions come from the host tempo, in song time from the session start (M1c1 sets the song time base of the host for every export command) | `DS_ARA_DELIVERY_FAULT=invent-map`: the export followed a map that is not the host's, the positions move |
+| `doc-tempo-delivery` | a wild tempo map sits in the project (as a restore brings one) and the exports of the page do not move in host mode: the MIDI and spike positions come from the host tempo, in song time from the session start (M1c1 sets the song time base of the host for every export command); the tempo and meter events of the exported MIDI are the default map (120 BPM, 4/4) when the host gives no tempo (D1) | `DS_ARA_DELIVERY_FAULT=stored-map`: the answer before the fix (no host tempo gives no map, the app uses the stored one): the note-ons move by tens of thousands of samples and the MIDI carries the wild tempo and meter events |
 
 `DS_ARA_DOC_FAULT` (kind fault) and the new values of `DS_ARA_SCENARIO` and `DS_ARA_EDITOR_MODE`
 are registered in `switches.json`; the README table is made from it (`check.py write-readme`).
