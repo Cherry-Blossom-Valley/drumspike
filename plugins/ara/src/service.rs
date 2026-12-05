@@ -379,10 +379,15 @@ pub const SETTINGS: [&str; 14] = [
 ];
 
 /// The settings of the tracks `names` as the service holds them now (N10), by track name: the answer of
-/// `tracks_get` without the computed keys. The events, segments and source are not in it. `None` when the
-/// service cannot answer (the caller keeps what it had).
+/// `tracks_get_full` (#610: the archive outlives the service, so the Learn copies come with their vectors; the answer of
+/// `tracks_get` shows them light, and a new service could not read a light entry) without the computed keys. The events,
+/// segments and source are not in it. `None` when the service cannot answer (the caller keeps what it had).
 pub fn settings_of(svc: &Service, sid: &str, names: &[String]) -> Option<Map<String, Value>> {
-    let all = svc.tracks_get(sid).ok()?;
+    let all = if switch("DS_ARA_ARCHIVE_FAULT").as_deref() == Some("light") {
+        svc.tracks_get(sid).ok()? // the fault run: the archive keeps the answer of the track list as it is
+    } else {
+        svc.tracks_get_full(sid).ok()?
+    };
     let mut out = Map::new();
     for n in names {
         if let Some(obj) = all["tracks"][n.as_str()].as_object() {
@@ -433,6 +438,15 @@ fn setting_type_ok(key: &str, v: &Value) -> bool {
 /// (R2): only the keys of [`SETTINGS`], and the role keys only when the archive holds a role. When the
 /// result is not a valid track record (a wrong type in a hostile archive) there is no overlay (`None`).
 fn overlay_settings(base: &Value, settings: &Map<String, Value>) -> Option<Value> {
+    overlay_settings_report(base, settings).map(|(v, _)| v)
+}
+
+/// [`overlay_settings`] and the copies of Learn marks it left out (#610): an archive entry of `learn.row` without vectors
+/// (a light entry of an archive that an earlier build wrote; its `ref` names a store that this service does not have) is no
+/// copy. The track is made without it, and the report names it as `<mark id> of <origin file>`. Nothing else of the track
+/// is lost, and the page shows the "does not follow" hint for the audio file (the origin still holds the mark).
+fn overlay_settings_report(base: &Value, settings: &Map<String, Value>) -> Option<(Value, Vec<String>)> {
+    let mut left_out: Vec<String> = Vec::new();
     let has_role = settings.get("role").is_some_and(Value::is_string);
     let mut v = base.clone();
     for (k, val) in settings {
@@ -444,7 +458,25 @@ fn overlay_settings(base: &Value, settings: &Map<String, Value>) -> Option<Value
         }
         v[k.as_str()] = val.clone();
     }
-    serde_json::from_value::<Track>(v.clone()).is_ok().then_some(v)
+    if let Some(row) = v.get_mut("learn").and_then(|l| l.get_mut("row")).and_then(Value::as_array_mut) {
+        row.retain(|e| {
+            let full = e.get("fps").is_some();
+            if !full {
+                left_out.push(format!(
+                    "{} of {}",
+                    e.get("id").and_then(Value::as_str).unwrap_or("?"),
+                    e.get("from").and_then(Value::as_str).unwrap_or("?")
+                ));
+            }
+            full
+        });
+        if row.is_empty() {
+            if let Some(l) = v.get_mut("learn").and_then(Value::as_object_mut) {
+                l.shift_remove("row");
+            }
+        }
+    }
+    serde_json::from_value::<Track>(v.clone()).is_ok().then_some((v, left_out))
 }
 
 /// What a restore produced.
@@ -456,6 +488,9 @@ pub struct RestoreResult {
     pub project_tracks: Vec<String>,
     /// The decode counter of the service after the restore (the gate: empty).
     pub decode_counts: HashMap<PathBuf, usize>,
+    /// #610: the copies of Learn marks that the archive named without their vectors and the restore left out, as
+    /// `<track>: <mark id> of <origin file>` (none for an archive of this build).
+    pub dropped_copies: Vec<String>,
 }
 
 /// The service and the project of one document.
@@ -1376,6 +1411,7 @@ impl DocService {
         let dir = self.project_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut doc = empty_document(&dir);
+        let mut dropped_copies: Vec<String> = Vec::new();
         for t in tracks {
             // the archive holds the settings of the user for this track: they come back as they were and
             // no role is guessed when the archive holds one (`DS_ARA_NAMES_FAULT=restore-guess` guesses again,
@@ -1388,10 +1424,14 @@ impl DocService {
             let overlaid = if !use_settings {
                 None
             } else if has_role {
-                overlay_settings(&layout()?, &t.settings)
+                overlay_settings_report(&layout()?, &t.settings)
             } else {
-                overlay_settings(&guessed()?, &t.settings)
-            };
+                overlay_settings_report(&guessed()?, &t.settings)
+            }
+            .map(|(v, left)| {
+                dropped_copies.extend(left.into_iter().map(|l| format!("{}: {l}", t.track)));
+                v
+            });
             let mut track = match overlaid {
                 Some(v) => v,
                 None => guessed()?,
@@ -1429,6 +1469,7 @@ impl DocService {
             events,
             project_tracks: self.track_names(),
             decode_counts: svc.decode_counts(),
+            dropped_copies,
         })
     }
 
@@ -2643,6 +2684,102 @@ pub(crate) mod tests {
 
     fn map(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    /// #610: two audio files of one DAW track, the first holds a mark, the second a copy of it. Returns the document, the
+    /// two track names, their snapshots and the stored events.
+    fn two_files_with_copies(tag: &str) -> (DocService, PathBuf, String, [String; 2], [SourceSnapshot; 2], Vec<Value>) {
+        let cache = scratch(tag);
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let snaps = [snapshot_of(&cache, &id, 0, "kick a.wav"), snapshot_of(&cache, &id, 1, "kick b.wav")];
+        let stored = doc.analyse(&snaps, false).unwrap();
+        let names = [doc.tracks[0].0.clone(), doc.tracks[1].0.clone()];
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        svc.track_learn_mark(&sid, &names[0], "this", Some((0.0, 2.0)), None).unwrap();
+        svc.track_learn_adopt_with(&sid, &names[1], &names[0], None, true).unwrap();
+        let events = names.iter().map(|n| stored.events[n.as_str()].clone()).collect();
+        (doc, cache, id, names, snaps, events)
+    }
+
+    fn restored_of(names: &[String; 2], snaps: &[SourceSnapshot; 2], events: &[Value], settings: [Map<String, Value>; 2]) -> Vec<RestoredTrack> {
+        settings
+            .into_iter()
+            .enumerate()
+            .map(|(i, settings)| RestoredTrack {
+                snapshot: snaps[i].clone(),
+                track: names[i].clone(),
+                events: events[i].clone(),
+                settings,
+            })
+            .collect()
+    }
+
+    /// #610 F1: the archive outlives the service. The track list shows the copies of Learn marks without their vectors; an
+    /// archive that kept that answer would name a store that a new service does not have, and the copies would be lost.
+    #[test]
+    fn an_archive_keeps_the_copies_with_their_vectors_and_a_new_service_restores_them() {
+        let (mut doc, cache, id, names, snaps, events) = two_files_with_copies("copies");
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let shown = svc.tracks_get(&sid).unwrap()["tracks"][names[1].as_str()]["learn"].clone();
+        assert!(shown["row"][0].get("fps").is_none(), "the list shows the copy light");
+        let held = svc.tracks_get_full(&sid).unwrap()["tracks"][names[1].as_str()]["learn"].clone();
+        let n = held["row"][0]["fps"].as_array().unwrap().len();
+        assert!(n >= 2, "the copy holds its vectors: {n}");
+        let archive = settings_of(&svc, &sid, &names).unwrap();
+        assert_eq!(archive[names[1].as_str()]["learn"], held, "the archive holds the full entry");
+        doc.shutdown();
+        let mut again = DocService::new(cache.clone(), id);
+        let got = again
+            .restore(&restored_of(
+                &names,
+                &snaps,
+                &events,
+                [map(archive[names[0].as_str()].clone()), map(archive[names[1].as_str()].clone())],
+            ))
+            .unwrap();
+        assert!(got.dropped_copies.is_empty(), "{:?}", got.dropped_copies);
+        let (svc2, sid2) = (again.svc.clone().unwrap(), again.sid.clone().unwrap());
+        assert_eq!(
+            svc2.tracks_get_full(&sid2).unwrap()["tracks"][names[1].as_str()]["learn"],
+            held,
+            "the vectors of the new service are the stored ones"
+        );
+        again.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #610 F1, the defence: an archive entry without vectors (light, an unknown `ref`) does not lose the track. The track is
+    /// restored without that copy, the report names it, and nothing else of the track is lost.
+    #[test]
+    fn a_light_entry_in_an_archive_drops_only_that_copy_and_the_report_names_it() {
+        let (mut doc, cache, id, names, snaps, events) = two_files_with_copies("light");
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        svc.track_set_mix(&sid, &names[1], Some(-4.0), None).unwrap();
+        let mut archive = settings_of(&svc, &sid, &names).unwrap();
+        let e = archive[names[1].as_str()]["learn"]["row"][0].clone();
+        archive[names[1].as_str()]["learn"]["row"][0] = json!({"id": e["id"], "from": e["from"], "kind": e["kind"], "at": e["at"],
+            "n": 3, "dim": 191, "ref": "00000000000000000000000000000000"});
+        doc.shutdown();
+        let mut again = DocService::new(cache.clone(), id);
+        let got = again
+            .restore(&restored_of(
+                &names,
+                &snaps,
+                &events,
+                [map(archive[names[0].as_str()].clone()), map(archive[names[1].as_str()].clone())],
+            ))
+            .unwrap();
+        assert_eq!(got.project_tracks.len(), 2, "no track is lost");
+        assert_eq!(got.dropped_copies, vec![format!("{}: {} of {}", names[1], e["id"].as_str().unwrap(), e["from"].as_str().unwrap())]);
+        let (svc2, sid2) = (again.svc.clone().unwrap(), again.sid.clone().unwrap());
+        let rec = svc2.tracks_get_full(&sid2).unwrap();
+        let rec = &rec["tracks"][names[1].as_str()];
+        assert!(rec["learn"].get("row").is_none(), "the copy without vectors is gone");
+        assert_eq!(rec["volume_db"], -4.0, "the rest of the track is kept");
+        assert_eq!(svc2.events_get(&sid2, &names[1]).unwrap()["events"], events[1], "so are its hits");
+        again.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

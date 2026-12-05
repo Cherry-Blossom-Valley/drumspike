@@ -235,12 +235,17 @@ fn a_light_entry_that_the_page_changed_is_refused() {
         ("id", json!("zz")),
         ("from", json!("x")),
         ("n", json!(5)),
+        ("dim", json!(7)),
     ] {
         let mut l = w.learn(b);
         l["row"][0][key] = v;
         let e = w.svc.track_learn_set(&w.sid, b, &l).unwrap_err();
         assert_eq!(e.code, 400, "{key}: {e:?}");
     }
+    // a light entry with no `ref` has no vectors at all
+    let mut l = w.learn(b);
+    l["row"][0].as_object_mut().unwrap().remove("ref");
+    assert_eq!(w.svc.track_learn_set(&w.sid, b, &l).unwrap_err().code, 400);
     let mut l = w.learn(b);
     l["row"][0]["at"][0] = json!(123.0);
     assert_eq!(w.svc.track_learn_set(&w.sid, b, &l).unwrap_err().code, 400);
@@ -386,4 +391,19 @@ fn the_store_after_50_actions_is_small_and_never_drops_an_entry() {
     // each action here marks a bleed hit inside the range of the first mark, so the copy of that mark changes and is stored
     // again (about 70 KB an action): the worst case of 50 actions, 4.5 MB measured
     assert!(b1 <= 8 * 1024 * 1024, "the store after 50 actions on 8 x 4: {b1} bytes");
+}
+
+#[test]
+fn a_restored_entry_without_vectors_is_refused_and_nothing_is_stored() {
+    let w = world("lw_f2", 1, 2, true);
+    let b = w.names[0][1];
+    let rm = w.svc.tracks_remove(&w.sid, &[b.to_string()], true).unwrap();
+    let mut bad = rm["snapshot"].clone();
+    bad[0]["track"]["learn"]["row"] = json!([{"id": "m1", "from": w.names[0][0], "kind": "this"}]);
+    let e = w.svc.tracks_restore(&w.sid, &bad).unwrap_err();
+    assert_eq!(e.code, 400, "{e:?}");
+    assert!(w.doc()["tracks"].get(b).is_none(), "nothing was stored: the track is still out");
+    // the real snapshot still restores it
+    w.svc.tracks_restore(&w.sid, &rm["snapshot"]).unwrap();
+    assert_eq!(w.full_learn(b)["row"][0]["fps"].as_array().unwrap().len(), 63);
 }

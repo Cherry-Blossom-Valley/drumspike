@@ -1578,6 +1578,27 @@ impl Service {
         Ok(out)
     }
 
+    /// #610: [`Service::tracks_get`] with the FULL `learn.row` entries (the vectors). For a caller that keeps an answer beyond one
+    /// life of the service, such as the plugin's document archive: a light entry names a store that a new service does not
+    /// have. Not a command, so the page and the agent API cannot reach it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::tracks_get`].
+    pub fn tracks_get_full(&self, sid: &str) -> Result<Value, AppError> {
+        let mut all = self.tracks_get(sid)?;
+        let op = self.inner.registry.get(sid)?;
+        let g = lock(&op);
+        if let Some(tracks) = all.get_mut("tracks").and_then(Value::as_object_mut) {
+            for t in tracks.values_mut() {
+                if let Some(l) = t.get_mut("learn").filter(|l| l.get("row").is_some()) {
+                    *l = g.learn_store.expand(l)?;
+                }
+            }
+        }
+        Ok(all)
+    }
+
     /// #610: `(entries, JSON bytes)` of the full `learn.row` entries that the open project `sid` keeps behind the light ones
     /// ([`crate::learn_wire`]); a measure for the tests and the notes.
     ///

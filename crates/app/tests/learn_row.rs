@@ -1326,16 +1326,20 @@ fn a_new_hit_that_the_pick_lacks_stays_and_is_counted_unjudged() {
 fn the_answer_counts_judged_out_and_unjudged() {
     let r = copies_row("m16_counts", None);
     unjudged_start(&r);
-    let a = r.svc.reanalyze_selection(&r.sid, "b", 1.0, 8.0, false).unwrap();
+    // the rule: edited hits are not judged and not counted, so judged + unjudged = n_new - the edited hits of the range
+    let list = events(&r, "b");
+    let i = list.iter().position(|e| near(e, &r.clicks) && in_range(e, 2.0, 7.0)).unwrap();
+    r.svc.events_edit(&r.sid, "b", &[json!({"op": "velocity", "index": i, "v": 90, "edited": true})]).unwrap();
+    let a = r.svc.reanalyze_selection(&r.sid, "b", 1.0, 8.0, true).unwrap();
     for k in ["judged", "out", "unjudged"] {
         assert!(a[k].is_u64(), "{k} in {a}");
     }
     assert!(a["out"].as_u64().unwrap() <= a["judged"].as_u64().unwrap());
+    assert_eq!(a["judged"].as_u64().unwrap() + a["unjudged"].as_u64().unwrap() + 1, a["n_new"].as_u64().unwrap(), "{a}");
     let ev = events(&r, "b");
-    assert_eq!(
-        a["out"].as_u64().unwrap() as usize,
-        ev.iter().filter(|e| in_range(e, 1.0, 8.0) && is_out(e)).count()
-    );
+    let edited = ev.iter().filter(|e| in_range(e, 1.0, 8.0) && e["edited"] == true).count();
+    assert_eq!(edited, 1);
+    assert_eq!(a["out"].as_u64().unwrap() as usize, ev.iter().filter(|e| in_range(e, 1.0, 8.0) && is_out(e)).count());
 }
 
 #[test]
@@ -1370,4 +1374,49 @@ fn a_range_run_while_the_store_guard_is_held_can_plan() {
     unjudged_start(&r);
     let a = r.svc.reanalyze_selection(&r.sid, "b", 2.0, 6.0, false).unwrap();
     assert!(a["judged"].as_u64().unwrap() > 0, "{a}");
+}
+
+/// #610 F3: file "b" holds kicks, bleed clicks and, after every fourth kick, one more click 22 ms later (the pair).
+fn pair_row(tag: &str) -> (Row, Vec<f64>) {
+    let (n, step, sr) = (40usize, 0.3f64, 48_000u32);
+    let (kicks, clicks) = grid(n, step);
+    let pairs: Vec<f64> = kicks.iter().step_by(4).map(|k| k + 0.022).collect();
+    let dur = kicks.last().unwrap() + 1.5;
+    let root = tmp(tag);
+    let svc = service_dsp();
+    svc.set_home(root.join("home"));
+    let a = mix(&kick_signal(&kicks, dur, sr), &click_signal(&clicks, dur, sr));
+    let b_clicks: Vec<f64> = clicks.iter().chain(&pairs).copied().collect();
+    let b = mix(&kick_signal(&kicks, dur, sr), &click_signal(&b_clicks, dur, sr));
+    let specs = [
+        Spec { name: "a", role: "kick", note: 36, x: a, sr },
+        Spec { name: "b", role: "kick", note: 36, x: b, sr },
+    ];
+    let dir = project(&root, "Pair", &specs);
+    let sid = svc.project_open(&dir.display().to_string()).unwrap()["sid"].as_str().unwrap().to_string();
+    svc.analyze_start(&sid, None, None, None).unwrap();
+    wait_done(&svc, &sid);
+    (Row { dir, svc, sid, kicks, clicks }, pairs)
+}
+
+#[test]
+fn a_flag_that_an_own_forget_example_set_is_not_cleared_by_the_copies() {
+    let (r, pairs) = pair_row("m16_rule5");
+    make_rule(&r, "a");
+    r.svc.track_learn_adopt_with(&r.sid, "b", "a", None, true).unwrap();
+    // file b holds its own Forget example on the second hit of a pair: the kick before it lies within the reach of the
+    // example (rule 5 takes it out), and the copies alone call that kick good
+    let pair = pairs[2];
+    let list = events(&r, "b");
+    let click = list.iter().find(|e| (e["t"].as_f64().unwrap() - pair).abs() < 0.01).expect("the pair click is a hit");
+    let kick = list.iter().find(|e| (e["t"].as_f64().unwrap() - (pair - 0.022)).abs() < 0.01).expect("the kick before it is a hit");
+    let (tc, tk) = (click["t"].as_f64().unwrap(), kick["t"].as_f64().unwrap());
+    assert!(tc - tk < 0.03, "the pair lies within the reach of one example");
+    r.svc.track_learn_mark(&r.sid, "b", "not", None, Some(tc)).unwrap();
+    let _ = unjudged_start(&r);
+    let a = r.svc.reanalyze_selection(&r.sid, "b", tk - 0.5, tc + 0.5, false).unwrap();
+    assert!(a["judged"].as_u64().unwrap() > 0, "{a}");
+    let ev = events(&r, "b");
+    let k = ev.iter().find(|e| (e["t"].as_f64().unwrap() - tk).abs() < 1e-3).unwrap();
+    assert!(is_out(k), "rule 5 took the kick out by the own example time; the copies do not clear it: {k}");
 }

@@ -3681,6 +3681,7 @@ impl Session {
                         "folder": folder.display().to_string(),
                         "project_tracks": result.project_tracks,
                         "decodes": result.decode_counts.values().sum::<usize>(),
+                        "dropped_copies": result.dropped_copies,
                         "service_home": home.display().to_string(),
                         "events_json": service::events_line(&result.events),
                     })

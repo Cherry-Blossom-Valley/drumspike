@@ -27,10 +27,51 @@ pub struct LearnStore {
     entries: Mutex<HashMap<String, Value>>,
 }
 
-/// The content id of a full entry: the first 32 hex digits of the SHA-256 of its JSON text.
+/// Feed a value into the hash: a tag per type, strings and keys with their length, numbers as their exact bits. Equal content
+/// (as parsed) gives equal bytes, and no JSON text is made (#610: the text of 63 vectors cost about 0.4 ms an entry).
+fn feed(h: &mut Sha256, v: &Value) {
+    match v {
+        Value::Null => h.update([0]),
+        Value::Bool(b) => h.update([1, u8::from(*b)]),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                h.update([2]);
+                h.update(i.to_le_bytes());
+            } else if let Some(u) = n.as_u64() {
+                h.update([3]);
+                h.update(u.to_le_bytes());
+            } else {
+                h.update([4]);
+                h.update(n.as_f64().unwrap_or(f64::NAN).to_bits().to_le_bytes());
+            }
+        }
+        Value::String(s) => {
+            h.update([5]);
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        Value::Array(a) => {
+            h.update([6]);
+            h.update((a.len() as u64).to_le_bytes());
+            a.iter().for_each(|x| feed(h, x));
+        }
+        Value::Object(m) => {
+            h.update([7]);
+            h.update((m.len() as u64).to_le_bytes());
+            for (k, x) in m {
+                h.update((k.len() as u64).to_le_bytes());
+                h.update(k.as_bytes());
+                feed(h, x);
+            }
+        }
+    }
+}
+
+/// The content id of a full entry: the first 32 hex digits of the SHA-256 of its content.
 fn ref_of(entry: &Value) -> String {
-    let d = Sha256::digest(entry.to_string().as_bytes());
-    d.iter().take(16).map(|b| format!("{b:02x}")).collect()
+    let mut h = Sha256::new();
+    feed(&mut h, entry);
+    h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 fn is_full(e: &Value) -> bool {

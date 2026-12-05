@@ -518,6 +518,13 @@ def test_the_unjudged_line_shows_only_when_the_service_says_so(host):
     assert "2 new hits in the range were not judged by the copies of this audio file" in text, text
 
 
+def test_when_hits_are_out_and_unjudged_the_line_shows_both_counts(host):
+    mark(host, A, 1.0, "Shift+K")
+    host.evaluate("""() => { const f = B.reanalyzeSelection; B.reanalyzeSelection = async (...a) => ({ ...(await f(...a)), unjudged: 2, judged: 5, out: 3 }); }""")
+    text = reanalyze_b(host)
+    assert "3 of 5 new hits are out by the Learn marks of this audio file and 2 new hits in the range were not judged by the copies of this audio file" in text, text
+
+
 def test_re_analyze_selection_on_a_file_with_copies_is_one_undo_step_with_the_old_bytes(host):
     sid = sid_of(host)
     mark(host, A, 1.0, "Shift+K")

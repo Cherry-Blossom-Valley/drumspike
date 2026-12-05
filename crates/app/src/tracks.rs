@@ -920,6 +920,10 @@ impl Service {
             let mut rec = r.get("track").cloned().unwrap_or(Value::Null);
             if let Some(l) = rec.get_mut("learn").filter(|l| l.get("row").is_some()) {
                 *l = lock(&op).learn_store.expand(l)?; // #610: a light snapshot gets its stored entries back
+                // a copy without vectors is no copy: the check of the page's own set refuses it, nothing is stored
+                if let Some(m) = l.as_object() {
+                    crate::learn::check_learn(m).map_err(|e| AppError::bad(format!("{name}: {}", e.message)))?;
+                }
             }
             let track: Track = serde_json::from_value(rec)
                 .map_err(|e| AppError::bad(format!("{name}: the track record is bad: {e}")))?;
