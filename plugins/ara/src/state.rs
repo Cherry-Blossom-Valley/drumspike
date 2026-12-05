@@ -76,7 +76,8 @@ fn lenient_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<serde_json::Map
 
 /// #568: the marker list is read leniently like `settings`: anything that is not a list is "no
 /// markers", so a damaged field never makes the whole archive fail to parse. The entries are
-/// filtered on the restore (an object with a numeric `t`), never here: the field is a pass-through.
+/// allow-listed on the restore (the rule of the service `markers_set`, plus the limits of a
+/// hostile archive), never here: the field is a pass-through.
 fn lenient_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<serde_json::Value>, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::Array(a) => a,
@@ -121,14 +122,18 @@ pub struct ArchiveState {
     )]
     pub export: serde_json::Map<String, serde_json::Value>,
     /// #568: the review markers of the document (the `markers` key of the project, entries with a
-    /// numeric `t` and an optional string `note`; every other key of an entry is carried). Optional
-    /// in both directions and read leniently (a value of another type is "none"); the version stays
-    /// 1. The entries are filtered on the restore, so a damaged entry costs itself and nothing else.
+    /// numeric `t` and an optional string `note`; every other key of an entry is carried). The
+    /// version stays 1. Optional in both directions and read leniently (a value of another type
+    /// is "none"). The entries are allow-listed on the restore with the rule of the service
+    /// `markers_set` plus the limits of a hostile archive: one damaged entry refuses the whole
+    /// field (the service refuses the whole list too), and an empty or absent field keeps what
+    /// the document holds.
     #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<serde_json::Value>,
     /// #568: the row heights of the document (the `row_heights` key of the project, a track name to
-    /// a positive factor). Optional in both directions and read leniently; an entry with a factor
-    /// that is no positive finite number is dropped on the restore, never the archive.
+    /// a positive factor). Optional in both directions and read leniently; the entries are
+    /// allow-listed on the restore with the rule of `row_heights_set`, so one damaged entry
+    /// refuses the whole field, and an empty or absent field keeps what the document holds.
     #[serde(
         default,
         deserialize_with = "lenient_map",

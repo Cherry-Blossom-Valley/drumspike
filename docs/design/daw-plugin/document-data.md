@@ -38,11 +38,26 @@ loads as before.
   map in a new document). Read leniently in the blob (a value of another type is "none") and
   validated on the restore.
 
-The allow-list on the restore (the same shape as `settings` and `export` before): the restore takes
-an entry of `markers` only when it is an object with a numeric `t`; an entry of `row_heights` only
-when its factor is a positive finite number; the `tempo_map` only when it parses as a tempo map
-(the same call the page makes). A damaged entry costs itself, a damaged field costs the field, and
-nothing else is lost; each drop writes one `restore_refused` row with a count.
+The allow-list on the restore (the same shape as `settings` and `export` before) is the rule of the
+service, so the archive never holds a field that the page could not set: a marker entry is taken
+only when it is an object with a numeric `t` and an optional string `note` (the rule of
+`markers_set`), a row height only when its factor is a positive finite number (the rule of
+`row_heights_set`), and the `tempo_map` only when it parses as a tempo map (the same call the page
+makes). One damaged entry refuses the WHOLE field — the service refuses the whole call too; a
+damaged entry no longer costs itself. On top of the service rule the restore applies the limits of
+a hostile archive: a negative `t` is refused, an entry over 4 KiB is refused, a list over 10 000
+markers is refused. Every refusal, and an empty or absent field, keeps what the document holds
+(the copies of a live document are not wiped), and the row of a refusal names how many entries the
+field carried (`count`).
+
+The reads that feed the copies follow the same rule (`read_doc_data`): a call that fails, a value
+that does not fit or a field over a limit gives `None` for that field alone — never an empty
+value. The copies are overwritten only from a read that succeeded, and only when the copy is still
+the value the document held when the service was read (`merge_doc_data`, the rule of
+`merge_export`): a competing writer between the read and the apply wins, and a record between
+`dc_restore` and the apply of the worker keeps the restored data. So a failed `markers_get`, a
+field that the restore refused and a record that races the worker never wipe the document, and the
+next store never writes the loss.
 
 ## 3. Where the data come from and where they go
 
@@ -69,28 +84,36 @@ poll that answers `done` triggers the record (`changed_after`), so the events of
 at once. When the editor closes before the job ends, no poll happens again, and the result is
 recorded only at the next change (the second known limit of #558).
 
-Now: the shell counts the jobs of the page (`PageHandle::note_page_job`, set at `analyze_start`,
-cleared when a status call answers `done`). The close of the last editor of the document
-(`editor_closed`) starts a watcher thread when a job may still run: it polls the status of the job
-every 50 ms on its own thread (never the main thread, never the audio thread), and when the job
-answers `done` it runs the same record that a status poll of the page would have run
-(`record_page_edit`), so the events, the notes, the settings and the document data of the document
-follow before the next store of the host. The watcher ends when the job answers with something else
-(idle, an error, a closed registry), when the controller is being destroyed, or after ten minutes.
-One row `late_job_synced` says that it ran (and whether something changed). The watcher holds its
-own clone of the service, so the close of the editor that cleared the page handle does not matter;
-a destroy that races the record makes the record fail into one row, never a panic. Two editors of
-one document: the poll of the one that stays open records the result as before, and a second record
-of the watcher is a no-op read.
+Now: the shell counts the jobs of the page (`PageHandle::note_page_job`, set at every start of an
+analysis — `analyze_start` and `reanalyze_selection` — and cleared only when the status of the
+analysis itself answers `done`; the end of a peaks build or of a copy job clears nothing). The
+close of the last editor of the document (`editor_closed`) starts a watcher thread when a job may
+still run: it polls the status of the job every 50 ms on its own thread (never the main thread,
+never the audio thread), and when the job answers `done` it runs the same record that a status
+poll of the page would have run (`record_page_edit`) AND what the page path runs after a record —
+the wake of the preparation (`prep.command_done`) and the change signal (`Msg::PageSync`) — so the
+events, the notes, the settings and the document data of the document follow before the next store
+of the host. There is ONE watcher per document: a close while one runs starts no second one (the
+running watcher polls the job of the project and covers the later close), and its end clears the
+page-job hint, so a job that never ends cannot block a later watcher for ever. The watcher ends
+when the job answers with something else (idle, an error, a closed registry), when the controller
+is being destroyed, or after ten minutes. One row `late_job_synced` says that it ran (and whether
+something changed). The watcher holds its own clone of the service, so the close of the editor
+that cleared the page handle does not matter; a destroy that races the record makes the record
+fail into one row, never a panic. Two editors of one document: the poll of the one that stays open
+records the result as before, and a second record of the watcher is a no-op read.
 
 ## 5. Stages and fault runs
 
 | Stage | Proves | Fault run (switch) and the reason it fails |
 |---|---|---|
-| unit tests in the crate (`crate` stage) | the three fields round-trip; an archive of an earlier plugin loads and writes none; a damaged field of any shape reads as "none" and the hits stay; a newer version is refused | none (the fault runs of the same rules are the stages below) |
-| `doc-archive-document` | the markers, row heights and tempo map of a stored archive are back in the project after a restore in a new process (entries without a `t`, a factor that is no positive number and a map that does not parse are dropped, one refusal row each, and the hits are still there); an archive without the fields restores as today | `DS_ARA_DOC_FAULT=restore-drop`: the project has no markers |
+| unit tests in the crate (`crate` stage) | the three fields round-trip; an archive of an earlier plugin loads and writes none; a damaged field of any shape reads as "none" and the hits stay; a newer version is refused; a failed read keeps the copy and a copy changed since the read is never overwritten; the allow-lists refuse a whole field on one damaged entry and on the limits of a hostile archive | none (the fault runs of the same rules are the stages below) |
+| `doc-archive-document` | the markers, row heights and tempo map of a stored archive are back in the project after a restore in a new process (the hits are still there); a note that is no string restores ZERO markers (the rule of `markers_set`); a damaged entry refuses its whole field; a hostile archive (a negative `t`, an oversized entry, a list over the count cap) restores nothing with one `restore_refused` row; an archive without the fields keeps what the document holds, and a second reopen without the fields keeps the markers the live project holds (N5) | `DS_ARA_DOC_FAULT=restore-drop`: the project has no markers |
 | `doc-archive-document-store` | the plugin sets the document data as the page does (the scenario `doc-data:<json>` goes through `markers_set`, `row_heights_set`, `tempo_map_set`, `export_last_set`), the archive holds all four, and a new process restores them | `DS_ARA_DOC_FAULT=drop`: the archive holds none of the three |
+| `doc-archive-document-read-fail` | a failed read of the document data fills and overwrites nothing (B1) | `DS_ARA_DOC_FAULT=read-fail`: the archive holds none of the three |
+| `doc-archive-document-page` | the markers, the row heights and the export settings are set IN THE PAGE (the driver mode `doc-data-close` invokes the calls of the page), the archive holds them, and a new process restores them | `DS_ARA_DOC_FAULT=drop`: the record empties the copies, the archive holds none |
 | `editor-late-job` | the page sets a detection setting that changes the events of the next analysis and starts a job; the host closes the editor at the report; the record of the plugin runs (`late_job_synced`, the bounded wait of the host saw it), the next archive holds the events of the job (not the ones before), and a new process restores them | `DS_ARA_DOC_FAULT=no-late-sync`: no record runs, the archive holds the events from before the job |
+| `doc-tempo-delivery` | a wild tempo map sits in the project (as a restore brings one) and the exports of the page do not move in host mode: the MIDI and spike positions come from the host tempo, in song time from the session start (M1c1 sets the song time base of the host for every export command) | `DS_ARA_DELIVERY_FAULT=invent-map`: the export followed a map that is not the host's, the positions move |
 
 `DS_ARA_DOC_FAULT` (kind fault) and the new values of `DS_ARA_SCENARIO` and `DS_ARA_EDITOR_MODE`
 are registered in `switches.json`; the README table is made from it (`check.py write-readme`).

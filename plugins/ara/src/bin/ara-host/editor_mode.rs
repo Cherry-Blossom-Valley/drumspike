@@ -994,6 +994,8 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 // #568: the mode ends at the report that the page job was started (the editor
                 // closes then; the job ends later)
                 "edit-close" => Some("analyse-started"),
+                // #568 N6: the page has set the document data (the editor closes then, the host stores)
+                "doc-data-close" => Some("doc-data-set"),
                 "analyse-race" => Some("analyse"),
                 "edit-round" | "open-first" | "edit-region" => Some("follow"),
                 // the page reports the names it got, the host renames and moves, the page reports again

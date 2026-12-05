@@ -1935,11 +1935,14 @@ fn changed_after(sh: &Arc<Shared>, svc: &drumspike_app::Service, cmd: &str, args
     let ended = matches!(cmd, "analyze_status" | "job_status")
         && matches!(reply, Reply::Json(v) if v.get("state").and_then(Value::as_str) == Some("done"));
     // #568: the shell tracks the jobs of the page, so the close of the last editor knows whether a
-    // watcher has to record the result (a page that is gone can no longer poll the status)
-    if cmd == "analyze_start" {
+    // watcher has to record the result (a page that is gone can no longer poll the status). The
+    // flag is set at every start of an analysis (`reanalyze_selection` too) and cleared only when
+    // the status of the analysis itself answers `done` — the end of a peaks build or of a copy
+    // job is not the end of the job that set it.
+    if matches!(cmd, "analyze_start" | "reanalyze_selection") {
         sh.backend.page.note_page_job(true);
     }
-    if ended {
+    if cmd == "analyze_status" && ended {
         sh.backend.page.note_page_job(false);
     }
     if !(writes || ended) || fault() == "no-sync" {

@@ -69,6 +69,7 @@
     if (T.mode === "resize") sizes();
     if (T.mode === "edit" || T.mode === "edit-destroy") await edit(names);
     if (T.mode === "edit-close") editClose(names);   // not awaited: the host closes the editor at the report
+    if (T.mode === "doc-data-close") docDataClose();   // not awaited: the host closes the editor at the report
     if (T.mode === "edit-round") { await edit(names); await follow(+T.arg || names.length + 1); }
     if (T.mode === "edit-region") { var r0 = reloads; await edit(names, true); await follow(names.length, true, r0); }
     if (T.mode === "open-first") await follow(+T.arg || 4);
@@ -1051,6 +1052,22 @@
     try { await window.__TAURI__.core.invoke("analyze_start", { sid: S.sid, tracks: names, params: null, replace: true, keep_edited: false, progress: ch }); } catch (e) { err = String(e && e.message || e); }
     // the report goes at once: the host closes the editor when it sees it; the page polls no status
     post({ kind: "analyse-started", name: name, error: err, before: before && before.text });
+  }
+
+  /* ---- #568 N6: the page sets the document data itself (the gate line "set in the page") ----
+     The values are the ones of the stage `doc-archive-document-page` in check.py. The report
+     goes at once: the host closes the editor when it sees it, then stores.
+     markers_set is the LAST call: the record of the plugin follows a write of the project
+     (the pass-through keys row_heights_set and export_last_set record nothing), so the
+     document data of the record hold all three sets when the host stores. */
+  async function docDataClose() {
+    var err = null;
+    try {
+      await window.__TAURI__.core.invoke("export_last_set", { sid: S.sid, formats: ["midi"], midi_mode: "per_track", compensate: true });
+      await window.__TAURI__.core.invoke("row_heights_set", { sid: S.sid, heights: { "Kick In": 1.5, "Snare Top": 2 } });
+      await window.__TAURI__.core.invoke("markers_set", { sid: S.sid, markers: [{ t: 1.5, note: "check the flam" }, { t: 0.5, id: "m1" }] });
+    } catch (e) { err = String(e && e.message || e); }
+    post({ kind: "doc-data-set", error: err });
   }
 
   /* ---- M1b11: the lanes, the menu and the geometry, read from what the page DREW ---- */
