@@ -9741,6 +9741,19 @@ def stage_doc_archive_document_page_fault() -> bool:
     return pass_fail("doc-archive-document-page-fault", not ok, f"the fault run (the record empties the copies) was refused by the check: {ev}")
 
 
+def pending_archive() -> tuple[bool, Path, str]:
+    """#568: the archive that the stages `doc-archive-document-pending*` restore must CARRY the document data (the plain store archive of
+    `archive_store` holds none, so the copies of the restore would be empty and the window would hold nothing to keep): the plugin sets
+    them with the scenario `doc-data:` and stores."""
+    ok, ev = doc_store_facts("doc-archive-document-pending-src")
+    archive = OUT / "doc-archive-document-pending-src.araarchive"
+    return ok and archive.exists(), archive, "" if ok else "the source archive with document data is not right: " + ev
+
+
+# the one write of the page in the window (driver.js, pass `pending`): it replaces the row heights, so these are what the copies end as; the markers are the archive's
+PENDING_PAGE_ROWS = {"Snare Top": 3}
+
+
 def stage_doc_archive_document_pending() -> bool:
     """#568 B1: the copies are set by a restore into a document that already has a service, and
     the page makes ONE write in the window: the scenario `apply-after-record` holds the apply of
@@ -9749,7 +9762,7 @@ def stage_doc_archive_document_pending() -> bool:
     holds them — the record must not overwrite them with the empty service."""
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("doc-archive-document-pending", False, "no host or no CLAP: run check.sh build first")
-    ok_store, archive, why = archive_store()
+    ok_store, archive, why = pending_archive()
     if not ok_store:
         return pass_fail("doc-archive-document-pending", False, why)
     out = OUT / "doc-archive-document-pending.araarchive"
@@ -9768,10 +9781,10 @@ def stage_doc_archive_document_pending() -> bool:
         rc == 0
         and len(seen) >= 1
         and stored.get("markers") == DOC_MARKERS_SORTED
-        and stored.get("row_heights") == DOC_ROW_HEIGHTS
+        and stored.get("row_heights") == PENDING_PAGE_ROWS
         and back["rc"] == 0
         and doc.get("markers") == DOC_MARKERS_SORTED
-        and doc.get("row_heights") == DOC_ROW_HEIGHTS
+        and doc.get("row_heights") == PENDING_PAGE_ROWS
     )
     return pass_fail(
         "doc-archive-document-pending",
@@ -9786,7 +9799,7 @@ def stage_doc_archive_document_pending() -> bool:
 def stage_doc_archive_document_pending_fault() -> bool:
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("doc-archive-document-pending-fault", False, "no host or no CLAP: run check.sh build first")
-    ok_store, archive, why = archive_store()
+    ok_store, archive, why = pending_archive()
     if not ok_store:
         return pass_fail("doc-archive-document-pending-fault", False, why)
     out = OUT / "doc-archive-document-pending-off.araarchive"
