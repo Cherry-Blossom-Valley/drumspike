@@ -2246,10 +2246,14 @@ def readd_archive(name: str, edit) -> Path:
     return out
 
 
-def readd_disk(cache: str) -> dict:
-    """Track -> (size of the source record, size of the file it names): what the project document on disk says."""
+def readd_disk(cache: str, skip: frozenset = frozenset()) -> dict:
+    """Track -> (size of the source record, size of the file it names): what the project document on disk says.
+    `skip`: documents that stood in the cache folder before the run (the stored session's own folder in a damage case);
+    they are not the run's document and their order against it is the order of random ids."""
     out: dict = {}
     for doc in project_docs(cache):
+        if doc in skip:
+            continue
         for name, t in tracks_of_doc(doc).items():
             src = t.get("source") or ((t.get("segments") or [{}])[0].get("source")) or {}
             path = Path(src.get("path") or "")
@@ -2279,6 +2283,7 @@ def readd_run(label: str, archive: Path, files: list, env: dict | None = None, b
                 shutil.rmtree(d)
             if not gone:
                 raise RuntimeError("no audio folder in the stored cache: the case would prove nothing")
+    stood = frozenset(project_docs(cache)) if damage else frozenset()
     rc, _text, lines = host_run(
         label, CLAP, ["restore", "--files", *fixture_args(files), "--archive", str(archive), "--enable-access", *(["--no-persistent-id"] if by_name else []), *(host_args or [])],
         cache, extra=env, keep_cache=bool(damage),
@@ -2286,7 +2291,7 @@ def readd_run(label: str, archive: Path, files: list, env: dict | None = None, b
     restored = event_rows(label, "doc_restored")
     repairs = event_rows(label, "track_repair")
     rows = [t for r in repairs for t in r.get("tracks", [])]
-    disk = readd_disk(f"cache-{label}")
+    disk = readd_disk(f"cache-{label}", stood)
     return {
         "rc": rc,
         "healthy": rc == 0 and len(restored) == 1,
@@ -2303,16 +2308,20 @@ def readd_run(label: str, archive: Path, files: list, env: dict | None = None, b
     }
 
 
-def readd_same(f: dict, tracks: list, events: dict) -> tuple[bool, str]:
-    """The restored tracks are repaired, online on disk, kept their hits and started no round."""
+def readd_same(f: dict, tracks: list, events: dict, found_ok: bool = False) -> tuple[bool, str]:
+    """The restored tracks are repaired, online on disk, kept their hits and started no round.
+    `found_ok` (F7, #567): a track that the service already found `ok` when its row was written (the file of the new cache
+    stands at the path of the record) needs no repoint: the row has `before: ok, repointed: false`. That is a correct state;
+    what the part proves is a row for every track, `after: ok` for each, a repoint for each track that was not ok, and the
+    project document on disk online (a record with no file identity fails that)."""
     got = {r["track"]: r for r in f["repairs"]}
     kept = all(t in got and json.loads(got[t]["events_json"]) == events[t] for t in tracks)
     after = all(t in got and got[t]["after"] == "ok" for t in tracks)
-    moved = all(t in got and got[t]["repointed"] for t in tracks)
+    moved = all(t in got and (got[t]["repointed"] or (found_ok and got[t]["before"] == "ok")) for t in tracks)
     ok = f["healthy"] and sorted(f["tracks"] or []) == sorted(tracks) and kept and after and moved and f["rounds"] == 0 and f["online"] and not f["differs"]
     return ok, (
         f"rc {f['rc']}, tracks {f['tracks']}, {len(got)} repair row(s) (status after: {[r['after'] for r in got.values()]}, "
-        f"before: {[r['before'] for r in got.values()]}), hits kept {kept}, {f['rounds']} round(s), "
+        f"before: {[r['before'] for r in got.values()]}, repointed: {[r['repointed'] for r in got.values()]}), hits kept {kept}, {f['rounds']} round(s), "
         f"project document online on disk {f['online']} {f['disk'] and sorted(f['disk'].values(), key=str)[:1]}"
     )
 
@@ -2480,7 +2489,7 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
     env = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
     f = readd_run(label, edited, FILES, env, damage=damage)
     tracks = [s["track"] for s in eblob["sources"]]
-    same, ev = readd_same(f, tracks, eblob["events"])
+    same, ev = readd_same(f, tracks, eblob["events"], found_ok=True)
     got = {r["track"]: r for r in f["repairs"]}.get(track, {})
     errors = empty_cache_errors(label, f)
     parts = {
