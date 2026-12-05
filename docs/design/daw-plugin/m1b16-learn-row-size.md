@@ -377,3 +377,20 @@ expected line (it is a host test).
 - R5: the slow pick is not in this ticket. The numbers of section 3 stay as measured: one action on a row of 4 files with 3001
   hits each takes 1779 ms, 432 ms for the mark and about 450 ms for each copy.
 - The plugin command list (`ALLOWED` in `plugins/ara/src/editor.rs`) needs no new entry: no new command was added.
+
+### Measures after the change (the same code as section 3, release build)
+
+| What | 8 x 4 before | 8 x 4 after |
+|---|---|---|
+| `learn` of a peer file | 141 176 B | 1 083 B |
+| mark answer on a file with copies | 148 042 B | 7 949 B (6 404 B are hits) |
+| the 4 answers of one action | 451 375 B | 31 219 B |
+| undo request, 4 files | 450 129 B | 29 850 B (hits included) |
+| `tracks_get`, 32 files | 3 405 552 B, 5.5 ms | 43 320 B, 14.8 ms (the hash costs about 9 ms) |
+| one action (mark and 3 copies) | 72 to 80 ms | 73 to 81 ms |
+| one undo, one redo | 3 ms, 2 to 3 ms | 4 ms, 4 ms |
+| project file | 6 435 220 B | 6 435 252 B (the vectors stay in the file) |
+
+On the dense row (3001 hits per file) the 4 answers of one action are 420 099 B (before: 837 399 B); the action takes 1777 ms (before: 1779 ms).
+The times do not change, as predicted. The gain is memory and transfer. The 3 ms of the page engine for a 3.4 MB parse and the 0.8 MB heap of
+one undo step are gone with the vectors; the web view IPC was not measured.
