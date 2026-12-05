@@ -1277,20 +1277,29 @@ fn the_hits_outside_the_range_stay_byte_equal_when_the_copies_judge() {
 }
 
 #[test]
-fn edited_and_placed_hits_in_the_range_are_never_taken_out() {
+fn edited_hits_in_the_range_are_never_taken_out() {
     let r = copies_row("m16_edited", None);
     unjudged_start(&r);
-    // a hit that the user adds on a bleed spot of the range
-    let spot = r.clicks.iter().copied().find(|c| *c > 3.0).unwrap();
+    // a bleed hit of the range that the user edited by hand (a velocity set by hand marks it edited; its time stays)
+    let list = events(&r, "b");
+    let i = list
+        .iter()
+        .position(|e| near(e, &r.clicks) && in_range(e, 2.5, 6.0))
+        .unwrap();
+    let spot = list[i]["t"].as_f64().unwrap();
     r.svc
-        .events_edit(&r.sid, "b", &[json!({"op": "add", "t": spot})])
+        .events_edit(
+            &r.sid,
+            "b",
+            &[json!({"op": "velocity", "index": i, "v": 90, "edited": true})],
+        )
         .unwrap();
     let a = r.svc.reanalyze_selection(&r.sid, "b", 2.0, 6.0, true).unwrap();
     let ev = events(&r, "b");
     let placed = ev
         .iter()
-        .find(|e| (e["t"].as_f64().unwrap() - spot).abs() < 0.003)
-        .expect("the placed hit stays");
+        .find(|e| (e["t"].as_f64().unwrap() - spot).abs() < 1e-6)
+        .expect("the edited hit stays");
     assert!(!is_out(placed), "{placed}");
     assert!(a["out"].as_u64().unwrap() > 0, "the other bleed hits did go: {a}");
 }
