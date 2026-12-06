@@ -1064,10 +1064,10 @@ impl Service {
             }
         };
         let results = Self::run_export_workers(&jobs, &dir, opts, total, &say);
-        let warnings = Self::default_map_warning(&op, opts)?;
+        let warnings = self.default_map_warning(&op, opts)?;
         let mut tally = Self::collect_results(&jobs, &results, warnings);
         let midi_file = if opts.midi && opts.midi_mode == MidiMode::Single {
-            Self::write_single_midi(&op, &dir, &single_name, &jobs, &mut tally)?
+            self.write_single_midi(&op, &dir, &single_name, &jobs, &mut tally)?
         } else {
             Value::Null
         };
@@ -1145,10 +1145,7 @@ impl Service {
         let g = lock(op);
         let mut jobs = Vec::with_capacity(names.len());
         let song_time = svc.export_time();
-        let map = match song_time.as_ref().and_then(|t| t.tempo()) {
-            Some(m) => m,
-            None => crate::tempo::doc_map(&g.project.doc)?,
-        };
+        let map = svc.export_map(&g.project.doc)?;
         for name in names.iter().cloned() {
             let note = g.track(&name)?.note.unwrap_or(36);
             let events = match refused.remove(&name) {
@@ -1310,8 +1307,8 @@ impl Service {
     }
 
     /// #151: a MIDI export on the default map uses the default 120 BPM: the reply says so (only then).
-    fn default_map_warning(op: &Shared, opts: &ExportOpts) -> Result<Vec<String>, AppError> {
-        if opts.midi && crate::tempo::doc_map(&lock(op).project.doc)?.is_default() {
+    fn default_map_warning(&self, op: &Shared, opts: &ExportOpts) -> Result<Vec<String>, AppError> {
+        if opts.midi && self.export_map(&lock(op).project.doc)?.is_default() {
             return Ok(vec![
                 "No tempo set: the MIDI export uses the default 120 BPM.".to_string(),
             ]);
@@ -1364,11 +1361,12 @@ impl Service {
     }
 
     /// `MidiMode::Single`: stage the per-track MIDI plans into one type 1 file `<project>_drums.mid`
-    /// (the project's tempo map, one MIDI track per exported track on its own note); a track whose
+    /// (the tempo map of the export (`Service::export_map`), one MIDI track per exported track on its own note); a track whose
     /// events failed is named in `errors` and left out of the file. Pushes the written file onto
     /// `tally.files`, sets `tally.midi` to 1 and answers the path for the reply's `midi_file`
     /// (`Null` when the file could not be written).
     fn write_single_midi(
+        &self,
         op: &Shared,
         dir: &Path,
         single_name: &str,
@@ -1403,7 +1401,7 @@ impl Service {
         let out = dir.join(single_name);
         let (map, midi_markers) = {
             let g = lock(op);
-            let map = crate::tempo::doc_map(&g.project.doc)?;
+            let map = self.export_map(&g.project.doc)?;
             let markers = if doc_export_markers_on(&g.project.doc) {
                 doc_export_markers(&g.project.doc)
             } else {
