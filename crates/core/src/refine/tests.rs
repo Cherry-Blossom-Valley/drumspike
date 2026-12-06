@@ -1881,7 +1881,9 @@ fn the_parallel_refinement_equals_the_serial_one_and_a_small_track_stays_serial(
         coarse.push(at + 0.0009 * f64::from((k % 3) as u32));
     }
     for v in &mut x {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         *v += (((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.004) as f32;
     }
     for rule in [
