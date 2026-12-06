@@ -1860,3 +1860,43 @@ fn version_9_stays_reachable_and_is_not_the_current_rule() {
     assert_eq!(super::edge::at_rate(3, 44_100.0), 3);
     assert_eq!(super::edge::at_rate(1, 8_000.0), 1, "never under one sample");
 }
+
+/// #616: a dense track refines on the rayon pool and gives the serial values bit for bit, a small one stays on the
+/// calling thread (the split moved the timing of the page's row re-pick on a track of a few hits).
+#[test]
+fn the_parallel_refinement_equals_the_serial_one_and_a_small_track_stays_serial() {
+    assert!(!super::track::runs_parallel(super::track::PARALLEL_MIN_HITS - 1));
+    assert!(super::track::runs_parallel(super::track::PARALLEL_MIN_HITS));
+    let n = super::track::PARALLEL_MIN_HITS + 44;
+    let mut x = vec![0f32; SR as usize * 50];
+    let mut seed = 12345u64;
+    let mut coarse = Vec::new();
+    for k in 0..n {
+        let at = 0.1 + 0.15 * k as f64 + 0.0013 * f64::from((k % 5) as u32);
+        let hit = kick_hit(6000, 0.5 + f64::from((k % 4) as u32));
+        let a = (at * f64::from(SR)) as usize;
+        for (i, v) in hit.iter().enumerate() {
+            x[a + i] += (v * (0.2 + 0.03 * f64::from((k % 7) as u32))) as f32;
+        }
+        coarse.push(at + 0.0009 * f64::from((k % 3) as u32));
+    }
+    for v in &mut x {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *v += (((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.004) as f32;
+    }
+    for rule in [
+        RefineRule::CURRENT,
+        RefineRule::Reference,
+        RefineRule::Reach,
+        RefineRule::FirstMotion,
+    ] {
+        let a = super::track::refine_hits(&x, SR, &coarse, W, rule, FM_PEAK_DB, false);
+        let b = super::track::refine_hits(&x, SR, &coarse, W, rule, FM_PEAK_DB, true);
+        assert_eq!(a.len(), b.len());
+        for (i, (p, q)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(p.t.to_bits(), q.t.to_bits(), "{rule:?} hit {i}");
+            assert_eq!(p.rise.map(f64::to_bits), q.rise.map(f64::to_bits), "{rule:?} hit {i}");
+            assert_eq!((p.step, p.back), (q.step, q.back), "{rule:?} hit {i}");
+        }
+    }
+}
