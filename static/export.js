@@ -315,7 +315,8 @@ async function openExport(scope, track) {
   $("#exportModal").classList.remove("hidden");
   document.addEventListener("keydown", exKey, true);
   exChanged();
-  $("#exGo").focus();
+  $("#exGo").focus({ preventScroll: true });   // #631: the focus must not scroll a small view to the buttons
+  $("#exportModal .modal-box").scrollTop = 0;
 }
 function exClose() {
   if (EX.busy) return;

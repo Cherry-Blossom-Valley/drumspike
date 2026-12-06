@@ -492,6 +492,8 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 
 /* P4-30: the Export dialog (scoped to #exportModal) */
 #exportModal .modal-box { width: 460px; }
+#exportModal .exActions { position: sticky; bottom: -18px; margin: 8px -18px -18px; padding: 8px 18px; background: var(--panel2); border-top: 1px solid var(--line); }   /* #631: the buttons stay in a small view (the body scrolls) */
+body.host #exportModal .modal-box { max-height: 96vh; }
 #exportModal .exSec { margin: 8px 0; }
 #exportModal .exLbl { font-size: 11px; color: var(--dim); margin-bottom: 3px; text-transform: uppercase; letter-spacing: .04em; }
 #exportModal .exRow { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }

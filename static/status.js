@@ -16,7 +16,9 @@ function setMsgLvl(m, lvl, bg) {
   const now = performance.now();
   if (bg && _msgLevel === "error" && now < _msgHoldUntil) return;   // a held error stays readable
   _msgSeq++;
-  $("#stMsg").textContent = trackText(m);   // #575: a DAW shows the DAW track name, never the key
+  const text = trackText(m);   // #575: a DAW shows the DAW track name, never the key
+  $("#stMsg").textContent = text;
+  $("#stMsg").title = text;   // #631: a long line is cut by the bar; the tooltip has all of it (setMsgDetail may replace it with the core's text)
   _msgLevel = lvl;
   _msgHoldUntil = lvl === "error" ? now + MSG_HOLD : 0;
 }
