@@ -511,6 +511,22 @@ pub fn forced_this(det: &[(f64, u8)], cands: &[Value], this: &[f64]) -> Vec<f64>
 pub fn refilter_merge(current: &[Value], base: &[Value], forced: &[Value], dropped: &[f64]) -> Vec<Value> {
     let t = |e: &Value| e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
     let filtered = |e: &Value| is_marked(e, Mark::Filtered);
+    // #616: the base hits by time, so the match of a current hit is a binary search and not a scan over every
+    // base hit (on a dense row millions of compares, about 400 ms of one pick). `find` takes the first base hit
+    // within the window, so the search takes the match with the smallest index; the pick dedups its hits by the
+    // min gap, so at most one base hit is within the microsecond window anyway.
+    let mut by_time: Vec<(f64, usize)> = base.iter().enumerate().map(|(i, b)| (t(b), i)).collect();
+    by_time.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let base_match = |te: f64| {
+        let i0 = by_time.partition_point(|&(bt, _)| bt < te - 1e-6);
+        by_time[i0..]
+            .iter()
+            .take_while(|&&(bt, _)| bt < te + 1e-6)
+            .filter(|&&(bt, _)| (bt - te).abs() < 1e-6)
+            .map(|&(_, i)| i)
+            .min()
+            .map(|i| &base[i])
+    };
     let mut out: Vec<Value> = Vec::new();
     for e in current {
         let Some(m) = e.as_object() else { continue };
@@ -528,7 +544,7 @@ pub fn refilter_merge(current: &[Value], base: &[Value], forced: &[Value], dropp
             out.push(e);
             continue;
         }
-        let Some(b) = base.iter().find(|b| (t(b) - t(&e)).abs() < 1e-6) else {
+        let Some(b) = base_match(t(&e)) else {
             continue;
         };
         if let Some(o) = e.as_object_mut() {
