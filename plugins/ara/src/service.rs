@@ -563,6 +563,11 @@ pub struct PageHandle {
     /// The sid of the document's open project (the editor and the worker ask whether a job of
     /// the page runs without taking the `DocService` lock).
     sid: std::sync::Mutex<Option<String>>,
+    /// #568: a job of the page is queued or running as far as the shell saw (set at
+    /// `analyze_start`, cleared when a status call answers `done`). The close of the last editor
+    /// uses it to decide whether a watcher has to record the result of the job (the page can no
+    /// longer do it); the watcher asks the service for the real state.
+    page_job: std::sync::atomic::AtomicBool,
     /// The events of the service (`project-dirty`, `track-layer`) as a numbered log; the page
     /// reads them with its own number, so an editor that opens later misses none it needs.
     pub log: std::sync::Arc<drumspike_app::bridge::EventLog>,
@@ -596,6 +601,18 @@ impl PageHandle {
     #[must_use]
     pub fn sid(&self) -> Option<String> {
         self.sid.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// #568: the shell saw a job of the page start (`true`) or one answer `done` (`false`).
+    pub fn note_page_job(&self, running: bool) {
+        self.page_job.store(running, Ordering::SeqCst);
+    }
+
+    /// #568: a job of the page may still be queued or running (the cheap shell hint; the watcher
+    /// asks the service for the real state before it records).
+    #[must_use]
+    pub fn page_job_maybe(&self) -> bool {
+        self.page_job.load(Ordering::SeqCst)
     }
 
     pub(crate) fn set(&self, svc: Option<Service>) {
@@ -1424,6 +1441,10 @@ impl DocService {
         let dir = self.project_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut doc = empty_document(&dir);
+        // #568 D2: the project on disk (the close above saved it) holds document data that the archive may not carry
+        // (an older archive, or a second restore in a new process): they stay; the fields of the archive override them
+        // after this call (`restore_document_data`, `restore_export`)
+        carry_document_data(&mut doc, &document_path(&dir));
         let mut dropped_copies: Vec<String> = Vec::new();
         for t in tracks {
             // the archive holds the settings of the user for this track: they come back as they were and
@@ -1531,6 +1552,43 @@ impl DocService {
         }
         if let Some(b) = export.get("compensate").and_then(Value::as_bool) {
             let _ = svc.export_compensate_set(&sid, b);
+        }
+        refused
+    }
+
+    /// #568: the document-level data of an archive go back into the project. Each field passes the
+    /// same call the page makes (`markers_set`, `row_heights_set`, `tempo_map_set`), so a hostile
+    /// archive gets the refusals of a hostile page. Returns the names of the refused fields.
+    pub fn restore_document_data(
+        &mut self,
+        markers: &[Value],
+        row_heights: &Map<String, Value>,
+        tempo_map: Option<&Value>,
+    ) -> Vec<String> {
+        let (Ok(sid), Ok(svc)) = (self.ensure_open(), self.service()) else {
+            let mut refused = Vec::new();
+            if !markers.is_empty() {
+                refused.push("markers".into());
+            }
+            if !row_heights.is_empty() {
+                refused.push("row_heights".into());
+            }
+            if tempo_map.is_some() {
+                refused.push("tempo_map".into());
+            }
+            return refused;
+        };
+        let mut refused = Vec::new();
+        if !markers.is_empty() && svc.markers_set(&sid, markers).is_err() {
+            refused.push("markers".to_string());
+        }
+        if !row_heights.is_empty() && svc.row_heights_set(&sid, &Value::Object(row_heights.clone())).is_err() {
+            refused.push("row_heights".to_string());
+        }
+        if let Some(map) = tempo_map {
+            if svc.tempo_map_set(&sid, map).is_err() {
+                refused.push("tempo_map".to_string());
+            }
         }
         refused
     }
@@ -1663,6 +1721,32 @@ impl DocService {
     /// The document controller ends: save and close the project, drop the service.
     pub fn shutdown(&mut self) {
         self.close_service();
+    }
+}
+
+/// The keys of a project document that hold document-level data and that a restore must not lose (#568 D2): the
+/// markers, the row heights, the tempo map and the two export settings. All are in `extra` of the document.
+const CARRIED_KEYS: [&str; 5] = [
+    drumspike_app::markers::DOC_KEY,
+    drumspike_app::rowheights::DOC_KEY,
+    drumspike_core::tempo::DOC_KEY,
+    drumspike_app::shell::LAST_KEY,
+    drumspike_app::export::EXPORT_COMPENSATE_KEY,
+];
+
+/// Copy the document-level data of the project file at `path` into `doc` (nothing when the file is absent or does
+/// not parse: then the restore starts from an empty document as before).
+fn carry_document_data(doc: &mut Document, path: &Path) {
+    let Some(old) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| Document::from_json(&t).ok())
+    else {
+        return;
+    };
+    for key in CARRIED_KEYS {
+        if let Some(v) = old.extra.get(key) {
+            doc.extra.insert(key.to_string(), v.clone());
+        }
     }
 }
 
@@ -2635,6 +2719,58 @@ pub(crate) mod tests {
         assert_eq!(restored.events["kick"].to_string(), stored.events["kick"].to_string());
         assert!(restored.decode_counts.is_empty(), "{:?}", restored.decode_counts);
         assert_eq!(restored.project_tracks, ["kick"]);
+        again.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #568 D2: a restore of an archive that carries no document data keeps what the project on disk holds (a second
+    /// restore in a new process); the fields that the archive carries override.
+    #[test]
+    fn a_restore_keeps_the_document_data_of_the_project_for_fields_the_archive_lacks() {
+        let cache = scratch("restore-keep");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let snap = snapshot_of(&cache, &id, 0, "kick.wav");
+        let stored = doc.analyse(std::slice::from_ref(&snap), false).unwrap();
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        svc.markers_set(&sid, &[json!({"t": 1.5, "note": "keep"})]).unwrap();
+        svc.row_heights_set(&sid, &json!({"kick": 2.0})).unwrap();
+        svc.tempo_map_set(
+            &sid,
+            &json!({"bpm": 95.0, "steps": [], "meter": [4, 4], "changes": [], "bar1_s": 0.0}),
+        )
+        .unwrap();
+        let mut export = Map::new();
+        export.insert("formats".into(), json!(["midi"]));
+        export.insert("compensate".into(), json!(false));
+        assert!(doc.restore_export(&export).is_empty());
+        doc.shutdown();
+        let t = || RestoredTrack {
+            snapshot: snap.clone(),
+            track: "kick".into(),
+            events: stored.events["kick"].clone(),
+            settings: Map::new(),
+        };
+        // a new service (a new process) restores an archive with none of these fields
+        let mut again = DocService::new(cache.clone(), id.clone());
+        again.restore(&[t()]).unwrap();
+        let (svc2, sid2) = (again.svc.clone().unwrap(), again.sid.clone().unwrap());
+        assert_eq!(svc2.markers_get(&sid2).unwrap()["markers"][0]["note"], "keep");
+        assert_eq!(svc2.row_heights_get(&sid2).unwrap()["heights"]["kick"], 2.0);
+        assert_eq!(svc2.tempo_map_get(&sid2).unwrap()["map"]["bpm"], 95.0);
+        let last = svc2.export_last_get(&sid2).unwrap();
+        assert_eq!(last["export_last"]["formats"], json!(["midi"]));
+        assert_eq!(last["export_compensate"], false);
+        // a field of the archive overrides the kept one
+        again.restore_document_data(
+            &[],
+            &Map::new(),
+            Some(&json!({"bpm": 80.0, "steps": [], "meter": [4, 4], "changes": [], "bar1_s": 0.0})),
+        );
+        assert_eq!(
+            again.service().unwrap().tempo_map_get(&sid2).unwrap()["map"]["bpm"],
+            80.0
+        );
         again.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
