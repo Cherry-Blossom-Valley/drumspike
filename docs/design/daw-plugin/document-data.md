@@ -116,10 +116,10 @@ Two rules for what a restore may bring and keep (#568, D1 and D2):
   the host the export uses it. With none it uses the default map (120 BPM, 4/4). `HostTime::tempo`
   in `deliver.rs` answers the default map and never `None`, so the app does not fall back to the
   stored map. The app and the core stay as they are.
-  Limit: this covers the per-track export (`build_jobs`), the only user of `ExportTime::tempo()`.
-  Two other paths of `crates/app` read the map of the project directly (the MIDI as one file and the
-  single-track export), so they also ignore a tempo that the host gives; this is a fault of main and
-  has its own ticket.
+  Since #622 all three MIDI paths of the app ask `Service::export_map` (the host's map when an `ExportTime`
+  object gives one, else the project's): the per-track export, the MIDI as one file (`midi_mode: single`)
+  and the single-track command `export_midi`. In host mode the single-track export also puts the hits at their
+  song position and names the file after the DAW track, like Export All. Without host mode nothing changes.
 - D2, a restore keeps what the project on disk holds for absent fields: `DocService::restore`
   reads the project file before it writes the new one and carries over the markers, the row
   heights, the tempo map, the export settings and the compensate flag. The fields that the archive
@@ -173,6 +173,7 @@ records the result as before, and a second record of the watcher is a no-op read
 | `doc-archive-document-pending` | B1: the copies are set by a restore into a document that already has a service and the page makes ONE write in the window (the scenario `apply-after-record` holds the apply of the worker until a record ran; the row `doc_record_pending` says the record ran while pending): the restore wins: the copies stay, the apply puts them over the page's write (one row `restore_replaced_live_data` names the replaced field), the next archive holds the values of the archive, and a new process restores them | `DS_ARA_DOC_FAULT=pending-off`: the record of the window reads the empty service and merges — the page's row heights stand in the archive and the markers are gone |
 | `editor-late-job` | the page sets a detection setting that changes the events of the next analysis and starts a job; the host closes the editor at the report; the record of the plugin runs (`late_job_synced`, the bounded wait of the host saw it), the next archive holds the events of the job (not the ones before), and a new process restores them | `DS_ARA_DOC_FAULT=no-late-sync`: no record runs, the archive holds the events from before the job |
 | `doc-tempo-delivery` | a wild tempo map sits in the project (as a restore brings one) and the exports of the page do not move in host mode: the MIDI and spike positions come from the host tempo, in song time from the session start (M1c1 sets the song time base of the host for every export command); the tempo and meter events of the exported MIDI are the default map (120 BPM, 4/4) when the host gives no tempo (D1) | `DS_ARA_DELIVERY_FAULT=stored-map`: the answer before the fix (no host tempo gives no map, the app uses the stored one): the note-ons move by tens of thousands of samples and the MIDI carries the wild tempo and meter events |
+| `host-tempo-exports` | #622: a wild tempo map sits in the project; the MIDI as one file and the single-track export (`export_midi`) put every note-on within 1 sample of the song position, and carry the tempo and meter events of the test host (120 then 100 BPM, 4/4 then 3/4) or, with no host tempo, the default map | `DS_ARA_DELIVERY_FAULT=stored-map` (no host tempo) and `ignore-host-tempo` (the plugin answers no tempo at all): both files follow the wild stored map, the note-ons move by tens of thousands of samples (the run prints the largest) and the events are the stored ones |
 
 `DS_ARA_DOC_FAULT` (kind fault) and the new values of `DS_ARA_SCENARIO` and `DS_ARA_EDITOR_MODE`
 are registered in `switches.json`; the README table is made from it (`check.py write-readme`).

@@ -583,7 +583,7 @@ impl Service {
             (
                 crate::export::export_dir(&g, dest)?,
                 g.track(name)?.follows.is_some(),
-                crate::tempo::doc_map(&g.project.doc)?,
+                self.export_map(&g.project.doc)?,
             )
         };
         let ppq = ppq
@@ -605,13 +605,22 @@ impl Service {
             events
         };
         let uncut = crate::export::uncut(events);
+        // #622: in host mode (an `ExportTime` object is installed) the hits go out in song time like the per-track
+        // export of Export All: the file is named after the host's track and the sampler offset is not applied
+        let host = self.export_time().and_then(|t| t.track(name));
+        let uncut = match &host {
+            Some(h) if h.hide_all => Vec::new(),
+            Some(h) => crate::export_song::to_song(&uncut, &h.regions).0,
+            None => uncut,
+        };
+        let compensate = compensate && host.is_none();
         let shift = if compensate {
             self.sampler_shift(sid, name, &uncut)?
         } else {
             None
         };
         let (ev, info) = crate::sampler::midi_events_shifted(&uncut, shift.as_ref())?;
-        let out = dir.join(format!("{name}_spike.mid"));
+        let out = dir.join(format!("{}_spike.mid", self.out_stem(name)));
         // R01: the MIDI file must not be a protected file either (a source, one-shot or bounce
         // of any open project)
         crate::export::check_export_plan(std::slice::from_ref(&out), &self.protected_files_everywhere())?;
@@ -624,7 +633,9 @@ impl Service {
         write_midi(&ev, note, &out, ppq, &map, tempo, rate)?;
         let size = std::fs::metadata(&out).map_or(0, |m| m.len());
         let times: Vec<f64> = ev.iter().map(|e| e.t).collect();
-        let (outside, before) = audio.map_or((Value::Null, Value::Null), |(sr, n)| {
+        // a song-time file has no source length to count against: nothing is counted outside
+        let audio_counted = if host.is_some() { None } else { audio };
+        let (outside, before) = audio_counted.map_or((Value::Null, Value::Null), |(sr, n)| {
             (
                 Value::from(crate::export::outside_count(&times, sr, n)),
                 Value::from(crate::export::before_count(&times, sr)),

@@ -753,6 +753,11 @@
     if (typeof out.folder === "string") {
       try { out.exported = await inv("export_all", { sid: sid, dest: out.folder, formats: ["midi", "spikes"], compensate: false }); } catch (e) { out.exported = { error: err(e) }; }
       try { out.exported_single = await inv("export_all", { sid: sid, dest: out.folder, formats: ["midi"], midi_mode: "single", compensate: false }); } catch (e) { out.exported_single = { error: err(e) }; }
+      // M1c8 (#622): the single-track export (no dest: the default folder of the project) in song time
+      out.exported_one = {};
+      for (var k = 0; k < names.length; k++) {
+        try { out.exported_one[names[k]] = await inv("export_midi", { sid: sid, name: names[k], compensate: false }); } catch (e) { out.exported_one[names[k]] = { error: err(e) }; }
+      }
       // M1c2 (#579): the audio spikes, in song time like the synthetic ones
       try { out.exported_audio = await inv("export_all", { sid: sid, dest: out.folder, formats: ["audio"], compensate: false }); } catch (e) { out.exported_audio = { error: err(e) }; }
       try { await inv("export_all", { sid: sid, dest: out.folder + "/sub", formats: ["midi"] }); out.subfolder = { ok: true }; } catch (e) { out.subfolder = err(e); }

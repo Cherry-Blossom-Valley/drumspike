@@ -8342,6 +8342,76 @@ def song_delivery_run(label: str, env: dict | None = None, pressed: bool = True,
     return {"rc": rc, "rows": rows, "rep": reps[0] if reps else {}, "dir": out_dir.resolve(), "summary": summary}
 
 
+def _song_want(r: dict, key: str, region: tuple | None) -> list:
+    """The song times (seconds) of the hits of one track that an export in song time must put out."""
+    times = [e["t"] for e in (r.get("events") or {}).get(key, [])]
+    if region:
+        return sorted(region[2] + (t - region[0]) for t in times if region[0] <= t < region[0] + region[1])
+    return sorted(times)
+
+
+def _map_events_bad(files: list, tempi: list | None, sigs: list | None) -> list:
+    """The files whose tempo events (microseconds per quarter) or time signatures differ from the wanted ones; `None` skips that check."""
+    bad = []
+    for f in files:
+        _, t, sg = midi_parse(f)
+        if (tempi is not None and t != tempi) or (sigs is not None and sorted({(n, dn) for _, n, dn in sg}) != sigs):
+            bad.append((f.name, t[:4], sorted({(n, dn) for _, n, dn in sg})))
+    return bad
+
+
+def exports_622_parts(d: dict) -> dict:
+    """M1c8 (#622): the MIDI as one file and the single-track export follow the song position and the tempo of the host, like the per-track export.
+    `d["want_tempi"]` / `d["want_sigs"]` (when set) are the tempo and meter events that those files must carry: the default map (500000, 4/4)
+    when the host gives no tempo, the map of the test host with `--musical tempo`."""
+    r, folder = d["rep"], d["dir"]
+    names = r.get("names") or []
+    region = d.get("region")
+    tempi, sigs = d.get("want_tempi"), d.get("want_sigs")
+    parts: dict = {}
+    single = r.get("exported_single") or {}
+    one = r.get("exported_one") or {}
+    sfile = Path(single["midi_file"]) if single.get("midi_file") else None
+    # the one file: all tracks together, so the notes are compared as one sorted list, within 1 sample of the lowest rate
+    want = sorted(t for k in names for t in _song_want(r, k, region))
+    got = midi_note_times(sfile) if sfile and sfile.is_file() else []
+    low = min([DELIVERY_RATES.get(k, 48000) for k in names] or [48000])
+    d["single_shift"] = max([round(abs(g - w) * low, 2) for g, w in zip(got, want)] or [0.0]) if len(got) == len(want) else 10 ** 9
+    parts["delivery-single-positions"] = (bool(want) and len(got) == len(want) and d["single_shift"] <= 1.0,
+                                          f"the one MIDI file: {len(got)} note-ons for {len(want)} hits, the largest difference from the song position is {d['single_shift']} samples (limit 1)")
+    bad_one, n_one, shift = [], 0, 0.0
+    ones = []
+    for k in names:
+        e = one.get(k) or {}
+        f = Path(e["path"]) if e.get("path") else None
+        w = _song_want(r, k, region)
+        if not (f and f.is_file()):
+            bad_one.append((k, "no file", e.get("error")))
+            continue
+        ones.append(f)
+        g = midi_note_times(f)
+        n_one += len(g)
+        rate = DELIVERY_RATES.get(k, 48000)
+        if len(g) != len(w):
+            bad_one.append((k, len(g), len(w)))
+            shift = max(shift, 10.0 ** 9)
+            continue
+        shift = max([shift] + [round(abs(a - b) * rate, 2) for a, b in zip(g, w)])
+        if shift > 1.0:
+            bad_one.append((k, [round((a - b) * rate, 2) for a, b in zip(g, w)][:6]))
+    d["one_shift"] = shift
+    parts["delivery-one-positions"] = (not bad_one and n_one > 0 and len(ones) == len(names),
+                                       f"the single-track export of {len(names)} tracks: {n_one} note-ons, the largest difference from the song position is {shift} samples (limit 1); differences: {bad_one}")
+    if tempi is not None or sigs is not None:
+        bad_s = _map_events_bad([sfile] if sfile and sfile.is_file() else [], tempi, sigs)
+        parts["delivery-single-tempo"] = (bool(sfile and sfile.is_file()) and not bad_s,
+                                          f"the one MIDI file carries the tempo events {tempi} and the signatures {sigs} of the host (or the default map); differences: {bad_s}")
+        bad_o = _map_events_bad(ones, tempi, sigs)
+        parts["delivery-one-tempo"] = (bool(ones) and not bad_o,
+                                       f"the {len(ones)} single-track files carry the tempo events {tempi} and the signatures {sigs} of the host (or the default map); differences: {bad_o}")
+    return parts
+
+
 def delivery_parts(d: dict) -> dict:
     r, rows, folder = d["rep"], d["rows"], d["dir"]
     parts: dict = {}
@@ -8461,6 +8531,7 @@ def delivery_parts(d: dict) -> dict:
                                         f"{len(notes)} notes of the trimmed files (of {before} hits before the trim) all lie in the live slice, song {lo} to {hi} s")
     parts["delivery-single-file"] = (bool(single.get("midi_file")) and Path(single["midi_file"]).is_file(),
                                      f"the one multi-track file: {single.get('midi_file')}")
+    parts.update(exports_622_parts(d))
     taken = [Path(f) for f in (r.get("taken") or {}).get("files", [])]
     started = [x for x in rows if x.get("event") == "drag_started"]
     pb = {str(Path(p).resolve()) for x in started for p in x.get("pasteboard", [])}
@@ -8537,6 +8608,40 @@ def stage_delivery() -> bool:
     d2 = song_delivery_run("clap-noregion", region=None)
     d2["region"] = None
     ok = print_parts("-no-region", delivery_parts(d2), ["delivery-ran", "delivery-midi-positions", "delivery-spike-positions", "delivery-audio-positions"]) and ok
+    return ok
+
+
+def host_tempo_exports_run(label: str, host_tempo: bool, env: dict | None = None) -> dict:
+    """M1c8 (#622): a wild tempo map sits in the project; the exports must follow the host (its two tempos with `--musical tempo`, else the default map)."""
+    e = {"DS_ARA_SCENARIO": "doc-data:" + json.dumps({"tempo_map": DOC_TEMPO_WILD})}
+    e.update(env or {})
+    d = song_delivery_run(label, e, extra=["--musical", "tempo"] if host_tempo else None)
+    d["region"] = DELIVERY_REGION
+    d["want_tempi"] = [500000, 600000] if host_tempo else [500000]
+    d["want_sigs"] = [(3, 4), (4, 4)] if host_tempo else [(4, 4)]
+    return d
+
+
+HOST_TEMPO_PARTS = ["delivery-ran", "delivery-single-positions", "delivery-one-positions", "delivery-single-tempo", "delivery-one-tempo"]
+
+
+def stage_host_tempo_exports() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("host-tempo-exports", False, "no host or bundle: run check.sh build")
+    ok = print_parts("-host", delivery_parts(host_tempo_exports_run("tempo-all-host", True)), HOST_TEMPO_PARTS)
+    ok = print_parts("-none", delivery_parts(host_tempo_exports_run("tempo-all-none", False)), HOST_TEMPO_PARTS) and ok
+    return ok
+
+
+def stage_host_tempo_exports_fault() -> bool:
+    ok = True
+    for label, host_tempo, fault in (("tempo-all-fault-stored", False, "stored-map"), ("tempo-all-fault-ignore", True, "ignore-host-tempo")):
+        d = host_tempo_exports_run(label, host_tempo, {"DS_ARA_DELIVERY_FAULT": fault})
+        parts = delivery_parts(d)
+        failed = [n for n in ("delivery-single-positions", "delivery-one-positions", "delivery-single-tempo", "delivery-one-tempo") if not parts[n][0]]
+        shift = max(d.get("single_shift", 0.0), d.get("one_shift", 0.0))
+        ok = pass_fail(f"host-tempo-exports-fault-{fault}", len(failed) == 4 and shift > 1000.0,
+                       f"the fault run ({fault}: the exports follow the stored wild map) makes {failed} fail; the largest shift of a note-on is {shift} samples (limit 1)") and ok
     return ok
 
 
@@ -10357,6 +10462,8 @@ STAGES = {
     "editor-song-rows": stage_editor_song_rows,
     "editor-song-rows-fault": stage_editor_song_rows_fault,
     "delivery": stage_delivery,
+    "host-tempo-exports": stage_host_tempo_exports,
+    "host-tempo-exports-fault": stage_host_tempo_exports_fault,
     "drag-source": stage_drag_source,
     "drag-source-fault": stage_drag_source_fault,
     "deliver": stage_deliver,
@@ -10430,7 +10537,7 @@ ORDER = [
     "editor-selection", "editor-selection-fault",
     "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
-    "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
+    "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
     "conformance", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
