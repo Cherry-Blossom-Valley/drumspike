@@ -305,6 +305,17 @@ pub fn mapped_events(row: &RowIn) -> Vec<Value> {
         let (x, y) = (a["t"].as_f64().unwrap_or(0.0), b["t"].as_f64().unwrap_or(0.0));
         x.total_cmp(&y)
     });
+    // #629: clips of one row that overlap in the song hold the same hit twice (one copy per file). A row is one lane: two hits on the
+    // same song sample are one hit (the spike file cannot hold two on one sample, so MIDI and spikes had different counts). The first of
+    // them stays. The song sample is taken at the rate of the row's first used source, as the MIDI and spike files are.
+    let rate = f64::from(first_used(row).map_or(48_000, |s| s.rate));
+    let mut last: Option<i64> = None;
+    out.retain(|e| {
+        let at = e["t"].as_f64().map(|t| (t * rate).round() as i64);
+        let same = at.is_some() && at == last;
+        last = at;
+        !same
+    });
     out
 }
 
@@ -2567,6 +2578,22 @@ mod tests {
         // a: 1 -> 11 (5 is outside the clip); b: 1 is before the slice, 3 -> 21
         assert_eq!(t, vec![11.0, 21.0]);
         assert_eq!(row_end(&r), Some(24.0));
+    }
+
+    /// #629: two clips of one row that overlap in the song hold the same hit twice (each file has its own copy of it): the row has ONE hit
+    /// there, so the merged MIDI has one note and the spike file one spike, not two notes at the same time.
+    #[test]
+    fn two_overlapping_clips_give_one_hit_at_the_same_song_sample() {
+        let r = row(
+            "q1",
+            "Snare",
+            vec![clip("a", 0.0, 8.0, 0.0, 1.0), clip("b", 0.0, 8.0, 4.0, 1.0)],
+            // a: 4.83 s in the song; b: 0.83 s in the file, 4.83 s in the song; and one hit each of their own
+            vec![src("a", &[2.0, 4.83], 48_000), src("b", &[0.83, 6.0], 48_000)],
+        );
+        let t: Vec<f64> = mapped_events(&r).iter().map(|e| e["t"].as_f64().unwrap()).collect();
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert!((t[1] - 4.83).abs() < 1e-9 && t[2] > 9.0, "{t:?}");
     }
 
     #[test]
