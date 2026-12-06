@@ -130,8 +130,14 @@ impl ExportTime for HostTime {
         })
     }
 
+    /// In host mode an export never uses the tempo map that the plugin project stores (a restore can fill it): with no
+    /// tempo from the host the default map (120 BPM) is used. The fault run `stored-map` gives the old answer, `None`:
+    /// the app then falls back to the map of the project.
     fn tempo(&self) -> Option<TempoMap> {
-        (self.tempo)().map
+        if crate::test_switch("DS_ARA_DELIVERY_FAULT").as_deref() == Ok("stored-map") {
+            return (self.tempo)().map;
+        }
+        Some((self.tempo)().map.unwrap_or_default())
     }
 }
 

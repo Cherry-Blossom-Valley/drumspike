@@ -68,6 +68,8 @@
     if (T.mode === "focus") focus();
     if (T.mode === "resize") sizes();
     if (T.mode === "edit" || T.mode === "edit-destroy") await edit(names);
+    if (T.mode === "edit-close") editClose(names);   // not awaited: the host closes the editor at the report
+    if (T.mode === "doc-data-close") docDataClose();   // not awaited: the host closes the editor at the report
     if (T.mode === "edit-round") { await edit(names); await follow(+T.arg || names.length + 1); }
     if (T.mode === "edit-region") { var r0 = reloads; await edit(names, true); await follow(names.length, true, r0); }
     if (T.mode === "open-first") await follow(+T.arg || 4);
@@ -1037,6 +1039,43 @@
       }
     } catch (e) { err = String(e && e.message || e); }
     post({ kind: "analyse", state: st && st.state, ms: Math.round(performance.now() - t0), channel_messages: msgs, error: err });
+  }
+
+  async function editClose(names) {   // #568: a page job that ends after the editor was closed
+    var name = names[0], err = null, before = null;
+    try { before = await raw("events_get", { sid: S.sid, name: name }); } catch (e) { /* no */ }
+    // a detection setting that changes the events of the next analysis (the minimum gap merges the
+    // hits of the fixture), set through the same call the page uses: the write is recorded at once,
+    // the EVENTS of the job are not (they change only when the job ends)
+    try { await window.__TAURI__.core.invoke("track_params_set", { sid: S.sid, name: name, params: { min_gap_ms: 100000 }, replace: false }); } catch (e) { err = String(e && e.message || e); }
+    var ch = new window.__TAURI__.core.Channel(); ch.onmessage = function () {};
+    try { await window.__TAURI__.core.invoke("analyze_start", { sid: S.sid, tracks: names, params: null, replace: true, keep_edited: false, progress: ch }); } catch (e) { err = String(e && e.message || e); }
+    // the report goes at once: the host closes the editor when it sees it; the page polls no status
+    post({ kind: "analyse-started", name: name, error: err, before: before && before.text });
+  }
+
+  /* ---- #568 N6: the page sets the document data itself (the gate line "set in the page") ----
+     The values are the ones of the stage `doc-archive-document-page` in check.py. The report
+     goes at once: the host closes the editor when it sees it, then stores.
+     Every one of the three calls is a write of the project with the document effect, so the
+     record of the plugin follows each one (changed_after records every command that writes the
+     project). The order does not matter, and the passes `rows-last` and `export-last` write no
+     markers at all: a change of ONE field must reach the next stored archive. The pass
+     `pending` (the stage `doc-archive-document-pending`) makes one write while the copies of a
+     restore wait for the apply of the worker: its values differ from the ones of the archive,
+     so the stage sees whether the record merged or kept the copies. */
+  async function docDataClose() {
+    var err = null, pass = T.arg || "markers-last";
+    var setExport = function () { return window.__TAURI__.core.invoke("export_last_set", { sid: S.sid, formats: ["midi"], midi_mode: "per_track", compensate: true }); };
+    var setRows = function (h) { return window.__TAURI__.core.invoke("row_heights_set", { sid: S.sid, heights: h }); };
+    var setMarkers = function () { return window.__TAURI__.core.invoke("markers_set", { sid: S.sid, markers: [{ t: 1.5, note: "check the flam" }, { t: -0.5, note: "before the start" }, { t: 0.5, id: "m1" }] }); };
+    try {
+      if (pass === "rows-last") { await setExport(); await setRows({ "Kick In": 1.5, "Snare Top": 2 }); }
+      else if (pass === "export-last") { await setRows({ "Kick In": 1.5, "Snare Top": 2 }); await setExport(); }
+      else if (pass === "pending") { await setRows({ "Snare Top": 3 }); }
+      else { await setExport(); await setRows({ "Kick In": 1.5, "Snare Top": 2 }); await setMarkers(); }
+    } catch (e) { err = String(e && e.message || e); }
+    post({ kind: "doc-data-set", error: err, pass: pass });
   }
 
   /* ---- M1b11: the lanes, the menu and the geometry, read from what the page DREW ---- */
