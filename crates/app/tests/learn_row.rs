@@ -1547,9 +1547,15 @@ fn one_action_on_a_row_of_4_files_leaves_the_project_bytes_of_the_serial_path() 
     let bytes_parallel = project_bytes(&parallel);
     assert_eq!(m, m2, "the mark id is the same");
     for p in ["b", "c", "d"] {
-        let row = full_learn_of(&parallel, p)["row"].as_array().expect("the copies exist").clone();
+        let row = full_learn_of(&parallel, p)["row"]
+            .as_array()
+            .expect("the copies exist")
+            .clone();
         assert_eq!(row.len(), 1, "{p}: {row:?}");
-        assert!(row[0]["fps"].as_array().is_some_and(|f| !f.is_empty()), "{p} holds vectors");
+        assert!(
+            row[0]["fps"].as_array().is_some_and(|f| !f.is_empty()),
+            "{p} holds vectors"
+        );
     }
     assert_eq!(
         bytes_parallel, bytes_serial,
