@@ -866,3 +866,80 @@ def test_the_standalone_twin_has_no_light_entry(plain):
     assert "ref" not in plain.evaluate("n => JSON.stringify(S.tracks[n].learn)", A)
     assert plain.evaluate("() => lnLight(S.tracks['Kick In'].learn)") is False
     assert plain.evaluate("() => lnApplyOp(S.undo[S.undo.length - 1], true) === undefined") is True, "a plain step answers nothing, as before"
+
+
+# ---------------------------------------------------------------- #623: the row re-pick tries again when the project store is busy
+
+def stub_peer_store(page, answers):
+    """The store of the peer audio file B answers 409 "another write of the project is in progress" `answers` times, then the
+    service answers. A switch in the page (B.repick), no timing: the same answer the project store guard gives to the later of
+    two stores. window.__calls lists every re-pick the page sends as [track, store]."""
+    page.evaluate("""([b, n]) => { window.__calls = []; window.__busy = n; window.__orig = B.repick;
+      B.repick = (sid, name, params, store) => { window.__calls.push([name, !!store]);
+        if (store && name === b && window.__busy > 0) { window.__busy--;
+          const e = new Error('409: another write of the project is in progress: try again'); e.status = 409; return Promise.reject(e); }
+        return window.__orig(sid, name, params, store); }; }""", [B, answers])
+
+
+def unstub_peer_store(page):
+    page.evaluate("() => { if (window.__orig) B.repick = window.__orig; window.__orig = null; }")
+
+
+def sens_to(page, v):
+    inspect_track(page, A)
+    page.locator("#insParams .pSens").fill(str(v))   # fill sends input and ONE change: one store of A
+    page.wait_for_function("() => !hgRepickBusy()")
+    page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
+
+
+def stored_hits(page, n):
+    return len(invoke(page, "events_get", sid=sid_of(page), name=n)["events"])
+
+
+def test_a_peer_store_that_meets_another_write_is_tried_again_and_the_action_is_one_undo_step(host):
+    n_before, undo_before = len(hits(host, B)), host.evaluate("() => S.undo.length")
+    stub_peer_store(host, 1)
+    try:
+        sens_to(host, 40)
+        calls = host.evaluate("() => window.__calls")
+    finally:
+        unstub_peer_store(host)
+    assert len(hits(host, A)) != n_before, "the fixture: the new sensitivity changes the hits of A"
+    assert len(hits(host, B)) == len(hits(host, A)), "B holds the re-picked hits"
+    assert [c for c in calls if c == [B, True]].count([B, True]) >= 2, f"the page tried the store of B again: {calls}"
+    assert stored_hits(host, B) == len(hits(host, B)) == stored_hits(host, A), "the service stores the same hits"
+    assert host.evaluate("() => S.undo.length") == undo_before + 1
+    assert top(host)[0] == "group" and set(top(host)[1]) == {A, B}
+    host.evaluate("() => undo()")
+    idle(host)
+    assert len(hits(host, A)) == n_before == len(hits(host, B)), "one undo brings both files back"
+
+
+def test_a_peer_store_that_stays_busy_names_the_audio_file_and_stores_nothing_half(host):
+    n_before, undo_before = len(hits(host, B)), host.evaluate("() => S.undo.length")
+    stub_peer_store(host, 99)
+    try:
+        sens_to(host, 40)
+        calls = host.evaluate("() => window.__calls")
+        msg = host.locator("#stMsg").inner_text()
+    finally:
+        unstub_peer_store(host)
+    assert 2 <= [c for c in calls if c == [B, True]].count([B, True]) <= 6, f"a bounded number of tries: {calls}"
+    assert "re-pick of audio file 2 of 2 of Drums" in msg and "another write of the project" in msg, msg
+    assert len(hits(host, B)) == n_before == stored_hits(host, B), "B keeps its old hits, in the page and in the service"
+    assert host.evaluate("() => S.undo.length") == undo_before + 1 and host.evaluate("() => [S.undo[S.undo.length - 1].type, S.undo[S.undo.length - 1].track]") == ["repick", A], "the one undo step is the re-pick of the file that was stored"
+    host.evaluate("() => undo()")
+    idle(host)
+    assert len(hits(host, A)) == n_before == len(hits(host, B))
+
+
+def test_the_standalone_twin_makes_no_new_call_and_never_retries(plain):
+    stub_peer_store(plain, 0)   # only the call list: a 409 is never sent
+    try:
+        sens_to(plain, 40)
+        calls = plain.evaluate("() => window.__calls")
+    finally:
+        unstub_peer_store(plain)
+    assert calls and {c[0] for c in calls} == {A}, f"the standalone sensitivity reaches one track only: {calls}"
+    stores = [c for c in calls if c[1]]
+    assert len(stores) == 1, f"one store, no second store and no retry: {calls}"
