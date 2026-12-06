@@ -2290,6 +2290,9 @@ enum Msg {
         id: Option<String>,
         tracks: Vec<service::RestoredTrack>,
     },
+    /// #630: a restored track is online again: the candidates of the restored tracks are made again from the audio
+    /// (the Sensitivity slider needs them); `tries` counts the waits for a job of the page.
+    Candidates { doc: Arc<DocShared>, tries: u32 },
     /// The document controller ends: save and close the project, drop the service.
     Close { doc: Arc<DocShared>, ack: Sender<()> },
 }
@@ -2931,6 +2934,11 @@ impl Session {
                     s.doc.announce_reload(&[]);
                 }
                 self.write_out();
+                // #630: the archive holds no candidates: they are made again from the audio, the hits stay
+                defer_msg(Msg::Candidates {
+                    doc: s.doc.clone(),
+                    tries: 0,
+                });
                 Repair::Done
             }
             // no row (the restore has not reached the service, no such track, no file) or a track that is not ok
@@ -3335,6 +3343,7 @@ impl Session {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
                 self.page_sync(&doc);
             }
+            Msg::Candidates { doc, tries } => self.make_candidates(&doc, tries),
             Msg::Restore { doc, id, tracks } => {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
                 self.restore_project(&doc, id, tracks);
@@ -4053,6 +4062,51 @@ impl Session {
         self.write_out();
         doc.names_changed(false);
         doc.announce_reload(&[]);
+    }
+
+    /// #630: make the candidates of the restored tracks again (see `DocService::rebuild_candidates`). A job of the page, or a
+    /// busy service, puts the step back in the queue like a round; any other error is one report row.
+    fn make_candidates(&self, doc: &Arc<DocShared>, tries: u32) {
+        if doc.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        if doc.page.job_running() {
+            if tries < DEFER_MAX_TRIES {
+                defer_msg(Msg::Candidates {
+                    doc: doc.clone(),
+                    tries: tries + 1,
+                });
+            }
+            return;
+        }
+        let worker_doc = doc.clone();
+        let outcome = guard(
+            "candidates",
+            Err("the candidates step panicked".to_string()),
+            move || worker_doc.lock_svc().rebuild_candidates(),
+        );
+        match outcome {
+            Ok(done) if done.is_empty() => {}
+            Ok(done) => {
+                self.log(
+                    json!({"event": "candidates_rebuilt", "doc": doc.id(),
+                        "tracks": done.iter().map(|(n, e)| json!({"track": n, "events_json": e})).collect::<Vec<_>>()})
+                    .to_string(),
+                );
+                self.write_out();
+                doc.announce_reload(&[]); // the page reads the candidates now
+            }
+            Err(e) if e.starts_with("409") && tries < DEFER_MAX_TRIES => {
+                defer_msg(Msg::Candidates {
+                    doc: doc.clone(),
+                    tries: tries + 1,
+                });
+            }
+            Err(e) => {
+                self.log(json!({"event": "candidates_failed", "doc": doc.id(), "error": e}).to_string());
+                self.write_out();
+            }
+        }
     }
 
     /// The document controller ends: the project is saved and closed, the service dropped.

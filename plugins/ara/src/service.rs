@@ -1698,6 +1698,95 @@ impl DocService {
         Ok(rows)
     }
 
+    /// #630: the detection candidates of the tracks that a restore made. A restore from the archive holds the hits but not the
+    /// candidates (they live in the cache folder, and a session that moved to another computer has an empty one), so the Sensitivity
+    /// slider changes no hit until a manual Analyze All. Here the candidates are made again from the audio the host delivered:
+    /// one analysis over every online track that has no follower role (the session steps need the tracks together, as in a round),
+    /// then the hits of every track are put back as they were BEFORE the analysis, so edited, hand-added and hand-deleted hits and
+    /// every velocity stay exactly as the archive held them. Nothing runs when every online track has its candidates.
+    /// Returns `(track, hits as JSON)` of every track whose candidates were made. (`DS_ARA_RESTORE_FAULT=no-candidates`: the old behaviour, nothing happens.)
+    ///
+    /// # Errors
+    ///
+    /// A message when the service refuses a call; a busy service (a job of the page) comes back as text that starts with `409`,
+    /// at once, and the caller tries again later. The hits of the tracks are put back also when the analysis of one track fails.
+    pub fn rebuild_candidates(&mut self) -> Result<Vec<(String, String)>, String> {
+        if switch("DS_ARA_RESTORE_FAULT").as_deref() == Some("no-candidates") {
+            return Ok(Vec::new());
+        }
+        let (Some(svc), Some(sid)) = (self.svc.clone(), self.sid.clone()) else {
+            return Ok(Vec::new());
+        };
+        let all = svc.tracks_get(&sid).map_err(err)?;
+        let mut names: Vec<String> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        for (name, _) in &self.tracks {
+            if all["tracks"][name.as_str()]["status"] != "ok" {
+                continue; // no audio here yet: its own repair triggers this step again
+            }
+            let h = svc.track_histograms(&sid, name, None).map_err(err)?;
+            match h["detection"]["state"].as_str() {
+                Some("follows") | None => {}
+                Some("missing") => {
+                    names.push(name.clone());
+                    missing.push(name.clone());
+                }
+                Some(_) => names.push(name.clone()),
+            }
+        }
+        if missing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut before: Vec<(String, Value)> = Vec::new();
+        for name in &names {
+            before.push((name.clone(), svc.events_get(&sid, name).map_err(err)?["events"].clone()));
+        }
+        call_busy(false, || {
+            svc.analyze_start_keep(&sid, Some(names.clone()), None, None, None, true, false)
+        })
+        .map_err(err)?;
+        let mut idle_since: Option<std::time::Instant> = None;
+        let st = loop {
+            let st = svc.analyze_status(&sid);
+            if self.canceller.cancelled() {
+                let _ = svc.job_cancel(&sid);
+            }
+            match st["state"].as_str() {
+                Some("done") => break st,
+                Some("cancelled" | "cancelling") => break st,
+                Some("idle") => {
+                    let since = *idle_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() > std::time::Duration::from_secs(10) {
+                        return Err("the service reports no job for the candidates".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => {
+                    idle_since = None;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        };
+        // the hits go back as the archive held them (the analysis stored its own picks over them)
+        let mut put_back: Result<(), String> = Ok(());
+        for (name, events) in &before {
+            if let Err(e) = retry_busy(|| svc.events_set(&sid, name, events)) {
+                put_back = Err(format!("the hits of {name} could not be put back: {e}"));
+                break;
+            }
+        }
+        put_back?;
+        let mut done = Vec::new();
+        for name in &missing {
+            if st["tracks"][name.as_str()]["state"] != "error" {
+                let now = svc.events_get(&sid, name).map_err(err)?;
+                done.push((name.clone(), now["events"].to_string()));
+            }
+        }
+        call_busy(true, || svc.project_save(&sid)).map_err(err)?;
+        Ok(done)
+    }
+
     /// Save the project when it has unsaved changes, then close it.
     fn close_project(&mut self) {
         self.canceller.set(None);
@@ -2052,6 +2141,12 @@ pub(crate) mod tests {
 
     /// A mono 48 kHz WAV with decaying 60 Hz bursts at `hits` (seconds), `secs` long.
     fn write_drum_wav(path: &Path, hits: &[f64], secs: f64) {
+        let loud: Vec<(f64, f64)> = hits.iter().map(|h| (*h, 0.9)).collect();
+        write_drum_wav_amp(path, &loud, secs);
+    }
+
+    /// [`write_drum_wav`] with an amplitude for each hit (a weak hit is a candidate that the slider turns on).
+    fn write_drum_wav_amp(path: &Path, hits: &[(f64, f64)], secs: f64) {
         let rate = 48_000u32;
         let n = (f64::from(rate) * secs) as usize;
         let mut w = crate::wav::WavWriter::create(path, rate, 1, n).unwrap();
@@ -2060,10 +2155,10 @@ pub(crate) mod tests {
             .map(|i| {
                 let t = i as f64 / f64::from(rate);
                 let mut v = 0.0f64;
-                for h in hits {
+                for (h, amp) in hits {
                     let dt = t - h;
                     if (0.0..0.25).contains(&dt) {
-                        v += (2.0 * std::f64::consts::PI * 60.0 * dt).sin() * (-dt * 30.0).exp() * 0.9;
+                        v += (2.0 * std::f64::consts::PI * 60.0 * dt).sin() * (-dt * 30.0).exp() * amp;
                     }
                 }
                 lcg = lcg.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
@@ -3363,6 +3458,113 @@ pub(crate) mod tests {
         // a track that is online and has nothing owed is not announced again
         let rows = doc.repoint_once(&wavs).unwrap();
         assert!(!rows[0].repointed);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #630: the hits and the audio of a restored document, with no candidates (an empty cache folder).
+    fn restored_without_candidates(
+        name: &str,
+        edit: impl Fn(&mut Vec<Value>),
+    ) -> (std::path::PathBuf, DocService, Vec<Value>) {
+        let cache = scratch(name);
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let mut snap = snapshot_of(&cache, &id, 0, "kick.wav");
+        // three loud hits and three weak ones: the slider decides the weak ones
+        write_drum_wav_amp(
+            &snap.wav,
+            &[
+                (0.2, 0.9),
+                (0.9, 0.9),
+                (1.5, 0.9),
+                (2.0, 0.05),
+                (2.5, 0.03),
+                (3.0, 0.02),
+            ],
+            3.6,
+        );
+        snap.sample_count = 3 * 57_600;
+        snap.wav_len = std::fs::metadata(&snap.wav).map_or(0, |m| m.len());
+        let stored = doc.analyse(std::slice::from_ref(&snap), false).unwrap();
+        doc.shutdown();
+        let mut hits = stored.events["kick"].as_array().cloned().unwrap();
+        edit(&mut hits);
+        let bytes = std::fs::read(&snap.wav).unwrap();
+        std::fs::remove_file(&snap.wav).unwrap();
+        let mut again = DocService::new(cache.clone(), id);
+        let mut restored_snap = snap.clone();
+        restored_snap.ready = false;
+        again
+            .restore(&[RestoredTrack {
+                snapshot: restored_snap,
+                track: "kick".into(),
+                events: json!(hits),
+                settings: Map::new(),
+            }])
+            .unwrap();
+        std::fs::write(&snap.wav, bytes).unwrap();
+        again.repoint(&[(0, snap.wav.clone())]).unwrap();
+        // the empty cache folder of a session that moved: the candidates are not there
+        let dir = again.project_dir().join(drumspike_core::project::ANALYSIS_DIR);
+        let _ = std::fs::remove_dir_all(dir);
+        (cache, again, hits)
+    }
+
+    fn pick_count(doc: &DocService, v: f64) -> Result<u64, String> {
+        let p = json!({"thresholds": drumspike_app::sensitivity::thresholds_of(v), "sensitivity": v,
+                       "min_gap_ms": 20, "refine": true, "shift_samples": 0, "vel_lo_db": -40, "vel_hi_db": -6});
+        let svc = doc.svc.clone().unwrap();
+        svc.track_repick(doc.sid.as_ref().unwrap(), "kick", p.as_object(), false)
+            .map(|r| r["n_events"].as_u64().unwrap_or(0))
+            .map_err(err)
+    }
+
+    #[test]
+    fn after_a_restore_the_candidates_are_made_again_and_the_slider_changes_the_hits() {
+        // #630: a restored document holds the hits and no candidates: the slider moved and no hit changed
+        let (cache, mut doc, hits) = restored_without_candidates("candidates-again", |_| {});
+        let e = pick_count(&doc, 5.0).unwrap_err();
+        assert!(
+            e.contains("re-analyze it once"),
+            "the defect: no candidates after the restore: {e}"
+        );
+        let made = doc.rebuild_candidates().unwrap();
+        assert_eq!(made.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["kick"]);
+        let (tight, loose) = (pick_count(&doc, 5.0).unwrap(), pick_count(&doc, 150.0).unwrap());
+        assert!(
+            tight < loose,
+            "a looser slider gives more hits: {tight} against {loose}"
+        );
+        // the hits are those of the archive, byte for byte
+        let svc = doc.svc.clone().unwrap();
+        let now = svc.events_get(doc.sid.as_ref().unwrap(), "kick").unwrap()["events"].clone();
+        assert_eq!(now, json!(hits), "the restore step changes no hit");
+        // nothing to do the second time
+        assert!(doc.rebuild_candidates().unwrap().is_empty());
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn the_candidates_step_leaves_edited_added_and_deleted_hits_as_they_are() {
+        let edit = |h: &mut Vec<Value>| {
+            h.remove(0); // a deleted detected hit must not come back
+            h[0]["v"] = json!(7); // a velocity the user set
+            h.push(json!({"t": 3.3, "v": 100, "added": true})); // a hit added by hand
+            h.push(json!({"t": 1.2, "v": 90, "edited": true, "keep": true})); // a hit the user keeps
+            h.sort_by(|a, b| a["t"].as_f64().partial_cmp(&b["t"].as_f64()).unwrap());
+        };
+        let (cache, mut doc, hits) = restored_without_candidates("candidates-edits", edit);
+        doc.rebuild_candidates().unwrap();
+        let svc = doc.svc.clone().unwrap();
+        let now = svc.events_get(doc.sid.as_ref().unwrap(), "kick").unwrap()["events"].clone();
+        assert_eq!(
+            now,
+            json!(hits),
+            "every hit, edited, added or deleted, is as the archive held it"
+        );
+        assert!(pick_count(&doc, 150.0).is_ok(), "the slider works");
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
