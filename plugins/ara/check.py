@@ -2467,6 +2467,9 @@ def empty_cache_errors(label: str, f: dict) -> list:
     return bad
 
 
+EMPTY_CACHE_EXPORT = {"formats": ["midi"], "midi_mode": "per_track", "compensate": True}
+
+
 def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None = None) -> bool:
     """F7 (#567), Gate line 2: an archive that holds hand edits and a hand-set role is restored in a NEW process with an
     EMPTY cache folder (`host_run` removes it) and the same audio from the host. The audio is read again from the host (a
@@ -2484,10 +2487,18 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
     def hand(b):
         b["events"][track][0] = {**b["events"][track][0], "v": 7}
         b["sources"][READD_SOURCE]["settings"] = {**b["sources"][READD_SOURCE].get("settings", {}), "role": "cymbal", "note": 70, "role_source": "user"}
+        if not damage:
+            # F8 (#626): the document data that were set before the save (#568); the fields the plugin stores
+            b["markers"] = DOC_MARKERS
+            b["row_heights"] = DOC_ROW_HEIGHTS
+            b["export"] = EMPTY_CACHE_EXPORT
 
     edited = readd_archive("empty-cache", hand)
     eblob = json.loads(edited.read_text())
     env = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
+    if fault and not damage:
+        # the new line must be red in the fault run: the restore also takes no document data from the archive
+        env = {**env, "DS_ARA_DOC_FAULT": "restore-drop"}
     f = readd_run(label, edited, FILES, env, damage=damage)
     tracks = [s["track"] for s in eblob["sources"]]
     same, ev = readd_same(f, tracks, eblob["events"], found_ok=True)
@@ -2500,12 +2511,26 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
         "no-error": (not errors, f"{len(errors)} error row(s) {errors[:1]}"),
         "at-most-one-round": (f["rounds"] <= 1, f"{f['rounds']} round(s)"),
     }
+    if not damage:
+        docs = project_docs(f"cache-{label}")
+        doc = json.loads(docs[0].read_text()) if len(docs) == 1 else {}
+        last = doc.get("export_last") or {}
+        parts["document-data"] = (
+            len(docs) == 1
+            and doc.get("markers") == DOC_MARKERS_SORTED
+            and doc.get("row_heights") == DOC_ROW_HEIGHTS
+            and last.get("formats") == EMPTY_CACHE_EXPORT["formats"]
+            and last.get("midi_mode") == EMPTY_CACHE_EXPORT["midi_mode"],
+            f"{len(docs)} project document(s) in the empty cache folder: markers {doc.get('markers')} (want {DOC_MARKERS_SORTED}), "
+            f"row heights {doc.get('row_heights')} (want {DOC_ROW_HEIGHTS}), export {last.get('formats')}/{last.get('midi_mode')} "
+            f"(want {EMPTY_CACHE_EXPORT['formats']}/{EMPTY_CACHE_EXPORT['midi_mode']})",
+        )
     ok = True
     for name, (good, evidence) in parts.items():
         ok = bool(good) and ok
         print(f"    {'ok  ' if good else ('refused' if fault else 'FAIL')} {label}:{name}: {evidence}")
     if fault:
-        refused = not parts["restored"][0]
+        refused = not parts["restored"][0] and (bool(damage) or not parts["document-data"][0])
         return pass_fail(
             label,
             f["healthy"] and refused and not f["repairs"] and not f["online"],
