@@ -137,6 +137,9 @@ impl ExportTime for HostTime {
         if crate::test_switch("DS_ARA_DELIVERY_FAULT").as_deref() == Ok("stored-map") {
             return (self.tempo)().map;
         }
+        if crate::test_switch("DS_ARA_DELIVERY_FAULT").as_deref() == Ok("ignore-host-tempo") {
+            return None;
+        }
         Some((self.tempo)().map.unwrap_or_default())
     }
 }

@@ -12,6 +12,7 @@ use drumspike_core::tempo::TempoMap;
 use serde_json::Value;
 
 use crate::Service;
+use crate::error::AppError;
 
 /// One playback region of a source: the slice `[start_mod, start_mod + dur_mod)` of the source sits in the
 /// song from `start_play` on (all in seconds).
@@ -142,6 +143,16 @@ impl Service {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// The tempo map of every MIDI export (#622): the host's map when an [`ExportTime`] object is installed and gives
+    /// one, else the project's own map. Every MIDI path (per track, one file, one track) asks here, so the rule of the
+    /// host mode (the plugin answers the default map, never the stored one) holds for all of them.
+    pub(crate) fn export_map(&self, doc: &drumspike_core::Document) -> Result<TempoMap, AppError> {
+        match self.export_time().and_then(|t| t.tempo()) {
+            Some(m) => Ok(m),
+            None => crate::tempo::doc_map(doc),
+        }
     }
 
     /// The file stem of a track's export files: the host's name for it, else the track name.

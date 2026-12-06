@@ -536,3 +536,130 @@ fn an_older_spike_file_of_the_other_type_is_made_again_in_song_time() {
     assert_eq!(w.info.n_frames, 996_000);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+// ---------------------------------------------------------------- #622: every MIDI path follows the tempo of the host
+
+fn kick_region() -> SongTrack {
+    SongTrack {
+        regions: vec![SongRegion {
+            start_mod: 0.25,
+            dur_mod: 2.25,
+            start_play: 10.0,
+            dur_play: 2.25,
+        }],
+        stem: Some("Kick Drum".into()),
+        hide_all: false,
+    }
+}
+
+fn wild_map() -> Value {
+    json!({"bpm": 300.0, "steps": [{"t": 0.5, "bpm": 300.0}, {"t": 2.0, "bpm": 60.0}], "meter": [7, 8], "changes": [], "bar1_s": 0.0})
+}
+
+/// The kick hits 0.5, 1.0, 2.0 sit at song 10.25, 10.75, 11.75 in `kick_region`.
+const KICK_SONG: [f64; 3] = [10.25, 10.75, 11.75];
+
+#[test]
+fn the_one_file_midi_export_follows_the_tempo_of_the_host_not_the_stored_map() {
+    for (tag, host_map) in [
+        (
+            "single_host",
+            TempoMap {
+                bpm: 120.0,
+                steps: vec![TempoStep { t: 11.0, bpm: 100.0 }],
+                ..TempoMap::default()
+            },
+        ),
+        ("single_none", TempoMap::default()),
+    ] {
+        let (svc, sid, _dir, root) = opened(tag);
+        svc.tempo_map_set(&sid, &wild_map()).unwrap();
+        svc.set_export_time(Some(Arc::new(Fixed {
+            tracks: vec![("Kick_In".into(), kick_region())],
+            map: Some(host_map),
+        })));
+        let out = root.join("o");
+        std::fs::create_dir(&out).unwrap();
+        let o = ExportOpts {
+            dest: Some(out.to_str().unwrap().into()),
+            tracks: Some(vec!["Kick_In".into()]),
+            midi_mode: MidiMode::Single,
+            ..ExportOpts::default()
+        };
+        let r = svc.export_all_opts(&sid, &o, None).unwrap();
+        assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+        let notes = read_notes(&out.join("Song_drums.mid"));
+        assert_eq!(notes.len(), 3, "{tag}");
+        for (g, w) in notes.iter().zip(KICK_SONG) {
+            assert!((g - w).abs() * 48_000.0 <= 1.0, "{tag}: note at {g}, hit at {w}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn the_one_track_midi_export_goes_out_in_song_time_with_the_tempo_of_the_host() {
+    for (tag, host_map) in [
+        (
+            "one_host",
+            TempoMap {
+                bpm: 120.0,
+                steps: vec![TempoStep { t: 11.0, bpm: 100.0 }],
+                ..TempoMap::default()
+            },
+        ),
+        ("one_none", TempoMap::default()),
+    ] {
+        let (svc, sid, _dir, root) = opened(tag);
+        svc.tempo_map_set(&sid, &wild_map()).unwrap();
+        svc.set_export_time(Some(Arc::new(Fixed {
+            tracks: vec![("Kick_In".into(), kick_region())],
+            map: Some(host_map),
+        })));
+        let out = root.join("o");
+        std::fs::create_dir(&out).unwrap();
+        let r = svc
+            .export_midi_stored_with(
+                &sid,
+                "Kick_In",
+                None,
+                None,
+                None,
+                None,
+                Some(out.to_str().unwrap()),
+                true,
+            )
+            .unwrap();
+        assert_eq!(r["n_events"], 3, "{r}");
+        let path = out.join("Kick Drum_spike.mid");
+        assert_eq!(r["path"], path.display().to_string());
+        let notes = read_notes(&path);
+        for (g, w) in notes.iter().zip(KICK_SONG) {
+            assert!((g - w).abs() * 48_000.0 <= 1.0, "{tag}: note at {g}, hit at {w}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn without_a_host_the_one_track_export_keeps_the_stored_map_and_the_track_name() {
+    let (svc, sid, _dir, root) = opened("one_standalone");
+    let out = root.join("o");
+    std::fs::create_dir(&out).unwrap();
+    svc.export_midi_stored_with(
+        &sid,
+        "Kick_In",
+        None,
+        None,
+        None,
+        None,
+        Some(out.to_str().unwrap()),
+        true,
+    )
+    .unwrap();
+    let notes = read_notes(&out.join("Kick_In_spike.mid"));
+    for (g, w) in notes.iter().zip([0.5, 1.0, 2.0]) {
+        assert!((g - w).abs() * 48_000.0 <= 1.0, "note at {g}, hit at {w}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
