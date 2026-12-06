@@ -55,6 +55,7 @@ function hostMenuModel() {
     const parts = c.path.split(" > "), sub = c.id === "follow_own" ? "Follow Hits Of" : parts.slice(1).join(" > ") || null;
     let enabled = !c.needs_project || have;
     if (hostMode() && (c.id === "set_bar1" || c.id === "set_bar1_audio")) enabled = false;   // #575: the DAW gives the tempo
+    if (hostMode() && c.id === "markers_set") enabled = false;   // #631: the markers are inert in a DAW (#555): the DAW owns them
     if (HM_NEEDS[c.id]) enabled = enabled && !!st[HM_NEEDS[c.id]];
     let title = c.title;
     if (c.id === "undo" && st.undoTitle) title = st.undoTitle;

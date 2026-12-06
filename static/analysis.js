@@ -144,7 +144,7 @@ function startAnalysisGo(tracks) {
       const p = $("#reanalyzeMsg");
       p.appendChild(document.createTextNode(
         `Re-analyzing ${withEvents.length} track(s): ` +
-        withEvents.map(n => `${trackLabel(n)} (${(S.events[n]||[]).filter(isKept).length} edited)`).join(", ") + "."));
+        withEvents.map(n => `${HT.on() ? lnFileText(n) : trackLabel(n)} (${(S.events[n]||[]).filter(isKept).length} edited)`).join(", ") + "."));
       $("#reanalyzeModal").classList.remove("hidden");
       pendingRA = list;   // runAnalysis is called by the modal buttons
     }
