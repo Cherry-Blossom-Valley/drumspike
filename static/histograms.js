@@ -246,6 +246,16 @@ function hgStored(name, r, params) {
   if (t === S.tracks[name] && INS.name === name) { hgRememberParams(p); insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
   hgLoad();
 }
+const ROW_TRIES = 5, ROW_BACKOFF_MS = 150;   // #623: 150, 300, 450, 600 ms: the other write of the project is a store of a few hundred ms
+async function rowRetry(call, sid) {   // the project store guard answers 409 "another write ... in progress" to the later of two stores: try again, then give up
+  for (let i = 1; ; i++) {
+    try { return await call(); }
+    catch (e) {
+      if (!(e && e.status === 409 && /another write of the project/.test(e.message || "")) || i >= ROW_TRIES || sid !== S.sid) throw e;
+      await new Promise(r => setTimeout(r, ROW_BACKOFF_MS * i));
+    }
+  }
+}
 async function rowRepick(homeOp, others, params) {   // #555: the same stored re-pick for the other sources of a DAW track; one undo step for all
   const steps = [homeOp], sid = S.sid;
   HG.rowBusy++;
@@ -256,7 +266,7 @@ async function rowRepick(homeOp, others, params) {   // #555: the same stored re
       const t = S.tracks[o]; if (!t) continue;
       t.params = t.params || defaultParams(t.role);
       const bev = (S.events[o] || []).map(e => ({ ...e })), bthr = (t.params.thresholds || []).slice(), bsens = t.params.sensitivity;
-      const r = await B.repick(sid, o, { ...params, thresholds: params.thresholds.slice() }, true);
+      const r = await rowRetry(() => B.repick(sid, o, { ...params, thresholds: params.thresholds.slice() }, true), sid);   // #623: a store that meets another write of the project tries again
       if (sid !== S.sid || !S.tracks[o]) continue;
       const after = adoptEvents(r.events, bev);
       S.events[o] = after; EDGEN[o] = (EDGEN[o] || 0) + 1;
@@ -264,7 +274,7 @@ async function rowRepick(homeOp, others, params) {   // #555: the same stored re
       steps.push({ type: "repick", track: o, before: { events: bev, thresholds: bthr, sensitivity: bsens },
         after: { events: after.map(e => ({ ...e })), thresholds: params.thresholds.slice(), sensitivity: params.sensitivity } });
       markDirty(o); invalidateHits(o); refreshCounts(o);
-    } catch (e) { setMsg(`re-pick of ${trackLabel(o)}: ${errText(e)}`); }
+    } catch (e) { setMsg(`re-pick of ${HT.on() ? lnFileText(o) : trackLabel(o)}: ${errText(e)}`, "error"); }   // #623: held, so a later line does not hide that this file kept its hits
   }
   pushGroup("Re-pick Hits", steps);
   } finally { HG.rowBusy--; }
