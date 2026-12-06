@@ -1724,7 +1724,6 @@ impl DocService {
     }
 }
 
-/// The document of a project with no track yet.
 /// The keys of a project document that hold document-level data and that a restore must not lose (#568 D2): the
 /// markers, the row heights, the tempo map and the two export settings. All are in `extra` of the document.
 const CARRIED_KEYS: [&str; 5] = [
@@ -1751,6 +1750,7 @@ fn carry_document_data(doc: &mut Document, path: &Path) {
     }
 }
 
+/// The document of a project with no track yet.
 fn empty_document(dir: &Path) -> Document {
     Document {
         format: FORMAT,

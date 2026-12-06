@@ -1023,7 +1023,13 @@ impl DocShared {
         }
         // the scenario `apply-after-record` marks that a record ran (the apply of the stage
         // `doc-archive-document-pending` waits for it, so the record happens in the window)
-        if crate::test_switch("DS_ARA_SCENARIO").as_deref() == Ok("apply-after-record") {
+        // (#568 R1: only the record that follows the page's own write of the stage counts, not any earlier record, for example
+        // the one at the boot of the page: the service then holds the row heights that this write set)
+        if crate::test_switch("DS_ARA_SCENARIO").as_deref() == Ok("apply-after-record")
+            && svc
+                .row_heights_get(sid)
+                .is_ok_and(|r| r["heights"] == json!({"Snare Top": 3}))
+        {
             DOC_RECORD_SEEN.store(true, Ordering::SeqCst);
         }
         let (fresh_markers, fresh_rows, fresh_tempo) = if pending {
@@ -3939,6 +3945,29 @@ impl Session {
                 let markers = worker_doc.markers.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let rows = worker_doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let tempo = worker_doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                // #568 R1: while a restore is pending the restore wins. A value that the service holds now (a write of the
+                // page in the window, or the data of an earlier document) and that differs from the value of the archive is
+                // replaced by the apply below; one row names each such field
+                if let (Some(s), Some(sid)) = (worker_doc.page.service(), worker_doc.page.sid()) {
+                    let (m, r, t) = read_doc_data(&s, &sid);
+                    let mut replaced: Vec<&str> = Vec::new();
+                    if !markers.is_empty() && m.as_ref().is_some_and(|m| !m.is_empty() && *m != markers) {
+                        replaced.push("markers");
+                    }
+                    if !rows.is_empty() && r.as_ref().is_some_and(|r| !r.is_empty() && *r != rows) {
+                        replaced.push("row_heights");
+                    }
+                    if tempo.is_some() && t.as_ref().is_some_and(|t| t.is_some() && *t != tempo) {
+                        replaced.push("tempo_map");
+                    }
+                    if !replaced.is_empty() {
+                        session().log(
+                            json!({"event": "restore_replaced_live_data", "fields": replaced,
+                                "why": "the restore is pending: the restored value wins over a value that the service held"})
+                            .to_string(),
+                        );
+                    }
+                }
                 let refused = svc.restore_document_data(&markers, &rows, tempo.as_ref());
                 if !refused.is_empty() {
                     session().log(

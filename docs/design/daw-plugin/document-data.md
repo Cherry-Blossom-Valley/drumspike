@@ -116,12 +116,24 @@ Two rules for what a restore may bring and keep (#568, D1 and D2):
   the host the export uses it. With none it uses the default map (120 BPM, 4/4). `HostTime::tempo`
   in `deliver.rs` answers the default map and never `None`, so the app does not fall back to the
   stored map. The app and the core stay as they are.
+  Limit: this covers the per-track export (`build_jobs`), the only user of `ExportTime::tempo()`.
+  Two other paths of `crates/app` read the map of the project directly (the MIDI as one file and the
+  single-track export), so they also ignore a tempo that the host gives; this is a fault of main and
+  has its own ticket.
 - D2, a restore keeps what the project on disk holds for absent fields: `DocService::restore`
   reads the project file before it writes the new one and carries over the markers, the row
   heights, the tempo map, the export settings and the compensate flag. The fields that the archive
   carries override them afterwards (`restore_document_data`, `restore_export`). The export settings
   and the compensate flag live in the same document, and the same loss would hit them, so they
   are carried too. A file that is missing or does not parse gives the empty start as before.
+  Known limit: a restore cannot tell "the user removed all markers" from "the archive has no
+  markers field", so markers of the project file on disk can come back in that case.
+- R1, a restore that is still pending wins: after the apply, the service and the next archive hold
+  the values of the archive for markers, row heights and tempo map. A write of the page in the window
+  (the copies are set, the apply of the worker is not done) is replaced by the apply, and one row
+  `restore_replaced_live_data` names each field where the service held another value. The record
+  skips its read while the restore is pending, so it cannot put the old service values over the
+  copies (fault `pending-off`: it does, and the markers are lost).
 
 ## 4. The analysis that ends after the editor was closed
 
@@ -158,7 +170,7 @@ records the result as before, and a second record of the watcher is a no-op read
 | `doc-archive-document-store` | the plugin sets the document data as the page does (the scenario `doc-data:<json>` goes through `markers_set`, `row_heights_set`, `tempo_map_set`, `export_last_set`), the archive holds all four, and a new process restores them | `DS_ARA_DOC_FAULT=drop`: the archive holds none of the three |
 | `doc-archive-document-read-fail` | a failed read of the document data fills and overwrites nothing (B1) | `DS_ARA_DOC_FAULT=read-fail`: the archive holds none of the three |
 | `doc-archive-document-page` | the document data are set IN THE PAGE (the driver mode `doc-data-close` invokes the calls of the page) in three passes: all three with the markers last; then the row heights last with NO markers written; then the export settings last with no markers written. A change of ONE field must be in the next stored archive (the record follows every write of the project), so a pass that fails is a defect of the plugin, not of the order of the stage | `DS_ARA_DOC_FAULT=drop`: the record empties the copies, the archive holds none |
-| `doc-archive-document-pending` | B1: the copies are set by a restore into a document that already has a service and the page makes ONE write in the window (the scenario `apply-after-record` holds the apply of the worker until a record ran; the row `doc_record_pending` says the record ran while pending): the copies stay and the next archive holds them, a new process restores them | `DS_ARA_DOC_FAULT=pending-off`: the record of the window reads the empty service and merges — the page's row heights stand in the archive and the markers are gone |
+| `doc-archive-document-pending` | B1: the copies are set by a restore into a document that already has a service and the page makes ONE write in the window (the scenario `apply-after-record` holds the apply of the worker until a record ran; the row `doc_record_pending` says the record ran while pending): the restore wins: the copies stay, the apply puts them over the page's write (one row `restore_replaced_live_data` names the replaced field), the next archive holds the values of the archive, and a new process restores them | `DS_ARA_DOC_FAULT=pending-off`: the record of the window reads the empty service and merges — the page's row heights stand in the archive and the markers are gone |
 | `editor-late-job` | the page sets a detection setting that changes the events of the next analysis and starts a job; the host closes the editor at the report; the record of the plugin runs (`late_job_synced`, the bounded wait of the host saw it), the next archive holds the events of the job (not the ones before), and a new process restores them | `DS_ARA_DOC_FAULT=no-late-sync`: no record runs, the archive holds the events from before the job |
 | `doc-tempo-delivery` | a wild tempo map sits in the project (as a restore brings one) and the exports of the page do not move in host mode: the MIDI and spike positions come from the host tempo, in song time from the session start (M1c1 sets the song time base of the host for every export command); the tempo and meter events of the exported MIDI are the default map (120 BPM, 4/4) when the host gives no tempo (D1) | `DS_ARA_DELIVERY_FAULT=stored-map`: the answer before the fix (no host tempo gives no map, the app uses the stored one): the note-ons move by tens of thousands of samples and the MIDI carries the wild tempo and meter events |
 
