@@ -816,6 +816,57 @@ fn test_panic(kind: &str) {
 }
 
 impl DocShared {
+    /// A sync of the page's edits found new events and notes: they become the document's (F5 #572: under the locks of a store, events
+    /// then settings). Returns the names of the sources whose notes changed and the events as a line.
+    fn apply_synced(
+        &self,
+        events: serde_json::Map<String, Value>,
+        notes: HashMap<usize, Vec<[f64; 2]>>,
+    ) -> (Vec<String>, String) {
+        let members: Vec<Arc<SourceState>> = self
+            .members
+            .lock()
+            .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+            .unwrap_or_default();
+        let mut changed: Vec<String> = Vec::new();
+        let notes = if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() == Ok("no-notes") {
+            HashMap::new() // the fault run: the notes do not follow
+        } else {
+            notes
+        };
+        // F5 (#572): the notes and the events change under the locks of a store (events, then settings,
+        // the order of a round); nothing in this section waits for anything else
+        let mut ev_guard = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        let st_guard = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        for (seq, n) in notes {
+            let Some(s) = members.iter().find(|s| s.seq == seq) else {
+                continue;
+            };
+            let differs = s.notes.lock().map(|old| *old != n).unwrap_or(false);
+            if !differs {
+                continue;
+            }
+            if let Ok(mut old) = s.notes.lock() {
+                *old = n;
+            }
+            if s.has_events.load(Ordering::SeqCst) && !s.removed.load(Ordering::SeqCst) {
+                changed.push(s.props().name);
+                if let Ok(mut p) = self.pending.lock() {
+                    if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
+                        p.push(s.clone());
+                    }
+                }
+            }
+        }
+        let line = service::events_line(&events);
+        *ev_guard = events;
+        drop(st_guard);
+        drop(ev_guard);
+        // #629: the hit count of a row follows the notes; a delete or a sensitivity change left the line "The track is ready: N hits" stale
+        self.states_changed();
+        (changed, line)
+    }
+
     fn new() -> Arc<DocShared> {
         let cache = session().cache.clone();
         transport::reset_tempo(); // M1c1: a new document does not take the tempo of an earlier one
@@ -2239,6 +2290,9 @@ enum Msg {
         id: Option<String>,
         tracks: Vec<service::RestoredTrack>,
     },
+    /// #630: a restored track is online again: the candidates of the restored tracks are made again from the audio
+    /// (the Sensitivity slider needs them); `tries` counts the waits for a job of the page.
+    Candidates { doc: Arc<DocShared>, tries: u32 },
     /// The document controller ends: save and close the project, drop the service.
     Close { doc: Arc<DocShared>, ack: Sender<()> },
 }
@@ -2880,6 +2934,11 @@ impl Session {
                     s.doc.announce_reload(&[]);
                 }
                 self.write_out();
+                // #630: the archive holds no candidates: they are made again from the audio, the hits stay
+                defer_msg(Msg::Candidates {
+                    doc: s.doc.clone(),
+                    tries: 0,
+                });
                 Repair::Done
             }
             // no row (the restore has not reached the service, no such track, no file) or a track that is not ok
@@ -3284,6 +3343,7 @@ impl Session {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
                 self.page_sync(&doc);
             }
+            Msg::Candidates { doc, tries } => self.make_candidates(&doc, tries),
             Msg::Restore { doc, id, tracks } => {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
                 self.restore_project(&doc, id, tracks);
@@ -3786,45 +3846,7 @@ impl Session {
                 self.write_out();
             }
             Ok((Some((events, notes)), saved)) => {
-                let members: Vec<Arc<SourceState>> = doc
-                    .members
-                    .lock()
-                    .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
-                    .unwrap_or_default();
-                let mut changed: Vec<String> = Vec::new();
-                let notes = if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() == Ok("no-notes") {
-                    HashMap::new() // the fault run: the notes do not follow
-                } else {
-                    notes
-                };
-                // F5 (#572): the notes and the events change under the locks of a store (events, then settings,
-                // the order of a round); nothing in this section waits for anything else
-                let mut ev_guard = doc.events.lock().unwrap_or_else(|e| e.into_inner());
-                let _st_guard = doc.settings.lock().unwrap_or_else(|e| e.into_inner());
-                for (seq, n) in notes {
-                    let Some(s) = members.iter().find(|s| s.seq == seq) else {
-                        continue;
-                    };
-                    let differs = s.notes.lock().map(|old| *old != n).unwrap_or(false);
-                    if !differs {
-                        continue;
-                    }
-                    if let Ok(mut old) = s.notes.lock() {
-                        *old = n;
-                    }
-                    if s.has_events.load(Ordering::SeqCst) && !s.removed.load(Ordering::SeqCst) {
-                        changed.push(s.props().name);
-                        if let Ok(mut p) = doc.pending.lock() {
-                            if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
-                                p.push(s.clone());
-                            }
-                        }
-                    }
-                }
-                let line = service::events_line(&events);
-                *ev_guard = events;
-                drop(_st_guard);
-                drop(ev_guard);
+                let (changed, line) = doc.apply_synced(events, notes);
                 self.log(
                     json!({"event": "page_sync", "doc": doc.id(), "saved": saved, "changed_notes": changed,
                         "events_json": line, "unix_ns": now_ns().to_string()})
@@ -4040,6 +4062,51 @@ impl Session {
         self.write_out();
         doc.names_changed(false);
         doc.announce_reload(&[]);
+    }
+
+    /// #630: make the candidates of the restored tracks again (see `DocService::rebuild_candidates`). A job of the page, or a
+    /// busy service, puts the step back in the queue like a round; any other error is one report row.
+    fn make_candidates(&self, doc: &Arc<DocShared>, tries: u32) {
+        if doc.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        if doc.page.job_running() {
+            if tries < DEFER_MAX_TRIES {
+                defer_msg(Msg::Candidates {
+                    doc: doc.clone(),
+                    tries: tries + 1,
+                });
+            }
+            return;
+        }
+        let worker_doc = doc.clone();
+        let outcome = guard(
+            "candidates",
+            Err("the candidates step panicked".to_string()),
+            move || worker_doc.lock_svc().rebuild_candidates(),
+        );
+        match outcome {
+            Ok(done) if done.is_empty() => {}
+            Ok(done) => {
+                self.log(
+                    json!({"event": "candidates_rebuilt", "doc": doc.id(),
+                        "tracks": done.iter().map(|(n, e)| json!({"track": n, "events_json": e})).collect::<Vec<_>>()})
+                    .to_string(),
+                );
+                self.write_out();
+                doc.announce_reload(&[]); // the page reads the candidates now
+            }
+            Err(e) if e.starts_with("409") && tries < DEFER_MAX_TRIES => {
+                defer_msg(Msg::Candidates {
+                    doc: doc.clone(),
+                    tries: tries + 1,
+                });
+            }
+            Err(e) => {
+                self.log(json!({"event": "candidates_failed", "doc": doc.id(), "error": e}).to_string());
+                self.write_out();
+            }
+        }
     }
 
     /// The document controller ends: the project is saved and closed, the service dropped.
@@ -7856,6 +7923,26 @@ mod tests {
         assert_eq!(r["name"], json!("Snare Top"), "the DAW name, not the machine name: {r}");
         assert_eq!(r["text"], json!("Snare Top: waiting for the audio from your DAW"));
         assert!(!r["text"].as_str().unwrap().contains("00000000"));
+    }
+
+    /// #629: a hit deleted or a sensitivity change in the page changes the notes of a source; the line "The track is ready: N hits" then
+    /// shows the new count at once (the page was told the states again), not only after a close and a reopen.
+    #[test]
+    fn a_page_edit_that_changes_the_notes_tells_the_page_the_new_hit_count() {
+        let (doc, a, _b) = first_open_doc();
+        *a.wav.lock().unwrap() = Some(PathBuf::from("/nonexistent/a.wav"));
+        a.has_events.store(true, Ordering::SeqCst);
+        *a.notes.lock().unwrap() = vec![[1.0, 0.5]; 12];
+        doc.states_changed();
+        let pushed_hits = |doc: &Arc<DocShared>| -> Value {
+            let last = doc.states_pushed.lock().unwrap().clone().unwrap();
+            serde_json::from_str::<Value>(&last).unwrap()["doc"]["hits"].clone()
+        };
+        assert_eq!(pushed_hits(&doc), json!(12));
+        let mut notes = HashMap::new();
+        notes.insert(a.seq, vec![[1.0, 0.5]; 11]);
+        doc.apply_synced(serde_json::Map::new(), notes);
+        assert_eq!(pushed_hits(&doc), json!(11), "the page was told the new count");
     }
 
     #[test]

@@ -2476,7 +2476,7 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
     read that worked), no error row, the track is not offline (the project document on disk names a file of the right
     size with a head hash), the hits, the hand edit and the settings are those of the archive, and at most one round runs.
     Fault run (`no-repair`): the record of the track is not pointed at the new file, so the track stays offline (changed)."""
-    label = "doc-restore-empty-cache" + (f"-{damage}" if damage else "") + ("-fault" if fault else "")
+    label = "doc-restore-empty-cache" + (f"-{damage}" if damage else "") + ("-candidates" if fault == "no-candidates" else "") + ("-fault" if fault else "")
     if not HOST.exists() or not CLAP.exists():
         return pass_fail(label, False, "no host or no CLAP: run check.sh build first")
     ok_store, archive, why = archive_store()
@@ -2496,7 +2496,7 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
     edited = readd_archive("empty-cache", hand)
     eblob = json.loads(edited.read_text())
     env = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
-    if fault and not damage:
+    if fault and fault != "no-candidates" and not damage:
         # the new line must be red in the fault run: the restore also takes no document data from the archive
         env = {**env, "DS_ARA_DOC_FAULT": "restore-drop"}
     f = readd_run(label, edited, FILES, env, damage=damage)
@@ -2511,6 +2511,16 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
         "no-error": (not errors, f"{len(errors)} error row(s) {errors[:1]}"),
         "at-most-one-round": (f["rounds"] <= 1, f"{f['rounds']} round(s)"),
     }
+    if damage != "audio-gone":
+        # #630: the archive holds no candidates and the cache folder is empty: the plugin makes them again from the audio
+        # the host delivered, for every track, and the hits stay as the archive held them (the hand edit included)
+        rebuilt = {t["track"]: t["events_json"] for r in event_rows(label, "candidates_rebuilt") for t in r.get("tracks", [])}
+        failed = event_rows(label, "candidates_failed")
+        parts["candidates-again"] = (
+            all(t in rebuilt and json.loads(rebuilt[t]) == eblob["events"][t] for t in tracks) and not failed,
+            f"candidates made again for {sorted(rebuilt)} (want {sorted(tracks)}), their hits are the archive's: "
+            f"{all(t in rebuilt and json.loads(rebuilt[t]) == eblob['events'][t] for t in tracks)}, {len(failed)} failure row(s)",
+        )
     if not damage:
         docs = project_docs(f"cache-{label}")
         doc = json.loads(docs[0].read_text()) if len(docs) == 1 else {}
@@ -2529,6 +2539,14 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
     for name, (good, evidence) in parts.items():
         ok = bool(good) and ok
         print(f"    {'ok  ' if good else ('refused' if fault else 'FAIL')} {label}:{name}: {evidence}")
+    if fault == "no-candidates":
+        # #630: the plugin makes no candidates after the repair: the slider of the restored document stays dead
+        return pass_fail(
+            label,
+            f["healthy"] and parts["restored"][0] and not parts["candidates-again"][0],
+            f"the plugin made no candidates again: the restore ran healthy ({f['healthy']}), restored ok ({parts['restored'][0]}), "
+            f"and the check refused the missing candidates ({not parts['candidates-again'][0]})",
+        )
     if fault:
         refused = not parts["restored"][0] and (bool(damage) or not parts["document-data"][0])
         return pass_fail(
@@ -2542,6 +2560,10 @@ def stage_doc_restore_empty_cache(fault: str | None = None, damage: str | None =
 
 def stage_doc_restore_empty_cache_fault() -> bool:
     return stage_doc_restore_empty_cache("no-repair")
+
+
+def stage_doc_restore_empty_cache_candidates_fault() -> bool:
+    return stage_doc_restore_empty_cache("no-candidates")
 
 
 def stage_doc_restore_empty_cache_closed() -> bool:
@@ -10347,6 +10369,7 @@ STAGES = {
     "doc-readd-fault": stage_doc_readd_fault,
     "doc-restore-empty-cache": stage_doc_restore_empty_cache,
     "doc-restore-empty-cache-fault": stage_doc_restore_empty_cache_fault,
+    "doc-restore-empty-cache-candidates-fault": stage_doc_restore_empty_cache_candidates_fault,
     "doc-restore-empty-cache-closed": stage_doc_restore_empty_cache_closed,
     "doc-restore-empty-cache-closed-fault": stage_doc_restore_empty_cache_closed_fault,
     "doc-restore-empty-cache-audio-gone": stage_doc_restore_empty_cache_audio_gone,
@@ -10536,7 +10559,7 @@ ORDER = [
     "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
-    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
+    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
