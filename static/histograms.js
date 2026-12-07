@@ -127,9 +127,7 @@ function hgDrawSens() {
   if (!d) {
     if (el.hint && st !== "follows" && !(t && t.follows)) el.hint.textContent = "detection changes apply on the next re-analyze";
     el.count.textContent = st === "follows" ? "" : st === "no_model" ? "the slider applies on the next re-analyze"
-      : st === "missing" ? "no candidates yet" : "";
-    // #630: the short text fits the line; the whole reason is the tooltip (a long text was cut off at the edge of the panel)
-    el.count.title = st === "missing" ? "The candidates of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
+      : st === "missing" ? "re-analyze once to see the candidates; until then the slider applies on the next re-analyze" : "";
     return;
   }
   const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || "#4da3ff";
@@ -153,7 +151,6 @@ function hgDrawSens() {
   }
   const hits = HG.sens.n !== null ? HG.sens.n : (S.events[HG.name] || []).filter(e => !isManual(e)).length;
   let weak = 0; if (g) for (let v = g.from + 1; v <= Math.min(s.cur, s.max); v++) weak += s.bins[v];   // active candidates beyond the gap
-  el.count.title = "";
   el.count.textContent = `${hits} hits` + (weak ? ` · ${weak} weak` : "");
   HG.tip = `${s.active} of ${s.total} candidates on` + (HG.sens.weak && HG.sens.weak.to != null ? `, retry at ${HG.sens.weak.to}` : "") + `\n${sensReadout(s.cur)}`;
   hgSensTitle();
