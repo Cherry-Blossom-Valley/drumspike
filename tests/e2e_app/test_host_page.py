@@ -251,6 +251,18 @@ def test_the_export_dialog_works_in_host_mode_with_the_host_choices_only(host_ap
     assert warn.is_visible() and "bar positions of the MIDI file can be wrong" in warn.inner_text() and "times in seconds are right" in warn.inner_text()
     host_app.evaluate("() => { EX.hostTempo = { source: 'none', bpm: 120, steps: 0, stretched: [] }; exRender(); }")
     assert host_app.evaluate("() => document.querySelector('#exHostWarn').classList.contains('hidden')") is True
+    # #640 part 3: a clip the DAW shows stretched (no flag) says so; Drum Spike plays and exports it at its own speed. Only a clip with the flag keeps the linear-factor line.
+    src = host_app.evaluate("() => { const r = exHostRows().find(r => exTrackSets().names.includes(r.id)); return r ? r.srcs[0] : null; }")
+    assert src, "no exported DAW track in the rows"
+    def note_with(stretched, timestretch):
+        host_app.evaluate("([s, t]) => { EX.hostTempo = { source: 'none', bpm: 120, steps: 0, stretched: s, timestretch: t }; exRender(); }", [stretched, timestretch])
+        return note.inner_text()
+    plain = note_with([src], [])
+    assert "shows stretched" in plain and "own speed" in plain and "one linear factor" not in plain, plain
+    flagged = note_with([src], [src])
+    assert "one linear factor" in flagged and "shows stretched" not in flagged, flagged
+    none = note_with([], [])
+    assert "shows stretched" not in none and "linear factor" not in none, none
     host_app.wait_for_function("() => document.querySelector('#exDragMidi').dataset.state === 'ready'", timeout=60000)
     box = host_app.locator("#exDragMidi").bounding_box()
     host_app.mouse.move(box["x"] + 5, box["y"] + 5)
