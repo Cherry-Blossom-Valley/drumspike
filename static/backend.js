@@ -328,7 +328,7 @@ function shellMethods(invoke, T) {
     /* pre-renders the files of the drag tiles into Exports/.drag (hidden; never the chosen folder): {dir, midi: [paths], spikes: [paths], errors}; {clear: true} removes them */
     exportDragPrepare: (sid, o) => invoke("export_drag_prepare", { sid, ...(({ dest, ...rest }) => rest)(exportArgs(o)), clear: !!(o && o.clear) }),
     /* #560: the tempo the plugin gives the export in a DAW: {source: ara | transport | transport-varies | none, bpm, steps, reason,
-       stretched: [track names with a time-stretched region]}. The test bridge has no host: it answers "none". */
+       stretched: [track names with a clip the DAW shows stretched], timestretch: [names with the timestretch flag, a subset: linear factor, #640]}. The test bridge has no host: it answers "none". */
     hostTempo: () => (bridge() ? Promise.resolve({ source: "none", bpm: 120, steps: 0, reason: "", stretched: [] }) : invoke("plugin_host_tempo", {})),
     /* #555: the rows of the page in song time: {gen, rows: [{id, name, srcs, clips: [{src, a, b, s, k}]}], song_end, gone}. The test bridge has no host: none. */
     hostRegions: () => (bridge() ? Promise.resolve(null) : invoke("plugin_host_regions", {})),

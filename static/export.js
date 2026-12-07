@@ -188,8 +188,11 @@ function exHostNote() {
     h.source === "transport-varies" ? `MIDI tempo: the host's tempo changes, the file has one tempo, ${Math.round(h.bpm * 100) / 100} BPM` :
     "MIDI tempo: none from the host, the file has 120 BPM");
   const names = exTrackSets().names;   // in a DAW the stretched list holds audio file names: a DAW track counts when one of its files is in it
-  const st = hostMode() ? exHostRows().filter(r => names.includes(r.id) && r.srcs.some(n => (h.stretched || []).includes(n))) : (h.stretched || []).filter(n => names.includes(n));
-  if (st.length) parts.push(`${st.length} exported track${st.length === 1 ? " has" : "s have"} a region that the host stretches in time: the hits follow the stretch as one linear factor; warp markers inside a clip are not followed`);
+  const pick = list => hostMode() ? exHostRows().filter(r => names.includes(r.id) && r.srcs.some(n => (list || []).includes(n))) : (list || []).filter(n => names.includes(n));
+  /* #640 part 3: a clip WITHOUT the timestretch flag (the DAW sends none, also where it draws the clip stretched) plays and exports 1:1; only a clip WITH the flag keeps the linear factor */
+  const flagged = pick(h.timestretch), st = pick(h.stretched).filter(r => !flagged.includes(r));
+  if (st.length) parts.push(`${st.length} exported track${st.length === 1 ? " has" : "s have"} a clip that the DAW shows stretched: Drum Spike plays and exports it at its own speed, hits behind the end of the clip in the song are left out`);
+  if (flagged.length) parts.push(`${flagged.length} exported track${flagged.length === 1 ? " has" : "s have"} a region that the host stretches in time: the hits follow the stretch as one linear factor; warp markers inside a clip are not followed`);
   parts.push("Files start at song position 0: drop them at the start of the session in your DAW");   // #575: where to drop them; no development note
   el.textContent = parts.join(". ") + ".";
   el.classList.remove("hidden");
