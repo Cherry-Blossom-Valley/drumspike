@@ -205,7 +205,7 @@ async function applyAddFollows(pick, r) {
     const src = f.src || (f.srcStem ? byPath[pick.paths[pick.stems.indexOf(f.srcStem)]] : null);
     if (!src || src === name) continue;
     try { await B.setFollow(S.sid, name, src); out.push([name, src]); }
-    catch (e) { setMsg(`${name}: follow failed: ${errText(e)}`, "error"); }
+    catch (e) { setMsg(`${trackLabel(name)}: follow failed: ${errText(e)}`, "error"); }
   }
   return out;
 }

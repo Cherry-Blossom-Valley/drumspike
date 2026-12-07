@@ -245,7 +245,7 @@ function hgStored(name, r, params) {
   invalidateHits(name); refreshCounts(name); updateStatus();
   const fol = r.entry && Array.isArray(r.entry.followers) ? r.entry.followers : [];
   if (fol.length) reloadFollowers(fol);
-  setMsg(`${name}: ${r.n_events} ${r.n_events === 1 ? "hit" : "hits"} at sensitivity ${p.sensitivity}` + (r.weak_signal ? ` (${weakSignalText(r.weak_signal)})` : ""));   // #411: singular for one hit
+  setMsg(`${trackLabel(name)}: ${r.n_events} ${r.n_events === 1 ? "hit" : "hits"} at sensitivity ${p.sensitivity}` + (r.weak_signal ? ` (${weakSignalText(r.weak_signal)})` : ""));   // #411: singular for one hit
   if (t === S.tracks[name] && INS.name === name) { hgRememberParams(p); insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
   hgLoad();
 }
@@ -311,7 +311,7 @@ function hgSetInGap() {
    reach the service in the order they were made */
 function hgSerial(track, call) {
   const q = HG.queue || (HG.queue = {});
-  const next = (q[track] || Promise.resolve()).then(call).catch(e => setMsg(`${track}: ${errText(e)}`));
+  const next = (q[track] || Promise.resolve()).then(call).catch(e => setMsg(`${trackLabel(track)}: ${errText(e)}`));
   q[track] = next;
   return next;
 }
@@ -354,7 +354,7 @@ async function shiftApply(name, nv) {   // true when the service shifted the tra
 async function shiftApplyOp(op, reverse) {   // applyOp: undo and redo of a shift (runs in the queue)
   const to = reverse ? op.from : op.to;
   const ok = await hgSerial(op.track, () => shiftApply(op.track, to));
-  if (ok) setMsg(`${reverse ? "undo" : "redo"}: shift of ${op.track} to ${to} samples`);
+  if (ok) setMsg(`${reverse ? "undo" : "redo"}: shift of ${trackLabel(op.track)} to ${to} samples`);
   return !!ok;
 }
 function hgApplyRepickOp(op, reverse) {   // applyOp: undo and redo of a stored re-pick
@@ -549,7 +549,7 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
       const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other sources of the DAW track, in the same undo step
       if (others.length) await rowLoud(op, others, lo, hi, cut); else pushUndo(op);
     }
-    setMsg(`${name}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
+    setMsg(`${trackLabel(name)}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
   } catch (e) {
     setMsg(`velocities: ${errText(e)}`);
     // round 2: nothing was stored: the floor, ceiling and cut, the fields and the live velocities go back

@@ -155,7 +155,7 @@ function nudgeUnits(units) {   // the selected hit by units x the nudge value (n
 function rangeNudge(units) {   // #151: every hit of the range by units x the nudge value, one call, one undo step (move-many)
   const s = LN.sel, trk = s.track, sr = S.tracks[trk] && S.tracks[trk].sr;
   if (followerLocked(trk)) return;
-  if (!sr) { setMsg(`${trk}: the track has no sample rate`); return; }
+  if (!sr) { setMsg(`${trackLabel(trk)}: the track has no sample rate`); return; }
   return edCall(trk, evs => {
     const list = [];
     let inRange = 0;
@@ -389,7 +389,7 @@ function bindRowResize(row, name, hd) {   // hd: the handle; the row's lower bor
     delete map[name];
     setRowHeights(map);
     rowHeightsSave();
-    setMsg(`track height of ${name}: ${S.trackHeight}`);
+    setMsg(`track height of ${trackLabel(name)}: ${S.trackHeight}`);
   });
 }
 function setZoomTall(on, save) {

@@ -413,7 +413,7 @@ async function exRun() {
     await flushEvents();   // the service writes from its own copy of the events
     showProgress(0, `Exporting 0/${n}`);
     let live = true;   // a message that arrives after the answer (the test bridge polls) must not override the result
-    const r = hostMode() ? await exHostExport() : await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${p.track}`); }, o);
+    const r = hostMode() ? await exHostExport() : await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }, o);
     live = false;
     const bad = r.errors || [];
     showProgress(100, bad.length ? `export done: ${bad.length} problems` : "export done");
@@ -448,7 +448,7 @@ async function exHostExport() {
   let start = true, last = "";
   EX.cancel = false;
   for (;;) {
-    const poll = setInterval(() => B.deliverProgress(false).then(p => { if (p && p.busy) showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${p.track}`); }).catch(() => {}), 250);
+    const poll = setInterval(() => B.deliverProgress(false).then(p => { if (p && p.busy) showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }).catch(() => {}), 250);
     try {
       const r = await B.deliverExport(items, dest, start);
       r.dest = dest; r.elapsed_ms = Date.now() - t0; r.midi_file = r.merged; r.outside_song = { all: r.outside_song };
@@ -531,7 +531,7 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
     await flushEvents();   // the service writes from its own copy of the events
     showProgress(0, `Exporting 0/${n}`);
     let live = true;   // a message that arrives after the answer (the test bridge polls) must not override the result
-    const r = await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${p.track}`); }, o);
+    const r = await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }, o);
     live = false;
     const bad = r.errors || [];
     showProgress(100, bad.length ? `export done: ${bad.length} problems` : "export done");

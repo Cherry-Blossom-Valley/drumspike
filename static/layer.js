@@ -128,13 +128,13 @@ async function lySet(name, o) {   // one track_layer_set; the answer's layer goe
     if ("path" in o || "polarity" in o || "onset" in o) delete LY.align[name];
     if (seq === LY.seq) lyShow(name, r);
     insSumRefresh(); drawInfo();
-    if (r.transport_error) setMsg(`layer of ${name}: saved, but the playing transport did not take it: ${r.transport_error}`);
+    if (r.transport_error) setMsg(`layer of ${trackLabel(name)}: saved, but the playing transport did not take it: ${r.transport_error}`);
     return r;
-  } catch (e) { setMsg(`layer of ${name}: ${e.message}`); lyShow(name); return null; }
+  } catch (e) { setMsg(`layer of ${trackLabel(name)}: ${e.message}`); lyShow(name); return null; }
 }
 async function lySetFile(name, path) {
   const r = await lySet(name, { path });
-  if (r && r.layer) setMsg(`${name}: layer ${r.file}, onset ${r.onset_ms} ms`);
+  if (r && r.layer) setMsg(`${trackLabel(name)}: layer ${r.file}, onset ${r.onset_ms} ms`);
   return r;
 }
 /* P4-7d: the Layer section's dialogs. A load dialog starts in the folder the last load of its kind used (app settings,
@@ -348,18 +348,18 @@ async function lyMeasure(name) {
     const a = await B.layerAlign(S.sid, name);
     LY.align[name] = a; lyAlignText(name); drawInfo();
     return a;
-  } catch (e) { setMsg(`alignment of ${name}: ${e.message}`); return null; }
+  } catch (e) { setMsg(`alignment of ${trackLabel(name)}: ${e.message}`); return null; }
 }
 async function lyRender(name) {
   if (hostAbsent("files")) return null;   // #539: the host owns the files; no WAV export
   if (!S.sid) return null;
   const path = await B.pickSaveFile("Render the layer", joinFile(await exportFolder(), `${name} layer.wav`), "wav", "WAV audio");
-  if (!path) { setMsg(`${name}: render cancelled`); return null; }
+  if (!path) { setMsg(`${trackLabel(name)}: render cancelled`); return null; }
   try {
     const r = await B.layerExport(S.sid, name, path);
-    setMsg(`${name}: layer rendered to ${r.path}${r.outside ? ` (${r.outside} hits outside the file)` : ""}`);
+    setMsg(`${trackLabel(name)}: layer rendered to ${r.path}${r.outside ? ` (${r.outside} hits outside the file)` : ""}`);
     return r;
-  } catch (e) { setMsg(`render of ${name}: ${e.message}`); return null; }
+  } catch (e) { setMsg(`render of ${trackLabel(name)}: ${e.message}`); return null; }
 }
 function lyMatchOf(track, t) {   // the match of the hit at t in the last alignment of the track (null: none)
   const a = LY.align[track]; if (!a || !a.hits) return null;
@@ -392,13 +392,13 @@ async function smCalibrate(name) {
   if (hostAbsent("files")) return null;   // #539: the calibration MIDI is a file in the export folder
   if (!S.sid) return null;
   const path = await B.pickSaveFile("Write the calibration MIDI", joinFile(await exportFolder(), `${name} calibration.mid`), "mid", "MIDI file");
-  if (!path) { setMsg(`${name}: calibration MIDI cancelled`); return null; }
+  if (!path) { setMsg(`${trackLabel(name)}: calibration MIDI cancelled`); return null; }
   try {
     const r = await B.samplerCalibrationMidi(S.sid, name, null, path);
     SM.last[name] = r; smShow(name);
-    setMsg(`${name}: calibration MIDI written to ${r.path}. ${r.text}`);
+    setMsg(`${trackLabel(name)}: calibration MIDI written to ${r.path}. ${r.text}`);
     return r;
-  } catch (e) { setMsg(`calibration MIDI of ${name}: ${errText(e)}`); return null; }
+  } catch (e) { setMsg(`calibration MIDI of ${trackLabel(name)}: ${errText(e)}`); return null; }
 }
 function smAdopt(name, r) {   // an answer of track_sampler_set or track_sampler_get goes into the track
   const t = S.tracks[name]; if (!t) return;
@@ -413,9 +413,9 @@ async function smLoad(name, path, oneShot) {
     smAdopt(name, r);
     if (seq === SM.seq) { delete SM.last[name]; smShow(name); if (r.layer) lyShow(name, r.layer); }
     insSumRefresh(); setDirtyState(true);
-    setMsg(`${name}: ${r.sampler ? smText(r.sampler) : "sampler calibration removed"}${r.layer ? "; the bounce is the layer one-shot" : ""}`);
+    setMsg(`${trackLabel(name)}: ${r.sampler ? smText(r.sampler) : "sampler calibration removed"}${r.layer ? "; the bounce is the layer one-shot" : ""}`);
     return r;
-  } catch (e) { setMsg(`sampler bounce of ${name}: ${errText(e)}`); smShow(name); return null; }
+  } catch (e) { setMsg(`sampler bounce of ${trackLabel(name)}: ${errText(e)}`); smShow(name); return null; }
 }
 async function smChoose(name) {
   const p = await B.pickBounce(await dialogFolder("sampler_bounce_dir"));

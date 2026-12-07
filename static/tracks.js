@@ -328,7 +328,7 @@ async function setTrackFollow(name, src) {
   if (!S.tracks[name]) return false;
   if (analysisRunning) { setMsg("analysis running: change the follow after it"); return false; }
   src = src || null;
-  if (src && !S.tracks[src]) { setMsg(`no track named ${src}`); return false; }
+  if (src && !S.tracks[src]) { setMsg(`no track named ${trackLabel(src)}`); return false; }
   try { await flushEvents(); }
   catch (e) { setMsg(`follow failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the follow must not take the service's old hits
   try {
@@ -527,7 +527,7 @@ function openTrackMenu(name, x, y) {
   const items = [
     ["export", "Export…", () => openExport("selected", name)],   // P4-30: the one Export dialog with this track
     ["reanalyze", "Re-analyze", () => startAnalysis([name])],
-    ["mix", "Reset Volume and Pan", () => { setTrackMix(name, 0, 0); setMsg(`${name}: volume 0 dB, pan centre`); }],   // P3-16
+    ["mix", "Reset Volume and Pan", () => { setTrackMix(name, 0, 0); setMsg(`${trackLabel(name)}: volume 0 dB, pan centre`); }],   // P3-16
   ].filter(it => !hostMode() || it[0] === "reanalyze");   // #539: in host mode only Re-analyze (the host owns the files and the mix)
   openCtxItems(items, x, y);
 }
@@ -622,7 +622,7 @@ async function setTrackRole(name, role, apply = {}) {   // apply: {note?, source
   refreshHeadRole(name);
   if (!apply.op) pushGroup(`Set Role (${trackLabel(name)})`, steps);
   insRoleControls(r);
-  if (!refused) setMsg(apply.op ? `${name} is a ${role} track again` : `${name} is now a ${role} track${r.reanalyzed ? " (the hits are re-picked)" : ""}`);
+  if (!refused) setMsg(apply.op ? `${trackLabel(name)} is a ${role} track again` : `${trackLabel(name)} is now a ${role} track${r.reanalyzed ? " (the hits are re-picked)" : ""}`);
   return true;
 }
 async function roleApplyOp(op, reverse) {   // the undo and the redo of a role change
@@ -647,7 +647,7 @@ async function renameTrack(name, to) {
   S.view = view; S.playhead = ph; S.selTrack = to;
   document.querySelectorAll(".track").forEach(r => r.classList.toggle("selTrack", r.dataset.name === to));
   invalidate(F.VIEW); updateStatus();
-  setMsg(`renamed ${name} to ${to}`);
+  setMsg(`renamed ${trackLabel(name)} to ${to}`);
   return true;
 }
 /* ---------------- P4-39a: Track > Remove Track ----------------
@@ -685,7 +685,7 @@ async function trRemove(name, op) {   // true when the service removed the track
   delete S.muted[name]; delete S.solo[name]; dropQueuedWrite(name);
   await trReload(!!op, rest[idx] || rest[idx - 1] || null);   // the next track in order, else the previous one
   if (!op) pushUndo(step);
-  setMsg(op ? `${name} removed` : `${name} removed (undo: Cmd+Z)`);
+  setMsg(op ? `${trackLabel(name)} removed` : `${trackLabel(name)} removed (undo: Cmd+Z)`);
   return true;
 }
 async function removeTrack(name) {   // Track > Remove Track, the Delete key: the confirm first
@@ -694,8 +694,8 @@ async function removeTrack(name) {   // Track > Remove Track, the Delete key: th
   if (trModalOpen()) return false;
   if (analysisRunning) { setMsg("analysis running: remove the track after it"); return false; }
   const n = (S.events[name] || []).length, fol = S.order.filter(f => S.tracks[f] && S.tracks[f].follows === name);
-  const a = await askConfirm({ title: `Remove track ${name} and its ${n} hit${n === 1 ? "" : "s"}?`,
-    msg: "The audio file stays where it is. Undo brings the track back with its hits." + (fol.length ? ` ${fol.join(", ")} will detect on its own.` : ""),
+  const a = await askConfirm({ title: `Remove track ${trackLabel(name)} and its ${n} hit${n === 1 ? "" : "s"}?`,
+    msg: "The audio file stays where it is. Undo brings the track back with its hits." + (fol.length ? ` ${fol.map(trackLabel).join(", ")} will detect on its own.` : ""),
     buttons: [{ label: "Cancel", act: "cancel" }, { label: "Remove", act: "remove", cls: "primary" }] });
   if (a !== "remove" || !S.tracks[name]) { setMsg("remove track cancelled"); return false; }
   return trRemove(name, null);

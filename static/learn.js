@@ -277,7 +277,7 @@ function lnRowCopies(track) { const row = HT.on() && S.tracks[track] && S.tracks
 function lnPeers(track) { return HT.on() ? HT.srcsOf(track).filter(n => n !== track && S.tracks[n] && !S.tracks[n].follows) : []; }   // the other audio files of the DAW track
 function lnFileText(track) {   // the file in the words of a DAW: its place on the DAW track (the key of the file is never shown); the key itself with the mode off
   const p = HT.place(track);
-  return p && p.of > 1 ? `audio file ${p.n} of ${p.of} of ${trackLabel(track)}` : track;
+  return p && p.of > 1 ? `audio file ${p.n} of ${p.of} of ${trackLabel(track)}` : trackLabel(track);
 }
 function lnRowText(answers) {   // the total and the count per audio file, after one action on a track with several files
   const out = answers.reduce((n, a) => n + (a.learn_out_after || 0), 0), hits = answers.reduce((n, a) => n + (a.hits || 0), 0);
@@ -431,7 +431,7 @@ function lnOutCounts(target) {   // owner check 2026-10-15: count only what Lear
 }
 function lnWhat(r) {
   const c = r.counts || lnCounts(r.learn), n = r.mark ? r.mark.at.length : 0;
-  const via = r.routed ? ` on ${r.track}` : "";
+  const via = r.routed ? ` on ${trackLabel(r.track)}` : "";
   return { n, c, via };
 }
 function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
@@ -445,13 +445,13 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     await flushEvents();   // the hit edits on their way first (P4-9 stage 2)
     if (hitId !== null) {   // the time of the hit when the call runs: a nudge asked before it has moved the hit
       const e = (S.events[name] || []).find(x => x.id === hitId);
-      if (!e) { setMsg(`${name}: the hit is not there any more`); return; }
+      if (!e) { setMsg(`${trackLabel(name)}: the hit is not there any more`); return; }
       a = { hit: e.t };
     }
     const training = trainingOn();   // #343
     const r = await B.learnMark(S.sid, name, kind, a.t0, a.t1, a.hit, training);
     if (training) trainingNote(r);
-    if (!r.marked) { setMsg(r.reason === "already marked" ? `${name}: ${hit === null ? "those hits are" : "that hit is"} already ${kind === "this" ? "learned" : "marked not"}` : `${name}: no hit in the selection`); return; }
+    if (!r.marked) { setMsg(r.reason === "already marked" ? `${trackLabel(name)}: ${hit === null ? "those hits are" : "that hit is"} already ${kind === "this" ? "learned" : "marked not"}` : `${trackLabel(name)}: no hit in the selection`); return; }
     // P4-6c (controller 2026-10-13): the first Shift+K of a track whose filter is off turns the filter on in the
     // service (r.filter_on), with the threshold following the examples; K alone never does. One undo step
     // (track_learn_set with the learn before re-picks again)
@@ -486,7 +486,7 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     const w = lnWhat(r), off = !r.learn || r.learn.on !== true;
     const matchHint = kind === "not" && r.learn && r.learn.on && !lnHint(r.learn) ?   // P4-37b: how strict the current Match is (not next to the "Forget This alone" hint)
       `. The current Match takes ${lnOutCounts(r.track).learnOut} similar ${lnOutCounts(r.track).learnOut === 1 ? "hit" : "hits"} out - drag the Match line in the histogram for more or fewer` : "";
-    const pre = routed ? `learned on ${r.track} (${name} follows it): ` : `${name}: `;
+    const pre = routed ? `learned on ${trackLabel(r.track)} (${trackLabel(name)} follows it): ` : `${trackLabel(name)}: `;
     const rowTail = (answers.length > 1 ? `. ${lnRowText(answers)}` : "") + (peerErr ? `. ${peerErr}` : "");   // #587: a refused file stays in the message
     const lvl = peerErr ? "error" : undefined;
     if (r.added_hit != null && r.learn) {   // P4-38b: K on a missed hit added it: the status says what the Add rule does from here (P4-38d: with the filter off too, which a K-add never turns on)
@@ -509,7 +509,7 @@ function learnForget() {   // Hits > Forget Examples of Track
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Forget Examples"); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track) lnSetMark(null);
-    setMsg(`${r.track}: forgot ${r.examples} ${r.examples === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: forgot ${r.examples} ${r.examples === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
   });
 }
 function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the example at the selected range or hit, else the selected mark bar
@@ -524,18 +524,18 @@ function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the e
     await flushEvents();   // the time of the hit when the call runs, as in learnMark
     if (hitId !== null) {
       const e = (S.events[name] || []).find(x => x.id === hitId);
-      if (!e) { setMsg(`${name}: the hit is not there any more`); return; }
+      if (!e) { setMsg(`${trackLabel(name)}: the hit is not there any more`); return; }
       a = { hit: e.t };
     }
     const r = await B.learnForgetAt(S.sid, name, a.t0, a.t1, a.hit);
-    if (!r.removed) { setMsg(`${r.track}: no Learn example ${a.hit === undefined ? "in the selection" : "at that hit"}`); return; }   // nothing changed: no undo step
+    if (!r.removed) { setMsg(`${trackLabel(r.track)}: no Learn example ${a.hit === undefined ? "in the selection" : "at that hit"}`); return; }   // nothing changed: no undo step
     const evBefore = r.swept ? lnSnap(r.track) : null;   // the sweep drops hits: snapshot them for the undo step
     const before = lnApply(r.track, r.learn, r);
     if (evBefore) { lnSweepLocal(r.track, r.learn); LN.snap = { evBefore, evAfter: lnSnap(r.track) }; }
     lnPush(r, before, "Remove Example", a.hit !== undefined ? a.hit : a.t0); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track && !(r.learn && r.learn.marks.some(m => m.id === LN.mark.id))) lnSetMark(null);
     if (a.hit === undefined) lnSetSel(null);
-    setMsg(`${r.track}: forgot ${r.removed} ${r.removed === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: forgot ${r.removed} ${r.removed === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
   });
 }
 function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete with the bar selected
@@ -546,7 +546,7 @@ function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete wit
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Remove Example"); lnGuard(r);
     if (LN.mark && LN.mark.id === id) lnSetMark(null);
-    setMsg(`${r.track}: removed ${r.removed} ${r.removed === 1 ? "example" : "examples"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: removed ${r.removed} ${r.removed === 1 ? "example" : "examples"}${lnResult(r)}`);
   });
 }
 function learnFlip(track, id) {
@@ -555,7 +555,7 @@ function learnFlip(track, id) {
     const r = await B.learnFlip(S.sid, track, id);
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Flip Example"); lnGuard(r);
-    setMsg(`${r.track}: mark ${id} is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: mark ${id} is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`);
   });
 }
 function lnDeleteMark() {   // Delete with a mark bar selected (and no hit): true when it took the key
@@ -704,7 +704,7 @@ function lnSetLearn(name, change, msg) {   // P4-6c: one change of the learn obj
     const r = await B.learnSet(S.sid, target, next);
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "on" in change ? `Learn Filter ${change.on ? "On" : "Off"}` : "Learn Settings"); if ("on" in change) lnGuard(r);   // filter on or off asks; a threshold or Auto change is an explicit choice
-    setMsg(`${r.track}: ${msg}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`);
   });
 }
 function lnHistSetThreshold(name, th) {   // the release of a threshold drag: the threshold is the engineer's now (auto off)
@@ -727,7 +727,7 @@ function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn s
     }
     lnApply(r.track, r.learn, r);
     if (LN.mark && !lnLearn(op.track)) lnSetMark(null);
-    setMsg(`${reverse ? "undo" : "redo"}: Learn marks of ${op.track}`);
+    setMsg(`${reverse ? "undo" : "redo"}: Learn marks of ${trackLabel(op.track)}`);
     return true;
   });
   if (wait || light) return p;

@@ -291,7 +291,7 @@ function setTrackHeight(name, save) {
   DSShell.sync();
   return true;
 }
-function chooseTrackHeight(name) { if (setTrackHeight(name)) setMsg(`track height: ${name}`); }   // View > Track Height > Small, Medium, Large
+function chooseTrackHeight(name) { if (setTrackHeight(name)) setMsg(`track height: ${trackLabel(name)}`); }   // View > Track Height > Small, Medium, Large
 function stepTrackHeight(dir) {   // Taller (+1) and Shorter (-1)
   const i = HEIGHT_ORDER.indexOf(S.trackHeight) + dir;
   if (i < 0 || i >= HEIGHT_ORDER.length) { setMsg(`track height: ${S.trackHeight} is the ${dir > 0 ? "largest" : "smallest"}`); return; }
@@ -384,7 +384,7 @@ function insSums() {
   return {
     track: hostMode() ? String(t.role || "") : [f, st ? st.textContent : ""].filter(Boolean).join(" · "),   // #539: the file and its state are the host's
     hits: `${evs.length}${out ? ` · ${out} out` : ""}`,
-    detection: t.follows ? `follows ${t.follows}` : `sens ${sens} · gap ${num(p.min_gap_ms)} ms`,
+    detection: t.follows ? `follows ${trackLabel(t.follows)}` : `sens ${sens} · gap ${num(p.min_gap_ms)} ms`,
     velocity: `${num(p.vel_lo_db)} to ${num(p.vel_hi_db)} dB${Number.isFinite(p.vel_cut_db) ? ` · cut ${num(p.vel_cut_db)}` : ""}`,
     timing: sh ? `shift ${sh > 0 ? "+" : ""}${sh} samples` : "no shift",
     learn: c.this || c.not ? `${c.this} this · ${c.not} not` : "no marks",
