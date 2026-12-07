@@ -419,6 +419,34 @@ as without names.
   Stages `editor-names` (on the CLAP and on the plugin inside the VST3) and `editor-names-fault`
   (switch `DS_ARA_NAMES_FAULT`). The design is in `docs/design/daw-plugin/m1b10-track-names.md`.
 
+## The playback renderer (#640)
+
+The DAW binds the plugin as ARA playback renderer (report row `bind_to_document_controller`, `assigned_roles` 1).
+With that role the DAW gives `process` no clip audio: the plugin plays the source audio of the clips the host added
+to the instance (`addPlaybackRegion`, `removePlaybackRegion`) at their song position. The song position is the
+transport of the process block (`song_pos_seconds`); the output is silent when the transport does not play or gives
+no seconds. An instance without the renderer role keeps the pass-through. The design is in
+`docs/design/daw-plugin/m640-render.md`.
+
+- **Ratio 1.0 only.** Source sample = `start_mod + (song - start_play)`. A clip whose song length differs from its
+  source length plays 1:1 from its start up to the shorter length; there is no stretch algorithm (part 3 of #640
+  decides the rule after a DAW run). A mono source goes to every output channel, a source with more channels gives
+  channel `c` to output channel `c`. Overlapping clips are summed.
+- **Real time.** `process` takes no lock, allocates nothing, reads no file and writes no row. The reader thread keeps
+  the samples of each source in memory (an `Arc`); the host's thread, the reader thread or the worker builds the
+  table of clips and swaps it in; the old table is freed after the audio thread left `process`.
+- **Report rows** (written by a worker or main thread, never by the audio thread): `region_create` and
+  `region_update` (`transformation_flags`, `start_mod`, `duration_mod`, `start_play`, `duration_play` of each clip),
+  `renderer_region` (`add` or `remove`, the renderer, the region, the counts added, removed and held),
+  `process_input` (the number of input ports and the channels of the first block) and `process_input_peak` (the first
+  non-zero input peak and its block, or `found: false` after 4096 blocks).
+- **Stage `render`.** `ara-host render` binds one instance with the renderer role and one with the editor view role,
+  adds two clips of a mono source and two of a stereo source, plays the song from 0 s in blocks of 997 frames and
+  compares the output with the source audio sample by sample (exact f32 bits). It also checks the silence of a
+  stopped transport, of one without seconds and of none, the silence over a clip the host removed, the pass-through
+  of the second instance and the report rows. The fault run `render-fault` uses `DS_ARA_RENDER_FAULT=silent` and
+  `=shift` (every clip one sample late): both must fail.
+
 ## The check
 
 `plugins/ara/check.sh check` (-> `check.py all`) runs every gate line of the ticket: the
@@ -443,7 +471,7 @@ the `ARATestHost` of the ARA SDK examples - built from the S1 pattern with the S
 runs its own tests (ContentReading, PropertyUpdates, Archiving, PlaybackRendering,
 EditorView) on the CLAP and on the wrapped VST3, each must exit 0. The plugin has no
 editor GUI, but it implements the EditorView role interface and its playback renderer
-passes audio through, so no test is skipped.
+plays the clips from memory since #640 (before that it passed audio through), so no test is skipped.
 
 ## Test switches of the check
 
@@ -521,6 +549,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_DEFAULTS_FAULT` | fault | lose-kept, trust, real-path, in-place, all-roles, always, session-loses, export-drop, preset-overwrite, backup-ignore, keep-gone, kept-by-round, kept-stale | (#577) lose-kept: the settings that the archive holds for a source with no result are dropped in its first round (the way of main before #577); trust: the defaults file is not range-checked; real-path: a gate build without DS_ARA_USER_DIR resolves the real folder; in-place: the defaults file is written in place, not atomically; all-roles: Save as default writes every role; always: a restore applies the defaults too; session-loses: the defaults overwrite the settings of a restored track; export-drop: the export settings of the archive are neither kept nor restored; preset-overwrite: a preset whose file name exists is replaced without a question; backup-ignore: a failed copy of a damaged defaults file does not stop the save; keep-gone: the kept values of a source that is gone stay in the service; kept-by-round: the kept values of a source are kept only while it takes part in a round; kept-stale: the archive entry of a source wins over the newer document settings and is never removed |
 | `DS_ARA_DOC_FAULT` | fault | drop, read-fail, restore-drop, no-late-sync, pending-off | (#568) the document data of the archive: drop: the record empties the copies of the document data, so the plugin keeps no markers, row heights or tempo map when it stores (the store stage fails because the archive holds none of them); read-fail: every read of the document data fails (None), so a record fills and overwrites nothing (the store stage fails because the archive holds none of them); restore-drop: the restore takes no document data from the archive (the way of an earlier plugin: the project has none); no-late-sync: the close of the last editor starts no watcher, so the result of a page job that ends after the editor was closed is recorded only at the next change (the way before #568); pending-off (B1): the record and the round publication ignore the restore-pending state, so the record of the window reads the not-yet-applied service and overwrites the copies with it (the pending stage fails because the markers of the archive are gone) |
 | `DS_ARA_ARCHIVE_FAULT` | fault | light | (#610) light: the archive keeps the answer of tracks_get as it is, so the Learn copies come without their vectors and a new service cannot read them |
+| `DS_ARA_RENDER_FAULT` | fault | silent, shift | (#640) the playback renderer writes silence (silent), or plays every clip one sample late (shift), so the stage render can fail |
 | `DS_ARA_USER_DIR` | scenario | a folder | (#577) the folder of the user defaults and presets; a gate build has no folder without it (the real folder is never reached by a stage); a delivery build reads no variable |
 
 Kinds: **config**: The plugin reads it in every build, the delivery build too (the check sets it for every run; the hand checks in a DAW need it). **check**: Read by the check only. **fault**: Fault switch: breaks one line of the gate on purpose, so the check of that line can fail. Read only by a build with the cargo feature `test-switches` (the gate build); a delivery build ignores it. **scenario**: Scenario switch: sets up a case for a stage (not a fault). Read only by a build with the cargo feature `test-switches`; a delivery build ignores it.

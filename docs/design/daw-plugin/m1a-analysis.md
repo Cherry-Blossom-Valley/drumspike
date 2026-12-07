@@ -43,8 +43,8 @@ One chain: host -> CLAP -> ARA document controller in Rust -> the app service ->
   proof fail). A restore refuses an archive bigger than 256 MiB and an archive
   controller that misses a function it needs.
 - **Threads.** No analysis on the audio thread and none on the host's main thread: the
-  reads and the service job run on their own threads; `process` only passes audio
-  through. The S3 block check is used again: audio blocks during the analysis have no
+  reads and the service job run on their own threads; `process` only plays the
+  clips of the renderer role (#640) or passes audio through. The S3 block check is used again: audio blocks during the analysis have no
   overrun, the block count has a lower limit, and the report carries the thread of the
   request call and the thread of the analysis job - the check fails when they are equal
   (a synchronous analysis inside the request call would pass an overrun check alone).
@@ -80,7 +80,7 @@ examples - built from the S1 pattern with the S1 patch - runs its own tests besi
 ContentReading, PropertyUpdates, Archiving, PlaybackRendering and EditorView, on the
 CLAP and on the wrapped VST3, each must exit 0 within its 120 s limit (a hung test is a
 FAIL with its name). The plugin has no editor GUI, but it implements the EditorView role
-interface and its playback renderer passes audio through, so no test is skipped.
+interface and its playback renderer plays the clips from memory since #640 (before that it passed audio through), so no test is skipped.
 
 The `tables` stage walks the empty-slot class (the crash of this ticket): `ara-host
 tables` loads the plugin, binds all three roles and reads every ARA interface table up

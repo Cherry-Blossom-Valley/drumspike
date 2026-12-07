@@ -86,6 +86,12 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-source-names  host source names that end in `..`, are absolute or empty: 0 files outside
                  documents/<id>/ (fault: the plugin takes the host name as the file name)
   doc-region-move  a region moved in playback time only starts no round (fault: it does)
+  render         the playback renderer (#640): an instance with the playback renderer role plays two clips at their
+                 song position; its output is the source audio sample by sample (a mono and a stereo source, blocks that
+                 end inside a clip, overlapping clips summed); silence when the transport stops, gives no seconds or is
+                 missing, and over a clip the host removed; an instance without the role passes its input through; the
+                 report names the stretch flags and both lengths of each clip, the input of `process` and the clips
+                 added to and removed from the renderer (faults: DS_ARA_RENDER_FAULT=silent, =shift)
   doc-late-audio a source whose samples access never comes does not block the document: the
                  round goes on without it, names it and is partial (fault: wait for ever)
   doc-late-audio-arrives  the audio of the late source comes after the first round: a second
@@ -3344,6 +3350,78 @@ def stage_doc_region_move_fault() -> bool:
         rc == 0 and parts["no_round"] is False,
         f"the fault switch started a round for the move and the check refused it: {evidence}",
     )
+
+
+# ---- #640: the playback renderer plays the clips
+
+RENDER_CASES = [
+    ("m1a_kick_48k_mono.wav", ["0.3,0.5,0.1", "1.0,0.4,0.45"]),
+    ("m1a_snare_48k_stereo.wav", ["0.2,0.6,0.3", "1.1,0.5,0.7"]),
+]
+
+
+def render_run(label: str, case: int, extra: dict | None = None) -> tuple[int, dict, list]:
+    name, specs = RENDER_CASES[case]
+    args = ["render", "--file", str(FIXTURES / name), "--frames", "997", "--out-channels", "2"]
+    for spec in specs:
+        args += ["--region", spec]
+    rc, _text, lines = host_run(label, CLAP, args, f"cache-{label}", extra=extra)
+    rows = [r for r in lines if r.get("event") == "render"]
+    return rc, (rows[-1] if rows else {}), lines
+
+
+def render_parts(label: str, rc: int, row: dict) -> tuple[dict, str]:
+    passes = row.get("passes", {})
+    reg = event_rows(label, "renderer_region")
+    created = event_rows(label, "region_create")
+    parts = {
+        "rc": rc == 0 and row.get("ok") is True,
+        "play": passes.get("play", {}).get("mismatches") == 0 and passes.get("play", {}).get("nonzero", 0) > 0,
+        "silent": all(passes.get(k, {}).get("nonzero") == 0 for k in ("stopped", "no_seconds", "no_transport")),
+        "removed": passes.get("after_remove", {}).get("mismatches") == 0,
+        "passthrough": row.get("passthrough_mismatches") == 0,
+        "rows_regions": [r.get("action") for r in reg] == ["add", "add", "remove"] and reg[-1].get("removed") == 1,
+        "rows_create": len(created) == 2
+        and all(r.get("transformation_flags") == 0 and r.get("duration_mod") == r.get("duration_play") for r in created),
+        "rows_input": any(r.get("input_channels") == 1 for r in event_rows(label, "process_input"))
+        and any(r.get("found") is True and r.get("peak", 0) > 0 for r in event_rows(label, "process_input_peak")),
+    }
+    play = passes.get("play", {})
+    return parts, (
+        f"{row.get('clips')} clips, {row.get('samples')} samples x {row.get('out_channels')} channels: {play.get('mismatches')} samples differ "
+        f"from the source audio ({play.get('nonzero')} are not silent); stopped / no seconds / no transport silent {parts['silent']}; "
+        f"after the host removed a clip {passes.get('after_remove', {}).get('mismatches')} differ; pass-through {parts['passthrough']}; "
+        f"report rows: clips added and removed {parts['rows_regions']}, flags and lengths {parts['rows_create']}, input {parts['rows_input']}"
+    )
+
+
+def stage_render() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render", False, "no host or no CLAP: run check.sh build first")
+    ok = True
+    for case in range(len(RENDER_CASES)):
+        label = f"render-{case}"
+        rc, row, _lines = render_run(label, case)
+        parts, evidence = render_parts(label, rc, row)
+        ok = pass_fail(f"render-{RENDER_CASES[case][0]}", all(parts.values()), evidence) and ok
+    return ok
+
+
+def stage_render_fault() -> bool:
+    """The fault runs: a renderer that writes silence, and one that plays every clip one sample late, are both refused."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render-fault", False, "no host or no CLAP: run check.sh build first")
+    ok = True
+    for fault in ("silent", "shift"):
+        label = f"render-fault-{fault}"
+        rc, row, _lines = render_run(label, 0, {"DS_ARA_RENDER_FAULT": fault})
+        differs = row.get("passes", {}).get("play", {}).get("mismatches", 0)
+        ok = pass_fail(
+            f"render-fault-{fault}",
+            rc != 0 and row.get("ok") is False and differs > 0,
+            f"the fault switch DS_ARA_RENDER_FAULT={fault} made {differs} samples differ from the source audio and the check refused it (rc={rc})",
+        ) and ok
+    return ok
 
 
 # ---- review round 3, item 4: a source whose audio never comes does not block the document
@@ -10396,6 +10474,8 @@ STAGES = {
     "doc-source-names-fault": stage_doc_source_names_fault,
     "doc-region-move": stage_doc_region_move,
     "doc-region-move-fault": stage_doc_region_move_fault,
+    "render": stage_render,
+    "render-fault": stage_render_fault,
     "doc-late-audio": stage_doc_late_audio,
     "doc-late-audio-fault": stage_doc_late_audio_fault,
     "doc-late-audio-arrives": stage_doc_late_audio_arrives,
@@ -10562,7 +10642,7 @@ ORDER = [
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-panic", "doc-panic-fault",
-    "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
+    "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
     "no-request-update", "no-request-update-fault", "no-request-retry", "no-request-retry-fault", "no-request-retry-limit", "no-request-retry-limit-fault",
