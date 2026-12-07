@@ -27,6 +27,23 @@ pub struct ExportRegion {
     pub dur_play: f64,
 }
 
+/// #640 part 3: the one rule for the length of a clip in the song. The DAW gives the transformation flags 0 also where
+/// the length in the song differs from the length in the source, and the renderer plays 1:1. So a clip WITHOUT the
+/// timestretch flag is 1:1 everywhere: it covers `min(dur_mod, dur_play)` from its start (`song = start_play + (source -
+/// start_mod)`, no scaling) and a hit behind that length is not in the song. A clip WITH the flag keeps the linear
+/// mapping (`dur_play / dur_mod`); there is no stretch algorithm. A length that is not finite is given back as it is (the
+/// page drops such a clip); a length in the song of 0 or less means "not given" and is the length in the source.
+/// Returns `(dur_mod, dur_play)`.
+#[must_use]
+pub fn clip_lengths(dur_mod: f64, dur_play: f64, timestretch: bool) -> (f64, f64) {
+    if timestretch || !dur_mod.is_finite() || !dur_play.is_finite() {
+        return (dur_mod, dur_play);
+    }
+    let play = if dur_play > 0.0 { dur_play } else { dur_mod };
+    let len = dur_mod.min(play);
+    (len, len)
+}
+
 pub type ExportRegionsFn = Arc<dyn Fn() -> ExportRegions + Send + Sync>;
 
 /// The regions of every source for the export, and the sources whose clips are all gone.
@@ -42,12 +59,14 @@ pub struct ExportRegions {
 /// regions alone give the whole mapping (live slice, live position in the song, live length): a region the user trimmed
 /// or moved in the DAW needs no new analysis round. A source with NO live region but regions at the round is gone (every
 /// hit is left out); one that never had a region is the identity. `stale` (the fault run) takes the round alone, as the
-/// notes of #532 do, so a moved clip exports at its old place. `lens` is the length in the song by region id.
+/// notes of #532 do, so a moved clip exports at its old place. `lens` is the length in the song by region id; `flagged`
+/// holds the ids of the regions the host marks with the timestretch flag (see [`clip_lengths`]).
 #[must_use]
 pub fn merge_regions(
     round: Option<&[crate::service::RegionRec]>,
     live: &[(u64, crate::service::RegionRec)],
     lens: &HashMap<u64, f64>,
+    flagged: &std::collections::HashSet<u64>,
     stale: bool,
 ) -> (Vec<ExportRegion>, bool) {
     let from_round = |round: &[crate::service::RegionRec]| -> Vec<ExportRegion> {
@@ -69,11 +88,18 @@ pub fn merge_regions(
     }
     (
         live.iter()
-            .map(|(id, r)| ExportRegion {
-                start_mod: r.start_mod,
-                dur_mod: r.dur_mod,
-                start_play: r.start_play,
-                dur_play: lens.get(id).copied().unwrap_or(r.dur_mod),
+            .map(|(id, r)| {
+                let (dur_mod, dur_play) = clip_lengths(
+                    r.dur_mod,
+                    lens.get(id).copied().unwrap_or(r.dur_mod),
+                    flagged.contains(id),
+                );
+                ExportRegion {
+                    start_mod: r.start_mod,
+                    dur_mod,
+                    start_play: r.start_play,
+                    dur_play,
+                }
             })
             .collect(),
         false,
@@ -1022,6 +1048,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_clip_without_the_flag_is_one_to_one_up_to_the_shorter_length() {
+        use crate::deliver::clip_lengths as cl;
+        use drumspike_app::export_song::to_song;
+        // ratio 1.0: unchanged
+        assert_eq!(cl(10.0, 10.0, false), (10.0, 10.0));
+        // the song length is longer than the source length: the clip is as long as the source
+        assert_eq!(cl(10.0, 12.5, false), (10.0, 10.0));
+        // the song length is shorter: the clip ends where it ends in the song
+        assert_eq!(cl(10.0, 7.5, false), (7.5, 7.5));
+        // a length of 0 or less in the song is "not given"; a value that is not finite is left to the caller
+        assert_eq!(cl(10.0, 0.0, false), (10.0, 10.0));
+        assert!(cl(10.0, f64::NAN, false).1.is_nan());
+        // the flag keeps the linear mapping
+        assert_eq!(cl(10.0, 12.5, true), (10.0, 12.5));
+        // through the export mapping: song = start_play + (source - start_mod), a hit at the end or behind it is left out
+        let region = |flag: bool, play: f64| {
+            let (m, p) = cl(10.0, play, flag);
+            [SongRegion {
+                start_mod: 2.0,
+                dur_mod: m,
+                start_play: 100.0,
+                dur_play: p,
+            }]
+        };
+        let ev = |t: f64| vec![serde_json::json!({"t": t})];
+        let at = |r: &[SongRegion], t: f64| to_song(&ev(t), r).0.first().and_then(|e| e["t"].as_f64());
+        for play in [10.0, 12.5, 7.5] {
+            let r = region(false, play);
+            let end = play.min(10.0);
+            assert_eq!(at(&r, 3.0), Some(101.0), "play {play}");
+            assert_eq!(at(&r, 2.0 + end - 0.25), Some(100.0 + end - 0.25), "play {play}");
+            assert_eq!(at(&r, 2.0 + end), None, "play {play}: a hit at the end is not played");
+            assert_eq!(at(&r, 11.0), if end > 9.0 { Some(109.0) } else { None }, "play {play}");
+        }
+        // with the flag a hit scales
+        assert_eq!(at(&region(true, 20.0), 3.0), Some(102.0));
+    }
+
     fn rec(a: f64, d: f64, p: f64) -> crate::service::RegionRec {
         crate::service::RegionRec {
             start_mod: a,
@@ -1033,10 +1098,11 @@ mod tests {
     #[test]
     fn a_moved_or_trimmed_region_exports_through_its_live_values() {
         let round = [rec(0.5, 2.0, 10.0), rec(5.0, 1.0, 20.0)];
+        let none = std::collections::HashSet::new();
         // the host moved the first region to 30 s, trimmed it to [1.0, 2.0) at 30.5 s, and deleted the second (no new round)
         let live = [(7u64, rec(1.0, 1.0, 30.5))];
         let lens: HashMap<u64, f64> = [(7, 1.0)].into_iter().collect();
-        let (got, gone) = merge_regions(Some(&round), &live, &lens, false);
+        let (got, gone) = merge_regions(Some(&round), &live, &lens, &none, false);
         assert_eq!(
             got,
             vec![ExportRegion {
@@ -1047,25 +1113,43 @@ mod tests {
             }]
         );
         assert!(!gone);
-        // a stretched region carries its play length
+        // #640 part 3: a region without the flag is 1:1 up to the shorter length, also where the DAW shows it longer
         let lens: HashMap<u64, f64> = [(7, 2.5)].into_iter().collect();
-        assert_eq!(merge_regions(Some(&round), &live, &lens, false).0[0].dur_play, 2.5);
+        let got = &merge_regions(Some(&round), &live, &lens, &none, false).0[0];
+        assert_eq!((got.dur_mod, got.dur_play), (1.0, 1.0));
+        // with the flag the linear mapping stays
+        let flag: std::collections::HashSet<u64> = [7].into_iter().collect();
+        let got = &merge_regions(Some(&round), &live, &lens, &flag, false).0[0];
+        assert_eq!((got.dur_mod, got.dur_play), (1.0, 2.5));
         // no round yet: the live regions
-        assert_eq!(merge_regions(None, &live, &lens, false).0.len(), 1);
+        assert_eq!(merge_regions(None, &live, &lens, &none, false).0.len(), 1);
         // the fault run keeps the round
-        assert_eq!(merge_regions(Some(&round), &live, &lens, true).0[0].start_play, 10.0);
+        assert_eq!(
+            merge_regions(Some(&round), &live, &lens, &none, true).0[0].start_play,
+            10.0
+        );
     }
 
     #[test]
     fn a_source_whose_clips_are_all_deleted_is_gone_and_one_that_never_had_a_region_is_the_identity() {
         let round = [rec(0.5, 2.0, 10.0)];
+        let none = std::collections::HashSet::new();
         // no live region, regions at the round: gone (every hit is left out), never the round's positions
-        assert_eq!(merge_regions(Some(&round), &[], &HashMap::new(), false), (vec![], true));
+        assert_eq!(
+            merge_regions(Some(&round), &[], &HashMap::new(), &none, false),
+            (vec![], true)
+        );
         // no region at the round and none now: the identity time base
-        assert_eq!(merge_regions(Some(&[]), &[], &HashMap::new(), false), (vec![], false));
-        assert_eq!(merge_regions(None, &[], &HashMap::new(), false), (vec![], false));
+        assert_eq!(
+            merge_regions(Some(&[]), &[], &HashMap::new(), &none, false),
+            (vec![], false)
+        );
+        assert_eq!(merge_regions(None, &[], &HashMap::new(), &none, false), (vec![], false));
         // the fault run keeps the old positions of the round
-        assert_eq!(merge_regions(Some(&round), &[], &HashMap::new(), true).0.len(), 1);
+        assert_eq!(
+            merge_regions(Some(&round), &[], &HashMap::new(), &none, true).0.len(),
+            1
+        );
         // the track of a gone source loses every hit
         let t = HostTime {
             regions: Arc::new(|| ExportRegions {

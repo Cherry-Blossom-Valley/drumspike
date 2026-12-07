@@ -744,6 +744,9 @@ struct DocShared {
     stretched: Mutex<std::collections::HashSet<u64>>,
     /// M1c1: the length in the song of each playback region by id (the song-time export maps a stretched region).
     play_len: Mutex<HashMap<u64, f64>>,
+    /// #640 part 3: the ids of the playback regions with the timestretch flag. Only these keep the linear mapping of
+    /// the song time; every other clip is 1:1 (`deliver::clip_lengths`).
+    timestretch: Mutex<std::collections::HashSet<u64>>,
     /// #640: the instances of this document that hold the playback renderer role.
     renderers: Mutex<Vec<Arc<RenderInstance>>>,
     musical: Mutex<musical::Snapshot>,
@@ -959,6 +962,7 @@ impl DocShared {
             contexts: Mutex::new(Vec::new()),
             stretched: Mutex::new(std::collections::HashSet::new()),
             play_len: Mutex::new(HashMap::new()),
+            timestretch: Mutex::new(std::collections::HashSet::new()),
             renderers: Mutex::new(Vec::new()),
             musical: Mutex::new(musical::Snapshot::default()),
             live_regions: Mutex::new(std::collections::HashSet::new()),
@@ -1424,6 +1428,7 @@ impl DocShared {
             .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
             .unwrap_or_default();
         let lens = self.play_len.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let flagged = self.timestretch.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let round = self.round_regions.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fault = rows::Fault::read();
         let mut facts = Vec::new();
@@ -1435,13 +1440,21 @@ impl DocShared {
             let p = s.props();
             let mut regions: Vec<rows::RegionFact> = live
                 .iter()
-                .map(|x| rows::RegionFact {
-                    sequence: x.sequence,
-                    start_mod: x.rec.start_mod,
-                    dur_mod: x.rec.dur_mod,
-                    start_play: x.rec.start_play,
-                    dur_play: lens.get(&x.id).copied().unwrap_or(x.rec.dur_mod),
-                    region_id: x.id,
+                .map(|x| {
+                    // #640 part 3: a clip with no timestretch flag is 1:1 (k = 1, the slice ends where the clip ends in the song)
+                    let (dur_mod, dur_play) = deliver::clip_lengths(
+                        x.rec.dur_mod,
+                        lens.get(&x.id).copied().unwrap_or(x.rec.dur_mod),
+                        flagged.contains(&x.id),
+                    );
+                    rows::RegionFact {
+                        sequence: x.sequence,
+                        start_mod: x.rec.start_mod,
+                        dur_mod,
+                        start_play: x.rec.start_play,
+                        dur_play,
+                        region_id: x.id,
+                    }
                 })
                 .collect();
             if fault.round_regions {
@@ -2227,6 +2240,7 @@ impl DocShared {
             .unwrap_or_default();
         let round = self.round_regions.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let lens = self.play_len.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let flagged = self.timestretch.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let stale = crate::test_switch("DS_ARA_DELIVERY_FAULT").as_deref() == Ok("stale-regions");
         let mut out = deliver::ExportRegions::default();
         for s in members.iter().filter(|s| !s.removed.load(Ordering::SeqCst)) {
@@ -2235,6 +2249,7 @@ impl DocShared {
                 round.get(&s.seq).map(|(r, _)| r.as_slice()),
                 &live.iter().map(|x| (x.id, x.rec)).collect::<Vec<_>>(),
                 &lens,
+                &flagged,
                 stale,
             );
             out.regions.extend(list.into_iter().map(|r| (s.seq, r)));
@@ -2245,9 +2260,18 @@ impl DocShared {
         out
     }
 
-    /// M1c1: the tracks that have a region the host stretches in time.
+    /// M1c1: the tracks that have a region the host stretches in time (the flag, or a length in the song that differs).
     fn stretched_tracks(&self) -> Vec<String> {
-        let st = self.stretched.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.tracks_with(&self.stretched)
+    }
+
+    /// #640 part 3: the tracks that have a region with the timestretch flag (their hits follow the linear stretch).
+    fn timestretch_tracks(&self) -> Vec<String> {
+        self.tracks_with(&self.timestretch)
+    }
+
+    fn tracks_with(&self, set: &Mutex<std::collections::HashSet<u64>>) -> Vec<String> {
+        let st = set.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if st.is_empty() {
             return Vec::new();
         }
@@ -4220,6 +4244,7 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
     let p4 = doc.clone();
     let p5 = doc.clone();
     let p6 = doc.clone();
+    let p6b = doc.clone();
     let p7 = doc.clone();
     let p8 = doc.clone();
     let p9 = doc.clone();
@@ -4243,6 +4268,7 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
         display_names: Arc::new(move || p4.display_names()),
         tempo: Arc::new(move || p5.song_tempo()),
         stretched: Arc::new(move || p6.stretched_tracks()),
+        timestretch: Arc::new(move || p6b.timestretch_tracks()),
         export_regions: Arc::new(move || p7.export_region_list()),
         selection: Arc::new(move || p8.selection_now()),
         rows: Arc::new(move || p10.rows_now()),
@@ -5707,6 +5733,21 @@ unsafe extern "C" fn dc_destroyAudioModification(_c: ARADocumentControllerRef, m
     })
 }
 
+/// #640 part 3: the host sets the timestretch flag of the transformation on this region (the only case that keeps the
+/// linear mapping of the song time).
+unsafe fn region_timestretch_flag(p: *const ARAPlaybackRegionProperties) -> bool {
+    if p.is_null() {
+        return false;
+    }
+    let declared = std::ptr::addr_of!((*p).structSize).read_unaligned();
+    size_covers(
+        declared,
+        std::mem::offset_of!(ARAPlaybackRegionProperties, transformationFlags),
+        std::mem::size_of::<u32>(),
+    ) && (std::ptr::addr_of!((*p).transformationFlags).read_unaligned() as u32) & kARAPlaybackTransformationTimestretch
+        != 0
+}
+
 /// M1c1: the host stretches this region in time: the flag of the transformation, or a length in the song that
 /// differs from the length in the source. Only fields that the declared struct size covers are read.
 unsafe fn region_stretched(p: *const ARAPlaybackRegionProperties) -> bool {
@@ -5714,13 +5755,7 @@ unsafe fn region_stretched(p: *const ARAPlaybackRegionProperties) -> bool {
         return false;
     }
     let declared = std::ptr::addr_of!((*p).structSize).read_unaligned();
-    let flag = size_covers(
-        declared,
-        std::mem::offset_of!(ARAPlaybackRegionProperties, transformationFlags),
-        std::mem::size_of::<u32>(),
-    ) && (std::ptr::addr_of!((*p).transformationFlags).read_unaligned() as u32)
-        & kARAPlaybackTransformationTimestretch
-        != 0;
+    let flag = region_timestretch_flag(p);
     let dur = size_covers(
         declared,
         std::mem::offset_of!(ARAPlaybackRegionProperties, durationInPlaybackTime),
@@ -5796,6 +5831,9 @@ unsafe extern "C" fn dc_createPlaybackRegion(
         if region_stretched(p) {
             ctl.doc.stretched.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
         }
+        if region_timestretch_flag(p) {
+            ctl.doc.timestretch.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+        }
         ctl.doc
             .play_len
             .lock()
@@ -5850,6 +5888,14 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
                 st.insert(region.id);
             } else {
                 st.remove(&region.id);
+            }
+        }
+        {
+            let mut ts = ctl.doc.timestretch.lock().unwrap_or_else(|e| e.into_inner());
+            if region_timestretch_flag(p) {
+                ts.insert(region.id);
+            } else {
+                ts.remove(&region.id);
             }
         }
         ctl.doc
@@ -5915,6 +5961,11 @@ unsafe extern "C" fn dc_destroyPlaybackRegion(c: ARADocumentControllerRef, r: AR
             .remove(&region.id);
         ctl.doc
             .play_len
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&region.id);
+        ctl.doc
+            .timestretch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&region.id);
