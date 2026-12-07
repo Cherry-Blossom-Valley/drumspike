@@ -298,7 +298,17 @@ def test_the_standalone_help_has_no_daw_path(plain):
 
 
 def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_action(host):
-    host.evaluate("async () => { document.getElementById('hostIntro')?.remove(); await B.appSettingsSet('host_intro_done', false); await hostIntroInit(); }")
+    # #644: the line names the step the user is at. No track = step 1, tracks with no hit = step 2, hits = step 3.
+    def intro_with(setup):
+        return host.evaluate("async setup => { document.getElementById('hostIntro')?.remove(); await B.appSettingsSet('host_intro_done', false);"
+                             " const keep = [S.order, S.events]; try { new Function(setup)(); await hostIntroInit(); } finally { [S.order, S.events] = keep; }"
+                             " const t = document.getElementById('hostIntro').textContent; document.getElementById('hostIntro').remove(); return t; }", setup)
+    assert host.evaluate("() => S.order.length") > 0, "the fixture has tracks"
+    wait = intro_with("S.events = {};")
+    assert wait.startswith("Step 2 of 5") and "analysis" in wait, wait
+    check = intro_with("S.events = { [S.order[0]]: [{ t: 1, v: 100 }] };")
+    assert check.startswith("Step 3 of 5") and "check the hits" in check and "drag" in check, check
+    host.evaluate("async () => { const keep = [S.order, S.events]; S.order = []; try { await hostIntroInit(); } finally { [S.order, S.events] = keep; } }")
     line = host.locator("#hostIntro")
     assert line.count() == 1 and "Step 1 of 5" in line.inner_text() and "plugin" in line.inner_text() and "drum clips" in line.inner_text()
     assert "select one in your DAW" in line.inner_text(), "#578 (R6): the line says that the page shows the tracks that have the plugin"
@@ -313,6 +323,15 @@ def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_actio
     assert host.locator("#hostIntro").count() == 1
     host.mouse.click(5, 300)
     assert host.locator("#hostIntro").count() == 0
+
+
+def test_the_drag_handles_of_the_top_bar_are_a_target_of_24_px_in_a_daw(host):
+    """#644: in a DAW the handles of the top bar are the main way out; 16 px was too small to grab."""
+    hs = host.evaluate("() => [...document.querySelectorAll('.dlvBar .dlvH')].map(e => { const r = e.getBoundingClientRect(); return [r.width, r.height, parseFloat(getComputedStyle(e).fontSize)]; })")
+    assert len(hs) >= 3, hs
+    assert all(h >= 22 and fs >= 11 for _, h, fs in hs), hs
+    bar = host.evaluate("() => { const t = document.getElementById('topbar'); return [t.scrollWidth, t.clientWidth, t.getBoundingClientRect().height]; }")
+    assert bar[0] <= bar[1] + 1, f"the top bar does not overflow: {bar}"
 
 
 def test_the_standalone_page_has_no_first_open_line(plain):
