@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use drumspike_app::roles::{default_note, guess_role, guess_role_matched};
+use drumspike_app::roles::{default_note, guess_role, guess_role_matched, role_color};
 use drumspike_app::tracks::safe_name;
 use drumspike_app::{Service, ServiceConfig};
 use drumspike_core::project::{build_source, document_path, write_document, Document, Segment, Source, Track, FORMAT};
@@ -1477,6 +1477,11 @@ impl DocService {
                 let mut used = HashMap::new();
                 apply_defaults(&mut track, &role, &crate::userdefaults::current(), &mut used);
             }
+            // #569: a restored track whose stored settings hold a role but no colour gets the colour of that role
+            if !track["color"].as_str().is_some_and(|c| !c.is_empty()) {
+                let colour = role_color(track["role"].as_str().unwrap_or("other"));
+                track["color"] = json!(colour);
+            }
             track["events"] = t.events.clone();
             // what the analysis would have recorded about the file (no decode needed)
             track["sr"] = json!(t.snapshot.sample_rate as i64);
@@ -1973,6 +1978,14 @@ fn apply_label_role(obj: &mut Map<String, Value>, s: &SourceSnapshot) -> bool {
         .get("note")
         .and_then(Value::as_i64)
         .is_some_and(|n| n == default_note(&current) || start_notes(&current).contains(&n));
+    // #569: a colour that is none or the colour of the old role follows the role; a colour the user set stays
+    let own_colour = obj
+        .get("color")
+        .and_then(Value::as_str)
+        .is_some_and(|c| !c.is_empty() && !c.eq_ignore_ascii_case(role_color(&current)));
+    if !own_colour {
+        obj.insert("color".into(), Value::from(role_color(new_role)));
+    }
     obj.insert("role".into(), Value::from(new_role));
     obj.insert("role_source".into(), Value::from("guess"));
     obj.insert("role_match".into(), Value::from(words));
@@ -1994,6 +2007,7 @@ fn make_track_audited(s: &SourceSnapshot, dir: &Path) -> (Track, Option<usize>) 
     let (role, role_source, role_match, bytes) = pick_role(s);
     let mut t = track_layout(s, dir);
     t.role = Some(role.to_string());
+    t.color = Some(role_color(role).to_string()); // #569: the colour of the role, as the app writes it
     t.note = Some(default_note(role));
     t.role_source = role_source.map(str::to_string);
     t.role_match = role_match;
@@ -2238,6 +2252,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_new_track_has_the_colour_of_its_role() {
+        let (t, _) = make_track_audited(&labelled(Some("Snare Bottom")), Path::new("."));
+        assert_eq!(t.role.as_deref(), Some("snare"));
+        assert_eq!(t.color.as_deref(), Some(role_color("snare")));
+    }
+
+    #[test]
     fn a_new_daw_name_changes_an_automatic_role_and_never_a_role_of_the_user() {
         let snare = labelled(Some("Snare Bottom"));
         let mut auto = json!({"role": "other", "note": 36, "role_source": "guess"});
@@ -2256,6 +2277,14 @@ pub(crate) mod tests {
             (note["role"].as_str(), note["note"].as_i64()),
             (Some("snare"), Some(40))
         );
+        // #569: the colour follows the role; a colour of the user stays
+        assert_eq!(auto["color"], role_color("snare"));
+        let mut mine = json!({"role": "other", "note": 36, "role_source": "guess", "color": "#112233"});
+        assert!(apply_label_role(mine.as_object_mut().unwrap(), &snare));
+        assert_eq!(mine["color"], "#112233");
+        let mut same = json!({"role": "other", "note": 36, "role_source": "guess", "color": role_color("other")});
+        assert!(apply_label_role(same.as_object_mut().unwrap(), &snare));
+        assert_eq!(same["color"], role_color("snare"));
         // a name with no role leaves the role as it is
         let mut keep = json!({"role": "kick", "note": 36});
         assert!(!apply_label_role(
