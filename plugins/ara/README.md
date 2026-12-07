@@ -429,8 +429,13 @@ no seconds. An instance without the renderer role keeps the pass-through. The de
 `docs/design/daw-plugin/m640-render.md`.
 
 - **Ratio 1.0 only.** Source sample = `start_mod + (song - start_play)`. A clip whose song length differs from its
-  source length plays 1:1 from its start up to the shorter length; there is no stretch algorithm (part 3 of #640
-  decides the rule after a DAW run). A mono source goes to every output channel, a source with more channels gives
+  source length plays 1:1 from its start up to the shorter length; there is no stretch algorithm. The song-time
+  export and the rows of the page follow the same rule (#640 part 3, `deliver::clip_lengths`): a clip WITHOUT the
+  timestretch flag is 1:1 everywhere (`song = start_play + (source - start_mod)`, no scaling by `dur_play / dur_mod`),
+  and a hit at or behind `min(dur_mod, dur_play)` from the clip start is not exported and not drawn. The DAW gives the
+  flag 0 for every clip, also where it draws the clip stretched; the page then says that the DAW shows the clip
+  stretched and that Drum Spike plays and exports it at its own speed. A clip WITH the flag keeps the linear mapping
+  and the old warning. A mono source goes to every output channel, a source with more channels gives
   channel `c` to output channel `c`. Overlapping clips are summed.
 - **Real time.** `process` takes no lock, allocates nothing, reads no file and writes no row. The reader thread keeps
   the samples of each source in memory (an `Arc`); the host's thread, the reader thread or the worker builds the

@@ -233,6 +233,8 @@ pub struct Backend {
     pub tempo: Arc<dyn Fn() -> crate::tempo_ara::Answer + Send + Sync>,
     /// M1c1: the tracks with a region that the host stretches in time.
     pub stretched: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// #640 part 3: the tracks with a region that has the timestretch flag (a subset of `stretched`).
+    pub timestretch: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// M1c1: the regions for the song-time export (see `DocShared::export_region_list`).
     pub export_regions: Arc<dyn Fn() -> crate::deliver::ExportRegions + Send + Sync>,
     /// M1b13: the selection of the host as the page shows it (the payload of the page event `plugin-selection`).
@@ -1202,7 +1204,7 @@ Until then NOTICE of the repository and the licence table in plugins/ara/README.
             Answer::json(
                 200,
                 &json!({"source": a.source, "bpm": a.bpm, "steps": a.steps, "reason": a.reason,
-                "stretched": (sh.backend.stretched)()}),
+                "stretched": (sh.backend.stretched)(), "timestretch": (sh.backend.timestretch)()}),
             )
         }
         c if c.starts_with("selftest_") => Answer::err(
@@ -2379,6 +2381,7 @@ fn backend_of(plugin: &Plugin) -> Backend {
                 display_names: Arc::new(std::collections::HashMap::new),
                 tempo: Arc::new(|| crate::tempo_ara::choose(None, "no-document", None)),
                 stretched: Arc::new(Vec::new),
+                timestretch: Arc::new(Vec::new),
                 export_regions: Arc::new(crate::deliver::ExportRegions::default),
                 selection: Arc::new(|| Value::Null),
                 rows: Arc::new(|| Value::Null),
