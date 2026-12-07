@@ -33,10 +33,12 @@ HST.take = function (p) {
   HST.absent = false;
   HST.doc = p.doc_id; HST.gen = typeof p.gen === "number" ? p.gen : HST.gen;
   const before = HST.st && HST.st.doc ? HST.st.doc.state : "";
+  const beforeText = HST.st && HST.st.doc ? HST.st.doc.text : "";
   const sig = JSON.stringify(p.rows.map(r => [r.id, r.state])) + p.doc.state;   // N1: a change of any state starts the fast poll again
   if (sig !== HST.sig) { HST.sig = sig; HST.since = performance.now(); }
   HST.st = p; HST.error = "";
-  if (p.doc.state === "done" && before !== "done") HST.doneAt = performance.now();
+  // #637: a finished document with a NEW text (the hit count after an edit) is shown again for the fade time; else the quiet line hid the new count
+  if (p.doc.state === "done" && (before !== "done" || p.doc.text !== beforeText)) HST.doneAt = performance.now();
   if (p.doc.state !== "done") HST.doneAt = 0;
   HST.paint(); HST.schedule();
   return true;

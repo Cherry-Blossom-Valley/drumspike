@@ -13,6 +13,9 @@ function addHitAt(name, t, snap, clip) {   // hand-added → manual (magenta): e
   if (followerLocked(name)) return;   // P3-18
   const id = newId();
   if (clip) t = HT.clampInto(clip, t, S.tracks[name].sr);
+  // #637: a sample holds one hit: a second add on the same sample (Add Hit at Playhead pressed twice) made two hits that the exports count once
+  const sr0 = (S.tracks[name] && S.tracks[name].sr) || 48000, at = Math.round(t * sr0);
+  if ((S.events[name] || []).some(e => Math.round(e.t * sr0) === at)) { setMsg("a hit is already on this sample"); return; }
   const p = edCall(name, () => {
     const pl = { ops: [{ op: "add", t, ...(snap ? { snap: true } : {}) }], make: [[t, id]], sel: id, step: { type: "add", track: name, id, t, v: 100 } };
     if (snap) pl.done = r => {   // the step and the page id follow the hit to where it landed; the redo adds it there, without a new snap

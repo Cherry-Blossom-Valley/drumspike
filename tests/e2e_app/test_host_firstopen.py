@@ -185,6 +185,18 @@ def test_a_finished_document_goes_quiet_after_a_while_and_keeps_its_state(host):
     assert line(host)["quiet"] is True and line(host)["text"] == "The track is ready: 9 hits."
 
 
+def test_a_quiet_line_comes_back_when_the_hit_count_changes(host):   # #637
+    rows = [row("q1", "Kick In", "done", "Kick In: 9 hits", [K], hits=9)]
+    give(host, payload(rows, "done", "The track is ready: 9 hits."))
+    host.evaluate("() => { HST.doneAt = performance.now() - 9000; HST.paint(); }")
+    assert line(host)["quiet"] is True
+    give(host, payload(rows, "done", "The track is ready: 9 hits.", gen=2))
+    assert line(host)["quiet"] is True, "the same text does not bring the line back"
+    rows = [row("q1", "Kick In", "done", "Kick In: 8 hits", [K], hits=8)]
+    give(host, payload(rows, "done", "The track is ready: 8 hits.", gen=3))
+    assert line(host) == {**line(host), "quiet": False, "text": "The track is ready: 8 hits."}
+
+
 def test_a_strip_survives_a_rebuild_of_the_rows(host):
     rows = [row("q1", "Kick In", "failed", "Kick In: the analysis did not finish. Press Retry.", [K], retry=True)]
     give(host, payload(rows, "attention", "1 of 1 track needs attention.", attention=1))

@@ -521,6 +521,12 @@ def test_the_nudge_and_the_add_stay_inside_the_clip(host):
     host.evaluate("([b, i]) => { setSelTrack(S.order[0]); S.sel = { track: b, index: i }; nudgeSelected(10000); }", [b, idx])
     host.wait_for_function("([b]) => S.events[b].some(e => Math.abs(e.t - (2.6 - 1 / 48000)) < 1e-6)", arg=[b])
     n_b = host.evaluate("([b]) => S.events[b].length", [b])
+    # #637: the last sample of the clip holds the nudged hit: an add that lands there adds nothing
+    host.evaluate("([b]) => { addHitAt(b, 99, false, HT.clips(S.order[0]).find(c => c.src === b)); }", [b])
+    host.wait_for_function("() => document.getElementById('stMsg').textContent.includes('a hit is already on this sample')")
+    assert host.evaluate("([b]) => S.events[b].length", [b]) == n_b
+    host.evaluate("() => nudgeSelected(-100)")
+    host.wait_for_function("([b]) => !S.events[b].some(e => Math.abs(e.t - (2.6 - 1 / 48000)) < 1e-6)", arg=[b])
     host.evaluate("([b]) => { addHitAt(b, 99, false, HT.clips(S.order[0]).find(c => c.src === b)); }", [b])
     host.wait_for_function("([b, n]) => S.events[b].length === n", arg=[b, n_b + 1])
     assert host.evaluate("([b]) => Math.max(...S.events[b].map(e => e.t)) < 2.6", [b]), "an add past the end of the clip lands at its last sample"
