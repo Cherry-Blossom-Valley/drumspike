@@ -305,18 +305,39 @@ pub fn mapped_events(row: &RowIn) -> Vec<Value> {
         let (x, y) = (a["t"].as_f64().unwrap_or(0.0), b["t"].as_f64().unwrap_or(0.0));
         x.total_cmp(&y)
     });
-    // #629: clips of one row that overlap in the song hold the same hit twice (one copy per file). A row is one lane: two hits on the
-    // same song sample are one hit (the spike file cannot hold two on one sample, so MIDI and spikes had different counts). The first of
-    // them stays. The song sample is taken at the rate of the row's first used source, as the MIDI and spike files are.
-    let rate = f64::from(first_used(row).map_or(48_000, |s| s.rate));
-    let mut last: Option<i64> = None;
-    out.retain(|e| {
-        let at = e["t"].as_f64().map(|t| (t * rate).round() as i64);
-        let same = at.is_some() && at == last;
-        last = at;
-        !same
-    });
+    // #629: clips of one row that overlap in the song hold the same hit twice (one copy per file). See `keep_first_on_sample`.
+    let rate = row_rate(row);
+    let mut taken = HashSet::new();
+    keep_first_on_sample(&mut out, rate, &mut taken, |e| e["t"].as_f64());
     out
+}
+
+/// The sample rate that counts the song samples of a row: the rate of its first used source, as the MIDI and spike files are.
+fn row_rate(row: &RowIn) -> f64 {
+    f64::from(first_used(row).map_or(48_000, |s| s.rate))
+}
+
+/// The one rule of #629 and #635: a row is one lane, so two hits on the same song sample are one hit and the FIRST of them stays (the
+/// spike file cannot hold two on one sample, and two audio snippets would add up). `at` gives the song time of an item in seconds;
+/// an item without one stays. `taken` carries the song samples already used, so the rule also holds across several calls.
+fn keep_first_on_sample<T>(items: &mut Vec<T>, rate: f64, taken: &mut HashSet<i64>, at: impl Fn(&T) -> Option<f64>) {
+    items.retain(|i| at(i).is_none_or(|t| taken.insert((t * rate).round() as i64)));
+}
+
+/// The (source time, song time) pairs of every used source of the row, one list per used source in the order of `row.srcs`. A hit on a
+/// song sample that an earlier pair holds (of the same source or of an earlier one) is dropped (#635).
+fn audio_pairs(row: &RowIn) -> Vec<Vec<(f64, f64)>> {
+    let rate = row_rate(row);
+    let mut taken = HashSet::new();
+    row.srcs
+        .iter()
+        .filter(|s| !regions_of(row, &s.key).is_empty())
+        .map(|s| {
+            let mut pairs = song_pairs(&s.events, &regions_of(row, &s.key));
+            keep_first_on_sample(&mut pairs, rate, &mut taken, |p| Some(p.1));
+            pairs
+        })
+        .collect()
 }
 
 /// The end of the last clip of the row in the song (seconds).
@@ -562,7 +583,7 @@ pub fn write_audio_row(row: &RowIn, out: &Path) -> Result<(), String> {
     if used.len() <= 1 {
         let s = used.first().copied().or(row.srcs.first()).ok_or("no source")?;
         let wav = s.wav.as_deref().ok_or_else(|| format!("no audio for {}", row.name))?;
-        let pairs = song_pairs(&s.events, &regions_of(row, &s.key));
+        let pairs = audio_pairs(row).into_iter().next().unwrap_or_default();
         return write_audio_spike_file_song(wav, out, &pairs, end)
             .map(|_| ())
             .map_err(|e| e.message);
@@ -573,12 +594,12 @@ pub fn write_audio_row(row: &RowIn, out: &Path) -> Result<(), String> {
     let mut parts = Vec::new();
     let mut rate = 0;
     let mut format = WavFormat::Float32;
-    for (i, s) in used.iter().enumerate() {
+    let all_pairs = audio_pairs(row);
+    for (i, (s, pairs)) in used.iter().zip(&all_pairs).enumerate() {
         checkpoint()?;
         let wav = s.wav.as_deref().ok_or_else(|| format!("no audio for {}", s.key))?;
         let tmp = out.with_extension(format!("part{i}.tmp"));
-        let pairs = song_pairs(&s.events, &regions_of(row, &s.key));
-        let r = write_audio_spike_file_song(wav, &tmp, &pairs, end).map_err(|e| e.message);
+        let r = write_audio_spike_file_song(wav, &tmp, pairs, end).map_err(|e| e.message);
         let read = r.and_then(|(f, _)| {
             format = f.format;
             rate = f.sr;
@@ -2594,6 +2615,69 @@ mod tests {
         let t: Vec<f64> = mapped_events(&r).iter().map(|e| e["t"].as_f64().unwrap()).collect();
         assert_eq!(t.len(), 3, "{t:?}");
         assert!((t[1] - 4.83).abs() < 1e-9 && t[2] > 9.0, "{t:?}");
+    }
+
+    /// A constant 10 s file of 48 kHz: a snippet of it has the level of the file, so two snippets on one another show as double.
+    fn flat_wav(path: &Path) {
+        let spec = WavSpec {
+            sample_rate: 48_000,
+            channels: 1,
+            format: WavFormat::Float32,
+            extensible: false,
+            channel_mask: 0,
+        };
+        write_wav(path, &spec, &vec![0.25f32; 480_000], None).unwrap();
+    }
+
+    fn peak_of(path: &Path) -> f32 {
+        let (v, _) = read_wav_mono(path, MixMode::Ffmpeg).unwrap();
+        v.iter().fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    /// #635: the audio spikes follow the rule of #629: the hit that two overlapping clips of one row both hold is ONE snippet, at the
+    /// level of a single hit, whether the clips are of one source or of two.
+    #[test]
+    fn two_overlapping_clips_give_one_audio_snippet_at_the_level_of_one_hit() {
+        let _serial = serial(); // the sum of two sources looks at the process-wide stop sign
+        reset_stop();
+        let d = std::env::temp_dir().join(format!("ds-prep-635-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (wa, wb) = (d.join("a.wav"), d.join("b.wav"));
+        flat_wav(&wa);
+        flat_wav(&wb);
+        let with_wav = |key: &str, ts: &[f64], w: &Path| SrcIn {
+            wav: Some(w.to_path_buf()),
+            ..src(key, ts, 48_000)
+        };
+        // the hit is at 2 s in file a and at 2 s in file b; both clips put it at 2 s in the song
+        let one = row(
+            "q1",
+            "S",
+            vec![clip("a", 0.0, 8.0, 0.0, 1.0)],
+            vec![with_wav("a", &[2.0], &wa)],
+        );
+        let two = row(
+            "q1",
+            "S",
+            vec![clip("a", 0.0, 8.0, 0.0, 1.0), clip("b", 0.0, 8.0, 0.0, 1.0)],
+            vec![with_wav("a", &[2.0], &wa), with_wav("b", &[2.0], &wb)],
+        );
+        let same = row(
+            "q1",
+            "S",
+            vec![clip("a", 0.0, 8.0, 0.0, 1.0), clip("a", 0.0, 8.0, 0.0, 1.0)],
+            vec![with_wav("a", &[2.0], &wa)],
+        );
+        let (o1, o2, o3) = (d.join("o1.wav"), d.join("o2.wav"), d.join("o3.wav"));
+        write_audio_row(&one, &o1).unwrap();
+        write_audio_row(&two, &o2).unwrap();
+        write_audio_row(&same, &o3).unwrap();
+        let single = peak_of(&o1);
+        assert!(single > 0.0, "the reference has a snippet");
+        assert_eq!(peak_of(&o2), single, "two sources");
+        assert_eq!(peak_of(&o3), single, "one source, two clips");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
