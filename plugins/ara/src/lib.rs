@@ -48,6 +48,7 @@ pub mod musical;
 pub mod names;
 pub mod playback;
 pub mod prepare;
+pub mod render;
 pub mod rows;
 pub mod selection;
 pub mod service;
@@ -68,7 +69,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -185,6 +186,8 @@ struct SourceState {
     analysis_failed: AtomicBool,
     /// The size of the committed WAV.
     wav_len: AtomicU64,
+    /// #640: the samples of the committed WAV in memory (the playback renderer plays from them).
+    audio: Mutex<Option<Arc<render::SourceAudio>>>,
     /// The generation of the audio: the host changed the samples (`updateAudioSourceContent`)
     /// that many times. Each generation has its own WAV file, so the old file stays until the
     /// new one is committed (M1b4).
@@ -580,6 +583,57 @@ static NEXT_REGION_ID: AtomicU64 = AtomicU64::new(1);
 struct PlaybackRegion {
     seq: usize,
     id: u64,
+    /// #640: the source of the region (the renderer plays its audio).
+    src: Option<Arc<SourceState>>,
+}
+
+/// #640: the playback renderer of one plugin instance: the clips the host added to it, and the table the audio
+/// thread plays (see `render.rs`).
+#[derive(Default)]
+struct RenderInstance {
+    /// The clips added to this renderer: the region id and its source. Held while a new table is built and swapped in.
+    members: Mutex<Vec<(u64, Arc<SourceState>)>>,
+    published: render::Published,
+    added: AtomicUsize,
+    removed: AtomicUsize,
+}
+
+impl RenderInstance {
+    /// Build the table from the members and swap it in. Runs on the host's main thread, the reader thread or the
+    /// worker, never on the audio thread. A clip whose audio is not read yet is left out until it is.
+    fn rebuild(&self) {
+        let members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+        let mut clips = Vec::with_capacity(members.len());
+        for (id, src) in members.iter() {
+            let Some(audio) = src.audio.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+                continue;
+            };
+            let rec = src
+                .regions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|slot| slot.id == *id)
+                .map(|slot| slot.rec);
+            let Some(rec) = rec else { continue };
+            let dur_play = src
+                .doc
+                .play_len
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id)
+                .copied()
+                .unwrap_or(rec.dur_mod);
+            clips.push(render::Clip {
+                start_play: rec.start_play,
+                start_mod: rec.start_mod,
+                dur_mod: rec.dur_mod,
+                dur_play,
+                audio,
+            });
+        }
+        self.published.publish(render::Table { clips });
+    }
 }
 
 /// One content reader handed to the host.
@@ -690,6 +744,8 @@ struct DocShared {
     stretched: Mutex<std::collections::HashSet<u64>>,
     /// M1c1: the length in the song of each playback region by id (the song-time export maps a stretched region).
     play_len: Mutex<HashMap<u64, f64>>,
+    /// #640: the instances of this document that hold the playback renderer role.
+    renderers: Mutex<Vec<Arc<RenderInstance>>>,
     musical: Mutex<musical::Snapshot>,
     /// M1b13: the refs of the live playback regions (the address of each `PlaybackRegion` the host holds). A selection of the host
     /// names regions by ref; a ref is read only when it is in this set, so a ref of a destroyed region is never read.
@@ -816,6 +872,14 @@ fn test_panic(kind: &str) {
 }
 
 impl DocShared {
+    /// #640: every renderer of the document builds its table again (a region or its audio changed).
+    fn rebuild_renderers(&self) {
+        let all: Vec<Arc<RenderInstance>> = self.renderers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for r in all {
+            r.rebuild();
+        }
+    }
+
     /// A sync of the page's edits found new events and notes: they become the document's (F5 #572: under the locks of a store, events
     /// then settings). Returns the names of the sources whose notes changed and the events as a line.
     fn apply_synced(
@@ -895,6 +959,7 @@ impl DocShared {
             contexts: Mutex::new(Vec::new()),
             stretched: Mutex::new(std::collections::HashSet::new()),
             play_len: Mutex::new(HashMap::new()),
+            renderers: Mutex::new(Vec::new()),
             musical: Mutex::new(musical::Snapshot::default()),
             live_regions: Mutex::new(std::collections::HashSet::new()),
             view: Mutex::new(selection::ViewState::default()),
@@ -5045,6 +5110,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 asked: AtomicBool::new(false),
                 analysis_failed: AtomicBool::new(false),
                 wav_len: AtomicU64::new(0),
+                audio: Mutex::new(None),
                 audio_gen: AtomicU64::new(0),
                 reanalyse: AtomicBool::new(false),
                 access: AtomicBool::new(false),
@@ -5296,6 +5362,8 @@ unsafe fn start_read(src: &Arc<SourceState>) {
 struct ReadOutcome {
     ok: bool,
     hash: u64,
+    /// #640: the samples, kept for the playback renderer.
+    audio: Option<Arc<render::SourceAudio>>,
 }
 
 /// The reader thread: read every sample through the host's audio access controller,
@@ -5325,7 +5393,11 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
         eprintln!("drumspike-ara: caught panic in the reader thread");
         s.log(json!({"event": "reader_panic", "name": props.name}).to_string());
     }
-    let outcome = outcome.unwrap_or(ReadOutcome { ok: false, hash: 0 });
+    let outcome = outcome.unwrap_or(ReadOutcome {
+        ok: false,
+        hash: 0,
+        audio: None,
+    });
     let mut outcome = outcome;
     if outcome.ok {
         // commit under the lock the snapshots and the content update use, and only for the live
@@ -5339,12 +5411,15 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
                     .store(wav::file_len(count.max(0) as usize, ch as u16), Ordering::SeqCst);
                 *w = Some(dest.clone());
                 *src.content_hash.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome.hash);
+                *src.audio.lock().unwrap_or_else(|e| e.into_inner()) = outcome.audio.take();
             }
             live
         };
         if !kept {
             let _ = std::fs::remove_file(&dest);
             outcome.ok = false;
+        } else {
+            src.doc.rebuild_renderers(); // #640: a clip that waited for this audio plays from now on
         }
     }
     if outcome.ok {
@@ -5393,6 +5468,8 @@ fn corrupt_for_scenario(src: &Arc<SourceState>, dest: &std::path::Path) {
 /// The samples of one source into its WAV (the body of the reader thread).
 fn read_samples(src: &Arc<SourceState>, dest: &std::path::Path, count: i64, rate: f64, ch: usize) -> ReadOutcome {
     let hash = std::cell::Cell::new(0xcbf29ce484222325u64);
+    // #640: the samples stay in memory for the playback renderer (planar, one vector per channel)
+    let kept = std::cell::RefCell::new(vec![Vec::<f32>::with_capacity(count.max(0) as usize); ch]);
     test_panic("reader");
     let ok = (|| -> bool {
         let Ok(mut writer) = wav::WavWriter::create(dest, rate as u32, ch as u16, count.max(0) as usize) else {
@@ -5425,6 +5502,12 @@ fn read_samples(src: &Arc<SourceState>, dest: &std::path::Path, count: i64, rate
                 return false;
             }
             src.life.read_progress.store(now1(), Ordering::SeqCst);
+            {
+                let mut k = kept.borrow_mut();
+                for (c, b) in bufs.iter().enumerate() {
+                    k[c].extend_from_slice(&b[..n]);
+                }
+            }
             let mut inter = Vec::with_capacity(n * ch);
             for i in 0..n {
                 for b in bufs.iter() {
@@ -5445,7 +5528,16 @@ fn read_samples(src: &Arc<SourceState>, dest: &std::path::Path, count: i64, rate
         // a read that was cancelled is no finished file: the temporary is never committed
         !src.cancel.load(Ordering::SeqCst) && writer.commit().is_ok()
     })();
-    ReadOutcome { ok, hash: hash.get() }
+    ReadOutcome {
+        ok,
+        hash: hash.get(),
+        audio: ok.then(|| {
+            Arc::new(render::SourceAudio {
+                rate,
+                channels: kept.into_inner(),
+            })
+        }),
+    }
 }
 
 unsafe extern "C" fn dc_requestAudioSourceContentAnalysis(
@@ -5655,6 +5747,32 @@ unsafe fn region_play_len(p: *const ARAPlaybackRegionProperties) -> f64 {
     }
 }
 
+/// #640: what the host gave for a region, as a report row: the stretch flags and both lengths (what the DAW asks the
+/// renderer for). Only fields that the declared struct size covers are read.
+unsafe fn region_row(p: *const ARAPlaybackRegionProperties, id: u64, update: bool) -> String {
+    let declared = std::ptr::addr_of!((*p).structSize).read_unaligned();
+    let flags = size_covers(
+        declared,
+        std::mem::offset_of!(ARAPlaybackRegionProperties, transformationFlags),
+        std::mem::size_of::<u32>(),
+    )
+    .then(|| std::ptr::addr_of!((*p).transformationFlags).read_unaligned() as u32);
+    // the ARA structs are packed on some targets: copy the fields, never reference them
+    let start_mod = std::ptr::addr_of!((*p).startInModificationTime).read_unaligned();
+    let duration_mod = std::ptr::addr_of!((*p).durationInModificationTime).read_unaligned();
+    let start_play = std::ptr::addr_of!((*p).startInPlaybackTime).read_unaligned();
+    json!({
+        "event": if update { "region_update" } else { "region_create" },
+        "region": id,
+        "transformation_flags": flags,
+        "start_mod": start_mod,
+        "duration_mod": duration_mod,
+        "start_play": start_play,
+        "duration_play": region_play_len(p),
+    })
+    .to_string()
+}
+
 unsafe fn region_times(p: *const ARAPlaybackRegionProperties) -> service::RegionRec {
     service::RegionRec {
         start_mod: (*p).startInModificationTime,
@@ -5696,8 +5814,14 @@ unsafe extern "C" fn dc_createPlaybackRegion(
                 touch(src);
             }
         }
+        let src_arc = ctl
+            .sources
+            .lock()
+            .ok()
+            .and_then(|l| l.iter().find(|s| s.seq == seq).cloned());
+        session().log(region_row(p, id, false));
         ctl.doc.names_touched();
-        let made = Box::into_raw(Box::new(PlaybackRegion { seq, id })) as ARAPlaybackRegionRef;
+        let made = Box::into_raw(Box::new(PlaybackRegion { seq, id, src: src_arc })) as ARAPlaybackRegionRef;
         ctl.doc
             .live_regions
             .lock()
@@ -5719,6 +5843,7 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
         let rec = region_times(p);
         let (sequence, name) = region_labels(p);
         let ctl = controller_of(c);
+        session().log(region_row(p, region.id, true));
         {
             let mut st = ctl.doc.stretched.lock().unwrap_or_else(|e| e.into_inner());
             if region_stretched(p) {
@@ -5755,6 +5880,7 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
                 }
             }
         }
+        ctl.doc.rebuild_renderers(); // #640: the clip plays at its new times
         ctl.doc.names_touched();
     })
 }
@@ -5770,6 +5896,18 @@ unsafe extern "C" fn dc_destroyPlaybackRegion(c: ARADocumentControllerRef, r: AR
             .unwrap_or_else(|e| e.into_inner())
             .remove(&(r as usize));
         let region = Box::from_raw(r as *mut PlaybackRegion);
+        // #640: a host that destroys a region it never took out of a renderer: the clip leaves every renderer here
+        for rend in ctl.doc.renderers.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let had = {
+                let mut m = rend.members.lock().unwrap_or_else(|e| e.into_inner());
+                let n = m.len();
+                m.retain(|(x, _)| *x != region.id);
+                m.len() != n
+            };
+            if had {
+                rend.rebuild();
+            }
+        }
         ctl.doc
             .stretched
             .lock()
@@ -6538,6 +6676,8 @@ struct Plugin {
     attached: Mutex<Option<Arc<DocShared>>>,
     /// #599: the editor of this instance is in a window (set at `gui.set_parent`, cleared at `gui.destroy`), even when the document was not known yet: the bind counts it.
     shown: AtomicBool,
+    /// #640: the playback renderer of this instance, set by the bind when the host assigned the role (the audio thread reads it).
+    render: std::sync::OnceLock<Arc<RenderInstance>>,
 }
 
 impl Plugin {
@@ -6589,6 +6729,17 @@ unsafe extern "C" fn pext_bind(
         }
         let me = plugin as *mut c_void;
         let has = |role: u32| assigned & role as i32 != 0;
+        if has(kARAPlaybackRendererRole) {
+            let r = Arc::new(RenderInstance::default());
+            if (*plugin).render.set(r.clone()).is_ok() && !dc.is_null() {
+                controller_of(dc)
+                    .doc
+                    .renderers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(r);
+            }
+        }
         (*plugin).ext = ARAPlugInExtensionInstance {
             structSize: std::mem::size_of::<ARAPlugInExtensionInstance>(),
             plugInExtensionRef: std::ptr::null_mut(),
@@ -6679,7 +6830,17 @@ unsafe extern "C" fn p_init(_p: *const clap_plugin) -> bool {
 
 unsafe extern "C" fn p_destroy(p: *const clap_plugin) {
     guard("destroy", (), move || {
-        (*((*p).plugin_data as *mut Plugin)).note_detached();
+        let plugin = &*((*p).plugin_data as *mut Plugin);
+        plugin.note_detached();
+        if let (Some(r), Some(doc)) = (
+            plugin.render.get(),
+            plugin.doc.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        ) {
+            doc.renderers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|x| !Arc::ptr_eq(x, r));
+        }
         drop(Box::from_raw((*p).plugin_data as *mut Plugin));
     })
 }
@@ -6690,6 +6851,7 @@ unsafe extern "C" fn p_activate(p: *const clap_plugin, sr: f64, _min: u32, _max:
         *plugin.sample_rate.lock().unwrap_or_else(|e| e.into_inner()) = sr;
         PROCESS_RATE_BITS.store(sr.to_bits(), Ordering::Relaxed);
         transport::read_switches(); // off the audio thread: the process call reads atomics only
+        render::read_switches();
         let _ = transport::now_us(); // makes the clock the process call stamps with
         true
     })
@@ -6781,8 +6943,64 @@ static TRANSPORT_FLAGS: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 static TRANSPORT_SECONDS_BITS: AtomicU64 = AtomicU64::new(0);
 
 /// The audio thread's part of the evidence: a few atomic stores, no lock, no allocation.
+/// #640: what the host gives a plugin as input, for the report (atomics only; the worker writes the rows). `INPUT_STATE`:
+/// 0 nothing yet, 1 the first block was seen, 2 logged. `PEAK_STATE`: 0 searching, 1 found, 2 logged, 3 not found in the
+/// first `PEAK_BLOCKS` blocks (logged as such).
+static INPUT_STATE: AtomicU32 = AtomicU32::new(0);
+static INPUT_PORTS: AtomicU32 = AtomicU32::new(0);
+static INPUT_CHANNELS: AtomicU32 = AtomicU32::new(0);
+static PEAK_STATE: AtomicU32 = AtomicU32::new(0);
+static PEAK_BITS: AtomicU32 = AtomicU32::new(0);
+static PEAK_BLOCK: AtomicU64 = AtomicU64::new(0);
+static PROCESS_BLOCKS: AtomicU64 = AtomicU64::new(0);
+const PEAK_BLOCKS: u64 = 4096;
+
+unsafe fn note_input(pr: &clap_process) {
+    let block = PROCESS_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    if pr.audio_inputs.is_null() || pr.audio_inputs_count == 0 {
+        if INPUT_STATE.load(Ordering::Relaxed) == 0 {
+            INPUT_PORTS.store(0, Ordering::Relaxed);
+            INPUT_CHANNELS.store(0, Ordering::Relaxed);
+            INPUT_STATE.store(1, Ordering::Release);
+        }
+        return;
+    }
+    let input = &*pr.audio_inputs;
+    if INPUT_STATE.load(Ordering::Relaxed) == 0 {
+        INPUT_PORTS.store(pr.audio_inputs_count, Ordering::Relaxed);
+        INPUT_CHANNELS.store(input.channel_count, Ordering::Relaxed);
+        INPUT_STATE.store(1, Ordering::Release);
+    }
+    if PEAK_STATE.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if block >= PEAK_BLOCKS {
+        PEAK_STATE.store(3, Ordering::Release);
+        return;
+    }
+    if input.data32.is_null() {
+        return;
+    }
+    let mut peak = 0f32;
+    for c in 0..input.channel_count as usize {
+        let src = *input.data32.add(c);
+        if src.is_null() {
+            continue;
+        }
+        for v in std::slice::from_raw_parts(src, pr.frames_count as usize) {
+            peak = peak.max(v.abs());
+        }
+    }
+    if peak > 0.0 {
+        PEAK_BITS.store(peak.to_bits(), Ordering::Relaxed);
+        PEAK_BLOCK.store(block, Ordering::Relaxed);
+        PEAK_STATE.store(1, Ordering::Release);
+    }
+}
+
 unsafe fn note_process(process: *const clap_process) {
     let pr = &*process;
+    note_input(pr);
     if PROCESS_SEEN.load(Ordering::Relaxed) == 0 {
         PROCESS_FRAMES.store(pr.frames_count, Ordering::Relaxed);
         PROCESS_SEEN.store(1, Ordering::Release);
@@ -6838,6 +7056,40 @@ impl Session {
                 .to_string(),
             );
             wrote = true;
+        }
+        if INPUT_STATE
+            .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.log(
+                json!({
+                    "event": "process_input",
+                    "input_ports": INPUT_PORTS.load(Ordering::Relaxed),
+                    "input_channels": INPUT_CHANNELS.load(Ordering::Relaxed),
+                    "writer_thread": writer,
+                })
+                .to_string(),
+            );
+            wrote = true;
+        }
+        for (from, found) in [(1u32, true), (3u32, false)] {
+            if PEAK_STATE
+                .compare_exchange(from, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                self.log(
+                    json!({
+                        "event": "process_input_peak",
+                        "found": found,
+                        "peak": found.then(|| f64::from(f32::from_bits(PEAK_BITS.load(Ordering::Relaxed)))),
+                        "block": found.then(|| PEAK_BLOCK.load(Ordering::Relaxed)),
+                        "blocks_scanned": if found { PEAK_BLOCK.load(Ordering::Relaxed) + 1 } else { PEAK_BLOCKS },
+                        "writer_thread": writer,
+                    })
+                    .to_string(),
+                );
+                wrote = true;
+            }
         }
         // the rows that the rate limit held back, and the rows the host's main thread left
         for pending in [
@@ -6950,9 +7202,11 @@ static STATE_EXT: clap_sys::ext::state::clap_plugin_state = clap_sys::ext::state
     load: Some(state_load),
 };
 
-/// The audio thread: pass the first mono pair through (silence without an input), touch
-/// nothing else. The analysis runs on its own threads and is never reached here — except
-/// under the fault switch, which runs it inside `process` on purpose (the overrun proof).
+/// The audio thread. An instance with the playback renderer role plays the clips the host added to it at the song
+/// position of the block (#640; silence when the transport does not play or gives no seconds); an instance without it
+/// passes the first mono pair through (silence without an input). Nothing else is touched. The analysis runs on its
+/// own threads and is never reached here, except under the fault switch, which runs it inside `process` on purpose
+/// (the overrun proof).
 unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_process) -> clap_process_status {
     guard("process", CLAP_PROCESS_CONTINUE, move || {
         let s = session();
@@ -6961,13 +7215,24 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
         }
         note_process(process);
         // M1b5: the transport for the page, atomics only (see transport.rs)
-        transport::note(
-            process,
-            f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed)),
-            p as u64,
-        );
+        let rate = f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed));
+        transport::note(process, rate, p as u64);
         let pr = &*process;
         let frames = pr.frames_count as usize;
+        let renderer = if p.is_null() {
+            None
+        } else {
+            (*((*p).plugin_data as *mut Plugin)).render.get()
+        };
+        // #640: the song position of the block, when the host plays and gives seconds
+        let song_pos = if pr.transport.is_null() {
+            None
+        } else {
+            let t = &*pr.transport;
+            let want =
+                clap_sys::events::CLAP_TRANSPORT_IS_PLAYING | clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+            (t.flags & want == want).then(|| t.song_pos_seconds as f64 / 2_147_483_648.0)
+        };
         if pr.audio_outputs_count > 0 {
             let out = &*pr.audio_outputs;
             let input = if pr.audio_inputs_count > 0 {
@@ -6978,6 +7243,14 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
             for c in 0..out.channel_count as usize {
                 let dst = *out.data32.add(c);
                 if dst.is_null() {
+                    continue;
+                }
+                if let Some(r) = renderer {
+                    let buf = std::slice::from_raw_parts_mut(dst, frames);
+                    buf.fill(0.0);
+                    if let Some(pos) = song_pos {
+                        r.published.with(|table| render::add_channel(table, rate, pos, c, buf));
+                    }
                     continue;
                 }
                 let src: *const f32 = if !input.is_null() && ((*input).channel_count as usize) > c {
@@ -7021,11 +7294,64 @@ unsafe extern "C" fn p_on_main_thread(_p: *const clap_plugin) {
 
 // the playback renderer of M1a passes audio through (the notes reach the host through
 // the content readers; the timeline render of the notes arrives with the editor part)
-unsafe extern "C" fn pr_addPlaybackRegion(_rendererRef: ARAPlaybackRendererRef, _r: ARAPlaybackRegionRef) {
-    guard("addPlaybackRegion", (), move || {})
+unsafe extern "C" fn pr_addPlaybackRegion(rendererRef: ARAPlaybackRendererRef, r: ARAPlaybackRegionRef) {
+    guard("addPlaybackRegion", (), move || {
+        pr_change(rendererRef, r, true);
+    })
 }
-unsafe extern "C" fn pr_removePlaybackRegion(_rendererRef: ARAPlaybackRendererRef, _r: ARAPlaybackRegionRef) {
-    guard("removePlaybackRegion", (), move || {})
+unsafe extern "C" fn pr_removePlaybackRegion(rendererRef: ARAPlaybackRendererRef, r: ARAPlaybackRegionRef) {
+    guard("removePlaybackRegion", (), move || {
+        pr_change(rendererRef, r, false);
+    })
+}
+
+/// #640: the host adds a clip to a renderer or takes it away. The region is read only when it is live (a ref of a destroyed
+/// region reaches nothing). The table is built here, on the host's thread, never on the audio thread.
+unsafe fn pr_change(rendererRef: ARAPlaybackRendererRef, r: ARAPlaybackRegionRef, add: bool) {
+    let plugin = &*(rendererRef as *const Plugin);
+    let Some(render) = plugin.render.get() else { return };
+    let doc = plugin.doc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let live = doc.as_ref().is_some_and(|d| {
+        d.live_regions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(r as usize))
+    });
+    let (id, src) = if live {
+        let region = &*(r as *const PlaybackRegion);
+        (region.id, region.src.clone())
+    } else {
+        (0, None)
+    };
+    {
+        let mut m = render.members.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|(x, _)| *x != id);
+        if add {
+            if let Some(src) = src {
+                m.push((id, src));
+            }
+        }
+    }
+    let count = if add {
+        render.added.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        render.removed.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    render.rebuild();
+    session().log(
+        json!({
+            "event": "renderer_region",
+            "action": if add { "add" } else { "remove" },
+            "renderer": format!("{:x}", rendererRef as usize),
+            "region": id,
+            "live": live,
+            "count": count,
+            "added": render.added.load(Ordering::SeqCst),
+            "removed": render.removed.load(Ordering::SeqCst),
+            "clips": render.members.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        })
+        .to_string(),
+    );
 }
 static PR_INTERFACE: SyncPtr<ARAPlaybackRendererInterface> = SyncPtr(ARAPlaybackRendererInterface {
     structSize: std::mem::size_of::<ARAPlaybackRendererInterface>(),
@@ -7286,6 +7612,7 @@ unsafe extern "C" fn f_create(
             gui_size: std::sync::atomic::AtomicU64::new((1000u64 << 32) | 640),
             attached: Mutex::new(None),
             shown: AtomicBool::new(false),
+            render: std::sync::OnceLock::new(),
         }));
         (*p).clap.plugin_data = p as *mut c_void;
         &(*p).clap
@@ -7835,6 +8162,7 @@ mod tests {
             asked: AtomicBool::new(false),
             analysis_failed: AtomicBool::new(false),
             wav_len: AtomicU64::new(0),
+            audio: Mutex::new(None),
             audio_gen: AtomicU64::new(0),
             reanalyse: AtomicBool::new(false),
             access: AtomicBool::new(false),

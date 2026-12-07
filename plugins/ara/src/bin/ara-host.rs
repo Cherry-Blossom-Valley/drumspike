@@ -36,6 +36,10 @@
 //!                             `deactivate`: plays 2 s, then deactivates the plugin with no stopped
 //!                             process call (the segments end with a stopped one at that time).
 //!                             `--regions-all a,d,p`: every source gets this one region.
+//! ara-host <bundle> render   --file <wav> --region <a>,<d>,<p>... [--frames N] [--out-channels N]
+//!                             the playback renderer (#640): one instance with the playback renderer role plays the
+//!                             clips at the song position; the output is compared with the source audio sample by
+//!                             sample; a second instance without the role passes its input through
 //! ```
 //!
 //! Options of the modes that request an analysis (M1b4, the finding from LUNA):
@@ -2006,6 +2010,7 @@ fn main() {
         ),
         "restore-readd" => run_restore_readd(bundle, &files, &rest),
         "blocks" => run_blocks(bundle, &files, &rest),
+        "render" => run_render(bundle, &files, &rest),
         "tables" => run_tables(bundle),
         "version" => run_version(bundle),
         "state" => run_state(bundle),
@@ -3032,6 +3037,317 @@ fn run_restore(
 
 /// `blocks`: audio blocks while the analysis runs (the S3 overrun check). One block over
 /// its own duration is an overrun; the run ends when the plugin's event file appears.
+/// The source sample the host expects at song sample `n` for one clip, from its own arithmetic (the rate of the
+/// fixtures is the rate of the process: one sample is one sample).
+fn render_expected(chans: &[Vec<f32>], regions: &[(f64, f64, f64)], rate: f64, channel: usize, n: i64) -> f32 {
+    let src = if chans.len() == 1 {
+        &chans[0]
+    } else if channel < chans.len() {
+        &chans[channel]
+    } else {
+        return 0.0;
+    };
+    let mut sum = 0f32;
+    for (a, d, p) in regions {
+        let start = (p * rate).round() as i64;
+        let len = (d * rate).round() as i64;
+        if n >= start && n < start + len {
+            let j = (a * rate).round() as i64 + (n - start);
+            if j >= 0 && (j as usize) < src.len() {
+                sum += src[j as usize];
+            }
+        }
+    }
+    sum
+}
+
+/// One process call: `transport` is None (no transport), or the flags and the song position in seconds.
+unsafe fn render_call(
+    plugin: *const clap_plugin,
+    steady: i64,
+    input: &mut [Vec<f32>],
+    output: &mut [Vec<f32>],
+    transport: Option<(u32, f64)>,
+) {
+    use clap_sys::audio_buffer::clap_audio_buffer;
+    let frames = output[0].len();
+    let mut in_ptrs: Vec<*mut f32> = input.iter_mut().map(|v| v.as_mut_ptr()).collect();
+    let mut out_ptrs: Vec<*mut f32> = output.iter_mut().map(|v| v.as_mut_ptr()).collect();
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: in_ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: out_ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let in_events = clap_sys::events::clap_input_events {
+        ctx: std::ptr::null_mut(),
+        size: Some(in_events_size),
+        get: Some(in_events_get),
+    };
+    let out_events = clap_sys::events::clap_output_events {
+        ctx: std::ptr::null_mut(),
+        try_push: Some(out_events_try_push),
+    };
+    let mut t: clap_sys::events::clap_event_transport = std::mem::zeroed();
+    if let Some((flags, secs)) = transport {
+        t.header.size = std::mem::size_of::<clap_sys::events::clap_event_transport>() as u32;
+        t.flags = flags;
+        t.song_pos_seconds = (secs * 2_147_483_648.0).round() as i64;
+    }
+    let process = clap_process {
+        steady_time: steady,
+        frames_count: frames as u32,
+        transport: if transport.is_some() { &t } else { std::ptr::null() },
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    let _ = ((*plugin).process.expect("process"))(plugin, &process);
+}
+
+/// `render` (#640): the document has one source and the clips of `--region`; one plugin instance holds the playback
+/// renderer role and gets the clips from the host (`addPlaybackRegion`), a second one holds the editor view role
+/// only. The host plays the song from 0 s in blocks of `--frames` (default 997, so no block ends on a clip edge)
+/// and compares the output of the renderer with the source audio, sample by sample, in every output channel.
+/// Then the transport stops (silence), has no seconds (silence), the host removes the last clip (silence over its
+/// span), and the second instance must pass its input through. One JSON row; rc 0 only when all of it holds.
+fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    if files.len() != 1 {
+        eprintln!("render: exactly one --file");
+        return 64;
+    }
+    let mut regions = Vec::new();
+    for spec in args_list(rest, "--region") {
+        match parse_region(&spec) {
+            Ok(r) => regions.push(r),
+            Err(e) => {
+                eprintln!("{e}");
+                return 64;
+            }
+        }
+    }
+    if regions.is_empty() {
+        eprintln!("render: no --region");
+        return 64;
+    }
+    let frames = args_value(rest, "--frames")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(997);
+    let n_out = args_value(rest, "--out-channels")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2);
+    let state_ptr = Box::into_raw(Box::new(HostState::default()));
+    let rc = (|| -> Result<(), String> {
+        unsafe {
+            let lib = load(bundle)?;
+            let inst = make_controller(&lib, state_ptr)?;
+            let dc = iface_of(inst);
+            if let Some(f) = dc.beginEditing {
+                f(dc_ref_of(inst));
+            }
+            let pairs = add_sources(inst, state_ptr, files)?;
+            add_regions(inst, state_ptr, 0, pairs[0].1, &regions);
+            if let Some(f) = dc.endEditing {
+                f(dc_ref_of(inst));
+            }
+            let state = &*state_ptr;
+            let pairs = &pairs[..];
+            let dc_ref = dc_ref_of(inst);
+            enable_access(inst, pairs);
+            // the audio of the source is read on the plugin's reader thread: wait for the row of the read
+            let until = Instant::now() + Duration::from_secs(30);
+            while report_row_count("read") < 1 {
+                if Instant::now() > until {
+                    return Err("render: the plugin did not read the source in 30 s".into());
+                }
+                pump(inst);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let bind_plugin = |roles: u32| -> Result<(*const clap_plugin, *const ARAPlugInExtensionInstance), String> {
+                let plugin = clap_plugin_of(&lib)?;
+                let ext_id = CString::new(&ARA_PLUGIN_EXT_ID[..ARA_PLUGIN_EXT_ID.len() - 1]).unwrap();
+                let ext = ((*plugin).get_extension.expect("get_extension"))(plugin, ext_id.as_ptr());
+                if ext.is_null() {
+                    return Err("the plugin exposes no ARA plugin extension".into());
+                }
+                let aext = ext as *const drumspike_ara::clap_ara_plugin_extension;
+                let bind = (*aext)
+                    .bind_to_document_controller
+                    .expect("bind_to_document_controller");
+                let flags = roles as ARAPlugInInstanceRoleFlags;
+                let pext = bind(plugin, dc_ref, flags, flags);
+                if pext.is_null() {
+                    return Err("bind_to_document_controller returned null".into());
+                }
+                Ok((plugin, pext))
+            };
+            let (renderer, rext) = bind_plugin(kARAPlaybackRendererRole)?;
+            let (passer, pext) = bind_plugin(kARAEditorViewRole)?;
+            let rref = std::ptr::addr_of!((*rext).playbackRendererRef).read_unaligned();
+            let riface = std::ptr::addr_of!((*rext).playbackRendererInterface).read_unaligned();
+            if riface.is_null()
+                || !std::ptr::addr_of!((*pext).playbackRendererInterface)
+                    .read_unaligned()
+                    .is_null()
+            {
+                return Err("the renderer role must give an interface and the other role none".into());
+            }
+            for r in &state.regions {
+                ((*riface).addPlaybackRegion.expect("addPlaybackRegion"))(rref, *r);
+            }
+            let rate = SAMPLE_RATE;
+            for pl in [renderer, passer] {
+                if !((*pl).activate.expect("activate"))(pl, rate, 64, 4096)
+                    || !((*pl).start_processing.expect("start_processing"))(pl)
+                {
+                    return Err("activate or start_processing refused".into());
+                }
+            }
+            let chans = &state.sources[0].channels;
+            let playing =
+                clap_sys::events::CLAP_TRANSPORT_IS_PLAYING | clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+            let end_s = regions.iter().map(|(_, d, p)| d + p).fold(0.0, f64::max) + 0.2;
+            let total = (end_s * rate) as usize;
+            let silent_in: Vec<Vec<f32>> = vec![vec![0.0; frames]; 1];
+            // every pass: (name, transport, expected clips)
+            let mut counts = std::collections::BTreeMap::new();
+            let mut run_pass = |name: &str, regions_now: &[(f64, f64, f64)], transport: Option<u32>| {
+                let (mut bad, mut nonzero, mut first_bad) = (0usize, 0usize, -1i64);
+                let mut done = 0usize;
+                let mut steady = 0i64;
+                while done < total {
+                    let n = frames.min(total - done);
+                    let mut out: Vec<Vec<f32>> = vec![vec![7.0; n]; n_out];
+                    let mut inp: Vec<Vec<f32>> = vec![silent_in[0][..n].to_vec()];
+                    render_call(
+                        renderer,
+                        steady,
+                        &mut inp,
+                        &mut out,
+                        transport.map(|f| (f, done as f64 / rate)),
+                    );
+                    for (c, ch) in out.iter().enumerate() {
+                        for (i, v) in ch.iter().enumerate() {
+                            let want = if transport == Some(playing) {
+                                render_expected(chans, regions_now, rate, c, (done + i) as i64)
+                            } else {
+                                0.0
+                            };
+                            if *v != 0.0 {
+                                nonzero += 1;
+                            }
+                            if v.to_bits() != want.to_bits() {
+                                bad += 1;
+                                if first_bad < 0 {
+                                    first_bad = (done + i) as i64;
+                                }
+                            }
+                        }
+                    }
+                    done += n;
+                    steady += 1;
+                }
+                counts.insert(name.to_string(), (bad, nonzero, first_bad));
+            };
+            run_pass("play", &regions, Some(playing));
+            run_pass(
+                "stopped",
+                &regions,
+                Some(clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE),
+            );
+            run_pass(
+                "no_seconds",
+                &regions,
+                Some(clap_sys::events::CLAP_TRANSPORT_IS_PLAYING),
+            );
+            run_pass("no_transport", &regions, None);
+            // the host takes the last clip away: silence over its span, the others play on
+            ((*riface).removePlaybackRegion.expect("removePlaybackRegion"))(
+                rref,
+                *state.regions.last().expect("a region"),
+            );
+            let kept = &regions[..regions.len() - 1];
+            run_pass("after_remove", kept, Some(playing));
+            // the instance without the role passes its input through, with the transport playing too
+            let mut pass_bad = 0usize;
+            let mut done = 0usize;
+            while done < total {
+                let n = frames.min(total - done);
+                let mut inp: Vec<Vec<f32>> = vec![(0..n).map(|i| ((done + i) % 977) as f32 / 977.0 - 0.25).collect()];
+                let mut out: Vec<Vec<f32>> = vec![vec![9.0; n]];
+                render_call(
+                    passer,
+                    done as i64,
+                    &mut inp,
+                    &mut out,
+                    Some((playing, done as f64 / rate)),
+                );
+                pass_bad += out[0]
+                    .iter()
+                    .zip(inp[0].iter())
+                    .filter(|(a, b)| a.to_bits() != b.to_bits())
+                    .count();
+                done += n;
+            }
+            for pl in [renderer, passer] {
+                ((*pl).stop_processing.expect("stop_processing"))(pl);
+                ((*pl).deactivate.expect("deactivate"))(pl);
+            }
+            // let the worker write its rows
+            pump_for(inst, 600);
+            for pl in [renderer, passer] {
+                ((*pl).destroy.expect("destroy"))(pl);
+            }
+            let get = |k: &str| counts.get(k).copied().unwrap_or((usize::MAX, usize::MAX, -1));
+            let play = get("play");
+            let row: Vec<String> = counts
+                .iter()
+                .map(|(k, (bad, nz, first))| {
+                    format!("\"{k}\":{{\"mismatches\":{bad},\"nonzero\":{nz},\"first_mismatch\":{first}}}")
+                })
+                .collect();
+            let after = get("after_remove");
+            let ok = play.0 == 0
+                && play.1 > 0
+                && get("stopped") == (0, 0, -1)
+                && get("no_seconds") == (0, 0, -1)
+                && get("no_transport") == (0, 0, -1)
+                && after.0 == 0
+                && after.1 > 0
+                && after.1 < play.1
+                && pass_bad == 0;
+            println!(
+            "{{\"event\":\"render\",\"clips\":{},\"frames\":{frames},\"out_channels\":{n_out},\"samples\":{total},\"passes\":{{{}}},\"passthrough_mismatches\":{pass_bad},\"ok\":{ok}}}",
+            regions.len(),
+            row.join(",")
+        );
+            if ok {
+                Ok(())
+            } else {
+                Err("render: the output differs from the source audio".into())
+            }
+        }
+    })();
+    match rc {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 fn run_blocks(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     if files.is_empty() {
         eprintln!("blocks: no --files");
