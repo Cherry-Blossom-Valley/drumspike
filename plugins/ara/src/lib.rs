@@ -7292,8 +7292,7 @@ unsafe extern "C" fn p_on_main_thread(_p: *const clap_plugin) {
     guard("on_main_thread", (), move || {})
 }
 
-// the playback renderer of M1a passes audio through (the notes reach the host through
-// the content readers; the timeline render of the notes arrives with the editor part)
+// #640: the playback renderer plays the clips the host adds to it (see render.rs)
 unsafe extern "C" fn pr_addPlaybackRegion(rendererRef: ARAPlaybackRendererRef, r: ARAPlaybackRegionRef) {
     guard("addPlaybackRegion", (), move || {
         pr_change(rendererRef, r, true);

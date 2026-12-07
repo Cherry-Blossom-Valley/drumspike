@@ -1,5 +1,5 @@
 //! The playback renderer (#640): an instance with the ARA playback renderer role plays the source audio of its
-//! clips at their song position. The design is in `docs/design/daw-plugin/m1b16-render.md`.
+//! clips at their song position. The design is in `docs/design/daw-plugin/m640-render.md`.
 //!
 //! - **Mapping (ratio 1.0 only).** A clip starts in the song at `start_play` and in its source at `start_mod`.
 //!   The source sample of song time `t` is `start_mod + (t - start_play)`. A clip whose song length differs from
