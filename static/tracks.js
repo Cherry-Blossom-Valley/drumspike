@@ -92,6 +92,7 @@ function buildTrackDOM() {
     const tn = row.querySelector(".tname");   // C1: name as text node — no HTML injection
     const nm = document.createElement("span"); nm.className = "tnm"; nm.textContent = trackLabel(name); nm.title = trackLabel(name);   // #558: a host shows the name of its track; the key stays the name
     tn.appendChild(nm);
+    if (hostMode()) row.querySelector(".tnote").title = "Click: set the role and the MIDI note of this track";   // #652
     setHeadIcon(row, t.role);   // 0.9.3: the role icon left of the name
     // P3-14c: the header is compact; the 🔗 badge and the hit counts are in the Inspector (source state, Detected, Edited)
     if (t.offline) {
@@ -104,6 +105,7 @@ function buildTrackDOM() {
       if (headerDragged) { headerDragged = false; return; }   // drag-release, not a click
       if (ev.target.closest("button") || ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT") return;
       if (ev.target.closest(".mslider, .meter, .rowResize")) return;   // P3-16: the mixer controls; #439: the height handle
+      if (hostMode() && ev.target.closest(".tnote")) { hostOpenRole(name); return; }   // #652: the role line of the header opens role and note
       setSelTrack(name);   // P4-39c: a second click keeps the track selected
     });
     row.querySelector(".thead").addEventListener("contextmenu", ev => { ev.preventDefault(); openTrackMenu(name, ev.clientX, ev.clientY); });   // P3-14e
@@ -293,6 +295,7 @@ function refreshHeadRole(name) {   // the role line of the header, and the Inspe
   if (row && t) {
     setHeadIcon(row, t.role);   // 0.9.3: a role change swaps the icon at once
     row.querySelector(".nnote").textContent = nameFromNote(t.note);
+    if (hostMode()) { const nn = row.querySelector(".nnote").nextSibling; if (nn && nn.nodeType === 3) nn.textContent = ` (${t.note})`; }   // #652: the header opens the note, so its number follows too
     row.querySelector(".tfollow").textContent = t.follows ? ` · follows ${trackLabel(t.follows)}` : "";   // textContent: a track name is data
     row.classList.toggle("follower", !!t.follows);
   }

@@ -315,11 +315,35 @@ function syncInspector(force) {   // after a change of the selected track (updat
   insMixHome();   // the mix box leaves the panel before the panel is rebuilt
   buildParamsPanel($("#insParams"), name, t.params);
   $("#insParams .insMixSlot").appendChild($("#insMixBox"));
+  if (hostMode()) insHostNote();   // #652: the MIDI note next to the role
   $("#insParams .bReanalyze").disabled = analysisRunning;
   insFlags();
   if (hostMode()) hdInspectorSync();   // #577: Save as default and Reset to default for the role of the row (host mode only)
   insSecApply();   // P4-25: open state per section, summaries
   for (const el of document.querySelectorAll("#inspector .mslider")) el._show();
+}
+/* #652 finding 3: in a DAW the role and the note of a track are set in one place, the section Track (open, first). The controls of the note are the
+   ones of the section Output (their handlers stay): they move into a row of the section Track after the panel is built. */
+function insHostNote() {
+  const ctl = document.querySelector("#insParams .pNote");
+  if (!ctl) return;
+  let row = document.getElementById("insHostNoteRow");
+  if (!row) {
+    row = document.createElement("div"); row.className = "insRow"; row.id = "insHostNoteRow";
+    row.innerHTML = '<span class="insLab">Note</span><span class="insVal"></span>';
+    const at = document.getElementById("insRoleSrcRow");
+    at.parentNode.insertBefore(row, at);
+  }
+  const val = row.querySelector(".insVal"), pctl = ctl.closest(".pctl"), old = pctl.closest(".prow");
+  val.textContent = ""; val.appendChild(pctl); old.classList.add("hidden");
+}
+/* The header text of a row ("other · C1 (36)") opens role and note: the track is selected, the Inspector shows, the section Track is open, the role has the focus. */
+function hostOpenRole(name) {
+  setSelTrack(name);
+  if (!S.inspector) setInspector(true, false);   // a switch of the page, not a saved setting
+  if (!INSSEC.open.track) { INSSEC.open.track = true; insStoreSet("dsg_ins_sec", INSSEC.open); insSecApply(); }
+  const sel = document.getElementById("insRoleSel");
+  if (sel) { sel.scrollIntoView({ block: "nearest" }); sel.focus({ preventScroll: true }); }
 }
 function insRoleLine() { const t = S.tracks[INS.name]; if (t) $("#insRole").textContent = roleLineText(t); }   // P3-18: "· follows k in" when the track follows
 function insCounts() {
@@ -370,6 +394,7 @@ function insStoreGet(key) { try { return JSON.parse(localStorage.getItem(key)); 
 function insStoreSet(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* no storage: the state lasts until the next start */ } }
 function insSecLoad() {
   const o = insStoreGet("dsg_ins_sec");
+  if (hostMode()) INSSEC.open.track = true;   // #652: in a DAW the section Track (role and note) is open until the user closes it; a saved choice wins below
   if (o && typeof o === "object") for (const k of INS_SEC_ORDER) if (typeof o[k] === "boolean") INSSEC.open[k] = o[k];
 }
 function insMixHome() { const m = $("#insMixBox"); if (m && m.parentNode !== $("#insBody")) $("#insBody").appendChild(m); }

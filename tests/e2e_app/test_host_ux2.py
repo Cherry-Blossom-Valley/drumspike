@@ -93,3 +93,46 @@ def test_the_standalone_info_line_is_as_before(app, make_project):
     got = info(app)
     assert got["time"] == "1.000000 s" and got["bars"] is None and got["file"] is None, got
     assert got["labels"][:4] == ["Track", "Hit", "Time", "Sample"], got["labels"]
+
+
+# ---------------------------------------------------------------- finding 3: role and note direct
+
+def sections(page):
+    return page.evaluate("""() => ({ order: [...document.querySelectorAll('#inspector .insSec')].map(s => s.dataset.sec),
+      trackOpen: document.querySelector('#inspector .insSec[data-sec="track"]').classList.contains('open'),
+      noteIn: (document.querySelector('#inspector .pNoteNum') || { closest: () => null }).closest('.insSec') && document.querySelector('#inspector .pNoteNum').closest('.insSec').dataset.sec,
+      boxAfter: (() => { const b = document.getElementById('hdInsBox'); return b && b.previousElementSibling && b.previousElementSibling.dataset.sec; })(),
+      focus: document.activeElement && document.activeElement.id, inspector: S.inspector })""")
+
+
+def test_the_row_header_text_opens_role_and_note_in_the_open_track_section(host):
+    host.evaluate("() => { INSSEC.open.track = false; insSecApply(); setSelTrack(S.order[1]); setInspector(false, false); syncInspector(true); }")
+    assert sections(host)["inspector"] is False
+    host.click(f'.track[data-name="{NAMES[0]}"] .thead .tnote')
+    host.wait_for_function("() => S.inspector === true && document.activeElement && document.activeElement.id === 'insRoleSel'")
+    got = sections(host)
+    assert got["trackOpen"] and got["focus"] == "insRoleSel", got
+    assert host.evaluate("() => S.selTrack") == NAMES[0]
+    assert got["noteIn"] == "track", "the MIDI note is next to the role, in the section Track"
+    assert got["order"][0] == "track" and got["boxAfter"] == "track", "Track is first; the buttons for the defaults lie under it"
+    # the same controls: a note typed in the section Track reaches the track and its header line
+    host.fill('#inspector .insSec[data-sec="track"] .pNoteNum', "40")
+    host.press('#inspector .insSec[data-sec="track"] .pNoteNum', "Tab")
+    host.wait_for_function("n => S.tracks[n].note === 40", arg=NAMES[0])
+    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .thead .tnote') == "kick · E1 (40)", "note 40 is E1"
+
+
+def test_the_section_track_is_open_by_default_in_a_daw_and_a_saved_choice_wins(host_app):
+    assert host_app.evaluate("() => { localStorage.removeItem('dsg_ins_sec'); INSSEC.open = { ...INS_SEC_DEFAULT }; insSecLoad(); return INSSEC.open.track; }") is True
+    assert host_app.evaluate("() => { localStorage.setItem('dsg_ins_sec', JSON.stringify({ track: false })); INSSEC.open = { ...INS_SEC_DEFAULT }; insSecLoad(); return INSSEC.open.track; }") is False
+    host_app.evaluate("() => { localStorage.removeItem('dsg_ins_sec'); INSSEC.open = { ...INS_SEC_DEFAULT }; insSecLoad(); }")
+
+
+def test_the_standalone_row_header_and_inspector_are_as_before(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    app.evaluate("() => { localStorage.removeItem('dsg_ins_sec'); INSSEC.open = { ...INS_SEC_DEFAULT }; insSecLoad(); setInspector(false, false); }")
+    app.click(f'.track[data-name="{NAMES[1]}"] .thead .tnote')
+    got = sections(app)
+    assert got["inspector"] is False and got["focus"] != "insRoleSel" and got["trackOpen"] is False, got
+    app.evaluate("() => setInspector(true, false)")
+    assert app.evaluate("() => [INSSEC.open.track, document.getElementById('insHostNoteRow'), document.querySelector('#inspector .pNoteNum').closest('.insSec').dataset.sec, document.getElementById('hdInsBox')]") == [False, None, "output", None]

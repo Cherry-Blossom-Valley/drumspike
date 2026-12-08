@@ -665,3 +665,6 @@ body.host .hstCards { padding: 8px 12px; display: flex; flex-direction: column; 
 body.host .hostCard { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; font-size: 13px; line-height: 1.4; border: 1px solid rgba(255, 255, 255, .14); border-left: 4px solid #36c5a0; border-radius: 4px; }
 body.host .hostCard[data-state="failed"], body.host .hostCard[data-state="offline"] { border-left-color: #e06050; }
 body.host .hstRetry, body.host .hstRetryAll { flex: 0 0 auto; }
+/* #652 finding 3: the role line of a row header opens role and note (host mode only) */
+body.host .thead .tnote { cursor: pointer; }
+body.host .thead .tnote:hover { color: var(--text); text-decoration: underline; }

@@ -51,7 +51,7 @@ function hdInspectorSync() {
   if (!hostMode()) return;
   const name = INS.name, t = name && S.tracks[name];
   if (!HD.box) {
-    const anchor = document.getElementById("insRole");
+    const anchor = document.querySelector('#inspector .insSec[data-sec="track"]');   // #652: the buttons lie under the section Track (role and note), not over it
     if (!anchor) return;
     const box = document.createElement("div");
     box.id = "hdInsBox"; box.className = "insRow";
