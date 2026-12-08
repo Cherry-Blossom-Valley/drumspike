@@ -330,3 +330,52 @@ def test_the_merged_midi_handle_is_there_with_two_tracks_and_not_with_one(host):
 def test_the_standalone_page_has_no_drag_handles(app, make_project):
     open_project(app, make_project(tracks=TRACKS, seconds=6.0))
     assert app.evaluate("() => document.querySelectorAll('#dlvBar, .dlvH').length") == 0
+
+
+# ---------------------------------------------------------------- finding 2: one rule for the hit counts
+
+def counts(page):
+    return page.evaluate("""() => ({ sel: document.getElementById('stSel').textContent, index: document.getElementById('ilIndex').textContent,
+      det: document.getElementById('insDetected').textContent, edited: document.getElementById('insEdited').textContent,
+      head: (document.querySelector('.track:not(.hostMerged) .tname .hostCount') || {}).textContent, sum: document.querySelector('#inspector .insSec[data-sec="hits"] .insSum').textContent })""")
+
+
+def two_files(page):
+    """One DAW track 'Drums' with two audio files: the first whole at song 10 s (hits at 1.0 s and 3.0 s: song 11 s and 13 s), the second whole at song 0 s
+    (hits 1.0 s and 3.0 s: song 1 s and 3 s). In song order the four hits are: file 2 @1, file 2 @3, file 1 @11, file 1 @13."""
+    a, b = NAMES[:2]
+    take(page, {"gen": 1, "song_end": 20.0, "gone": [], "rows": [{"id": "q1", "name": "Drums", "srcs": [a, b], "clips": [
+        {"src": a, "a": 0.0, "b": 6.0, "s": 10.0, "k": 1.0}, {"src": b, "a": 0.0, "b": 6.0, "s": 0.0, "k": 1.0}]}]})
+    return a, b
+
+
+def test_the_hit_numbers_and_counts_of_a_daw_track_with_two_audio_files_follow_one_rule(host):
+    a, b = two_files(host)
+    select(host, a, 0)   # the first hit of the first file is the third hit of the DAW track in song order
+    got = counts(host)
+    assert got["sel"] == "Drums: hit 3/4" and got["index"] == "3/4", got
+    assert got["head"] == "4 hits" and got["det"] == "4" and got["edited"] == "0" and got["sum"].startswith("4"), got
+    select(host, b, 1)
+    assert counts(host)["index"] == "2/4"
+    # a hit that is moved by hand counts as edited, in the same four
+    host.evaluate("([a]) => { S.events[a][1].orig = S.events[a][1].t; S.events[a][1].t += 0.01; S.events[a][1].edited = true; updateStatus(); }", [a])
+    idle(host)
+    got = counts(host)
+    assert got["det"] == "3" and got["edited"] == "1" and got["head"] == "4 hits", got
+
+
+def test_a_hit_in_no_clip_is_not_counted_and_has_no_number(host):
+    a = NAMES[0]
+    take(host, {"gen": 1, "song_end": 20.0, "gone": [], "rows": [{"id": "q1", "name": "Drums", "srcs": [a], "clips": [{"src": a, "a": 2.0, "b": 6.0, "s": 0.0, "k": 1.0}]}]})
+    select(host, a, 0)   # the hit at 1.0 s is before the clip
+    got = counts(host)
+    assert got["index"] == "not in the song" and got["sel"] == "Drums: hit not in the song" and got["head"] == "1 hit", got
+    select(host, a, 1)
+    assert counts(host)["index"] == "1/1"
+
+
+def test_the_standalone_counts_are_those_of_one_audio_file(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    select(app, NAMES[0], 1)
+    got = counts(app)
+    assert got["sel"] == f"{NAMES[0]}: hit 2/2" and got["index"] == "2/2" and got["det"] == "2" and got["head"] is None, got

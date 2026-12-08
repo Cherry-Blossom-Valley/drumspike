@@ -351,7 +351,7 @@ function hostOpenRole(name) {
 }
 function insRoleLine() { const t = S.tracks[INS.name]; if (t) $("#insRole").textContent = roleLineText(t); }   // P3-18: "· follows k in" when the track follows
 function insCounts() {
-  const evs = S.events[INS.name] || [], man = evs.filter(isManual).length;
+  const evs = hostMode() && HT.on() && HT.rowHits(INS.name) ? HT.rowHits(INS.name).map(h => h.ev) : S.events[INS.name] || [], man = evs.filter(isManual).length;   // #652: in a DAW the hits of the DAW track (HT.rowHits)
   $("#insDetected").textContent = String(evs.length - man);
   $("#insEdited").textContent = String(man);
   insFlags(evs);
@@ -412,7 +412,7 @@ function insSums() {
   const f = el && el.textContent && el.textContent !== "…" ? el.textContent : "";
   return {
     track: hostMode() ? String(t.role || "") : [f, st ? st.textContent : ""].filter(Boolean).join(" · "),   // #539: the file and its state are the host's
-    hits: `${evs.length}${out ? ` · ${out} out` : ""}`,
+    hits: `${hostMode() && HT.on() && HT.rowHits(n) ? HT.rowHits(n).length : evs.length}${out ? ` · ${out} out` : ""}`,   // #652: the hits of the DAW track
     detection: t.follows ? `follows ${trackLabel(t.follows)}` : `sens ${sens} · gap ${num(p.min_gap_ms)} ms`,
     velocity: `${num(p.vel_lo_db)} to ${num(p.vel_hi_db)} dB${Number.isFinite(p.vel_cut_db) ? ` · cut ${num(p.vel_cut_db)}` : ""}`,
     timing: sh ? `shift ${sh > 0 ? "+" : ""}${sh} samples` : "no shift",
