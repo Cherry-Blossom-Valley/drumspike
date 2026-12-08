@@ -7498,7 +7498,7 @@ def bars_parts(rows: list, rc: int) -> dict:
         parts["editor-bars-page"] = (True, "SKIPPED: the page of this tree has no bar counter (it comes with the page change of #644); the check runs on a tree with both")
         return parts
     got = [(c["pos"], c["main"], c["sub"]) for c in rep.get("counters", [])]
-    want = [(p_, bars_text(p_), f"{p_:.6f} s") for p_ in (1.0, 9.0, 12.0)]
+    want = [(p_, bars_text(p_), f"{p_:.6f} s") for p_ in (1.0, 4.25, 9.0, 9.75)]
     parts["editor-bars-page"] = (
         got == want and rep.get("mode") == "barsbeats" and rep.get("has_map") and rep.get("beats_shown") and (rep.get("ink") or 0) > 50,
         f"the page in the DAW shows the counters {got} (want {want}: bars and beats of the host tempo as main counter, seconds as sub counter), counter {rep.get('mode')!r}, "

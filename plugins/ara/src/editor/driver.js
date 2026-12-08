@@ -515,7 +515,7 @@
   }
   /* Mode song with `--arg bars` (#644): the page in a DAW with the tempo of the host (`--musical tempo`) shows bars and beats. The report `song-bars` holds what
      the shell hook B.hostTransport.tempoMap gives (the map of plugin_host_tempo), and, when the page has the bar counter (counterMode), the main and the sub
-     counter at three song positions and the ink of the bar ruler. The expected texts are computed in check.py from the tempo of the test host, not from the map. */
+     counter at four song positions (the page stops the playhead at the end of the song, 10 s here) and the ink of the bar ruler. The expected texts are computed in check.py from the tempo of the test host, not from the map. */
   async function songBars() {
     function sleepM(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     await sleepM(1500);
@@ -526,7 +526,7 @@
       var c = document.querySelector('#mapRulers .mrow[data-ruler="beats"] canvas');
       if (c) { var d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, n = 0; for (var i = 3; i < d.length; i += 4) if (d[i] > 0) n++; out.ink = n; }
       var epoch = 1000;
-      for (const pos of [1.0, 9.0, 12.0]) {
+      for (const pos of [1.0, 4.25, 9.0, 9.75]) {
         appOnPlayhead({ sid: S.sid, epoch: ++epoch, t_ns: performance.now() * 1e6, pos: pos, playing: false });
         for (var w = 0; w < 30 && (FR.raf || FR.flags !== 0 || Math.abs(PH.v - pos) > 1e-9); w++) await sleepM(100);
         out.counters.push({ pos: pos, main: document.getElementById("timeDisplay").textContent, sub: document.getElementById("sampleDisplay").textContent });
