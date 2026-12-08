@@ -99,21 +99,32 @@ function counterTimecode() {
   const two = n => String(n).padStart(2, "0");
   return `${two(hh)}:${two(mm)}:${two(ss)}:${two(ff)} tc`;
 }
+/* #644: in a DAW the counter shows the bars and beats of the DAW song (the song time of the page, the tempo map of the host) and the seconds as the sub counter,
+   until the user picks a counter himself (ui.counterChosen, set by setCounter in host mode only). Without a map of the host (TM.host: the map came from the host, not from the project), and in the standalone app, the
+   saved choice and the pairs of COUNTER_PAIRS are the only rule. */
+function counterMode() {
+  const u = SETTINGS().ui;
+  return hostMode() && TM.map && TM.host && !u.counterChosen ? "barsbeats" : u.counter;
+}
+function counterPair(mode) {
+  if (hostMode() && TM.map && TM.host && (mode === "barsbeats" || mode === "seconds")) return mode === "barsbeats" ? "seconds" : "barsbeats";
+  return COUNTER_PAIRS[mode];
+}
 function counterTexts() {
   const secs = `${fmt(S.playhead, 6)} s`, smp = `${Math.round(S.playhead * counterRate())} smp`;
   const bb = counterBarsBeats(), tc = counterTimecode();
   const texts = { seconds: secs, samples: smp, barsbeats: bb, timecode: tc };
-  const main = texts[SETTINGS().ui.counter] || secs;
-  return [main, texts[COUNTER_PAIRS[SETTINGS().ui.counter] || "samples"]];
+  const mode = counterMode(), main = texts[mode] || secs;
+  return [main, texts[counterPair(mode) || "samples"]];
 }
 function setCounter(mode) {   // View > Main Counter: "seconds", "samples", "barsbeats" or "timecode" (#149)
   if (!(mode in COUNTER_PAIRS)) return;
-  SETTINGS().ui.counter = mode; saveSettings();
+  SETTINGS().ui.counter = mode; if (hostMode()) SETTINGS().ui.counterChosen = true; saveSettings();
   FR.head[2] = FR.head[3] = null; invalidate(F.HEAD);
   $("#timeDisplay").title = `Main counter (${mode}${mode === "timecode" ? ", 30 fps" : ""}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
   DSShell.sync();
 }
-function exchangeCounters() { setCounter(COUNTER_PAIRS[SETTINGS().ui.counter] || "seconds"); }
+function exchangeCounters() { setCounter(counterPair(counterMode()) || "seconds"); }
 
 /* ---------------- canvas sizing ---------------- */
 function laneWidth() { return GEO.laneW; }

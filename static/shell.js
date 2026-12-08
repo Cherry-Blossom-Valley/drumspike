@@ -532,7 +532,7 @@
   function menuState() {
     const sel = S.selTrack && S.tracks[S.selTrack] ? S.selTrack : null;   // P3-18: Track > Follow Hits Of lists the other tracks, the source checked
     return { current: S.sid || null, snap: !!S.snap, follow: S.followMode || "smooth", click: !!SETTINGS().click.enabled,
-      infoLine: !!SETTINGS().ui.infoLine, counter: SETTINGS().ui.counter, inspector: !!S.inspector, trackHeight: S.trackHeight, nudgeValue: S.nudgeValue, ampZoom: S.ampZoom,
+      infoLine: !!SETTINGS().ui.infoLine, counter: counterMode(), inspector: !!S.inspector, trackHeight: S.trackHeight, nudgeValue: S.nudgeValue, ampZoom: S.ampZoom,
       overview: !!S.overviewOn, zoomOwn: (S.zoomOwn || []).map(p => p.name),   // #169: Show Overview; the own zoom presets (names, in order)
       tempoRuler: tmShown("tempo"), meterRuler: tmShown("meter"), beatsRuler: tmShown("beats"), markersRuler: tmShown("markers"), grid: tmShown("grid"), velocityLane: VL.on, otherMics: MX.on, trainingMode: trainingOn(), keyPreset: DSKeys.preset, projectName: S.sid ? S.name : "", dirty: !!(S.sid && S.dirty),   // P4-26: the window title; P4-22 markersRuler; P4-40f: velocityLane
       suspendFollow: !!SETTINGS().ui.suspendFollowOnEdit,   // P4-wf10: Transport > Suspend Follow when Editing

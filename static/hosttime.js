@@ -196,6 +196,7 @@ HT.pull = function () {
 HT.take = function (p) {
   const changed = HT.apply(p);
   HT.paint();
+  if (hostMode() && typeof tmHostRefresh === "function") tmHostRefresh();   // #644: the bars of the DAW follow its tempo
   if (changed) { invalidate(F.SIZE | F.VIEW | F.GL); if (typeof updateStatus === "function") updateStatus(); }
   else HT.noteOutside();
   return changed;

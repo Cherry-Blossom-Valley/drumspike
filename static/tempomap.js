@@ -16,7 +16,7 @@
    the default map). The rulers are 2D canvases drawn by drawRuler (the same x scale as the time ruler) and move with the
    follow strip like it. Double-click a ruler: add a step or a change (at the nearest beat, or bar), or edit the value in
    place; click a value and press Delete: remove it. */
-const TM = { map: null, isDefault: true, grid: null, gridOn: false, vis: { tempo: false, meter: false, beats: false, markers: false }, cans: null,
+const TM = { map: null, isDefault: true, host: false, grid: null, gridOn: false, vis: { tempo: false, meter: false, beats: false, markers: false }, cans: null,
   ui: { tempo: null, meter: null, beats: null, markers: null, grid: null }, sel: null, edit: null, chain: Promise.resolve(), pending: 0, mk: {}, widths: new Map(), mctx: null,
   col: { bar: "rgba(138,147,163,0.34)", beat: "rgba(138,147,163,0.14)", sub: "rgba(138,147,163,0.07)", text: "#cdd3de", dim: "#7d8593", accent: "#4da3ff", line: "#2c313c", orange: "#ff9f43" } };
 const TM_KINDS = ["tempo", "meter", "beats", "markers"], TM_H = 18;
@@ -66,16 +66,32 @@ function tmInit() {   // at boot: the canvases and the events of the rulers
 }
 async function tmLoad() {   // with the project: the copy of its map, then the rulers and the grid as the settings say
   tmEditEnd(false); TM.sel = null; TM.grid = null; TM.mk = {};
-  TM.map = null; TM.isDefault = true;
+  TM.map = null; TM.isDefault = true; TM.host = false;
   if (hostMode()) {   // #509: the host owns the tempo; the map comes from the host transport
     const host = B.hostTransport;
-    try { if (host && typeof host.tempoMap === "function") { const m = await host.tempoMap(); if (m) { TM.map = m; TM.isDefault = false; } } }
+    try { if (host && typeof host.tempoMap === "function") { const m = await host.tempoMap(); if (m) { TM.map = m; TM.isDefault = false; TM.host = true; } } }
     catch (e) { /* no map from the host: nothing is drawn */ }
   } else if (S.sid && B.tempoMapGet) {
     try { const r = await B.tempoMapGet(S.sid); TM.map = r.map; TM.isDefault = !!r.default; } catch (e) { /* no map: nothing is drawn */ }
   }
   await mkLoad();   // P4-40g: the marker list (also without a map)
   tmApplyUi(true);
+}
+/* #644: the map of the host can come after the page loaded (the plugin shell installs its transport late) and can change while the page is open
+   (a clip moves, the tempo of the song changes): the page reads it again when the rows of the DAW change. Nothing is written; with the mode off this returns at once. */
+async function tmHostRefresh() {
+  if (!hostMode()) return false;
+  const host = B.hostTransport;
+  if (!host || typeof host.tempoMap !== "function") return false;
+  let m = null;
+  try { m = (await host.tempoMap()) || null; } catch (e) { /* no map from the host */ }
+  if (JSON.stringify(m) === JSON.stringify(TM.map)) return false;
+  tmEditEnd(false); TM.sel = null; TM.grid = null; TM.mk = {};
+  TM.map = m; TM.isDefault = !m; TM.host = !!m;
+  FR.head[2] = FR.head[3] = null;
+  tmApplyUi(true);
+  invalidate(F.HEAD);
+  return true;
 }
 function tmApplyUi(resize) {   // the rulers and the grid as tmShown says; draws again
   if (!TM.cans) return;
