@@ -513,12 +513,34 @@
     var rows = await window.__TAURI__.core.invoke("plugin_host_regions", {});
     return { rows: rows, events: regEvents, last_event: regLast, order: S.order.slice(), sel: S.selTrack, page: await songDraw(rows, upto) };
   }
+  /* Mode song with `--arg bars` (#644): the page in a DAW with the tempo of the host (`--musical tempo`) shows bars and beats. The report `song-bars` holds what
+     the shell hook B.hostTransport.tempoMap gives (the map of plugin_host_tempo), and, when the page has the bar counter (counterMode), the main and the sub
+     counter at four song positions (the page stops the playhead at the end of the song, 10 s here) and the ink of the bar ruler. The expected texts are computed in check.py from the tempo of the test host, not from the map. */
+  async function songBars() {
+    function sleepM(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    await sleepM(1500);
+    var out = { kind: "song-bars", hook: null, page_has_bars: typeof counterMode === "function", counters: [] };
+    try { out.hook = await B.hostTransport.tempoMap(); } catch (e) { out.hook_error = String(e && e.message || e); }
+    if (out.page_has_bars) {
+      out.mode = counterMode(); out.has_map = !!TM.map; out.beats_shown = !!TM.vis.beats;
+      var c = document.querySelector('#mapRulers .mrow[data-ruler="beats"] canvas');
+      if (c) { var d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, n = 0; for (var i = 3; i < d.length; i += 4) if (d[i] > 0) n++; out.ink = n; }
+      var epoch = 1000;
+      for (const pos of [1.0, 4.25, 9.0, 9.75]) {
+        appOnPlayhead({ sid: S.sid, epoch: ++epoch, t_ns: performance.now() * 1e6, pos: pos, playing: false });
+        for (var w = 0; w < 30 && (FR.raf || FR.flags !== 0 || Math.abs(PH.v - pos) > 1e-9); w++) await sleepM(100);
+        out.counters.push({ pos: pos, main: document.getElementById("timeDisplay").textContent, sub: document.getElementById("sampleDisplay").textContent });
+      }
+    }
+    post(out);
+  }
   async function songRun() {
     function sleepM(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     songFaults();
     await sleepM(600);
     var first = await songSnap(8);
     post(Object.assign({ kind: "song" }, first));
+    if (T.arg === "bars") { await songBars(); return; }
     if (T.arg === "edit" || T.arg === "base") {   // the edit run: a double click in the second clip of the first DAW track, then one in the gap; `base`: no edit (the notes to compare with)
       var row0 = first.rows.rows[0], home = row0.srcs[0], c1 = row0.clips[1], gapT = (row0.clips[0].s + (row0.clips[0].b - row0.clips[0].a) + c1.s) / 2, out = {};
       function dbl(t) {

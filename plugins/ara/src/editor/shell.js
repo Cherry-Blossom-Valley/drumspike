@@ -223,6 +223,8 @@
   var PLAY_MS = 2000;
   var HT = {
     onPosition: null,
+    /* #644: the tempo map of the host in song seconds, from the plugin (plugin_host_tempo); null when the host gives none. The page draws the bars from it. */
+    tempoMap: function () { return invoke("plugin_host_tempo", {}).then(function (r) { return (r && r.map) || null; }, function () { return null; }); },
     play: function (pos) {
       var t0 = Date.now();
       return new Promise(function (resolve, reject) {
