@@ -134,7 +134,8 @@ function drawInfo() {
   ilSet("ilTrack", trackLabel(S.sel.track));   // #575: a DAW shows the name of the DAW track
   const cut = hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e));   // #175: a deactivated hit says so
   ilSet("ilIndex", `${S.sel.index + 1}/${S.events[S.sel.track].length}${cut ? " · deactivated" : ""}`);
-  ilSet("ilTime", `${fmt(e.t, 6)} s`);
+  if (hostMode()) HT.drawInfo(S.sel.track, e);   // #652: in a DAW the song position first, then the position in the file
+  else ilSet("ilTime", `${fmt(e.t, 6)} s`);
   if (document.activeElement !== $("#ilSample")) ilSet("ilSample", String(Math.round(e.t * sr)), "value");
   if (document.activeElement !== $("#ilVel")) ilSet("ilVel", String(e.v), "value");
   ilSet("ilOrigin", o.origin);

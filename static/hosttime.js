@@ -172,6 +172,32 @@ HT.noteOutside = function () {
   if (!el) { el = document.createElement("span"); el.id = "hostOutsideNote"; el.style.color = "#8a93a3"; el.title = "Hits that lie outside every clip of their DAW track are kept but not shown, and they are not in the files of the export. A DAW track that has no row of its own (its source is the first source of an earlier track) is counted too"; const st = document.getElementById("stSel"); st.parentNode.insertBefore(el, st.nextSibling); }
   el.textContent = (n ? ` · ${n} ${n === 1 ? "hit" : "hits"} outside every clip` : "") + (d ? ` · ${d} DAW ${d === 1 ? "track" : "tracks"} not shown` : "");
 };
+/* #652 finding 1: the info line of a selected hit in a DAW. The first values are the song position: the bar (when the host gave a tempo map: the
+   bars and beats of the DAW) and the song seconds; the position in the audio file follows with the label "In file", and the sample field is the
+   sample in the file. A hit outside every clip is not played in the song: "not in the song", no bar. The fields are made here, in host mode only. */
+HT.infoFields = function () {
+  let bars = document.getElementById("ilBarsF");
+  if (bars) return bars;
+  const time = document.getElementById("ilTime").parentNode;
+  bars = document.createElement("span"); bars.className = "ilf"; bars.id = "ilBarsF";
+  bars.innerHTML = '<i>Bar</i><b id="ilBars" title="Bars and beats of the DAW at the song position of the hit (bar| beat| ticks, 960 ticks per beat)"></b>';
+  time.parentNode.insertBefore(bars, time);
+  const file = document.createElement("span"); file.className = "ilf"; file.id = "ilFileF";
+  file.innerHTML = '<i>In file</i><b id="ilFile" title="The time of the hit in its audio file"></b>';
+  time.parentNode.insertBefore(file, time.nextSibling);
+  const lab = document.querySelector("#ilSample").parentNode.querySelector("i");
+  if (lab) lab.textContent = "File sample";
+  return bars;
+};
+HT.drawInfo = function (src, e) {
+  const ilSet = (id, text) => { const el = document.getElementById(id); if (el.textContent !== text) el.textContent = text; };
+  const bars = HT.infoFields(), file = document.getElementById("ilFileF"), song = HT.on() ? HT.songTime(src, e.t) : null;
+  const bb = song !== null && TM.map && TM.host;
+  bars.classList.toggle("hidden", !bb); file.classList.toggle("hidden", !HT.on());
+  if (bb) ilSet("ilBars", counterBarsBeats(song).replace(/\s+/g, " "));
+  ilSet("ilTime", !HT.on() ? `${fmt(e.t, 6)} s` : song === null ? "not in the song" : `${fmt(song, 6)} s`);
+  if (HT.on()) ilSet("ilFile", `${fmt(e.t, 6)} s`);
+};
 /* The DOM: the rows of merged sources are hidden, the header of a row shows the name of the DAW track. Called after the rows changed and
    after the page built its rows again. */
 HT.paint = function () {
