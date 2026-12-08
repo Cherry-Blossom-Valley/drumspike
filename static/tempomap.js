@@ -77,6 +77,22 @@ async function tmLoad() {   // with the project: the copy of its map, then the r
   await mkLoad();   // P4-40g: the marker list (also without a map)
   tmApplyUi(true);
 }
+/* #644: the map of the host can come after the page loaded (the plugin shell installs its transport late) and can change while the page is open
+   (a clip moves, the tempo of the song changes): the page reads it again when the rows of the DAW change. Nothing is written; with the mode off this returns at once. */
+async function tmHostRefresh() {
+  if (!hostMode()) return false;
+  const host = B.hostTransport;
+  if (!host || typeof host.tempoMap !== "function") return false;
+  let m = null;
+  try { m = (await host.tempoMap()) || null; } catch (e) { /* no map from the host */ }
+  if (JSON.stringify(m) === JSON.stringify(TM.map)) return false;
+  tmEditEnd(false); TM.sel = null; TM.grid = null; TM.mk = {};
+  TM.map = m; TM.isDefault = !m;
+  FR.head[2] = FR.head[3] = null;
+  tmApplyUi(true);
+  invalidate(F.HEAD);
+  return true;
+}
 function tmApplyUi(resize) {   // the rulers and the grid as tmShown says; draws again
   if (!TM.cans) return;
   for (const k of TM_KINDS) TM.vis[k] = tmShown(k);

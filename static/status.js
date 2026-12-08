@@ -199,6 +199,6 @@ function setupInfoLine() {
   ns.value = S.nudgeValue;
   ns.addEventListener("change", () => { chooseNudgeValue(ns.value); ns.blur(); });
   DSKeys.live.nudge_earlier = DSKeys.live.nudge_later = () => `now ${NUDGE_VALUES[S.nudgeValue].label}`;
-  $("#timeDisplay").title = `Main counter (${SETTINGS().ui.counter}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
+  $("#timeDisplay").title = `Main counter (${counterMode()}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
   drawInfo();
 }
