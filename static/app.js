@@ -100,14 +100,14 @@ function counterTimecode() {
   return `${two(hh)}:${two(mm)}:${two(ss)}:${two(ff)} tc`;
 }
 /* #644: in a DAW the counter shows the bars and beats of the DAW song (the song time of the page, the tempo map of the host) and the seconds as the sub counter,
-   until the user picks a counter himself (ui.counterChosen, set by setCounter in host mode only). Without a map of the host, and in the standalone app, the
+   until the user picks a counter himself (ui.counterChosen, set by setCounter in host mode only). Without a map of the host (TM.host: the map came from the host, not from the project), and in the standalone app, the
    saved choice and the pairs of COUNTER_PAIRS are the only rule. */
 function counterMode() {
   const u = SETTINGS().ui;
-  return hostMode() && TM.map && !u.counterChosen ? "barsbeats" : u.counter;
+  return hostMode() && TM.map && TM.host && !u.counterChosen ? "barsbeats" : u.counter;
 }
 function counterPair(mode) {
-  if (hostMode() && TM.map && (mode === "barsbeats" || mode === "seconds")) return mode === "barsbeats" ? "seconds" : "barsbeats";
+  if (hostMode() && TM.map && TM.host && (mode === "barsbeats" || mode === "seconds")) return mode === "barsbeats" ? "seconds" : "barsbeats";
   return COUNTER_PAIRS[mode];
 }
 function counterTexts() {
