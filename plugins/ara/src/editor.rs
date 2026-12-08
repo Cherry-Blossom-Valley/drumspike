@@ -1203,8 +1203,7 @@ Until then NOTICE of the repository and the licence table in plugins/ara/README.
             let a = (sh.backend.tempo)();
             Answer::json(
                 200,
-                &json!({"source": a.source, "bpm": a.bpm, "steps": a.steps, "reason": a.reason,
-                "stretched": (sh.backend.stretched)(), "timestretch": (sh.backend.timestretch)()}),
+                &host_tempo_json(&a, (sh.backend.stretched)(), (sh.backend.timestretch)()),
             )
         }
         c if c.starts_with("selftest_") => Answer::err(
@@ -1213,6 +1212,14 @@ Until then NOTICE of the repository and the licence table in plugins/ara/README.
         ),
         _ => return None,
     })
+}
+
+/// #644: the answer of `plugin_host_tempo`. `map` is the tempo map of the host in song seconds (the page draws bars and beats
+/// from it: `bar1_s` is the song time of bar 1, `steps` hold the tempo changes), or null when the host gives none (`source` is `none`).
+fn host_tempo_json(a: &crate::tempo_ara::Answer, stretched: Vec<String>, timestretch: Vec<String>) -> Value {
+    json!({"source": a.source, "bpm": a.bpm, "steps": a.steps, "reason": a.reason,
+        "map": a.map.as_ref().map(drumspike_core::tempo::TempoMap::to_json),
+        "stretched": stretched, "timestretch": timestretch})
 }
 
 /// The files that an answer of `export_all`, `export_drag_take` or `export_existing` names (`files`, `midi_file`; the
@@ -2542,6 +2549,35 @@ unsafe extern "C" fn g_suggest_title(_p: *const clap_plugin, _title: *const c_ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tempo_answer_carries_the_map_of_the_host_in_song_seconds() {
+        use crate::tempo_ara::{choose, tempo_from_ara, Bar, Entry};
+        let e = |t, q| Entry { t, q };
+        // 120 BPM for 10 s (20 quarters), then 100 BPM; bar 1 at quarter 4 (song 2 s), 4/4, then 3/4 from quarter 20 (bar 5)
+        let bars = [Bar { num: 4, den: 4, q: 4.0 }, Bar { num: 3, den: 4, q: 20.0 }];
+        let c = tempo_from_ara(&[e(0.0, 0.0), e(10.0, 20.0), e(40.0, 70.0)], &bars).unwrap();
+        let a = choose(Some(&c), "", None);
+        let v = host_tempo_json(&a, vec!["x".into()], vec![]);
+        assert_eq!(v["source"], "ara");
+        assert_eq!(v["steps"], 1);
+        let m = &v["map"];
+        assert_eq!(m["bpm"], 120.0);
+        assert_eq!(m["steps"], json!([{"t": 10.0, "bpm": 100.0}]));
+        assert_eq!(m["meter"], json!([4, 4]));
+        assert_eq!(m["changes"], json!([{"bar": 5, "meter": [3, 4]}]));
+        assert_eq!(m["bar1_s"], 2.0, "bar 1 starts at quarter 4: 2 s at 120 BPM, so song second 2 is the first beat, not second 0");
+        // the page reads the map back as it is (the same reader as tempo_map_set)
+        assert!(drumspike_core::tempo::TempoMap::from_json(m).is_ok());
+        assert_eq!(v["stretched"], json!(["x"]));
+        // one tempo of the process call: a map with that tempo and bar 1 at 0
+        let t = host_tempo_json(&choose(None, "no-timeline", Some((90.0, false))), vec![], vec![]);
+        assert_eq!((t["source"].as_str(), t["map"]["bpm"].as_f64(), t["map"]["bar1_s"].as_f64()), (Some("transport"), Some(90.0), Some(0.0)));
+        // no tempo from the host: no map
+        let n = host_tempo_json(&choose(None, "no-document", None), vec![], vec![]);
+        assert_eq!(n["source"], "none");
+        assert!(n["map"].is_null());
+    }
 
     #[test]
     fn a_request_path_stays_below_the_page_folder() {

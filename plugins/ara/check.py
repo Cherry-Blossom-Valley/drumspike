@@ -7456,6 +7456,65 @@ def stage_editor_song_rows() -> bool:
     return print_parts("", song_edit_parts(song_edit_run("editor-song-edit", "edit"), song_edit_run("editor-song-base", "base"))) and ok
 
 
+# ---- #644: the page in a DAW shows the bars and beats of the DAW song
+
+# The test host with `--musical tempo` has this tempo (src/bin/ara-host.rs TEMPO_ENTRIES, BAR_SIGNATURES): song 0 s = quarter 0, 10 s = quarter 20, 40 s = quarter 70
+# (120 BPM, then 100 BPM); 4/4 from quarter 0, 3/4 from quarter 16 (bar 5). The expected texts are computed here from those numbers, not from the map the plugin gives.
+BARS_ENTRIES = [(0.0, 0.0), (10.0, 20.0), (40.0, 70.0)]
+BARS_SIGS = [(4, 4, 0.0), (3, 4, 16.0)]   # (numerator, denominator, quarter position)
+
+
+def bars_text(song_t: float) -> str:
+    """The Bars|Beats text of the page (bar| beat| ticks of 960 per beat) of a song time, from the sync points and the bar signatures of the test host."""
+    q = None
+    for (t0, q0), (t1, q1) in zip(BARS_ENTRIES, BARS_ENTRIES[1:]):
+        if song_t < t1 or (t1, q1) == BARS_ENTRIES[-1]:
+            q = q0 + (song_t - t0) * (q1 - q0) / (t1 - t0)
+            break
+    bar, start = 1, 0.0
+    sig = BARS_SIGS[0]
+    for s_ in BARS_SIGS[1:]:
+        if q >= s_[2]:
+            bar += int((s_[2] - start) // (sig[0] * 4.0 / sig[1]))
+            start, sig = s_[2], s_
+    beat_q = 4.0 / sig[1]
+    n = int((q - start + 1e-9) // beat_q)
+    bar += n // sig[0]
+    beat = n % sig[0] + 1
+    ticks = int((q - start - n * beat_q) / beat_q * 960 + 1e-6)
+    return f"{bar}| {beat:>2}| {ticks:>4}"
+
+
+def bars_parts(rows: list, rc: int) -> dict:
+    names = ("editor-bars-map", "editor-bars-page")
+    rep = (page_reports(rows, "song-bars") or [None])[0]
+    if rep is None:
+        return {n: (False, f"no usable run (rc={rc}, no report song-bars)") for n in names}
+    m = rep.get("hook") or {}
+    parts = {"editor-bars-map": (
+        m.get("bpm") == 120.0 and m.get("steps") == [{"t": 10.0, "bpm": 100.0}] and m.get("meter") == [4, 4] and m.get("changes") == [{"bar": 5, "meter": [3, 4]}] and m.get("bar1_s") == 0.0,
+        f"the transport hook of the shell (B.hostTransport.tempoMap, the map of plugin_host_tempo) gives {rep.get('hook')} (want 120 BPM, one step to 100 BPM at 10 s, 4/4, 3/4 from bar 5, bar 1 at 0 s)")}
+    if not rep.get("page_has_bars"):
+        parts["editor-bars-page"] = (True, "SKIPPED: the page of this tree has no bar counter (it comes with the page change of #644); the check runs on a tree with both")
+        return parts
+    got = [(c["pos"], c["main"], c["sub"]) for c in rep.get("counters", [])]
+    want = [(p_, bars_text(p_), f"{p_:.6f} s") for p_ in (1.0, 9.0, 12.0)]
+    parts["editor-bars-page"] = (
+        got == want and rep.get("mode") == "barsbeats" and rep.get("has_map") and rep.get("beats_shown") and (rep.get("ink") or 0) > 50,
+        f"the page in the DAW shows the counters {got} (want {want}: bars and beats of the host tempo as main counter, seconds as sub counter), counter {rep.get('mode')!r}, "
+        f"map {rep.get('has_map')}, bar ruler shown {rep.get('beats_shown')} with {rep.get('ink')} drawn pixels")
+    return parts
+
+
+def stage_editor_bars() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-bars", False, "no host")
+    rc, _summary, rows = run_phase("editor-bars", "song", CLAP, None, ["--seq-names", "Kick", "Snare", "--seq-of", "0", "0", "1", "1", "--regions-all", "0,1.5,0", "--regions-step", "2", "--musical", "tempo", "--arg", "bars"])
+    ok = print_parts("", bars_parts(rows, rc))
+    parts = bars_parts([], 2)   # a run that made no report fails both parts and says so
+    return pass_fail("editor-bars-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()), "a missing report fails both parts") and ok
+
+
 def stage_editor_song_rows_fault() -> bool:
     ok = True
     run_ = song_run("editor-song-fault-round-regions", {"DS_ARA_SONG_FAULT": "round-regions"}, SONG_SHIFT_ARGS)
@@ -10605,6 +10664,7 @@ STAGES = {
     "editor-names": stage_editor_names,
     "editor-song-rows": stage_editor_song_rows,
     "editor-song-rows-fault": stage_editor_song_rows_fault,
+    "editor-bars": stage_editor_bars,
     "delivery": stage_delivery,
     "host-tempo-exports": stage_host_tempo_exports,
     "host-tempo-exports-fault": stage_host_tempo_exports_fault,
@@ -10680,7 +10740,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

@@ -231,3 +231,14 @@ Out: tempo and bars from the host, time stretch (warp markers), loop, row-wide L
 - **Selection band** at the song position of an offset clip: the page test `test_the_range_of_the_daw_stands_at_the_song_position_of_an_offset_clip` with the fault flag `range-source`
   (the removed selection faults of the plugin are replaced by it).
 - **`HT.dropped`** (a track with no row of its own) is shown in the status line: "N DAW tracks not shown".
+
+## Bars and beats of the DAW song (#644)
+
+The page time of a DAW row is song time, so the bar of a hit is the bar of its song time: a clip that starts later in the song moves its hits to later bars, and the
+source time of the audio plays no part. The bars come from the tempo map of the host in song seconds (`tempo_ara::Answer.map`). `plugin_host_tempo` answers it
+as `map` (the JSON of `TempoMap`: `bpm`, `steps`, `meter`, `changes`, `bar1_s`), or null when the host gives no tempo. The shell sets
+`B.hostTransport.tempoMap`, which resolves to that map; the page reads it at the load and again when the rows of the DAW change (`tmHostRefresh`). The page draws it
+with the Bars|Beats ruler and the Bars|Beats counter it has; the seconds stay as the sub counter and as the ruler below. A tempo change of the host without a change of
+the rows is read at the next change of the rows or at the next load. `bar1_s` is the song time of bar 1 (the first bar signature of the host), not 0: a song that
+starts at quarter 4 has bar 1 at 2 s at 120 BPM (unit test `the_tempo_answer_carries_the_map_of_the_host_in_song_seconds`). The stage `editor-bars` of check.py
+computes the expected counter texts from the tempo of the test host (120 BPM, then 100 BPM from 10 s; 4/4, then 3/4 from bar 5), and its second part needs the page change.
