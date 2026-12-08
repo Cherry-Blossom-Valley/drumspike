@@ -2555,7 +2555,14 @@ mod tests {
         use crate::tempo_ara::{choose, tempo_from_ara, Bar, Entry};
         let e = |t, q| Entry { t, q };
         // 120 BPM for 10 s (20 quarters), then 100 BPM; bar 1 at quarter 4 (song 2 s), 4/4, then 3/4 from quarter 20 (bar 5)
-        let bars = [Bar { num: 4, den: 4, q: 4.0 }, Bar { num: 3, den: 4, q: 20.0 }];
+        let bars = [
+            Bar { num: 4, den: 4, q: 4.0 },
+            Bar {
+                num: 3,
+                den: 4,
+                q: 20.0,
+            },
+        ];
         let c = tempo_from_ara(&[e(0.0, 0.0), e(10.0, 20.0), e(40.0, 70.0)], &bars).unwrap();
         let a = choose(Some(&c), "", None);
         let v = host_tempo_json(&a, vec!["x".into()], vec![]);
@@ -2566,13 +2573,23 @@ mod tests {
         assert_eq!(m["steps"], json!([{"t": 10.0, "bpm": 100.0}]));
         assert_eq!(m["meter"], json!([4, 4]));
         assert_eq!(m["changes"], json!([{"bar": 5, "meter": [3, 4]}]));
-        assert_eq!(m["bar1_s"], 2.0, "bar 1 starts at quarter 4: 2 s at 120 BPM, so song second 2 is the first beat, not second 0");
+        assert_eq!(
+            m["bar1_s"], 2.0,
+            "bar 1 starts at quarter 4: 2 s at 120 BPM, so song second 2 is the first beat, not second 0"
+        );
         // the page reads the map back as it is (the same reader as tempo_map_set)
         assert!(drumspike_core::tempo::TempoMap::from_json(m).is_ok());
         assert_eq!(v["stretched"], json!(["x"]));
         // one tempo of the process call: a map with that tempo and bar 1 at 0
         let t = host_tempo_json(&choose(None, "no-timeline", Some((90.0, false))), vec![], vec![]);
-        assert_eq!((t["source"].as_str(), t["map"]["bpm"].as_f64(), t["map"]["bar1_s"].as_f64()), (Some("transport"), Some(90.0), Some(0.0)));
+        assert_eq!(
+            (
+                t["source"].as_str(),
+                t["map"]["bpm"].as_f64(),
+                t["map"]["bar1_s"].as_f64()
+            ),
+            (Some("transport"), Some(90.0), Some(0.0))
+        );
         // no tempo from the host: no map
         let n = host_tempo_json(&choose(None, "no-document", None), vec![], vec![]);
         assert_eq!(n["source"], "none");
