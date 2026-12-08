@@ -40,8 +40,10 @@ DLV.agg = function (list) {
   if (live.some(s => s.state === "off")) return { state: "off", n: 0, why: "press to prepare" };
   return { state: "ready", n: live.reduce((a, s) => a + s.n, 0), why: "" };
 };
+/* #644 finding 6: "ready 1" did not say what is ready. A ready handle says how many files are ready: "1 file ready", "3 files ready". */
+DLV.ready1 = n => `${n} ${n === 1 ? "file" : "files"} ready`;
 DLV.text = function (s) {
-  if (s.state === "ready") return `ready ${s.n}`;
+  if (s.state === "ready") return DLV.ready1(s.n);
   if (s.state === "preparing") return "preparing…";
   if (s.state === "off") return "press to prepare";
   if (s.state === "none") return "no hits";
@@ -54,7 +56,7 @@ DLV.text = function (s) {
 DLV.count = n => (n < 1000 ? String(n) : n < 100000 ? `${Math.floor(n / 1000)}k` : "99k");
 DLV.badge = s => (s.state === "ready" ? DLV.count(s.n) : s.state === "preparing" ? "…" : s.state === "off" ? "+" : s.state === "error" ? "!" : "–");
 DLV.title = function (label, s, extra) {   // no word "file" or "folder" in what the user reads (the host page test of the visible words)
-  const why = s.state === "error" ? `error: ${s.why}. Press to try again` : s.state === "none" ? "no hits" : s.state === "off" ? "press to prepare (a press starts it)" : s.state === "preparing" ? "preparing: made in the background" : `ready (${s.n}). Drag it into your DAW with the mouse. Keyboard: use Export… (Cmd+E)`;
+  const why = s.state === "error" ? `error: ${s.why}. Press to try again` : s.state === "none" ? "no hits" : s.state === "off" ? "press to prepare (a press starts it)" : s.state === "preparing" ? "preparing: made in the background" : `${DLV.ready1(s.n)}. Drag it into your DAW with the mouse. Keyboard: use Export… (Cmd+E)`;
   return `${label}: ${why}. ${DLV_HINT}.${extra ? " " + extra : ""}`;
 };
 

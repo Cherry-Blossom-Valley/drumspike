@@ -63,13 +63,28 @@ def test_every_row_header_has_three_handles_and_the_toolbar_four(host):
     row = handles(host, "#lanesScroll .track[data-name='%s'] .tdel" % FOUR[0][0])
     assert [h["kind"] for h in row] == ["midi", "spike", "audio"]
     assert [h["state"] for h in row] == ["ready", "off", "off"]
-    assert [h["text"] for h in row] == ["ready 1", "press to prepare", "press to prepare"]
+    assert [h["text"] for h in row] == ["1 file ready", "press to prepare", "press to prepare"]
     bar = handles(host, "#dlvBar")
     assert [h["kind"] for h in bar] == ["midi", "spike", "all", "merged"]
     assert [h["state"] for h in bar] == ["ready", "off", "off", "ready"]
     assert all("Drop at the start of the session" in h["title"] for h in row + bar), "the hint is in every tooltip"
     assert host.inner_text("#dlvHint") == "Drop at the start of the session, not at the clip"
     assert "current tempo map" in row[0]["title"] and "current tempo map" in bar[0]["title"]
+
+
+def test_a_ready_handle_says_how_many_files_are_ready_with_the_right_plural(host):
+    """#644 finding 6: "ready 1" did not say what is ready. 0, 1 and 2 files in the row handle, the toolbar handle, the label and the tooltip."""
+    r1, r2 = {"state": "ready", "n": 1, "why": ""}, {"state": "ready", "n": 2, "why": ""}
+    give(host, payload(midi=r1, spike=r2, audio=S_NONE))
+    row = handles(host, "#lanesScroll .track[data-name='%s'] .tdel" % FOUR[0][0])
+    assert [h["text"] for h in row] == ["1 file ready", "2 files ready", "no hits"]
+    assert "1 file ready." in row[0]["title"] and "2 files ready." in row[1]["title"] and row[2]["title"].startswith("Audio spike: no hits")
+    assert host.evaluate("() => document.querySelector(\"#lanesScroll .track .dlvH[data-kind='midi']\").getAttribute('aria-label')") == "MIDI, 1 file ready"
+    assert handles(host, "#dlvBar")[0]["text"].endswith(" file ready") or handles(host, "#dlvBar")[0]["text"].endswith(" files ready")
+    assert host.evaluate("() => [0, 1, 2].map(n => DLV.text({ state: 'ready', n, why: '' }))") == ["0 files ready", "1 file ready", "2 files ready"]
+    assert host.evaluate("() => DLV.text({ state: 'none', n: 0, why: 'no hits' })") == "no hits"
+    # the plugin stages read the kind and the state of a handle, never its text: the machine-readable part stays
+    assert [h["state"] for h in row] == ["ready", "ready", "none"]
 
 
 def test_a_state_is_one_of_ready_preparing_error_and_press_to_prepare(host):
@@ -335,7 +350,7 @@ def test_the_three_handles_fit_the_row_header_and_do_not_lie_on_the_role_drawing
     give(host, payload(gen=3, midi=counts[0], spike=counts[1], audio=counts[2]))
     s = strip_boxes(host, FOUR[0][0])
     assert not s["collapsed"] and [h["badge"] for h in s["hs"]] == ["999", "1k", "99k"], s
-    assert "ready (1234)" in s["hs"][1]["title"], "the tooltip has the whole count"
+    assert "1234 files ready" in s["hs"][1]["title"], "the tooltip has the whole count"
     assert_fit(s)
     assert host.evaluate("""n => [...document.querySelectorAll(`#lanesScroll .track[data-name="${n}"] .tdel .dlvH`)].every(h =>
         h.scrollWidth <= h.clientWidth + 1 && [...h.children].every(c => c.scrollWidth <= c.clientWidth + 1))""", FOUR[0][0]), "no text of a tile is cut"
