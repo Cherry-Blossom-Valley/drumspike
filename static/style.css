@@ -601,6 +601,8 @@ body.host .track.hostHidden, body.host .track.hostMerged { display: none; }   /*
 .dlvH[data-state="error"] .dlvT { color: var(--red, #e5534b); }
 .dlvBar { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; }
 .dlvBar .dlvH { flex-direction: row; gap: 4px; align-items: center; max-width: 200px; }
+/* #644: in a DAW the handles of the top bar are the main way out: a target of 24 px, not 16 px, and text of 11 px */
+body.host .dlvBar .dlvH { padding: 4px 8px; font-size: 11px; line-height: 14px; }
 .dlvHint { font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }   /* R12 (#589): a visible note, not dim */
 #exportModal .exDragHint { white-space: normal; margin: 4px 0 0; }
 .dlvM { padding: 0 6px; }

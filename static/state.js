@@ -212,17 +212,26 @@ function hostApply() {
 }
 
 /* #575: the first-open line and the message after a change of the audio. Both exist in host mode only.
-   The line names the first of the five steps of the help ("DAW" section of help.js) and goes away after the first action of the user (a click or a
+   The line names the step of the five steps of the help that the user is at (#644) ("DAW" section of help.js) and goes away after the first action of the user (a click or a
    key in the page); the service settings keep that it went (`host_intro_done`), so the next opening of the editor of the document does not show it.
    A key or a click of the DAW does not reach this page. */
 const HOST_INTRO_TEXT = "Step 1 of 5: put the plugin on the drum clips. The page shows the tracks that have the plugin; select one in your DAW. Help shows all five steps.";
+/* #644: the line names the step the user is at, not always the first one: no track yet = step 1, tracks with no hit yet = step 2 (the analysis),
+   hits = step 3 (check them; the rest of the path follows in one clause). */
+const HOST_INTRO_WAIT = "Step 2 of 5: wait for the analysis. The page says when the hits are ready. Help shows all five steps.";
+const HOST_INTRO_CHECK = "Step 3 of 5: check the hits and correct them. Then set the note and the role of each track and drag the MIDI or the spikes into the DAW. Help shows all five steps.";
+function hostIntroText() {
+  const order = typeof S !== "undefined" && S.order || [];
+  if (!order.length) return HOST_INTRO_TEXT;
+  return order.some(n => ((S.events || {})[n] || []).length > 0) ? HOST_INTRO_CHECK : HOST_INTRO_WAIT;
+}
 async function hostIntroInit() {
   if (!hostMode() || document.getElementById("hostIntro")) return;
   let done = false;
   try { const st = await B.appSettingsGet(); done = !!(st && st.host_intro_done); } catch (e) { /* no settings: the line shows */ }
   if (done || document.getElementById("hostIntro")) return;
   const el = document.createElement("span");
-  el.id = "hostIntro"; el.textContent = HOST_INTRO_TEXT; el.title = "The first step of the path in the DAW. It goes away after your first action.";
+  el.id = "hostIntro"; el.textContent = hostIntroText(); el.title = "Your next step of the path in the DAW. It goes away after your first action.";
   const spacer = document.querySelector("#statusbar .spacer");
   spacer.parentNode.insertBefore(el, spacer);
   const gone = () => {
