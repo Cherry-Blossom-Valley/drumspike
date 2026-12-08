@@ -721,6 +721,7 @@
     out.dirty_dot_hidden = (setDirtyState(true), document.getElementById("dirtyDot").classList.contains("hidden")); setDirtyState(false);
     /* #569: every text of the page and every tooltip, with machine names as keys: a key shows nowhere. The strips, the info line, the
        Inspector, the header tooltips and the status line are all in the document at this point. */
+    setMsg(trackLabel(b) + ": 12 hits");   // a text made through the helper is in the page when it is scanned (the fault run: the helper returns the key)
     var tips = Array.prototype.slice.call(document.querySelectorAll("[title]")).map(function (e) { return e.getAttribute("title") || ""; });
     out.page_text = document.body.innerText + "\n" + tips.join("\n");
     out.page_tips = tips.length;
