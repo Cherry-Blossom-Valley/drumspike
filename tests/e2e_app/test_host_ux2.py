@@ -224,3 +224,37 @@ def test_the_standalone_rows_keep_the_track_height(app, make_project):
     assert g["wave"] == [56] and g["fill"] == 0 and g["rows"][0] < g["free"] - 100, g
     app.set_viewport_size({"width": 1600, "height": 800})
     app.evaluate("() => setTrackHeight('medium', false)")
+
+
+# ---------------------------------------------------------------- finding 5: Tempo and Meter rows off by default in a DAW
+
+def rulers(page):
+    return page.evaluate("""() => ({ vis: { ...TM.vis }, rows: [...document.querySelectorAll('#mapRulers .mrow')].filter(r => r.offsetHeight > 0).map(r => r.dataset.ruler),
+      menu: [tmShown('tempo'), tmShown('meter'), tmShown('beats')] })""")
+
+
+def test_tempo_and_meter_rows_are_off_by_default_in_a_daw_and_the_view_menu_brings_them_back(host):
+    host.evaluate("() => { TM.ui.tempo = TM.ui.meter = TM.ui.beats = null; }")
+    give_map(host, MAP)
+    got = rulers(host)
+    assert got["rows"] == ["beats"] and got["vis"]["tempo"] is False and got["vis"]["meter"] is False, got   # Bars|Beats stays; the seconds ruler is not one of these rows
+    host.evaluate("() => tmToggleUi('tempo')")   # View > Tempo Ruler: a choice of the user is saved and wins
+    idle(host)
+    assert rulers(host)["rows"] == ["tempo", "beats"]
+    assert host.evaluate("() => TM.ui.tempo") is True
+    host.evaluate("() => { TM.ui.tempo = TM.ui.meter = null; tmApplyUi(true); }")
+    assert rulers(host)["rows"] == ["beats"]
+
+
+def test_a_saved_choice_to_show_the_meter_wins_in_a_daw(host):
+    host.evaluate("() => { TM.ui.tempo = null; TM.ui.meter = true; }")
+    give_map(host, MAP)
+    assert rulers(host)["rows"] == ["meter", "beats"]
+    host.evaluate("() => { TM.ui.meter = null; tmApplyUi(true); }")
+
+
+def test_the_standalone_page_shows_all_three_rows_by_default(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    app.evaluate("() => { TM.ui.tempo = TM.ui.meter = TM.ui.beats = null; tmApplyUi(true); }")
+    idle(app)
+    assert app.evaluate("() => [...document.querySelectorAll('#mapRulers .mrow')].filter(r => r.offsetHeight > 0).map(r => r.dataset.ruler)") == ["tempo", "meter", "beats"]

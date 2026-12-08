@@ -159,6 +159,8 @@ def test_the_tempo_is_read_only_when_the_daw_gives_it(host):
         host.evaluate("([k, it]) => tmEditStart(k, it)", [kind, it])
         assert host.evaluate("() => TM.edit") is None and host.evaluate("() => document.getElementById('mapEdit').classList.contains('hidden')")
     # the real pointer: a double click on the tempo ruler, a double click and a drag on the bar-1 marker
+    host.evaluate("() => { TM.ui.tempo = true; tmApplyUi(true); }")   # #652: the Tempo ruler is off by default in a DAW; the user turns it on in the View menu
+    host.wait_for_function("() => !FR.raf && FR.flags === 0")
     c = host.locator('#mapRulers .mrow[data-ruler="tempo"] canvas')
     box = c.bounding_box()
     host.mouse.dblclick(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)

@@ -24,6 +24,7 @@ const TM_SETTING = { tempo: "ruler_tempo", meter: "ruler_meter", beats: "ruler_b
 const TM_NAME = { tempo: "Tempo ruler", meter: "Meter ruler", beats: "Bars|Beats ruler", markers: "Markers ruler", grid: "Bar and beat grid" };
 function tmShown(k) {   // P4-29: no saved choice = shown (the map rulers also with the default map; P4-40g: the markers ruler when the project has markers)
   const v = TM.ui[k];
+  if (v === null && hostMode() && (k === "tempo" || k === "meter")) return false;   // #652: the DAW shows its own tempo and meter: off by default in a DAW; a saved choice (the View menu) wins
   return v === null ? (k === "markers" ? MK.list.length > 0 : !!TM.map) : v;
 }
 function tmBpmText(b) { return String(Math.round(b * 100) / 100); }   // 94.99999208 shows as 95; the map keeps the exact value
