@@ -613,6 +613,29 @@ body.host .dlvBar .dlvH { padding: 4px 8px; font-size: 11px; line-height: 14px; 
 .dlvItem:hover { background: var(--panel2, #1d222b); }
 .dlvItem[data-state="preparing"], .dlvItem[data-state="none"] { opacity: 0.6; cursor: default; }
 .dlvItem[data-state="off"], .dlvItem[data-state="error"] { cursor: pointer; }
+/* #644 finding 4: the top bar of a DAW panel is one row down to 1000 px. Under 1500 px the handle shows its label over its state text (two lines of 12 px = 28 px, the target
+   stays above 24 px) and the drop hint (owner rule: hard to miss, never hidden) breaks into two lines of the same height. The sizes are for body.host only. */
+body.host #topbar { padding: 2px 8px; gap: 4px; }
+@media (max-width: 1500px) {
+  body.host .dlvBar { gap: 3px; margin-left: 2px; }
+  body.host .dlvBar .dlvH { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding: 1px 6px; line-height: 12px; max-width: 130px; }
+  body.host .dlvHint { white-space: normal; width: 120px; line-height: 12px; font-size: 11px; }
+  body.host .time { min-width: 0; font-size: 13px; }
+  body.host .nudgeSel { width: 56px; }
+  body.host .btn.icon { width: 26px; }
+  body.host #topbar { padding: 2px 6px; gap: 3px; }
+  body.host #topbar > .sep { display: none; }   /* the gaps part the groups; the 1 px lines are room that the 1000 px row needs */
+  body.host .brandIcon { width: 24px; height: 24px; margin: 0; }
+  body.host .transport { gap: 3px; }
+  body.host .zoomSel { width: 50px; }
+  body.host .dlvBar .dlvH { padding: 1px 4px; }
+}
+/* #644 finding 5: the info line shares the status bar (hostPlaceInfoLine in state.js): top bar, then lanes, then one slim row. The info line shrinks first; the message keeps 200 px. */
+body.host #statusbar { align-items: center; gap: 12px; padding: 2px 12px; line-height: 16px; }
+body.host #statusbar #infoLine { flex: 0 1 auto; width: auto; height: 18px; padding: 0; background: none; border: 0; contain: none; min-width: 0; line-height: 18px; }
+body.host #statusbar #infoLine .ilIn { height: 18px; }
+body.host #statusbar #stMsg { flex: 1 0 200px; text-align: right; }
+body.host #statusbar .spacer { flex: 0 0 0; }
 /* #578: the states of the first open (host mode only; the elements are made by static/hoststate.js, so the standalone page has none) */
 body.host .hstLine { display: flex; align-items: center; gap: 10px; padding: 4px 12px; font-size: 12px; color: var(--fg, #c8ccd2); background: rgba(54, 197, 160, .10); border-bottom: 1px solid rgba(54, 197, 160, .35); }
 body.host .hstLine[data-state="attention"], body.host .hstLine[data-state="error"] { background: rgba(224, 96, 80, .14); border-bottom-color: rgba(224, 96, 80, .5); }
