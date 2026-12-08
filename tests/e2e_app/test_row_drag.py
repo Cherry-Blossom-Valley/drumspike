@@ -1,0 +1,77 @@
+"""#652 finding 8: making the last track taller by dragging its lower edge (host mode and standalone), with real pointer events of the page."""
+import pytest
+
+from app_support import open_project
+from test_host_page import FOUR, host_open
+
+TRACKS = FOUR + (("Tom 2", "tom", 47), ("Tom 3", "tom", 45))
+SIX = tuple((n, r, k, [{"t": 1.0, "v": 100}]) for n, r, k in TRACKS)
+MEASURE = """() => { const sc = document.getElementById('lanesScroll'), rows = [...sc.querySelectorAll('.track')].filter(r => r.offsetHeight > 0), last = rows[rows.length - 1],
+  r = last.getBoundingClientRect(), s = sc.getBoundingClientRect(), h = last.querySelector('.tlanes .rowResize').getBoundingClientRect();
+  return { wave: last.querySelector('canvas.wave').clientHeight, top: sc.scrollTop, max: sc.scrollHeight - sc.clientHeight, free: sc.clientHeight, edge: Math.round(r.bottom), scBottom: Math.round(s.bottom),
+    handleY: Math.round(h.top + h.height / 2), n: rows.length, rowH: S.rowH[last.dataset.name] || null }; }"""
+
+
+def idle(page):
+    page.wait_for_function("() => !FR.raf && FR.flags === 0")
+
+
+def drag_last(page, dy, steps=8):
+    """Press on the lower edge of the last row (scrolled into view first, as the user does), move down by dy in `steps`, release. Returns the tops seen."""
+    page.evaluate("() => { const sc = document.getElementById('lanesScroll'); sc.scrollTop = sc.scrollHeight; }")
+    idle(page)
+    before = page.evaluate(MEASURE)
+    x = page.evaluate("() => { const rows = [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0); const b = rows[rows.length - 1].querySelector('.tlanes .rowResize').getBoundingClientRect(); return b.left + b.width / 2; }")
+    y0 = before["handleY"]
+    page.mouse.move(x, y0)
+    page.mouse.down()
+    tops, waves = [], []
+    for i in range(1, steps + 1):
+        page.mouse.move(x, y0 + dy * i / steps)
+        page.wait_for_timeout(60)
+        m = page.evaluate(MEASURE)
+        tops.append(m["top"]); waves.append(m["wave"])
+    page.mouse.up()
+    idle(page)
+    return before, tops, waves, page.evaluate(MEASURE)
+
+
+def opened(request, make_project, mode, height, tracks):
+    page = request.getfixturevalue("host_app" if mode == "host" else "app")
+    page.set_viewport_size({"width": 1600, "height": height})
+    (host_open if mode == "host" else open_project)(page, make_project(tracks=tracks, seconds=6.0))
+    page.evaluate("() => { setRowHeights({}); setTrackHeight('small', false); }")
+    page.wait_for_timeout(300)
+    idle(page)
+    return page
+
+
+def restore(page):
+    page.set_viewport_size({"width": 1600, "height": 800})
+    page.evaluate("() => { setRowHeights({}); HT.waveFill = 0; setTrackHeight('medium', false); }")
+
+
+@pytest.mark.parametrize("mode", ["host", "plain"])
+@pytest.mark.parametrize("height", [400, 300])
+@pytest.mark.parametrize("dy", [40, 120])
+def test_the_last_row_follows_the_pointer_and_the_list_scrolls_with_it(request, make_project, mode, height, dy):
+    page = opened(request, make_project, mode, height, SIX)
+    before, tops, waves, after = drag_last(page, dy)
+    step = dy / 8
+    assert after["wave"] - before["wave"] == pytest.approx(dy, abs=2), (before, after)   # 1:1 with the pointer, and it stays after the release
+    assert waves[-1] == after["wave"], "the release does not change the height"
+    jumps = [abs(b - a) for a, b in zip([before["top"]] + tops, tops)]
+    assert max(jumps) <= step + 2, (jumps, step)   # the list scrolls with the drag, no jump
+    assert after["edge"] <= after["scBottom"] + 1 and after["handleY"] <= after["scBottom"], after   # the lower edge is in view and can be grabbed again
+    assert after["rowH"] is not None and abs(after["top"] - after["max"]) <= 2, after
+    restore(page)
+
+
+@pytest.mark.parametrize("dy", [40, 120])
+def test_a_filled_row_keeps_its_height_at_the_start_of_the_drag(request, make_project, dy):
+    page = opened(request, make_project, "host", 600, FOUR[:2])
+    page.wait_for_function("() => HT.waveFill > 56")
+    before, tops, waves, after = drag_last(page, dy)
+    assert before["wave"] > 56 and abs(waves[0] - (before["wave"] + dy / 8)) <= 2, (before, waves)   # no jump from the fill to the Track Height at the first move
+    assert after["wave"] - before["wave"] == pytest.approx(dy, abs=2), (before, after)
+    restore(page)

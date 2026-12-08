@@ -56,9 +56,11 @@ def test_the_lines_span_a_row_with_its_own_height_and_follow_every_change(reques
 def test_the_check_sees_the_old_key_of_the_sizes(host_app, make_project, request):
     """The negative case: with the key of before #559 the lines of the taller row stay at the old height."""
     page = open_analyzed(request, "host_app", make_project)
+    page.evaluate("() => { window.__fill652 = HT.fill; HT.fill = () => false; HT.fillOff(); }")   # #652: the rows of a DAW fill the panel; this case is about a row that gets its own height from the Track Height of 120 px
     page.evaluate("() => { window.sizeKey = () => [GEO.laneW, GEO.rulerW, GEO.ovW, GEO.ovH, GEO.waveH, GEO.spikeH, GEO.dpr, rowHKey(), VL.on ? VL.h : 0].join(','); }")
     first = page.evaluate("() => S.order[0]")
     page.evaluate("n => { const o = {}; o[n] = 1.5; setRowHeights(o); }", first)
     settle(page)
     ln = page.evaluate(LINES)[first]
+    page.evaluate("() => { HT.fill = window.__fill652; }")
     assert ln["maxY"] < ln["box"] - 20, ln   # two thirds of the lane

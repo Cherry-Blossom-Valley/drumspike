@@ -47,10 +47,16 @@ function selShellSync() {   // #158 (rank 9): Delete, the nudge items and Auditi
   const sel = !!(S.sel || LN.sel);
   if (sel !== selSynced) { selSynced = sel; if (window.DSShell) DSShell.sync(); }
 }
+/* "22/119": the number of the selected hit and the count. In a DAW (#652) the rule is one for the page: the hits of the DAW track in song order (HT.rowHits), not
+   the hits of one audio file; a hit that lies in no clip is not played in the song and has no number. */
+function hitNo(track, index) {
+  if (hostMode() && HT.on()) { const h = HT.number(track, index); if (h) return `${h.n}/${h.of}`; if (HT.rowHits(track)) return "not in the song"; }
+  return `${index + 1}/${S.events[track].length}`;
+}
 function updateStatus() {   // P3-14b: the status bar is short; the info line has the details
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
-  $("#stSel").textContent = e ? `${trackLabel(S.sel.track)}: hit ${S.sel.index + 1}/${S.events[S.sel.track].length}${cut ? " · deactivated" : ""}` : "no selection";
+  $("#stSel").textContent = e ? `${trackLabel(S.sel.track)}: hit ${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}` : "no selection";
   ensureSelTrack();   // P4-39c
   hostIntroRefresh();   // #644: the first-open line names the step of the tracks as they are now (host mode only)
   drawInfo();
@@ -59,6 +65,7 @@ function updateStatus() {   // P3-14b: the status bar is short; the info line ha
   mxRefresh();   // #157: the other mics of the selected hit
   selShellSync();   // #158 (rank 9): the selection-dependent menu items follow the selection
   trainingSync();   // #343
+  if (hostMode()) { HT.paintCounts(); if (INS.name) insCounts(); }   // #652: the counts of a DAW track follow the edits and the clips
   HT.noteOutside();   // #555: the hits that no clip of a DAW track shows (nothing with the mode off)
   lnRowNote();   // #587: a file of a DAW track that does not follow its Learn marks yet (nothing with the mode off)
 }
@@ -133,8 +140,9 @@ function drawInfo() {
   const tr = S.tracks[S.sel.track], sr = tr.sr, o = hitOrigin(e, sr);
   ilSet("ilTrack", trackLabel(S.sel.track));   // #575: a DAW shows the name of the DAW track
   const cut = hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e));   // #175: a deactivated hit says so
-  ilSet("ilIndex", `${S.sel.index + 1}/${S.events[S.sel.track].length}${cut ? " · deactivated" : ""}`);
-  ilSet("ilTime", `${fmt(e.t, 6)} s`);
+  ilSet("ilIndex", `${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}`);
+  if (hostMode()) HT.drawInfo(S.sel.track, e);   // #652: in a DAW the song position first, then the position in the file
+  else ilSet("ilTime", `${fmt(e.t, 6)} s`);
   if (document.activeElement !== $("#ilSample")) ilSet("ilSample", String(Math.round(e.t * sr)), "value");
   if (document.activeElement !== $("#ilVel")) ilSet("ilVel", String(e.v), "value");
   ilSet("ilOrigin", o.origin);

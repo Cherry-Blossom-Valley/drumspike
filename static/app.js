@@ -70,23 +70,24 @@ function counterRate() {
 function counterBBText(bar, beat, ticks) {   // #149: the Pro Tools Bars|Beats shape, 960 ticks per beat
   return `${bar}| ${String(beat).padStart(2, " ")}| ${String(ticks).padStart(4, " ")}`;
 }
-function counterBarsBeats() {
+function counterBarsBeats(at) {   // #652: `at` is a time of the page (the playhead when absent)
+  const pos = at === undefined ? S.playhead : at;
   const m = TM.map;
   if (!m) {   // no map: the default one the export uses, 120 BPM 4/4, bar 1 at 0 s
     // quarter-note beats at 120 BPM; the same microsecond snap to the next beat as below, and the
     // ticks are floored (#208: rounding showed 960 -> 0 of the old beat, a beat too early)
-    const total = S.playhead * 2 + 2e-6;
+    const total = pos * 2 + 2e-6;
     return counterBBText(Math.floor(total / 4) + 1, Math.floor(total % 4) + 1, Math.min(959, Math.floor((total % 1) * 960 + 1e-6)));
   }
   const g = tmGrid();
   if (!g || !g.t.length) return counterBBText(1, 1, 0);
-  let i = tmLower(g.t, S.playhead) - 1;   // the beat at or before the playhead (#149)
+  let i = tmLower(g.t, pos) - 1;   // the beat at or before the playhead (#149)
   if (i < 0) return counterBBText(1, 1, 0);   // before bar 1: clamped to 1| 1| 000
   // the grid times accumulate (tmGrid), so a playhead on a beat can sit a hair below its
   // grid time: treat anything within a microsecond of the next beat as that beat (#149)
-  if (i + 1 < g.t.length && g.t[i + 1] - S.playhead * 1 <= 1e-6) i++;
+  if (i + 1 < g.t.length && g.t[i + 1] - pos * 1 <= 1e-6) i++;
   const dt = (i + 1 < g.t.length ? g.t[i + 1] - g.t[i] : 0.5) || 0.5;
-  const ticks = Math.floor((S.playhead - g.t[i]) / dt * 960 + 1e-6);   // floored, never a beat too early (#208)
+  const ticks = Math.floor((pos - g.t[i]) / dt * 960 + 1e-6);   // floored, never a beat too early (#208)
   return counterBBText(g.bar[i], g.beat[i], Math.max(0, Math.min(959, ticks)));
 }
 function counterTimecode() {

@@ -154,6 +154,47 @@ HT.hitCount = function (name, events) {
   if (clips) for (const c of clips) for (const e of events[c.src] || []) if (e.t >= c.a && e.t < c.b) n++;
   return n;
 };
+/* #652 finding 2 and 6: the hits of the clips of the DAW track that the source `src` is in, each once, in song order: [{src, i, ev, t}] with t the song time;
+   null with the mode off or for a source that no row holds. This is the one rule of every hit count and hit number of the page in a DAW: a hit that lies
+   in no clip of its DAW track is not played in the song and is not counted (HT.outsideCount says how many there are). */
+HT.rowHits = function (src) {
+  const e = HT.on() && HT.inRow.get(src);
+  if (!e) return null;
+  const seen = new Set(), out = [];
+  for (const c of e.clips) {
+    const evs = S.events[c.src] || [];
+    for (let i = 0; i < evs.length; i++) {
+      const t = evs[i].t;
+      if (t < c.a || t >= c.b) continue;
+      const k = c.src + "\u0000" + i;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ src: c.src, i, ev: evs[i], t: HT.toSong(c, t) });
+    }
+  }
+  return out.sort((x, y) => x.t - y.t || e.srcs.indexOf(x.src) - e.srcs.indexOf(y.src) || x.i - y.i);
+};
+/* The number of a hit among the hits of its DAW track and their count: {n, of}; null when the hit is in no clip (or the mode is off). */
+HT.number = function (src, index) {
+  const l = HT.rowHits(src);
+  if (!l) return null;
+  const k = l.findIndex(h => h.src === src && h.i === index);
+  return k < 0 ? null : { n: k + 1, of: l.length };
+};
+HT.countText = n => `${n} ${n === 1 ? "hit" : "hits"}`;
+/* #652 finding 6: the count of hits of a DAW track is in its row header ("320 hits"), next to the name. */
+HT.paintCounts = function () {
+  if (typeof document === "undefined" || !hostMode()) return;
+  for (const row of document.querySelectorAll(".track")) {
+    const n = row.dataset.name, e = HT.on() && HT.homeOf.get(n), tn = row.querySelector(".tname");
+    if (!tn) continue;
+    let el = tn.querySelector(".hostCount");
+    const l = e ? HT.rowHits(n) : null, text = l && l.length ? HT.countText(l.length) : "";
+    if (!el && !text) continue;
+    if (!el) { el = document.createElement("span"); el.className = "hostCount"; el.title = "The hits of this DAW track that lie in its clips"; tn.appendChild(el); }
+    if (el.textContent !== text) el.textContent = text;
+  }
+};
 /* The hits of the sources of the rows that no clip of THEIR row shows: they stay stored, and the page counts them. */
 HT.outsideCount = function () {
   let n = 0;
@@ -172,6 +213,70 @@ HT.noteOutside = function () {
   if (!el) { el = document.createElement("span"); el.id = "hostOutsideNote"; el.style.color = "#8a93a3"; el.title = "Hits that lie outside every clip of their DAW track are kept but not shown, and they are not in the files of the export. A DAW track that has no row of its own (its source is the first source of an earlier track) is counted too"; const st = document.getElementById("stSel"); st.parentNode.insertBefore(el, st.nextSibling); }
   el.textContent = (n ? ` · ${n} ${n === 1 ? "hit" : "hits"} outside every clip` : "") + (d ? ` · ${d} DAW ${d === 1 ? "track" : "tracks"} not shown` : "");
 };
+/* #652 finding 1: the info line of a selected hit in a DAW. The first values are the song position: the bar (when the host gave a tempo map: the
+   bars and beats of the DAW) and the song seconds; the position in the audio file follows with the label "In file", and the sample field is the
+   sample in the file. A hit outside every clip is not played in the song: "not in the song", no bar. The fields are made here, in host mode only. */
+HT.infoFields = function () {
+  let bars = document.getElementById("ilBarsF");
+  if (bars) return bars;
+  const time = document.getElementById("ilTime").parentNode;
+  bars = document.createElement("span"); bars.className = "ilf"; bars.id = "ilBarsF";
+  bars.innerHTML = '<i>Bar</i><b id="ilBars" title="Bars and beats of the DAW at the song position of the hit (bar| beat| ticks, 960 ticks per beat)"></b>';
+  time.parentNode.insertBefore(bars, time);
+  const file = document.createElement("span"); file.className = "ilf"; file.id = "ilFileF";
+  file.innerHTML = '<i>In file</i><b id="ilFile" title="The time of the hit in its audio file"></b>';
+  time.parentNode.insertBefore(file, time.nextSibling);
+  const lab = document.querySelector("#ilSample").parentNode.querySelector("i");
+  if (lab) lab.textContent = "File sample";
+  return bars;
+};
+HT.drawInfo = function (src, e) {
+  const ilSet = (id, text) => { const el = document.getElementById(id); if (el.textContent !== text) el.textContent = text; };
+  const bars = HT.infoFields(), file = document.getElementById("ilFileF"), song = HT.on() ? HT.songTime(src, e.t) : null;
+  const bb = song !== null && TM.map && TM.host;
+  bars.classList.toggle("hidden", !bb); file.classList.toggle("hidden", !HT.on());
+  if (bb) ilSet("ilBars", counterBarsBeats(song).replace(/\s+/g, " "));
+  ilSet("ilTime", !HT.on() ? `${fmt(e.t, 6)} s` : song === null ? "not in the song" : `${fmt(song, 6)} s`);
+  if (HT.on()) ilSet("ilFile", `${fmt(e.t, 6)} s`);
+};
+/* #652 finding 4: in a DAW the rows share the free height of the panel. The wave lane of a row is as high as the Track Height says (the minimum), or higher
+   when the rows are fewer than the panel holds, up to HT_FILL_MAX px (400). A row with its own height (S.rowH: the drag of its border, the Zoom Toggle) is a choice of
+   the user: with any such row the fill is off. The part of a row that is not the wave lane (the spike lane, the velocity lane) is measured, not assumed.
+   Called after every measure of the geometry (a resize of the panel, rows that come or go, a new Track Height); true when the height changed. */
+const HT_FILL_MAX = 400;
+HT.waveFill = 0;   // 0 = no fill: the lanes are as high as the Track Height says
+HT.fill = function () {
+  if (!hostMode()) return false;
+  const sc = document.getElementById("lanesScroll");
+  if (!sc) return false;
+  const nominal = (TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium).wave;
+  let want = 0;
+  if (!Object.keys(S.rowH || {}).length) {
+    const rows = [...sc.querySelectorAll(".track")].filter(r => !r.classList.contains("hostHidden") && !r.classList.contains("hostMerged"));
+    if (rows.length) {
+      let extra = 0, headDriven = false;   // headDriven: a header taller than its lanes sets the height of the row (the fill would not show)
+      for (const r of rows) {
+        const w = r.querySelector("canvas.wave"), tl = r.querySelector(".tlanes");
+        extra += r.offsetHeight - w.clientHeight;   // not header driven: the row is its lanes (and its border)
+        if (r.offsetHeight > tl.offsetHeight + 1) headDriven = true;
+      }
+      let free = sc.clientHeight;
+      for (const c of sc.children) if (!c.classList.contains("track")) free -= c.offsetHeight;   // the state cards of the first open
+      const share = Math.floor((free - extra) / rows.length);
+      if (!headDriven && share > nominal) want = Math.min(share, HT_FILL_MAX);
+    }
+  }
+  if (want === HT.waveFill) return false;
+  HT.waveFill = want;
+  document.documentElement.style.setProperty("--wave-h", `${want || nominal}px`);
+  invalidate(F.SIZE | F.GL | F.NEAR);
+  return true;
+};
+HT.fillOff = function () {   // a row gets its own height: its factor is a factor of the Track Height, not of the fill
+  if (!HT.waveFill) return;
+  HT.waveFill = 0;
+  document.documentElement.style.setProperty("--wave-h", `${(TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium).wave}px`);
+};
 /* The DOM: the rows of merged sources are hidden, the header of a row shows the name of the DAW track. Called after the rows changed and
    after the page built its rows again. */
 HT.paint = function () {
@@ -186,6 +291,7 @@ HT.paint = function () {
     row.dataset.hostRow = e ? e.id : "";
     row.classList.toggle("hostMany", !!e && e.srcs.length > 1);
   }
+  HT.paintCounts();
 };
 
 /* The page learns the rows: from the answer of the plugin after a load, and from the events. With the mode off nothing runs. */

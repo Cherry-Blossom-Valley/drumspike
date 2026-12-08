@@ -235,8 +235,9 @@ def test_role_and_note_of_a_row_reach_every_source_and_the_inspector_says_so(hos
     host.evaluate("([a]) => { setSelTrack(a); syncInspector(true); }", [a])
     host.wait_for_function("() => !FR.raf && FR.flags === 0")
     text = host.evaluate("() => document.getElementById('insRowNote') && document.getElementById('insRowNote').textContent")
-    assert text and "2 sources" in text and "role, note, Sensitivity, Loudness and Shift apply to all of them" in text and "one undo step" in text
+    assert text and "2 audio files" in text and "role, note, Sensitivity, Loudness and Shift apply to all of them" in text and "one undo step" in text
     assert host.evaluate("([a]) => document.getElementById('insRowNote').textContent", [a])
+    assert "source" not in host.evaluate("() => document.body.innerText.toLowerCase()"), "#652: the Inspector is open in a DAW: no visible text says 'source' (the plugin check reads the page for it)"
     ok = host.evaluate("async ([a]) => await setTrackRole(a, 'tom')", [a])
     assert ok is True
     host.wait_for_function("() => !FR.raf && FR.flags === 0")
