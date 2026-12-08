@@ -141,6 +141,8 @@ Plugin side, `plugins/ara/check.py`, stage `editor-leftovers` (the real plugin i
 | `editor-leftovers-names` | the page shows the DAW names in the progress, the info line, the status bar, the undo label, the follower text, the status text, the export dialog and the Follow menu, and no text holds the key of a track | `left-key` (`DS_ARA_EDITOR_FAULT`): the label helper returns the key; fails with "holds the key" |
 | `editor-leftovers-page` | the dot is hidden, the export note has the drop hint and no development note, the destination row is collapsed | none (the page tests prove it with a mutation of the page) |
 | `editor-leftovers-audio` | after the host replaced the audio of one source, the round names that track (`audio_changed`) and the page shows the message with the DAW name | `no-audio-reason` (`DS_ARA_LEFTOVER_FAULT`): fails with "no audio message" |
+| `editor-leftovers-all-text` | #569: the sources have machine names (32 hex digits) as keys; the whole text of the page and every tooltip hold no key | `left-key`: fails with "hold the machine key" |
+| `editor-leftovers-colors` | #569: the plugin writes the colour of the role into each new track (read from the answer of the service, before the page fills a missing colour); a colour the user set stays (unit tests of the plugin) | none (unit tests) |
 
 A run with no page report fails with "no usable run" (`editor-leftovers-fault-norun`).
 

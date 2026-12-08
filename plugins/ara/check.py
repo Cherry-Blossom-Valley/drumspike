@@ -7486,7 +7486,8 @@ LEFT_ARGS = NAMES_ARGS[:10]
 
 def leftovers_run(label: str, env: dict | None = None) -> dict:
     new = alt_hat()
-    rc, summary, rows = run_phase(label, "leftovers", CLAP, env, [*LEFT_ARGS, "--update-content-after", f"3:{new}"])
+    # #569: the sources have machine names (32 hex digits, as LUNA gives them), so the key of a track is never a readable name
+    rc, summary, rows = run_phase(label, "leftovers", CLAP, env, ["--names", *ROLE_HEX, *LEFT_ARGS, "--update-content-after", f"3:{new}"])
     return {"rc": rc, "summary": summary, "rows": rows}
 
 
@@ -7494,10 +7495,10 @@ def leftovers_parts(run: dict) -> dict:
     rows = run["rows"]
     first = (page_reports(rows, "leftovers") or [None])[0]
     after = (page_reports(rows, "leftovers-after") or [None])[0]
-    keys = track_names(FILES)
+    keys = [safe_name(stem_of(h)) for h in ROLE_HEX]
     if first is None or after is None:
         why = f"no usable run (rc={run['rc']}, {len(page_reports(rows, 'leftovers'))} first and {len(page_reports(rows, 'leftovers-after'))} second report)"
-        return {n: (False, why) for n in ("editor-leftovers-names", "editor-leftovers-page", "editor-leftovers-audio")}
+        return {n: (False, why) for n in ("editor-leftovers-names", "editor-leftovers-page", "editor-leftovers-audio", "editor-leftovers-all-text", "editor-leftovers-colors")}
     parts: dict = {}
     a, b = first.get("a"), first.get("b")
     da, db = NAMES_BEFORE[0], NAMES_BEFORE[2]
@@ -7519,6 +7520,19 @@ def leftovers_parts(run: dict) -> dict:
         f"the page showed the DAW names where it names a track ({list(texts)}); texts that hold the key of a track: {holds_key or 'none'} "
         f"(the page holds the key in these places: {holds_key}); texts that are not the expected DAW text: {wrong or 'none'}; progress {texts['progress']!r}, "
         f"info line {texts['info']!r}, undo {texts['undo']!r}, export {texts['export_sel']!r}, Follow menu {first.get('follow_menu')}")
+    # #569: the whole page (text and tooltips) at that point, not only the probed places
+    page_text = first.get("page_text") or ""
+    in_page = sorted(k for k in keys if k in page_text)
+    parts["editor-leftovers-all-text"] = (
+        not in_page and len(page_text) > 200 and first.get("page_tips", 0) > 0 and keys[0] == first.get("a") and NAMES_BEFORE[0] in page_text,
+        f"the text and the {first.get('page_tips')} tooltips of the page ({len(page_text)} characters, the DAW name {NAMES_BEFORE[0]!r} in it) hold the machine key of these tracks: {in_page or 'none'} "
+        f"(the page holds the key in these places: {in_page})")
+    # #569: the plugin writes the colour of the role into its tracks
+    colors = first.get("colors") or []
+    want_colors = [[r, ROLE_COLORS.get(r)] for r, _ in (c for c in colors)]
+    parts["editor-leftovers-colors"] = (
+        len(colors) == len(keys) and all(c[1] == ROLE_COLORS.get(c[0]) and c[1] for c in colors),
+        f"role and colour of each track record ({colors}): the colour is the one of the role (want {want_colors}); no colour is derived by the page from the role")
     note = first.get("export_note") or ""
     parts["editor-leftovers-page"] = (
         first.get("dirty_dot_hidden") is True and "start of the session" in note and "later part" not in note and first.get("dest_visible") is False,
@@ -7548,6 +7562,7 @@ def stage_editor_leftovers_fault() -> bool:
         ("key", {"DS_ARA_EDITOR_FAULT": "left-key"}, "editor-leftovers-names", "the label helper returns the key of the track", "holds the key"),
         ("dot", {"DS_ARA_EDITOR_FAULT": "left-dot"}, "editor-leftovers-page", "the unsaved dot shows in a DAW", "the unsaved dot hidden False"),
         ("dest", {"DS_ARA_EDITOR_FAULT": "left-dest"}, "editor-leftovers-page", "the destination row is not collapsed", "destination row visible True"),
+        ("all-key", {"DS_ARA_EDITOR_FAULT": "left-key"}, "editor-leftovers-all-text", "the label helper returns the key (the page text holds it)", "hold the machine key"),
         ("no-audio-reason", {"DS_ARA_LEFTOVER_FAULT": "no-audio-reason"}, "editor-leftovers-audio", "the round names no track whose audio changed", "no audio message if empty"),
     ):
         parts = leftovers_parts(leftovers_run(f"editor-leftovers-fault-{label}", env))
@@ -7854,6 +7869,7 @@ def stage_editor_firstopen_fault() -> bool:
 ROLE_HEX = ["3f9a1c7e5b2d4a8f9c0e1d2b3a4f5e6d", "7b1e9d3c5a2f4e8b0c6d1a3f5e7b9c2d",
             "c4d2e6a8b0f1394a5c7e9b1d3f5a7c9e", "0a2c4e6f8b1d3f5a7c9e0b2d4f6a8c1e"]
 ROLE_SEQS = ["Kick In", "Snare Top", "Hi-Hat", "Mystery"]
+ROLE_COLORS = {"kick": "#e05555", "snare": "#e0a13c", "tom": "#57b8e0", "hat": "#9be055", "cymbal": "#c9a0e0", "other": "#8a93a6"}   # role_color of crates/app/src/roles.rs
 ROLES_BEFORE = [("kick", 36), ("snare", 38), ("hat", 42), ("other", 36)]
 
 
