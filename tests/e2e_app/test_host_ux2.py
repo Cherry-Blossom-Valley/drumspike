@@ -136,3 +136,91 @@ def test_the_standalone_row_header_and_inspector_are_as_before(app, make_project
     assert got["inspector"] is False and got["focus"] != "insRoleSel" and got["trackOpen"] is False, got
     app.evaluate("() => setInspector(true, false)")
     assert app.evaluate("() => [INSSEC.open.track, document.getElementById('insHostNoteRow'), document.querySelector('#inspector .pNoteNum').closest('.insSec').dataset.sec, document.getElementById('hdInsBox')]") == [False, None, "output", None]
+
+
+# ---------------------------------------------------------------- finding 4: the rows fill the panel
+
+GEOM = """() => { const sc = document.getElementById('lanesScroll'), rows = [...sc.querySelectorAll('.track')].filter(r => r.offsetHeight > 0);
+  return { free: sc.clientHeight, scroll: sc.scrollHeight, rows: rows.map(r => r.offsetHeight), wave: rows.map(r => r.querySelector('canvas.wave').clientHeight),
+    store: rows.map(r => r.querySelector('canvas.wave').height), dpr: devicePixelRatio, fill: HT.waveFill, th: S.trackHeight }; }"""
+
+
+def settled(page, h):
+    page.wait_for_function("h => innerHeight === h", arg=h)
+    idle(page)
+    page.wait_for_timeout(300)
+    idle(page)
+    return page.evaluate(GEOM)
+
+
+@pytest.fixture
+def one(host_app, make_project):
+    host_app.set_viewport_size({"width": 1600, "height": 600})
+    host_open(host_app, make_project(tracks=FOUR[:1], seconds=6.0))
+    host_app.evaluate("() => { setTrackHeight('small', false); }")
+    yield host_app
+    host_app.set_viewport_size({"width": 1600, "height": 800})
+    host_app.evaluate("() => { setRowHeights({}); HT.waveFill = 0; setTrackHeight('medium', false); }")
+
+
+def waited(page, cond):
+    """A change that the page makes after the next measure of the geometry: wait for the new state (the wait is false before the action)."""
+    page.wait_for_function(cond)
+    idle(page)
+    return page.evaluate(GEOM)
+
+
+def test_one_row_takes_the_free_height_and_stops_at_the_limit(one):
+    one.set_viewport_size({"width": 1600, "height": 400})
+    g = settled(one, 400)
+    assert abs(g["rows"][0] - g["free"]) <= 1 and g["scroll"] == g["free"], g   # the row ends where the panel ends: no empty space, no scroll bar
+    assert 56 < g["wave"][0] < 400 and g["store"][0] == g["wave"][0], g   # the wave lane grew; its drawing store has the same height
+    # a taller window: every pixel goes to the lane up to the limit of 400 px
+    one.set_viewport_size({"width": 1600, "height": 440})
+    g2 = settled(one, 440)
+    assert abs(g2["rows"][0] - g2["free"]) <= 1 and g2["wave"][0] - g["wave"][0] == g2["free"] - g["free"], (g, g2)
+    one.set_viewport_size({"width": 1600, "height": 700})
+    g3 = settled(one, 700)
+    assert g3["wave"][0] == 400 and g3["rows"][0] < g3["free"], g3
+
+
+def test_rows_share_the_height_and_follow_tracks_that_come_and_go(host_app, make_project):
+    host_app.set_viewport_size({"width": 1600, "height": 600})
+    host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
+    host_app.evaluate("() => setTrackHeight('small', false)")
+    g = settled(host_app, 600)
+    assert len(g["rows"]) == 4 and g["scroll"] == g["free"], g
+    assert 56 <= g["wave"][0] and max(g["rows"]) - min(g["rows"]) <= 1 and g["free"] - sum(g["rows"]) in range(0, 4), g   # four equal rows share the panel
+    host_app.evaluate("n => hostSelHidden(n)", NAMES[2:])   # two DAW tracks leave: the other two take the room
+    g2 = waited(host_app, "() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0).length === 2 && HT.waveFill > 0 && document.querySelector('#lanesScroll .track canvas.wave').clientHeight > " + str(g["wave"][0]))
+    assert g2["wave"][0] > g["wave"][0] and g2["free"] - sum(g2["rows"]) in range(0, 3), (g, g2)
+    host_app.evaluate("() => hostSelHidden([])")
+    g3 = waited(host_app, "() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0).length === 4 && document.querySelector('#lanesScroll .track canvas.wave').clientHeight === " + str(g["wave"][0]))
+    assert g3["rows"] == g["rows"], "the four rows are as before"
+    host_app.set_viewport_size({"width": 1600, "height": 800})
+    host_app.evaluate("() => { setRowHeights({}); HT.waveFill = 0; setTrackHeight('medium', false); }")
+
+
+def test_a_row_height_of_the_user_wins(one):
+    one.set_viewport_size({"width": 1600, "height": 400})
+    g = settled(one, 400)
+    assert g["fill"] > 56
+    name = NAMES[0]
+    one.evaluate("n => { setRowHeights({ [n]: 1.5 }); }", name)   # the drag of the border of the row: a factor of the Track Height (56 px small)
+    g2 = waited(one, "() => HT.waveFill === 0")
+    assert g2["wave"] == [84], g2   # 56 * 1.5: the fill does not touch it
+    one.evaluate("() => setRowHeights({})")
+    g3 = waited(one, "() => HT.waveFill > 56")
+    assert g3["wave"] == g["wave"], (g, g3)
+
+
+def test_the_standalone_rows_keep_the_track_height(app, make_project):
+    app.set_viewport_size({"width": 1600, "height": 600})
+    open_project(app, make_project(tracks=FOUR[:1], seconds=6.0))
+    app.evaluate("() => setTrackHeight('small', false)")
+    app.wait_for_timeout(300)
+    idle(app)
+    g = app.evaluate(GEOM)
+    assert g["wave"] == [56] and g["fill"] == 0 and g["rows"][0] < g["free"] - 100, g
+    app.set_viewport_size({"width": 1600, "height": 800})
+    app.evaluate("() => setTrackHeight('medium', false)")

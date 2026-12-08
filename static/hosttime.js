@@ -198,6 +198,44 @@ HT.drawInfo = function (src, e) {
   ilSet("ilTime", !HT.on() ? `${fmt(e.t, 6)} s` : song === null ? "not in the song" : `${fmt(song, 6)} s`);
   if (HT.on()) ilSet("ilFile", `${fmt(e.t, 6)} s`);
 };
+/* #652 finding 4: in a DAW the rows share the free height of the panel. The wave lane of a row is as high as the Track Height says (the minimum), or higher
+   when the rows are fewer than the panel holds, up to HT_FILL_MAX px (400). A row with its own height (S.rowH: the drag of its border, the Zoom Toggle) is a choice of
+   the user: with any such row the fill is off. The part of a row that is not the wave lane (the spike lane, the velocity lane) is measured, not assumed.
+   Called after every measure of the geometry (a resize of the panel, rows that come or go, a new Track Height); true when the height changed. */
+const HT_FILL_MAX = 400;
+HT.waveFill = 0;   // 0 = no fill: the lanes are as high as the Track Height says
+HT.fill = function () {
+  if (!hostMode()) return false;
+  const sc = document.getElementById("lanesScroll");
+  if (!sc) return false;
+  const nominal = (TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium).wave;
+  let want = 0;
+  if (!Object.keys(S.rowH || {}).length) {
+    const rows = [...sc.querySelectorAll(".track")].filter(r => !r.classList.contains("hostHidden") && !r.classList.contains("hostMerged"));
+    if (rows.length) {
+      let extra = 0, headDriven = false;   // headDriven: a header taller than its lanes sets the height of the row (the fill would not show)
+      for (const r of rows) {
+        const w = r.querySelector("canvas.wave"), tl = r.querySelector(".tlanes");
+        extra += r.offsetHeight - w.clientHeight;   // not header driven: the row is its lanes (and its border)
+        if (r.offsetHeight > tl.offsetHeight + 1) headDriven = true;
+      }
+      let free = sc.clientHeight;
+      for (const c of sc.children) if (!c.classList.contains("track")) free -= c.offsetHeight;   // the state cards of the first open
+      const share = Math.floor((free - extra) / rows.length);
+      if (!headDriven && share > nominal) want = Math.min(share, HT_FILL_MAX);
+    }
+  }
+  if (want === HT.waveFill) return false;
+  HT.waveFill = want;
+  document.documentElement.style.setProperty("--wave-h", `${want || nominal}px`);
+  invalidate(F.SIZE | F.GL | F.NEAR);
+  return true;
+};
+HT.fillOff = function () {   // a row gets its own height: its factor is a factor of the Track Height, not of the fill
+  if (!HT.waveFill) return;
+  HT.waveFill = 0;
+  document.documentElement.style.setProperty("--wave-h", `${(TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium).wave}px`);
+};
 /* The DOM: the rows of merged sources are hidden, the header of a row shows the name of the DAW track. Called after the rows changed and
    after the page built its rows again. */
 HT.paint = function () {

@@ -324,6 +324,7 @@ function renderPresetRows(body) {   // one row per own preset: the name (renamed
 const ZOOM_TOGGLE_SPAN = 0.005;
 function rowHKey() { return S.rowH ? Object.entries(S.rowH).map(([n, h]) => n + "=" + h).join("|") : ""; }
 function setRowHeights(map) {   // map: track name -> factor of the global wave height (an override), {} = every row as the Track Height says; #167
+  if (Object.values(map).some(Boolean)) HT.fillOff();   // #652: a row with its own height is the user's choice: the rows of a DAW do not fill the panel
   S.rowH = {};
   for (const row of document.querySelectorAll("#lanesScroll .track")) {
     const f = map[row.dataset.name];

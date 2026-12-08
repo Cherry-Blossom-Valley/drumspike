@@ -121,6 +121,7 @@ function sizeKey() { return [GEO.laneW, GEO.rulerW, GEO.ovW, GEO.ovH, GEO.waveH,
 let _geoLanes = "";
 function onGeo() {   // the GL lanes are drawn again only when the lanes area or a row moved (not when, say, the status line wrapped)
   measureGeo();
+  if (hostMode() && HT.fill()) measureGeo();   // #652: the rows of a DAW fill the panel; the heights changed, so measure again
   const lanes = [GEO.scL, GEO.scT, GEO.scW, GEO.scH, GEO.waveX, GEO.top, ...Object.entries(GEO.rows).map(([n, g]) => n + g.wave)].join(",");
   const moved = lanes !== _geoLanes, sized = sizeKey() !== FR.sized;
   _geoLanes = lanes;

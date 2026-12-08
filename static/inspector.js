@@ -277,7 +277,10 @@ function toggleInspector() { setInspector(!S.inspector); setMsg(S.inspector ? "I
    step through the list; Small, Medium and Large are radio items. */
 const TRACK_HEIGHTS = { small: { spike: 34, wave: 56 }, medium: { spike: 34, wave: 120 }, large: { spike: 34, wave: 240 } };
 const HEIGHT_ORDER = ["small", "medium", "large"];
-function laneHeights() { return TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium; }
+function laneHeights() {
+  const h = TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium;
+  return HT.waveFill > h.wave ? { spike: h.spike, wave: HT.waveFill } : h;   // #652: in a DAW the rows may fill the panel (HT.fill; 0 with the mode off)
+}
 function setTrackHeight(name, save) {
   if (!TRACK_HEIGHTS[name]) return false;
   hostFitTouch("trackHeight");
@@ -285,6 +288,7 @@ function setTrackHeight(name, save) {
   const h = TRACK_HEIGHTS[name], st = document.documentElement.style;
   st.setProperty("--spike-h", `${h.spike}px`); st.setProperty("--wave-h", `${h.wave}px`);
   st.setProperty("--tart-size", name === "large" ? "65px" : "54px");   // #9: the header drawing scales with the height
+  HT.waveFill = 0;   // #652: the fill is measured again after the new height (the observer of the geometry)
   if (Object.keys(S.rowH).length) setRowHeights(S.rowH);   // #167: the factors follow the new global height (the zoom scales every lane)
   $("#lanesScroll").dataset.height = name;
   if (save !== false && B.appSettingsSet) B.appSettingsSet("track_height", name).catch(e => setMsg(`settings: ${errText(e)}`));
