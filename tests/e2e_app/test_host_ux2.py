@@ -299,3 +299,34 @@ def test_a_line_that_is_not_ready_keeps_its_row(firstopen):
 def test_the_standalone_page_has_no_count_in_the_header(app, make_project):
     open_project(app, make_project(tracks=TRACKS, seconds=6.0))
     assert app.evaluate("() => document.querySelectorAll('.hostCount, #hstLine').length") == 0
+
+
+# ---------------------------------------------------------------- finding 7: the merged handle only with two or more DAW tracks
+
+def deliver_state(ids):
+    ok = {"state": "ready", "n": 1, "why": ""}
+    off = {"state": "off", "n": 0, "why": "press to prepare"}
+    return {"gen": 1, "rows": [{"id": i, "name": i, "srcs": [NAMES[k]], "midi": ok, "spike": off, "audio": off} for k, i in enumerate(ids)],
+            "merged": ok, "used": {"spike": False, "audio": False}, "hint": "Drop at the start of the session, not at the clip"}
+
+
+def bar_kinds(page):
+    return page.evaluate("() => [...document.querySelectorAll('#dlvBar .dlvH')].map(e => e.dataset.kind)")
+
+
+def test_the_merged_midi_handle_is_there_with_two_tracks_and_not_with_one(host):
+    host.evaluate("() => { B.deliverTake = async () => ({ files: [] }); B.deliverWant = async () => null; DLV.init(); }")
+    host.evaluate("p => DLV.take(p)", deliver_state(["q1"]))
+    idle(host)
+    assert bar_kinds(host) == ["midi", "spike", "all"], "one DAW track: Drag merged MIDI would be the file of Drag MIDI"
+    host.evaluate("p => DLV.take(p)", dict(deliver_state(["q1", "q2"]), gen=2))
+    host.wait_for_function("() => document.querySelectorAll('#dlvBar .dlvH').length === 4")
+    assert bar_kinds(host) == ["midi", "spike", "all", "merged"]
+    host.evaluate("p => DLV.take(p)", dict(deliver_state(["q1"]), gen=3))
+    host.wait_for_function("() => document.querySelectorAll('#dlvBar .dlvH').length === 3")
+    host.evaluate("() => { DLV.st = null; DLV.paint(); }")
+
+
+def test_the_standalone_page_has_no_drag_handles(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    assert app.evaluate("() => document.querySelectorAll('#dlvBar, .dlvH').length") == 0

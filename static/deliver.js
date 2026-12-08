@@ -224,6 +224,7 @@ DLV.bar = function () {
     { kind: "all", label: "Drag all", get: all, items: () => itemsK(allKinds())(), extra: "A press prepares the spike and the audio spike items.", wants: [{ kind: "spike" }, { kind: "audio" }, { kind: "midi" }] },
     { kind: "merged", label: "Drag merged MIDI", get: merged, items: () => [{ row: "", kind: "merged" }], extra: "One MIDI track with all drums. " + DLV_TEMPO, wants: [{ kind: "merged" }] },
   ];
+  if (rows().length < 2) defs.splice(defs.findIndex(d => d.kind === "merged"), 1);   // #652: with one DAW track the merged MIDI is the file of Drag MIDI: no second handle
   const hs = defs.map(d => DLV.handle(d.label, d.kind, d.get, d.items, d.extra, d.wants));
   const hint = document.createElement("span"); hint.id = "dlvHint"; hint.className = "dlvHint"; hint.textContent = DLV_HINT;
   bar._hs = hs; bar._hint = hint;
