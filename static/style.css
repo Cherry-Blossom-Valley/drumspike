@@ -668,3 +668,6 @@ body.host .hstRetry, body.host .hstRetryAll { flex: 0 0 auto; }
 /* #652 finding 3: the role line of a row header opens role and note (host mode only) */
 body.host .thead .tnote { cursor: pointer; }
 body.host .thead .tnote:hover { color: var(--text); text-decoration: underline; }
+/* #652 finding 6: the count of hits in the row header; the line "The track is ready: N hits" leaves the layout once the track is ready (it stays in the page for a screen reader and for the plugin check) */
+body.host .hostCount { margin-left: 8px; color: var(--dim); font-size: 10px; white-space: nowrap; }
+body.host .hstLine[data-state="done"] { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

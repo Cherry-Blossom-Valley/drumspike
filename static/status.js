@@ -59,6 +59,7 @@ function updateStatus() {   // P3-14b: the status bar is short; the info line ha
   mxRefresh();   // #157: the other mics of the selected hit
   selShellSync();   // #158 (rank 9): the selection-dependent menu items follow the selection
   trainingSync();   // #343
+  if (hostMode()) HT.paintCounts();   // #652: the count in the header of a DAW track follows the edits
   HT.noteOutside();   // #555: the hits that no clip of a DAW track shows (nothing with the mode off)
   lnRowNote();   // #587: a file of a DAW track that does not follow its Learn marks yet (nothing with the mode off)
 }

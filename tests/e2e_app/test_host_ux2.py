@@ -258,3 +258,44 @@ def test_the_standalone_page_shows_all_three_rows_by_default(app, make_project):
     app.evaluate("() => { TM.ui.tempo = TM.ui.meter = TM.ui.beats = null; tmApplyUi(true); }")
     idle(app)
     assert app.evaluate("() => [...document.querySelectorAll('#mapRulers .mrow')].filter(r => r.offsetHeight > 0).map(r => r.dataset.ruler)") == ["tempo", "meter", "beats"]
+
+
+# ---------------------------------------------------------------- finding 6: the count in the row header, no full-width ready line
+
+def ready(page, hits):
+    rows = [{"id": "q1", "name": "Drums", "srcs": [NAMES[0]], "state": "done", "text": f"Drums: {hits} hits", "hits": hits, "old_hits": False, "retry": False}]
+    page.evaluate("p => HST.take(p)", {"gen": 1, "doc_id": "d1", "doc": {"state": "done", "text": f"The track is ready: {hits} hits.", "n": 0, "m": 1, "hits": hits, "attention": 0}, "rows": rows})
+    idle(page)
+
+
+@pytest.fixture
+def firstopen(host):
+    host.evaluate("""() => { B.hostStates = async () => null; B.hostRetry = async () => ({ ok: true, started: [], refused: [] }); HST.init(); }""")
+    yield host
+    host.evaluate("() => { HST.st = null; HST.gen = -1; HST.error = ''; HST.paint(); }")
+
+
+def test_the_hit_count_is_in_the_row_header_and_the_ready_line_takes_no_room(firstopen):
+    host = firstopen
+    take(host, clips(0.0))   # one DAW track, one clip over the whole audio: both stored hits (1.0 s, 3.0 s) are in it
+    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .tname .hostCount') == "2 hits"
+    ready(host, 2)
+    box = host.evaluate("""() => { const e = document.getElementById('hstLine'), r = e.getBoundingClientRect(); return { text: e.querySelector('.hstText').textContent, state: e.dataset.state, w: r.width, h: r.height, shown: getComputedStyle(e).display !== 'none' }; }""")
+    assert box["text"] == "The track is ready: 2 hits." and box["state"] == "done", box   # the plugin check reads this text and this state
+    assert box["h"] <= 1 and box["w"] <= 1 and box["shown"], "the line stays in the page for a screen reader, but takes no row"
+    # an edit changes the count at once: a hit leaves the clip (the clip now ends at 2.0 s: only the hit at 1.0 s is in it)
+    take(host, dict(clips(0.0), gen=2, rows=[{"id": "q1", "name": "Drums", "srcs": [NAMES[0]], "clips": [{"src": NAMES[0], "a": 0.0, "b": 2.0, "s": 0.0, "k": 1.0}]}]))
+    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .tname .hostCount') == "1 hit"
+
+
+def test_a_line_that_is_not_ready_keeps_its_row(firstopen):
+    host = firstopen
+    rows = [{"id": "q1", "name": "Drums", "srcs": [NAMES[0]], "state": "analysing", "text": "Drums: analysing", "hits": 0, "old_hits": False, "retry": False}]
+    host.evaluate("p => HST.take(p)", {"gen": 1, "doc_id": "d1", "doc": {"state": "analysing", "text": "Analysing: 0 of 1 track.", "n": 0, "m": 1, "hits": 0, "attention": 0}, "rows": rows})
+    idle(host)
+    assert host.evaluate("() => document.getElementById('hstLine').getBoundingClientRect().height") > 10
+
+
+def test_the_standalone_page_has_no_count_in_the_header(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    assert app.evaluate("() => document.querySelectorAll('.hostCount, #hstLine').length") == 0

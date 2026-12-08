@@ -211,6 +211,7 @@ function setupTrackDrag(row) {
   });
 }
 function refreshCounts(track) {   // the header counts of one track, or of every track
+  if (hostMode()) HT.paintCounts();   // #652: the count of the DAW track in its header
   for (const name of track ? [track] : S.order) {
     const row = rowOf(name);
     if (!row) continue;
