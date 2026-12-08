@@ -1142,8 +1142,19 @@
     return o;
   }
   function hostAsk(kind, extra) { post(Object.assign({ kind: kind }, extra || {})); }
+  /* The rows move when the toolbar wraps (the labels of the drag handles change when the first state of the plugin arrives): a native click goes to the
+     point that was measured, so the click waits until the first state is in and the box of the target and the top of the rows have stood still for 500 ms. */
+  async function layoutStill(el) {
+    for (var k = 0; k < 100 && typeof DLV !== "undefined" && B.hostMode && !DLV.st; k++) await sleepM(100);
+    var last = "", still = 0;
+    for (var j = 0; j < 150 && still < 5; j++) {
+      var q = el.getBoundingClientRect(), rl = document.getElementById("ruler"), key = [q.left, q.top, q.width, q.height, rl ? rl.getBoundingClientRect().top : 0].map(Math.round).join(",");
+      still = key === last ? still + 1 : 0; last = key; await sleepM(100);
+    }
+  }
   async function pointerClick(el, fx, fy, count) {   // a real click of the pointer: the host sends the NSEvents
-    el.scrollIntoView({ block: "nearest" }); await sleepM(200);
+    el.scrollIntoView({ block: "nearest" }); await sleepM(200); await layoutStill(el);
+    el.scrollIntoView({ block: "nearest" }); await sleepM(50);
     var r = el.getBoundingClientRect();
     hostAsk("host-click", { x: r.left + r.width * fx, y: r.top + r.height * fy, count: count });
   }
@@ -1190,6 +1201,7 @@
     var names = S.order.slice(), steps = [];
     if (T.fault === "stale-geometry") {   // the fault run: the page as it was before #559, the key of the sizes without the measured height of the rows
       window.sizeKey = function () { return [GEO.laneW, GEO.rulerW, GEO.ovW, GEO.ovH, GEO.waveH, GEO.spikeH, GEO.dpr, rowHKey(), VL.on ? VL.h : 0].join(","); };
+      if (typeof HT !== "undefined" && HT.fill) { HT.fill = function () { return false; }; if (HT.fillOff) HT.fillOff(); }   // #652: the rows fill the panel, so the heights follow the window and the old key is never wrong; the fault run needs rows of their own height (HT and DLV are top-level consts: not on window)
     }
     function centre() {   // a view of 500 ms with a hit of every track in it
       var t = null;
