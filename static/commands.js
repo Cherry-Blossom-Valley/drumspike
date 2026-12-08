@@ -367,15 +367,22 @@ function bindRowResize(row, name, hd) {   // hd: the handle; the row's lower bor
   hd.addEventListener("pointerdown", ev => {
     if (ev.button !== 0) return;
     if (VL.on) { vlResize(ev); return; }   // #437: with the velocity lane on, the handle is at its bottom edge and drags the lane's height
-    drag = { y: ev.clientY, f0: rowHeightOf(name), px0: rowHeightPx(name), f: rowHeightOf(name) };
+    const wv = row.querySelector("canvas.wave");
+    drag = { y: ev.clientY, f0: rowHeightOf(name), px0: HT.waveFill && wv ? wv.clientHeight : rowHeightPx(name), f: rowHeightOf(name) };   // #652: in a DAW the height of a filled row is the measured one
     hd.setPointerCapture(ev.pointerId);
     ev.preventDefault(); ev.stopPropagation();
   });
   hd.addEventListener("pointermove", ev => {
     if (!drag) return;
     const px = Math.min(1200, Math.max(24, drag.px0 + ev.clientY - drag.y));
+    HT.fillOff();   // #652: the row has its own height now: the factor is a factor of the Track Height, not of the fill
     drag.f = px / laneHeights().wave;
     setRowHeights({ ...S.rowH, [name]: drag.f });
+    // #652 finding 8: the list scrolls with the drag. The lower edge stays under the pointer, and at the lower border of the list when the pointer is below it, so
+    // the edge never leaves the view (it did: the row grew under the border, the list stayed, and the handle was out of reach).
+    const sc = $("#lanesScroll"), hr = hd.getBoundingClientRect(), bottom = sc.getBoundingClientRect().bottom - hr.height / 2 - 1;
+    const d = hr.top + hr.height / 2 - Math.min(ev.clientY, bottom);
+    if (Math.abs(d) >= 1) sc.scrollTop += d;
   });
   const end = () => {
     if (!drag) return;
