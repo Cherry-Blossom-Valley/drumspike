@@ -297,6 +297,25 @@ def test_the_standalone_help_has_no_daw_path(plain):
     assert plain.evaluate("() => document.getElementById('dawSteps')") is None
 
 
+def test_the_first_open_line_follows_the_tracks_without_a_reload(host):
+    """#644: the DAW sends its rows after the page started, so the line made at the start must change by itself: step 1 (no track), step 2 (a track,
+    no hit), step 3 (hits). The state is set BEFORE the line exists in the older test; here it changes while the line is shown. Each wait is false before its action."""
+    text = "() => document.getElementById('hostIntro')?.textContent ?? ''"
+    host.evaluate("""async () => { document.getElementById('hostIntro')?.remove(); await B.appSettingsSet('host_intro_done', false);
+        window.__keep = [S.order, S.events, S.sel]; S.order = []; S.events = {}; S.sel = null; await hostIntroInit(); }""")
+    try:
+        assert host.evaluate(text).startswith("Step 1 of 5")
+        host.evaluate("() => { S.order = window.__keep[0]; S.events = {}; updateStatus(); }")   # a track arrives, no hit yet
+        host.wait_for_function("() => document.getElementById('hostIntro').textContent.startsWith('Step 2 of 5')")
+        assert "analysis" in host.evaluate(text)
+        host.evaluate("() => { S.events = { [S.order[0]]: [{ t: 1, v: 100 }] }; updateStatus(); }")   # the analysis ends
+        host.wait_for_function("() => document.getElementById('hostIntro').textContent.startsWith('Step 3 of 5')")
+        host.evaluate("() => { S.order = []; S.events = {}; updateStatus(); }")   # and back: no track
+        host.wait_for_function("() => document.getElementById('hostIntro').textContent.startsWith('Step 1 of 5')")
+    finally:
+        host.evaluate("() => { [S.order, S.events, S.sel] = window.__keep; document.getElementById('hostIntro')?.remove(); updateStatus(); }")
+
+
 def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_action(host):
     # #644: the line names the step the user is at. No track = step 1, tracks with no hit = step 2, hits = step 3.
     def intro_with(setup):

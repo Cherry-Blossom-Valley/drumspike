@@ -52,6 +52,7 @@ function updateStatus() {   // P3-14b: the status bar is short; the info line ha
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
   $("#stSel").textContent = e ? `${trackLabel(S.sel.track)}: hit ${S.sel.index + 1}/${S.events[S.sel.track].length}${cut ? " · deactivated" : ""}` : "no selection";
   ensureSelTrack();   // P4-39c
+  hostIntroRefresh();   // #644: the first-open line names the step of the tracks as they are now (host mode only)
   drawInfo();
   syncInspector();   // P3-14a: the Inspector follows the selected track
   lnInspector();   // P4-6a: the Learn row (buttons follow the selection)
