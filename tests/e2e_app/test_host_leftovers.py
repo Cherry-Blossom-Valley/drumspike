@@ -339,3 +339,16 @@ def test_a_change_of_the_audio_says_what_happened_and_that_hand_edits_are_kept(h
 def test_the_standalone_page_says_nothing_about_the_audio_of_the_daw(plain):
     plain.evaluate("() => { setMsg('unchanged'); hostAudioChanged(['Snare Top']); }")
     assert plain.locator("#stMsg").inner_text() == "unchanged"
+
+
+# ---------------------------------------------------------------- #569: the places that still showed the key
+
+def test_the_other_mics_panel_shows_the_name_of_the_daw_track(host):
+    r = host.evaluate("""() => {
+      const out = {}, text = id => document.querySelector(id).textContent;
+      S.sel = { track: "Kick In", index: 0 }; MX.on = true; mxRefresh();
+      out.mics = [...document.querySelectorAll("#micsPanel .mxName")].map(e => e.textContent);
+      S.sel = null; MX.on = false; mxRefresh();
+      return out;
+    }""")
+    assert sorted(r["mics"]) == ["Drum B", "Drum C", "Drum D"], r

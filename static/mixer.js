@@ -131,7 +131,7 @@ function markTrackChannels(names, channels) {
 function resetSelectedMix() {   // Track > Reset Volume and Pan
   if (hostAbsent("audio")) return;
   const n = needTrack(); if (!n) return;
-  setTrackMix(n, 0, 0); setMsg(`${n}: volume 0 dB, pan centre`);
+  setTrackMix(n, 0, 0); setMsg(`${trackLabel(n)}: volume 0 dB, pan centre`);
 }
 function setMasterDb(db, send) {
   S.masterDb = Math.round(Math.max(-120, Math.min(12, db)) * 10) / 10;

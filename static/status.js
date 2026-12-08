@@ -167,7 +167,7 @@ function infoFieldApply(which) {   // Return in a field: the value is applied as
   const n = parseInt(text, 10), trk = S.sel.track, t = S.tracks[trk];
   if (which === "sample") {
     const last = (t.n_samples || Infinity) - 1, smp = Math.min(n, last);
-    if (smp !== n) setMsg(`sample ${n} is after the end of ${trk}: set to ${smp}`);
+    if (smp !== n) setMsg(`sample ${n} is after the end of ${trackLabel(trk)}: set to ${smp}`);
     setHitTime(trk, S.sel.index, smp / t.sr);
   } else {
     const v = Math.max(1, Math.min(127, n));

@@ -350,8 +350,8 @@ async function audition(loop, hit, shot) {   // loop: Shift; hit: {track, t} of 
       AU.until = performance.now() + ms;
       AU.timer = setTimeout(() => { if (tok === AU.tok) { AU.on = false; AU.timer = null; } }, ms);
     }
-    setMsg(g.shot ? `one-shot of ${g.track}: ${g.t1.toFixed(3)} s`
-      : g.range ? `audition ${g.track} ${g.t0.toFixed(3)} to ${g.t1.toFixed(3)} s (loop)` : `audition ${g.track} ${g.hit.toFixed(3)} s${looped ? " (loop)" : ""}`);
+    setMsg(g.shot ? `one-shot of ${trackLabel(g.track)}: ${g.t1.toFixed(3)} s`
+      : g.range ? `audition ${trackLabel(g.track)} ${g.t0.toFixed(3)} to ${g.t1.toFixed(3)} s (loop)` : `audition ${trackLabel(g.track)} ${g.hit.toFixed(3)} s${looped ? " (loop)" : ""}`);
     if (r && r.note) setMsg(r.note);
   } catch (e) {
     if (tok === AU.tok) auReset();

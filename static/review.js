@@ -135,7 +135,7 @@ function mxRefresh() {   // the panel: one row per other track, filled from the 
     const row = document.createElement("div"), head = document.createElement("span"), label = document.createElement("span"), gain = document.createElement("span"), c = document.createElement("canvas");
     row.className = "mxRow"; row.dataset.name = n;
     head.className = "mxHead";
-    label.className = "mxName"; label.textContent = n;
+    label.className = "mxName"; label.textContent = trackLabel(n);
     gain.className = "mxGain";   // the normalisation gain of the lane, set by mxDraw
     head.append(label, gain);
     c.className = "mxCan"; c.width = MX_W; c.height = MX_H;

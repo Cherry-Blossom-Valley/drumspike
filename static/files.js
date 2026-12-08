@@ -135,7 +135,7 @@ async function relinkTrack(name) {
   const t = S.tracks[name];
   let start = "";   // begin where the file was last seen
   try { const src = (await B.projectGet(S.sid)).tracks[name].source; if (src && src.path) start = src.path.replace(/\/[^/]*$/, ""); } catch(e) {}
-  const pick = await pickFolder({ title: `Relink ${name} (${t.status})`, file: true, start,
+  const pick = await pickFolder({ title: `Relink ${trackLabel(name)} (${t.status})`, file: true, start,
     hint: "Browse to the folder that holds the audio file and pick it. Size and head hash must match the original; a different file needs 'Relink anyway'." });
   if (!pick) return;
   const path = joinPath(pick.dir, pick.file);
@@ -145,12 +145,12 @@ async function relinkTrack(name) {
     try { r = await post(false); }
     catch(e) {
       if (!/^409/.test(e.message)) throw e;
-      const a = await askConfirm({ title: "File does not match", msg: `${path} does not match the original source of ${name} (size or head hash differ). Relink anyway? The track's sample rate and length are refreshed from this file; its hit times stay as they are.`,
+      const a = await askConfirm({ title: "File does not match", msg: `${path} does not match the original source of ${trackLabel(name)} (size or head hash differ). Relink anyway? The track's sample rate and length are refreshed from this file; its hit times stay as they are.`,
         buttons: [{act:"force", label:"Relink anyway", cls:"primary"}, {act:"cancel", label:"Cancel"}] });
       if (a !== "force") { setMsg("relink cancelled"); return; }
       r = await post(true);
     }
-    setMsg(`relinked ${name} -> ${path}` + (r.matched ? "" : " (different file)"));
+    setMsg(`relinked ${trackLabel(name)} -> ${path}` + (r.matched ? "" : " (different file)"));
     await loadProject();
   } catch(e) { setMsg(`relink failed: ${e.message}`, "error"); }
 }
@@ -201,11 +201,11 @@ function showRelinkResult(r, folder) {
   const amb = $("#relinkAmbiguous"), mis = $("#relinkMissing"); amb.innerHTML = ""; mis.innerHTML = "";
   for (const a of r.ambiguous) {
     const row = document.createElement("div"); row.className = "rlRow";
-    const nm = document.createElement("div"); nm.className = "rlName"; nm.textContent = `${a.track}${a.layer ? " (layer one-shot)" : ""}: more than one file matches. Pick the right one.`; row.appendChild(nm);
+    const nm = document.createElement("div"); nm.className = "rlName"; nm.textContent = `${trackLabel(a.track)}${a.layer ? " (layer one-shot)" : ""}: more than one file matches. Pick the right one.`; row.appendChild(nm);
     for (const path of a.candidates) {
-      const b = document.createElement("button"); b.className = "btn mini rlPick"; b.textContent = path; b.title = `Link ${a.track} to this file`;   // textContent: paths are data
+      const b = document.createElement("button"); b.className = "btn mini rlPick"; b.textContent = path; b.title = `Link ${trackLabel(a.track)} to this file`;   // textContent: paths are data
       b.onclick = async () => {
-        try { if (a.layer) await B.layerSet(S.sid, a.track, { path }); else await B.relink(S.sid, a.track, path, false); row.remove(); await loadProject(); setMsg(`relinked ${a.track}${a.layer ? " (layer)" : ""} -> ${path}`); }
+        try { if (a.layer) await B.layerSet(S.sid, a.track, { path }); else await B.relink(S.sid, a.track, path, false); row.remove(); await loadProject(); setMsg(`relinked ${trackLabel(a.track)}${a.layer ? " (layer)" : ""} -> ${path}`); }
         catch(e) { setMsg(`relink failed: ${errText(e)}`, "error"); }
       };
       row.appendChild(b);
@@ -214,7 +214,7 @@ function showRelinkResult(r, folder) {
   }
   for (const x of r.missing) {
     const row = document.createElement("div"); row.className = "rlRow";
-    const nm = document.createElement("div"); nm.className = "rlName"; nm.textContent = `${x.track}${x.layer ? " (layer one-shot)" : ""}: not found in this folder.`;
+    const nm = document.createElement("div"); nm.className = "rlName"; nm.textContent = `${trackLabel(x.track)}${x.layer ? " (layer one-shot)" : ""}: not found in this folder.`;
     const b = document.createElement("button"); b.className = "btn mini"; b.textContent = "Pick the file…"; b.style.marginLeft = "8px";
     b.onclick = () => x.layer ? lyChoose(x.track) : relinkTrack(x.track);
     nm.appendChild(b); row.appendChild(nm);

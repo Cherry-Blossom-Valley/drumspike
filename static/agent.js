@@ -241,7 +241,7 @@
     if (_pattern[track] && _pattern[track].key === key) return _pattern[track].pat;
     const sp = patSpans(sr), rows = [];
     if (evs.length >= PAT_MIN_HITS) {
-      setMsg(`agent: learning the pattern of ${track} from its clear hits`);
+      setMsg(`agent: learning the pattern of ${trackLabel(track)} from its clear hits`);
       for (const e of evs) {
         const hit = sampleOf(track, e), r = await B.samples(S.sid, track, Math.max(0, hit - sp.line), hit + sp.peak);
         if (r && r.data) rows.push({ x: r.data, at: hit - r.start });
@@ -321,7 +321,7 @@
     look(track, index, opts) {
       const o = opts || {};
       /* #388: the user watches the window, so each helper names its step in the status line (the skill asks for it) */
-      if (S.events[track] && S.events[track][index]) setMsg(`agent: looking at ${track} hit ${index + 1}/${S.events[track].length}`);
+      if (S.events[track] && S.events[track][index]) setMsg(`agent: looking at ${trackLabel(track)} hit ${index + 1}/${S.events[track].length}`);
       return view(track, index, o.before_ms === undefined ? SAMPLE_BEFORE_MS : o.before_ms, o.after_ms === undefined ? SAMPLE_AFTER_MS : o.after_ms, o);
     },
     /* the 20 ms view, for deletes and bleed questions */
@@ -336,7 +336,7 @@
         else select(track, index);
         const ok = await nudgeSelected(samples);
         const at = S.sel && S.sel.track === track ? S.sel.index : index;
-        if (ok) setMsg(`agent: moved ${track} hit ${at + 1}/${S.events[track].length} by ${samples} samples`);
+        if (ok) setMsg(`agent: moved ${trackLabel(track)} hit ${at + 1}/${S.events[track].length} by ${samples} samples`);
         return { moved: !!ok, index: at, from, to: sampleOf(track, S.events[track][at]) };
       });
     },
@@ -354,7 +354,7 @@
        height, format, image}; `image` is a PNG data URL. */
     async render(track, index, opts) {
       const o = opts || {};
-      if (S.events[track] && S.events[track][index]) setMsg(`agent: rendering ${track} hit ${index + 1}/${S.events[track].length}`);
+      if (S.events[track] && S.events[track][index]) setMsg(`agent: rendering ${trackLabel(track)} hit ${index + 1}/${S.events[track].length}`);
       const v = await view(track, index, o.before_ms === undefined ? SAMPLE_BEFORE_MS : o.before_ms,
         o.after_ms === undefined ? SAMPLE_AFTER_MS : o.after_ms, o);
       const px = Math.max(1, Math.min(32, Math.round((v.trainingView && v.trainingView.px_per_sample) || 1)));
