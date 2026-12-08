@@ -234,6 +234,14 @@ function hostIntroText() {
   if (!order.length) return HOST_INTRO_TEXT;
   return order.some(n => ((S.events || {})[n] || []).length > 0) ? HOST_INTRO_CHECK : HOST_INTRO_WAIT;
 }
+/* #644: the rows of the DAW and their hits arrive after the line is made, so the line is set again while it is shown (updateStatus calls this after a
+   load, an analysis and an edit of hits): step 1 -> 2 -> 3 with no reload. A line that the first action removed has no element and stays away. */
+function hostIntroRefresh() {
+  const el = hostMode() ? document.getElementById("hostIntro") : null;
+  if (!el) return;
+  const t = hostIntroText();
+  if (el.textContent !== t) el.textContent = t;
+}
 async function hostIntroInit() {
   if (!hostMode() || document.getElementById("hostIntro")) return;
   let done = false;
