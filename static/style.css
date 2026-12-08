@@ -494,6 +494,25 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 #exportModal .modal-box { width: 460px; }
 #exportModal .exActions { position: sticky; bottom: -18px; margin: 8px -18px -18px; padding: 8px 18px; background: var(--panel2); border-top: 1px solid var(--line); }   /* #631: the buttons stay in a small view (the body scrolls) */
 body.host #exportModal .modal-box { max-height: 96vh; }
+/* #644 finding 8: a DAW panel is wide and low (1890 x 380, 1100 x 300). From 900 px the dialog lays out in three columns (tracks and folder | formats | note) so the note,
+   the line "No file will be replaced.", the buttons and the drop hint show with no scroll. The sizes are for body.host only; the standalone dialog is not touched. */
+@media (min-width: 900px) {
+  body.host #exportModal .modal-box { width: min(1040px, calc(100vw - 24px)); box-sizing: border-box; padding: 8px 12px; max-height: calc(100vh - 8px);
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.4fr); column-gap: 16px; grid-template-rows: auto auto 1fr auto; align-items: start; }
+  body.host #exportModal h3 { grid-column: 1; grid-row: 1; margin: 0 0 2px; font-size: 14px; }
+  body.host #exportModal #exSecTracks { grid-column: 1; grid-row: 2; }
+  body.host #exportModal #exDestSec { grid-column: 1; grid-row: 3; }
+  body.host #exportModal #exSecFormats { grid-column: 2; grid-row: 1 / 4; }
+  body.host #exportModal #exNotes { grid-column: 3; grid-row: 1 / 4; padding-top: 2px; }
+  body.host #exportModal .exActions { grid-column: 1 / -1; grid-row: 4; position: static; margin: 4px 0 0; padding: 6px 0 0; }
+  body.host #exportModal .exSec { margin: 3px 0; }
+  body.host #exportModal .exLbl { margin-bottom: 1px; }
+  body.host #exportModal .exRow { padding: 0; font-size: 12px; }
+  body.host #exportModal .exSub { margin-left: 20px; }
+  body.host #exportModal #exNotes p { margin: 0 0 4px; font-size: 12px; }
+  body.host #exportModal .exResult { margin: 2px 0; }
+  body.host #exportModal .exDragHint { margin: 0; }
+}
 #exportModal .exSec { margin: 8px 0; }
 #exportModal .exLbl { font-size: 11px; color: var(--dim); margin-bottom: 3px; text-transform: uppercase; letter-spacing: .04em; }
 #exportModal .exRow { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }

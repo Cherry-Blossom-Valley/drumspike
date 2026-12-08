@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Drum Spike</title>
-<link rel="stylesheet" href="/style.css?v=48">
+<link rel="stylesheet" href="/style.css?v=49">
 <link rel="stylesheet" href="/shell.css?v=4">
 </head>
 <body>
@@ -209,13 +209,13 @@
 <div id="exportModal" class="modal hidden">
   <div class="modal-box">
     <h3>Export</h3>
-    <div class="exSec">
+    <div class="exSec" id="exSecTracks">
       <div class="exLbl">Tracks</div>
       <label class="exRow"><input type="radio" name="exScope" id="exScopeAll" value="all"> <span id="exAllText">All tracks</span></label>
       <label class="exRow"><input type="radio" name="exScope" id="exScopeSel" value="selected"> <span id="exSelText">Selected track</span></label>
       <div id="exSkipped" class="hint"></div>
     </div>
-    <div class="exSec">
+    <div class="exSec" id="exSecFormats">
       <div class="exLbl">Formats</div>
       <label class="exRow"><input type="checkbox" id="exMidi"> MIDI (.mid)</label>
       <div id="exMidiOpts" class="exSub">
@@ -240,11 +240,13 @@
         <button id="exReset" class="btn mini" title="Back to Exports/ in the project folder">Reset</button>
       </div>
     </div>
+    <div id="exNotes">
     <p id="exHostWarn" class="hint exWarn hidden"></p>
     <p id="exHostNote" class="hint hidden"></p>
     <p id="exReplace" class="hint"></p>
     <p id="exProblem" class="hint exWarn"></p>
     <div id="exResult" class="exResult hidden"><span id="exResultText"></span> <button id="exReveal" class="btn mini">Show in Finder</button></div>
+    </div>
     <div class="modal-actions exActions">
       <div id="exDrags" class="exDrags">
         <div id="exDragMidi" class="exDrag hidden" data-kind="midi" data-state="disabled" title="Drag the exported MIDI into your DAW"><span class="exIcon">♪</span><span class="exDragLbl">Drag MIDI</span><span class="exDragN"></span><span class="exDragW hidden" title="No tempo set: the drag writes the default 120 BPM">120 BPM</span></div>
