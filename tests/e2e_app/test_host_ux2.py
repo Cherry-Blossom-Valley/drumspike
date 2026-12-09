@@ -141,7 +141,7 @@ def test_the_standalone_row_header_and_inspector_are_as_before(app, make_project
 # ---------------------------------------------------------------- finding 4: the rows fill the panel
 
 GEOM = """() => { const sc = document.getElementById('lanesScroll'), rows = [...sc.querySelectorAll('.track')].filter(r => r.offsetHeight > 0);
-  return { free: sc.clientHeight, scroll: sc.scrollHeight, rows: rows.map(r => r.offsetHeight), wave: rows.map(r => r.querySelector('canvas.wave').clientHeight),
+  return { free: sc.clientHeight - parseFloat(getComputedStyle(sc).paddingBottom), scroll: sc.scrollHeight, rows: rows.map(r => r.offsetHeight), wave: rows.map(r => r.querySelector('canvas.wave').clientHeight),
     store: rows.map(r => r.querySelector('canvas.wave').height), dpr: devicePixelRatio, fill: HT.waveFill, th: S.trackHeight }; }"""
 
 
@@ -173,7 +173,7 @@ def waited(page, cond):
 def test_one_row_takes_the_free_height_and_stops_at_the_limit(one):
     one.set_viewport_size({"width": 1600, "height": 400})
     g = settled(one, 400)
-    assert abs(g["rows"][0] - g["free"]) <= 1 and g["scroll"] == g["free"], g   # the row ends where the panel ends: no empty space, no scroll bar
+    assert abs(g["rows"][0] - g["free"]) <= 1 and g["scroll"] == g["free"] + 5, g   # #655: 5 px of room under the last row; the row ends where the panel ends: no empty space, no scroll bar
     assert 56 < g["wave"][0] < 400 and g["store"][0] == g["wave"][0], g   # the wave lane grew; its drawing store has the same height
     # a taller window: every pixel goes to the lane up to the limit of 400 px
     one.set_viewport_size({"width": 1600, "height": 440})
@@ -189,7 +189,7 @@ def test_rows_share_the_height_and_follow_tracks_that_come_and_go(host_app, make
     host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
     host_app.evaluate("() => setTrackHeight('small', false)")
     g = settled(host_app, 600)
-    assert len(g["rows"]) == 4 and g["scroll"] == g["free"], g
+    assert len(g["rows"]) == 4 and g["scroll"] == g["free"] + 5, g
     assert 56 <= g["wave"][0] and max(g["rows"]) - min(g["rows"]) <= 1 and g["free"] - sum(g["rows"]) in range(0, 4), g   # four equal rows share the panel
     host_app.evaluate("n => hostSelHidden(n)", NAMES[2:])   # two DAW tracks leave: the other two take the room
     g2 = waited(host_app, "() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0).length === 2 && HT.waveFill > 0 && document.querySelector('#lanesScroll .track canvas.wave').clientHeight > " + str(g["wave"][0]))

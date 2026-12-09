@@ -675,8 +675,8 @@ body.host .hstLine[data-state="done"] { position: absolute; width: 1px; height: 
 /* #655: the state text of a drag handle changes after the load ("preparing…" -> "4 files ready", "press to prepare"). The text has the width of its longest form, so the
    toolbar does not grow, wrap and move the rows by a line when the first state of the plugin arrives. */
 body.host .dlvBar .dlvH:not(.dlvTile) .dlvT { display: block; }
-body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="midi"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="merged"] .dlvT { min-width: 13ch; }
-body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="spike"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="all"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="audio"] .dlvT { min-width: 16ch; }
+body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="midi"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="merged"] .dlvT { min-width: 5.2em; }
+body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="spike"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="all"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="audio"] .dlvT { min-width: 7.1em; }
 
 /* #655: the lower edge of a row is also a grab zone below the row (the row border and 4 px under it): a drag from 1 px below the edge did nothing, 2 px above it worked.
    The zone is a child of the row (the lanes clip their own children); under the last row it lies in the padding of the list. */
