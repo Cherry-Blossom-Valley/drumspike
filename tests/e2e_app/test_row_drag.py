@@ -63,7 +63,7 @@ def test_the_last_row_follows_the_pointer_and_the_list_scrolls_with_it(request, 
     jumps = [abs(b - a) for a, b in zip([before["top"]] + tops, tops)]
     assert max(jumps) <= step + 2, (jumps, step)   # the list scrolls with the drag, no jump
     assert after["edge"] <= after["scBottom"] + 1 and after["handleY"] <= after["scBottom"], after   # the lower edge is in view and can be grabbed again
-    assert after["rowH"] is not None and abs(after["top"] - after["max"]) <= 2, after
+    assert after["rowH"] is not None and abs(after["top"] - after["max"]) <= 7, after   # #655: 5 px of room under the last row (its grab zone), the edge stays at the lower border of the list
     restore(page)
 
 
@@ -74,4 +74,47 @@ def test_a_filled_row_keeps_its_height_at_the_start_of_the_drag(request, make_pr
     before, tops, waves, after = drag_last(page, dy)
     assert before["wave"] > 56 and abs(waves[0] - (before["wave"] + dy / 8)) <= 2, (before, waves)   # no jump from the fill to the Track Height at the first move
     assert after["wave"] - before["wave"] == pytest.approx(dy, abs=2), (before, after)
+    restore(page)
+
+
+# ---------------------------------------------------------------- #655 3: the grab zone of the lower edge reaches below the row
+
+@pytest.mark.parametrize("mode", ["host", "plain"])
+@pytest.mark.parametrize("offset", [1, 3, -2])
+def test_a_drag_that_starts_just_below_or_above_the_lower_edge_of_the_last_row_makes_it_taller(request, make_project, mode, offset):
+    page = opened(request, make_project, mode, 500, SIX)
+    page.evaluate("() => { const sc = document.getElementById('lanesScroll'); sc.scrollTop = sc.scrollHeight; }")
+    idle(page)
+    before = page.evaluate(MEASURE)
+    box = page.evaluate("() => { const rows = [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0), l = rows[rows.length - 1].querySelector('.tlanes').getBoundingClientRect(); return { x: l.left + l.width / 2, bottom: l.bottom }; }")
+    y0 = box["bottom"] + offset   # the pixel rows of the lower border: below the row (+1, +3) and 2 px inside it (-2)
+    assert y0 < before["scBottom"], "the point is inside the list"
+    page.mouse.move(box["x"], y0)
+    page.mouse.down()
+    for i in range(1, 6):
+        page.mouse.move(box["x"], y0 + 8 * i)
+        page.wait_for_timeout(50)
+    page.mouse.up()
+    idle(page)
+    after = page.evaluate(MEASURE)
+    assert after["wave"] - before["wave"] == pytest.approx(40, abs=2), (before, after)
+    restore(page)
+
+
+@pytest.mark.parametrize("mode", ["host", "plain"])
+def test_a_press_far_below_the_last_row_does_not_start_a_drag(request, make_project, mode):
+    page = opened(request, make_project, mode, 500, SIX)
+    page.evaluate("() => { const sc = document.getElementById('lanesScroll'); sc.scrollTop = sc.scrollHeight; }")
+    idle(page)
+    before = page.evaluate(MEASURE)
+    box = page.evaluate("() => { const rows = [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0), l = rows[rows.length - 1].querySelector('.tlanes').getBoundingClientRect(); return { x: l.left + l.width / 2, bottom: l.bottom }; }")
+    y0 = box["bottom"] + 4.8   # still in the 5 px below the row, outside the 4 px grab zone
+    page.mouse.move(box["x"], y0)
+    page.mouse.down()
+    for i in range(1, 4):
+        page.mouse.move(box["x"], y0 + 10 * i)
+        page.wait_for_timeout(50)
+    page.mouse.up()
+    idle(page)
+    assert page.evaluate(MEASURE)["wave"] == before["wave"]
     restore(page)

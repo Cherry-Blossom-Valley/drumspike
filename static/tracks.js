@@ -114,6 +114,8 @@ function buildTrackDOM() {
     vlBind(row, name);   // P4-40f: the velocity lane's gestures
     bindRowResize(row, name);   // #167: drag the lower border of the row, double-click resets it
     bindRowResize(row, name, row.querySelector(".thead .rowResize"));   // #439: the header's bottom edge drags the same height
+    const edge = document.createElement("div"); edge.className = "rowEdge"; edge.title = "Drag: the height of this track's wave lane. Double-click: back to the Track Height";   // #655: the grab zone below the lower edge
+    row.appendChild(edge); bindRowResize(row, name, edge);
     bindTrackMix(row, name);   // P3-16
   }
   refreshCounts();

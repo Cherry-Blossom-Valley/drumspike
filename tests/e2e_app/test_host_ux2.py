@@ -141,7 +141,7 @@ def test_the_standalone_row_header_and_inspector_are_as_before(app, make_project
 # ---------------------------------------------------------------- finding 4: the rows fill the panel
 
 GEOM = """() => { const sc = document.getElementById('lanesScroll'), rows = [...sc.querySelectorAll('.track')].filter(r => r.offsetHeight > 0);
-  return { free: sc.clientHeight, scroll: sc.scrollHeight, rows: rows.map(r => r.offsetHeight), wave: rows.map(r => r.querySelector('canvas.wave').clientHeight),
+  return { free: sc.clientHeight - parseFloat(getComputedStyle(sc).paddingBottom), scroll: sc.scrollHeight, rows: rows.map(r => r.offsetHeight), wave: rows.map(r => r.querySelector('canvas.wave').clientHeight),
     store: rows.map(r => r.querySelector('canvas.wave').height), dpr: devicePixelRatio, fill: HT.waveFill, th: S.trackHeight }; }"""
 
 
@@ -173,7 +173,7 @@ def waited(page, cond):
 def test_one_row_takes_the_free_height_and_stops_at_the_limit(one):
     one.set_viewport_size({"width": 1600, "height": 400})
     g = settled(one, 400)
-    assert abs(g["rows"][0] - g["free"]) <= 1 and g["scroll"] == g["free"], g   # the row ends where the panel ends: no empty space, no scroll bar
+    assert abs(g["rows"][0] - g["free"]) <= 1 and g["scroll"] == g["free"] + 5, g   # #655: 5 px of room under the last row; the row ends where the panel ends: no empty space, no scroll bar
     assert 56 < g["wave"][0] < 400 and g["store"][0] == g["wave"][0], g   # the wave lane grew; its drawing store has the same height
     # a taller window: every pixel goes to the lane up to the limit of 400 px
     one.set_viewport_size({"width": 1600, "height": 440})
@@ -189,7 +189,7 @@ def test_rows_share_the_height_and_follow_tracks_that_come_and_go(host_app, make
     host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
     host_app.evaluate("() => setTrackHeight('small', false)")
     g = settled(host_app, 600)
-    assert len(g["rows"]) == 4 and g["scroll"] == g["free"], g
+    assert len(g["rows"]) == 4 and g["scroll"] == g["free"] + 5, g
     assert 56 <= g["wave"][0] and max(g["rows"]) - min(g["rows"]) <= 1 and g["free"] - sum(g["rows"]) in range(0, 4), g   # four equal rows share the panel
     host_app.evaluate("n => hostSelHidden(n)", NAMES[2:])   # two DAW tracks leave: the other two take the room
     g2 = waited(host_app, "() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.offsetHeight > 0).length === 2 && HT.waveFill > 0 && document.querySelector('#lanesScroll .track canvas.wave').clientHeight > " + str(g["wave"][0]))
@@ -379,3 +379,73 @@ def test_the_standalone_counts_are_those_of_one_audio_file(app, make_project):
     select(app, NAMES[0], 1)
     got = counts(app)
     assert got["sel"] == f"{NAMES[0]}: hit 2/2" and got["index"] == "2/2" and got["det"] == "2" and got["head"] is None, got
+
+
+# ---------------------------------------------------------------- #655 1: the flag of the selected hit in the lane
+
+SPY = """() => { window.__flags = []; if (!window.__fillSpy) { const f = CanvasRenderingContext2D.prototype.fillText; window.__fillSpy = f;
+  CanvasRenderingContext2D.prototype.fillText = function (t, x, y, ...r) { if (this.font === '9px sans-serif' && y === 9 && /^(\\d+\\/\\d+|-)( · deactivated)?$/.test(String(t))) window.__flags.push(String(t)); return f.call(this, t, x, y, ...r); }; } }"""
+
+
+def flags_after_redraw(page):
+    page.evaluate("() => { window.__flags = []; invalidate(F.VIEW); }")
+    idle(page)
+    return page.evaluate("() => [...new Set(window.__flags)]")
+
+
+def test_the_flag_of_the_selected_hit_in_the_lane_uses_the_rule_of_the_daw_track(host):
+    a, b = two_files(host)
+    host.evaluate(SPY)
+    host.evaluate("() => { const d = S.view.t1 - S.view.t0; S.view.t0 = 0; S.view.t1 = Math.max(d, 15); invalidate(F.VIEW); }")
+    idle(host)
+    select(host, b, 0)   # the file that lies at song 0 s: its first hit is the first hit of the DAW track
+    assert counts(host)["sel"] == "Drums: hit 1/4"
+    assert flags_after_redraw(host) == ["1/4"], "the flag says what the status line says (the file alone has 2 hits)"
+    select(host, a, 0)   # the other file lies at song 10 s: its first hit is the third one
+    assert counts(host)["sel"] == "Drums: hit 3/4"
+    assert flags_after_redraw(host) == ["3/4"]
+
+
+def test_the_flag_of_the_selected_hit_on_the_standalone_page_counts_the_hits_of_the_track(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    app.evaluate(SPY)
+    app.evaluate("([t]) => { S.sel = { track: t, index: 1 }; updateStatus(); invalidate(F.VIEW); }", [NAMES[0]])
+    idle(app)
+    app.evaluate("() => { window.__flags = []; invalidate(F.VIEW); }")
+    idle(app)
+    assert app.evaluate("() => [...new Set(window.__flags)]") == ["2/2"]
+
+
+# ---------------------------------------------------------------- #655 2: no late layout shift of the top bar
+
+def prepared(ids, state, gen):
+    s = {"state": state, "n": 1 if state == "ready" else 0, "why": ""}
+    off = {"state": "off", "n": 0, "why": "press to prepare"}
+    return {"gen": gen, "rows": [{"id": i, "name": i, "srcs": [NAMES[k]], "midi": s, "spike": off, "audio": off} for k, i in enumerate(ids)],
+            "merged": s, "used": {"spike": False, "audio": False}, "hint": "Drop at the start of the session, not at the clip"}
+
+
+BAR_BOX = """() => { const tb = document.getElementById('topbar'), r = document.getElementById('rulerRow'), t = document.querySelector('#topbar .transport, #topbar #transport');
+  return { bar: tb.offsetHeight, ruler: Math.round(r.getBoundingClientRect().top), right: Math.round(t.getBoundingClientRect().right), pad: parseFloat(getComputedStyle(tb).paddingRight) }; }"""
+
+
+def test_the_top_bar_keeps_one_row_when_the_labels_of_the_handles_change_after_the_load(host):
+    """The labels change from 'preparing...' to 'N files ready' about 1.6 s after the load. The window is as wide as the bar of the first state needs (4 px
+    to spare): the later state must not widen the bar, wrap the toolbar and move the rows."""
+    host.set_viewport_size({"width": 1200, "height": 700})
+    host.evaluate("() => { B.deliverTake = async () => ({ files: [] }); B.deliverWant = async () => null; DLV.init(); }")
+    ids = ["q1", "q2", "q3", "q4"]
+    host.evaluate("p => DLV.take(p)", prepared(ids, "preparing", 7))
+    idle(host)
+    first = host.evaluate(BAR_BOX)
+    host.set_viewport_size({"width": first["right"] + int(first["pad"]) + 4, "height": 700})
+    idle(host)
+    before = host.evaluate(BAR_BOX)
+    assert before["bar"] < 45, f"the bar of the first state is one row: {before}"
+    host.evaluate("p => DLV.take(p)", prepared(ids, "ready", 8))
+    host.wait_for_function("() => document.querySelector('#dlvBar .dlvT').textContent.includes('ready')")
+    idle(host)
+    after = host.evaluate(BAR_BOX)
+    assert after["bar"] == before["bar"] and after["ruler"] == before["ruler"], f"the bar and the rows moved: {before} -> {after}"
+    host.set_viewport_size({"width": 1280, "height": 720})
+    host.evaluate("() => { DLV.st = null; DLV.paint(); }")
