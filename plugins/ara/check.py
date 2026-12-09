@@ -6948,7 +6948,7 @@ def menu_parts(rc: int, rep: dict) -> dict:
     pointer = (rep.get("pick_height") == "ok" and rep.get("track_height") == "large" and rep.get("pick_settings") == "ok" and st.get("visible") is True
                and "view" in cats and "keyboard" in cats and not {"audio", "audition", "pitches", "agent"} & set(cats))
     kb = rep.get("keyboard", {})
-    keyboard = kb.get("opened") is True and kb.get("focus") == "Drum Spike" and kb.get("moved") == "File" and kb.get("closed") is True and kb.get("focus_back") == "hostMenuBtn"
+    keyboard = kb.get("opened") is True and kb.get("focus") == "settings" and kb.get("moved") == "export" and kb.get("closed") is True and kb.get("focus_back") == "hostMenuBtn"
     lo = rep.get("low", {})
     low = (lo.get("innerH", 9999) < 520 and lo.get("top", -1) >= 0 and lo.get("bottom", 9999) <= lo.get("innerH", 0) and lo.get("right", 9999) <= lo.get("innerW", 0)
            and lo.get("scrolls") is True and lo.get("last_visible") is True and lo.get("closed") is True)
