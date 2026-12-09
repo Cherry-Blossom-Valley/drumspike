@@ -831,9 +831,7 @@
     async function openFromMenu() {   // File > Export... with clicks, as a user does
       mouse(btn, "mousedown"); mouse(btn, "mouseup"); btn.click();
       if (!(await until(function () { return DSHostMenu.isOpen(); }, 3000))) return "the click did not open the menu";
-      var g = panel.querySelector('[data-group="File"]'); if (!g) return "no File group";
-      g.click(); await sleepM(100);
-      var it = panel.querySelector('[data-cmd="export"]'); if (!it) return "no item export";
+      var it = panel.querySelector('[data-cmd="export"]'); if (!it) return "no item export";   // #657: Export is a row of the first level
       mouse(it, "mousedown"); mouse(it, "mouseup"); it.click();
       if (!(await until(function () { return !q("#exportModal").classList.contains("hidden"); }, 10000))) return "the dialog did not open";
       return "ok";
@@ -922,9 +920,7 @@
     async function openFromMenu() {
       mouse(btn, "mousedown"); mouse(btn, "mouseup"); btn.click();
       if ((await until(function () { return DSHostMenu.isOpen(); }, 3000)) < 0) return "the click did not open the menu";
-      var g = panel.querySelector('[data-group="File"]'); if (!g) return "no File group";
-      g.click(); await sleepE(100);
-      var it = panel.querySelector('[data-cmd="export"]'); if (!it) return "no item export";
+      var it = panel.querySelector('[data-cmd="export"]'); if (!it) return "no item export";   // #657: Export is a row of the first level
       mouse(it, "mousedown"); mouse(it, "mouseup"); it.click();
       if ((await until(function () { return !q("#exportModal").classList.contains("hidden"); }, 10000)) < 0) return "the dialog did not open";
       return "ok";
@@ -1247,8 +1243,8 @@
     rep.first_title = btn.title;
     // the keyboard: Enter opens, Down moves, Escape closes and the focus is back on the button
     btn.focus(); key(btn, "Enter"); await sleepM(100);
-    var kb = { opened: DSHostMenu.isOpen(), focus: document.activeElement && document.activeElement.dataset && document.activeElement.dataset.group };
-    key(document.activeElement, "ArrowDown"); kb.moved = document.activeElement.dataset.group;
+    var kb = { opened: DSHostMenu.isOpen(), focus: document.activeElement && document.activeElement.dataset && (document.activeElement.dataset.group || document.activeElement.dataset.cmd) };   // #657: Settings and Export are rows of the first level
+    key(document.activeElement, "ArrowDown"); kb.moved = document.activeElement.dataset.group || document.activeElement.dataset.cmd;
     key(document.activeElement, "Escape"); await sleepM(100);
     kb.closed = !DSHostMenu.isOpen(); kb.focus_back = document.activeElement && document.activeElement.id;
     rep.keyboard = kb;
@@ -1258,8 +1254,10 @@
       mouse(btn, "mousedown"); mouse(btn, "mouseup"); mouse(btn, "click");
       for (var i = 0; i < 20 && !DSHostMenu.isOpen(); i++) await sleepM(50);
       if (!DSHostMenu.isOpen()) return "the click did not open the menu";
-      var g = panel.querySelector('[data-group="' + group + '"]'); mouse(g, "click"); await sleepM(100);
+      if (group) { var g = panel.querySelector('[data-group="' + group + '"]'); mouse(g, "click"); await sleepM(100); }   // #657: no group for a row of the first level
       var it = panel.querySelector('[data-cmd="' + cmd + '"]'); if (!it) return "no item " + cmd;
+      var fold = it.closest(".hmFoldBody");   // #657: a sub-group is a fold; open it before the click
+      if (fold && fold.hidden) { mouse(fold.previousElementSibling, "click"); await sleepM(100); }
       mouse(it, "mousedown"); mouse(it, "mouseup"); mouse(it, "click");
       for (var j = 0; j < 20 && DSHostMenu.isOpen(); j++) await sleepM(50);
       return DSHostMenu.isOpen() ? "the click did not run the item" : "ok";
@@ -1267,7 +1265,7 @@
     rep.pick_height = await pick("View", "height_large"); await settle();
     rep.track_height = S.trackHeight;
     // the settings
-    rep.pick_settings = await pick("Drum Spike", "settings"); await sleepM(300);
+    rep.pick_settings = await pick(null, "settings"); await sleepM(300);
     var modal = document.getElementById("settingsModal");
     rep.settings = { visible: !!modal && !modal.classList.contains("hidden"),
       cats: Array.prototype.filter.call(document.querySelectorAll("#setCats .setCatBtn"), function (b) { return b.checkVisibility({ visibilityProperty: true }); }).map(function (b) { return b.dataset.cat; }) };
@@ -1277,7 +1275,7 @@
     await settle();
     btn.click(); await sleepM(200);
     panel.querySelector('[data-group="View"]').click(); await sleepM(200);
-    var pr = panel.getBoundingClientRect(), items = panel.querySelectorAll("[data-cmd]"), last = items[items.length - 1];
+    var pr = panel.getBoundingClientRect(), items = panel.querySelectorAll(":scope > [data-cmd]"), last = items[items.length - 1];
     last.scrollIntoView({ block: "nearest" }); await sleepM(100);
     var lr = last.getBoundingClientRect(), pr2 = panel.getBoundingClientRect();
     rep.low = { innerH: innerHeight, innerW: innerWidth, top: pr2.top, bottom: pr2.bottom, left: pr2.left, right: pr2.right, scrolls: panel.scrollHeight > panel.clientHeight,
