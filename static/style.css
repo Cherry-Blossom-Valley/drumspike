@@ -109,7 +109,7 @@ body.draggingTrack, body.draggingTrack * { user-select: none !important; cursor:
 #rulerRow .thead { width: var(--thead-w); flex: none; padding: 4px 8px; font-size: 10px; color: var(--dim); }
 #rulerClip { flex: 1; min-width: 0; overflow: hidden; position: relative; }   /* P4-1: clips the ruler strip (two views wide) at the lane area */
 #ruler { display: block; height: 22px; cursor: crosshair; image-rendering: pixelated; }   /* P3-17: a canvas without a CSS height takes the 2:1 box of its 300 x 150 backing store, 685 px at 1600 px width, until the first resizeCanvases; P4-1: the width comes from sizeCanvases (a strip: two views) */
-#lanesScroll { flex: 1; overflow: hidden auto; position: relative; z-index: 1; contain: layout paint; }   /* P3-14d: a change inside lays out only the lanes */
+#lanesScroll { flex: 1; overflow: hidden auto; position: relative; z-index: 1; contain: layout paint; padding-bottom: 5px; }   /* #655: room below the last row for the grab zone of its lower edge (4 px below the row) */   /* P3-14d: a change inside lays out only the lanes */
 /* #157: the other mics under the selected hit: one small lane per track, under the lanes (View > Other Mics Under Hit) */
 #micsPanel { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 6px 12px; background: var(--panel); border-top: 1px solid var(--line, #2a2f38); }
 .mxRow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -677,3 +677,8 @@ body.host .hstLine[data-state="done"] { position: absolute; width: 1px; height: 
 body.host .dlvBar .dlvH:not(.dlvTile) .dlvT { display: block; }
 body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="midi"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="merged"] .dlvT { min-width: 13ch; }
 body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="spike"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="all"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="audio"] .dlvT { min-width: 16ch; }
+
+/* #655: the lower edge of a row is also a grab zone below the row (the row border and 4 px under it): a drag from 1 px below the edge did nothing, 2 px above it worked.
+   The zone is a child of the row (the lanes clip their own children); under the last row it lies in the padding of the list. */
+.track { position: relative; }
+.rowEdge { position: absolute; left: 0; right: 0; bottom: -4px; height: 5px; cursor: ns-resize; z-index: 4; }

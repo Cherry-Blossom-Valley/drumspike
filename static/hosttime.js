@@ -260,7 +260,7 @@ HT.fill = function () {
         extra += r.offsetHeight - w.clientHeight;   // not header driven: the row is its lanes (and its border)
         if (r.offsetHeight > tl.offsetHeight + 1) headDriven = true;
       }
-      let free = sc.clientHeight;
+      let free = sc.clientHeight - (parseFloat(getComputedStyle(sc).paddingBottom) || 0);   // #655: the room below the last row is not for the rows
       for (const c of sc.children) if (!c.classList.contains("track")) free -= c.offsetHeight;   // the state cards of the first open
       const share = Math.floor((free - extra) / rows.length);
       if (!headDriven && share > nominal) want = Math.min(share, HT_FILL_MAX);
