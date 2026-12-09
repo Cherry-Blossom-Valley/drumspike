@@ -384,7 +384,7 @@ def test_the_standalone_counts_are_those_of_one_audio_file(app, make_project):
 # ---------------------------------------------------------------- #655 1: the flag of the selected hit in the lane
 
 SPY = """() => { window.__flags = []; if (!window.__fillSpy) { const f = CanvasRenderingContext2D.prototype.fillText; window.__fillSpy = f;
-  CanvasRenderingContext2D.prototype.fillText = function (t, x, y, ...r) { if (this.font === '9px sans-serif' && y === 9) window.__flags.push(String(t)); return f.call(this, t, x, y, ...r); }; } }"""
+  CanvasRenderingContext2D.prototype.fillText = function (t, x, y, ...r) { if (this.font === '9px sans-serif' && y === 9 && /^(\\d+\\/\\d+|-)( · deactivated)?$/.test(String(t))) window.__flags.push(String(t)); return f.call(this, t, x, y, ...r); }; } }"""
 
 
 def flags_after_redraw(page):
@@ -414,3 +414,38 @@ def test_the_flag_of_the_selected_hit_on_the_standalone_page_counts_the_hits_of_
     app.evaluate("() => { window.__flags = []; invalidate(F.VIEW); }")
     idle(app)
     assert app.evaluate("() => [...new Set(window.__flags)]") == ["2/2"]
+
+
+# ---------------------------------------------------------------- #655 2: no late layout shift of the top bar
+
+def prepared(ids, state, gen):
+    s = {"state": state, "n": 1 if state == "ready" else 0, "why": ""}
+    off = {"state": "off", "n": 0, "why": "press to prepare"}
+    return {"gen": gen, "rows": [{"id": i, "name": i, "srcs": [NAMES[k]], "midi": s, "spike": off, "audio": off} for k, i in enumerate(ids)],
+            "merged": s, "used": {"spike": False, "audio": False}, "hint": "Drop at the start of the session, not at the clip"}
+
+
+BAR_BOX = """() => { const tb = document.getElementById('topbar'), r = document.getElementById('rulerRow'), t = document.querySelector('#topbar .transport, #topbar #transport');
+  return { bar: tb.offsetHeight, ruler: Math.round(r.getBoundingClientRect().top), right: Math.round(t.getBoundingClientRect().right), pad: parseFloat(getComputedStyle(tb).paddingRight) }; }"""
+
+
+def test_the_top_bar_keeps_one_row_when_the_labels_of_the_handles_change_after_the_load(host):
+    """The labels change from 'preparing...' to 'N files ready' about 1.6 s after the load. The window is as wide as the bar of the first state needs (4 px
+    to spare): the later state must not widen the bar, wrap the toolbar and move the rows."""
+    host.set_viewport_size({"width": 1200, "height": 700})
+    host.evaluate("() => { B.deliverTake = async () => ({ files: [] }); B.deliverWant = async () => null; DLV.init(); }")
+    ids = ["q1", "q2", "q3", "q4"]
+    host.evaluate("p => DLV.take(p)", prepared(ids, "preparing", 7))
+    idle(host)
+    first = host.evaluate(BAR_BOX)
+    host.set_viewport_size({"width": first["right"] + int(first["pad"]) + 4, "height": 700})
+    idle(host)
+    before = host.evaluate(BAR_BOX)
+    assert before["bar"] < 45, f"the bar of the first state is one row: {before}"
+    host.evaluate("p => DLV.take(p)", prepared(ids, "ready", 8))
+    host.wait_for_function("() => document.querySelector('#dlvBar .dlvT').textContent.includes('ready')")
+    idle(host)
+    after = host.evaluate(BAR_BOX)
+    assert after["bar"] == before["bar"] and after["ruler"] == before["ruler"], f"the bar and the rows moved: {before} -> {after}"
+    host.set_viewport_size({"width": 1280, "height": 720})
+    host.evaluate("() => { DLV.st = null; DLV.paint(); }")
