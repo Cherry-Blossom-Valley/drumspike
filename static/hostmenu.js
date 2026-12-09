@@ -11,8 +11,11 @@
    reports to the macOS menu (DSShell.menuState(), the rules of menu/sync.rs).
    With the mode off nothing here runs: hostMenuInit() returns at once, the page has no button and no panel
    (owner rule 2026-11-14: the standalone page is unchanged).
+   #657: the menu is short. A menu of one item is that item (Settings, Export): a direct row of the first level. A sub-group
+   (Waveform Zoom, Track Height, ...) is one row that opens its items below it, one fold at a time. The first row after a sub-group stands
+   apart (a rule above it). Items that a DAW never shows are not in the panel (hostMenuHidden).
    Keys: the button opens with Enter, Space or Down. In the panel Up and Down move, Home and End jump, Right or
-   Enter opens a menu or runs an item, Left goes back, Escape goes back and then closes (the focus returns to the
+   Enter opens a menu or runs an item (Right opens a fold and enters it), Left closes a fold, then goes back, Escape goes back and then closes (the focus returns to the
    button). A panel key never reaches the page's own key table (it would nudge or play). In a low window the panel
    scrolls inside the window. */
 "use strict";
@@ -38,6 +41,19 @@ const HM_NEEDS = { undo: "undo", redo: "redo", delete_hit: "selHit", nudge_earli
   audition: "selHit", toggle_hit_active: "selHit", reanalyze_selection: "selRange", follow_own: "selected" };
 
 const HM = { open: false, group: null, level: 0, saved: null };
+/* #657: the items that a DAW does not show (a dead item is noise). The macOS menu and the command table keep them; only the panel drops them, so the
+   audit counts them as hidden, not as holes. Set Bar 1 (two items): the DAW gives the tempo (#575). Set Marker at Selection: the markers are inert in a DAW
+   (#555). The marker jumps and the Markers Ruler: not when the page has no marker (a project made in the plugin has none and cannot get one), and the
+   jumps not while the song time is on (they only say "the DAW owns the markers"). A project that came with markers keeps the ruler item, because the ruler
+   shows then and the user needs the toggle. */
+function hostMenuHidden(id) {
+  if (!hostMode()) return false;
+  const none = !MK.list.length;
+  if (id === "set_bar1" || id === "set_bar1_audio" || id === "markers_set") return true;
+  if (id === "marker_next" || id === "marker_prev") return none || HT.on();
+  if (id === "ruler_markers") return none;
+  return false;
+}
 /* #562: the items that only the host mode has. The app menu has none of them, so they are not in the command table, the model and the
    audit never see them; the panel adds them at the end of the group. */
 const HM_EXTRA = [{ id: "host_load_preset", group: "Track", title: "Load Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openLoad() },   /* #577: the presets of the plugin (an action, no check mark) */
@@ -51,11 +67,9 @@ function hostMenuModel() {
   const grp = name => { if (!byName.has(name)) { const g = { name, items: [] }; byName.set(name, g); groups.push(g); } return byName.get(name); };
   const have = !!S.sid;
   for (const c of DSKeys.COMMANDS) {
-    if (!c.menu || !c.path || hostOwned(c.id)) continue;
+    if (!c.menu || !c.path || hostOwned(c.id) || hostMenuHidden(c.id)) continue;
     const parts = c.path.split(" > "), sub = c.id === "follow_own" ? "Follow Hits Of" : parts.slice(1).join(" > ") || null;
     let enabled = !c.needs_project || have;
-    if (hostMode() && (c.id === "set_bar1" || c.id === "set_bar1_audio")) enabled = false;   // #575: the DAW gives the tempo
-    if (hostMode() && c.id === "markers_set") enabled = false;   // #631: the markers are inert in a DAW (#555): the DAW owns them
     if (HM_NEEDS[c.id]) enabled = enabled && !!st[HM_NEEDS[c.id]];
     let title = c.title;
     if (c.id === "undo" && st.undoTitle) title = st.undoTitle;
@@ -65,6 +79,7 @@ function hostMenuModel() {
     if (c.id === "follow_own") for (const n of st.tracks || []) if (n !== st.selected) grp(parts[0]).items.push({ id: "follow", title: trackLabel(n), keys: "", check: true, checked: n === st.follows, enabled: !!st.selected, sub, arg: { name: n } });
     if (c.id === "zoom_organize") (st.zoomOwn || []).forEach((n, i) => grp(parts[0]).items.push({ id: "zoom_own", title: n, keys: "", check: false, checked: false, enabled: have, sub, arg: { n: i } }));
   }
+  for (const g of groups) g.direct = g.items.length === 1 && !HM_EXTRA.some(e => e.group === g.name);   // #657: a menu with one item is that item, one click less
   return groups;
 }
 
@@ -75,7 +90,7 @@ function hostMenuAudit(shown) {
   const inPanel = new Set(ids), out = { missing: [], both: [], stale: [], unhandled: [], noCheck: [] };
   for (const c of DSKeys.COMMANDS) {
     if (!c.menu) continue;   // a key without a menu item (nudge by 10, Deselect): the app menu has none either
-    const owned = HOST_OWNED.includes(c.id) || HOST_ABSENT.some(g => g.menu.includes(c.id));
+    const owned = HOST_OWNED.includes(c.id) || HOST_ABSENT.some(g => g.menu.includes(c.id)) || hostMenuHidden(c.id);
     if (!owned && !inPanel.has(c.id)) out.missing.push(c.id);
     if (owned && inPanel.has(c.id)) out.both.push(c.id);
     if (!owned && !DSShell.handlers[c.menu]) out.unhandled.push(c.id);
@@ -87,16 +102,43 @@ function hostMenuAudit(shown) {
 }
 
 const hmEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-const hmItems = () => [...HM.panel.querySelectorAll('[role^="menuitem"]:not([aria-disabled="true"])')];
+const hmItems = () => [...HM.panel.querySelectorAll('[role^="menuitem"]:not([aria-disabled="true"])')].filter(e => !e.closest("[hidden]"));   // an item in a closed fold is not a stop of the keys
 function hmFocus(el) { if (el) { for (const x of HM.panel.querySelectorAll('[tabindex="0"]')) x.tabIndex = -1; el.tabIndex = 0; el.focus(); } }
 
-function hmRender(groupName) {   // level 0: the menus; level 1: the items of one menu
+/* One item of the model as a row (the same row at level 0 for a direct item, in a menu, or in a fold). */
+function hmItemBtn(it, cls) {
+  const b = hmEl("button", "hmItem" + (cls ? " " + cls : ""), ""); b.type = "button"; b.tabIndex = -1;
+  b.setAttribute("role", it.check ? "menuitemcheckbox" : "menuitem"); b.dataset.cmd = it.id;
+  if (it.arg) b.dataset.arg = JSON.stringify(it.arg);
+  if (it.check) b.setAttribute("aria-checked", String(it.checked));
+  if (!it.enabled) b.setAttribute("aria-disabled", "true");
+  b.appendChild(hmEl("span", "hmMark", it.check && it.checked ? "✓" : ""));
+  b.appendChild(hmEl("span", "hmTitle", it.title));
+  b.appendChild(hmEl("span", "hmKeys", it.keys));
+  b.onclick = () => { if (it.enabled) hmRun(it); };
+  return b;
+}
+/* #657: a sub-group is one row that opens its items below it (an inline fold; one fold open at a time, so a menu never grows past one fold). */
+function hmFoldToggle(row, open) {
+  const body = row.nextElementSibling, want = open === undefined ? body.hidden : open;
+  for (const r of HM.panel.querySelectorAll(".hmFold")) { const on = r === row && want; r.setAttribute("aria-expanded", String(on)); r.nextElementSibling.hidden = !on; r.querySelector(".hmKeys").textContent = on ? "⌄" : "›"; }
+}
+function hmFold(name) {
+  const row = hmEl("button", "hmItem hmFold", ""); row.type = "button"; row.tabIndex = -1; row.setAttribute("role", "menuitem"); row.setAttribute("aria-expanded", "false"); row.dataset.sub = name;
+  row.appendChild(hmEl("span", "hmMark", "")); row.appendChild(hmEl("span", "hmTitle", name)); row.appendChild(hmEl("span", "hmKeys", "›"));
+  const body = hmEl("div", "hmFoldBody"); body.setAttribute("role", "group"); body.setAttribute("aria-label", name); body.hidden = true;
+  row.onclick = () => hmFoldToggle(row);
+  return [row, body];
+}
+
+function hmRender(groupName) {   // level 0: the menus (a menu of one item is that item); level 1: the items of one menu, a sub-group as a fold
   const p = HM.panel, groups = hostMenuModel();
   p.textContent = "";
   HM.group = groupName || null; HM.level = groupName ? 1 : 0;
   p.dataset.level = String(HM.level);
   if (!groupName) {
     for (const g of groups) {
+      if (g.direct) { p.appendChild(hmItemBtn(g.items[0], "hmDirect")); continue; }
       const b = hmEl("button", "hmItem hmGroup", g.name); b.type = "button"; b.setAttribute("role", "menuitem"); b.setAttribute("aria-haspopup", "menu"); b.dataset.group = g.name; b.tabIndex = -1;
       b.appendChild(hmEl("span", "hmKeys", "›"));
       b.onclick = () => { hmRender(g.name); hmFocus(hmItems()[0]); };
@@ -117,19 +159,15 @@ function hmRender(groupName) {   // level 0: the menus; level 1: the items of on
     b.onclick = () => { if (x.enabled && !x.enabled()) return; hostMenuClose(true); x.run(); };
     p.appendChild(b);
   }
-  let sub;
+  let sub, body, afterSub = false;
   for (const it of g ? g.items : []) {
-    if (it.sub !== sub) { sub = it.sub; if (sub) p.appendChild(hmEl("div", "hmHead", sub)); }
-    const b = hmEl("button", "hmItem" + (it.sub ? " hmSub" : ""), ""); b.type = "button"; b.tabIndex = -1;
-    b.setAttribute("role", it.check ? "menuitemcheckbox" : "menuitem"); b.dataset.cmd = it.id;
-    if (it.arg) b.dataset.arg = JSON.stringify(it.arg);
-    if (it.check) b.setAttribute("aria-checked", String(it.checked));
-    if (!it.enabled) b.setAttribute("aria-disabled", "true");
-    b.appendChild(hmEl("span", "hmMark", it.check && it.checked ? "✓" : ""));
-    b.appendChild(hmEl("span", "hmTitle", it.title));
-    b.appendChild(hmEl("span", "hmKeys", it.keys));
-    b.onclick = () => { if (it.enabled) hmRun(it); };
-    p.appendChild(b);
+    if (it.sub !== sub) {
+      sub = it.sub; body = null;
+      if (sub) { const [row, bd] = hmFold(sub); p.appendChild(row); p.appendChild(bd); body = bd; afterSub = true; }
+    }
+    const b = hmItemBtn(it, it.sub ? "hmSub" : afterSub ? "hmApart" : "");   // the first row after a sub-group stands apart: it is not a member of it
+    if (!it.sub) afterSub = false;
+    (body || p).appendChild(b);
   }
 }
 
@@ -141,10 +179,9 @@ function hmRun(it) {   // the same handler as the macOS menu; the panel closes f
 /* The panel shows the state of the moment it opened; while it is open the marks and the greyed items follow the page (a shortcut key
    or the host changes a setting under it). The state has no change event that the page sends to a panel, so a short timer reads it. */
 function hmRefresh() {
-  if (!HM.open || HM.level !== 1) return;
-  const model = hostMenuModel().find(g => g.name === HM.group);
-  if (!model) return;
-  for (const it of model.items) {
+  if (!HM.open) return;
+  const model = hostMenuModel(), list = HM.level === 1 ? (model.find(g => g.name === HM.group) || { items: [] }).items : model.filter(g => g.direct).flatMap(g => g.items);   // level 0 shows the direct items
+  for (const it of list) {
     const sel = `[data-cmd="${it.id}"]` + (it.arg ? `[data-arg='${JSON.stringify(it.arg)}']` : "");
     const b = HM.panel.querySelector(sel);
     if (!b) continue;
@@ -152,6 +189,7 @@ function hmRefresh() {
     if (it.enabled) b.removeAttribute("aria-disabled"); else b.setAttribute("aria-disabled", "true");
     const mark = b.querySelector(".hmMark"); if (mark) mark.textContent = it.check && it.checked ? "✓" : "";
   }
+  if (HM.level !== 1) return;
   for (const x of HM_EXTRA.filter(e => e.group === HM.group)) {
     const b = HM.panel.querySelector(`[data-host="${x.id}"]`);
     if (b && x.action) { if (x.enabled && !x.enabled()) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled"); }
@@ -182,7 +220,15 @@ function hmKey(ev) {   // the keys of the panel; none of them goes on to the pag
   else if (k === "ArrowUp") { stop(); hmFocus(items[(i - 1 + items.length) % items.length]); }
   else if (k === "Home") { stop(); hmFocus(items[0]); }
   else if (k === "End") { stop(); hmFocus(items[items.length - 1]); }
+  else if (k === "ArrowRight" && document.activeElement && document.activeElement.classList.contains("hmFold")) {   // #657: Right opens a fold and enters it
+    stop(); const row = document.activeElement; if (row.nextElementSibling.hidden) hmFoldToggle(row, true);
+    hmFocus(row.nextElementSibling.querySelector('[role^="menuitem"]:not([aria-disabled="true"])') || row);
+  }
   else if (k === "Enter" || k === " " || (k === "ArrowRight" && document.activeElement && document.activeElement.dataset.group)) { stop(); if (document.activeElement && document.activeElement.click) document.activeElement.click(); }
+  else if (k === "ArrowLeft" && HM.level === 1 && document.activeElement && (document.activeElement.closest(".hmFoldBody") || (document.activeElement.classList.contains("hmFold") && document.activeElement.getAttribute("aria-expanded") === "true"))) {   // #657: Left closes the fold first
+    stop(); const el = document.activeElement, body = el.closest(".hmFoldBody"), row = body ? body.previousElementSibling : el;
+    hmFoldToggle(row, false); hmFocus(row);
+  }
   else if (k === "ArrowLeft" || k === "Escape") {
     stop();
     if (HM.level === 1) { const g = HM.group; hmRender(null); hmFocus(HM.panel.querySelector(`[data-group="${CSS.escape(g)}"]`)); }

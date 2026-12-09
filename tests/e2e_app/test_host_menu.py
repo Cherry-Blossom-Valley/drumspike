@@ -53,9 +53,18 @@ def item(page, cmd):
     return page.locator(f'#hostMenu [data-cmd="{cmd}"]')
 
 
+def reveal(page, cmd):
+    """#657: an item of a sub-group is in a closed fold; open the fold with a click on its row, as a user does."""
+    sub = page.evaluate("c => { const e = document.querySelector(`#hostMenu [data-cmd=\"${c}\"]`), b = e && e.closest('.hmFoldBody'); return b && b.hidden ? b.previousElementSibling.dataset.sub : null; }", cmd)
+    if sub:
+        page.click(f'#hostMenu .hmFold[data-sub="{sub}"]')
+
+
 def pick(page, grp, cmd):
     open_menu(page)
-    group(page, grp)
+    if grp:
+        group(page, grp)
+    reveal(page, cmd)
     item(page, cmd).click()
     page.wait_for_selector("#hostMenu.hidden", state="attached")
 
@@ -72,7 +81,11 @@ def test_every_command_of_the_table_is_in_the_menu_or_in_one_of_the_two_lists(ho
     assert host_app.evaluate("() => DSHostMenu.audit()") == {"missing": [], "both": [], "stale": [], "unhandled": [], "noCheck": []}
     shown = []
     open_menu(host_app)
+    direct = host_app.evaluate("() => DSHostMenu.model().filter(g => g.direct).map(g => g.name)")
     for g, _ids in groups_of(host_app):
+        if g in direct:   # #657: a menu of one item is that item, on the first level
+            shown += host_app.evaluate("n => [...document.querySelectorAll('#hostMenu > [data-cmd]')].map(e => e.dataset.cmd).filter(c => DSHostMenu.model().find(x => x.name === n).items.some(i => i.id === c))", g)
+            continue
         group(host_app, g)
         shown += host_app.evaluate("() => [...document.querySelectorAll('#hostMenu [data-cmd]')].map(e => e.dataset.cmd)")
         host_app.keyboard.press("Escape")
@@ -80,6 +93,7 @@ def test_every_command_of_the_table_is_in_the_menu_or_in_one_of_the_two_lists(ho
     assert shown == expect and len(shown) > 50
     table = host_app.evaluate("() => DSKeys.COMMANDS.filter(c => c.menu).map(c => c.id)")
     owned = host_app.evaluate("() => [...HOST_OWNED, ...HOST_ABSENT.flatMap(g => g.menu)]")
+    owned += host_app.evaluate("() => DSKeys.COMMANDS.filter(c => c.menu && hostMenuHidden(c.id)).map(c => c.id)")   # #657: the items that a DAW does not show
     dynamic = {"follow", "zoom_own"}   # the entries of the native menu that are made from the project: a track to follow, an own zoom preset
     assert sorted(set(table)) == sorted((set(shown) - dynamic) | (set(table) & set(owned))), "a command of the table is in neither"
     assert not (set(shown) & set(owned))
@@ -128,9 +142,8 @@ def test_the_settings_open_from_the_menu_with_only_the_categories_of_host_mode(h
     shoot_open = lambda: open_menu(host_app)
     shoot_open()
     shoot(host_app, "pr559-menu-open.png")
-    group(host_app, "Drum Spike")
     shoot(host_app, "pr559-menu-group.png")
-    item(host_app, "settings").click()
+    item(host_app, "settings").click()   # #657: Settings is a row of the first level
     host_app.wait_for_selector("#settingsModal:not(.hidden)")
     cats = host_app.evaluate("() => [...document.querySelectorAll('#setCats .setCatBtn')].filter(b => b.checkVisibility({ visibilityProperty: true })).map(b => b.dataset.cat)")
     assert "keyboard" in cats and "view" in cats and "plugins" in cats
@@ -196,8 +209,9 @@ def test_the_menu_works_with_the_keyboard_and_the_keys_do_not_reach_the_page(hos
     state = host_app.evaluate("() => [S.view.t0, S.view.t1, PH.v, S.playing, S.events[S.order[0]][0].t, S.undo.length]")
     host_app.focus("#hostMenuBtn")
     host_app.keyboard.press("Enter")
-    assert host_app.evaluate("() => [DSHostMenu.isOpen(), document.activeElement.dataset.group]") == [True, "Drum Spike"]
-    host_app.keyboard.press("ArrowDown")   # #560: File (with Export) is the second menu
+    assert host_app.evaluate("() => [DSHostMenu.isOpen(), document.activeElement.dataset.cmd]") == [True, "settings"]
+    host_app.keyboard.press("ArrowDown")   # #657: Settings and Export are rows of the first level; Edit, then View follow
+    assert host_app.evaluate("() => document.activeElement.dataset.cmd") == "export"
     host_app.keyboard.press("ArrowDown")
     host_app.keyboard.press("ArrowDown")
     assert host_app.evaluate("() => document.activeElement.dataset.group") == "View"
@@ -217,8 +231,9 @@ def test_the_menu_works_with_the_keyboard_and_the_keys_do_not_reach_the_page(hos
     assert host_app.evaluate("() => [DSHostMenu.isOpen(), document.activeElement.id]") == [False, "hostMenuBtn"]
     # choose an item with the keyboard: View > Track Height > Large
     host_app.keyboard.press("ArrowDown")   # Down on the button opens the menu
-    host_app.keyboard.press("ArrowDown"); host_app.keyboard.press("ArrowDown"); host_app.keyboard.press("ArrowDown"); host_app.keyboard.press("ArrowRight")   # #560: File is a menu now
+    host_app.keyboard.press("ArrowDown"); host_app.keyboard.press("ArrowDown"); host_app.keyboard.press("ArrowDown"); host_app.keyboard.press("ArrowRight")   # #657: Settings, Export, Edit, then View
     assert host_app.evaluate("() => document.querySelector('#hostMenu').dataset.level") == "1"
+    reveal(host_app, "height_large")   # a sub-group is a fold now
     host_app.focus('#hostMenu [data-cmd="height_large"]')
     host_app.keyboard.press("Enter")
     host_app.wait_for_selector("#hostMenu.hidden", state="attached")
@@ -239,13 +254,14 @@ def test_the_menu_fits_a_low_window_and_scrolls(host_app, make_project, restore_
       return { top: r.top, bottom: r.bottom, innerHeight, scroll: p.scrollHeight > p.clientHeight, w: r.width, right: r.right, innerWidth }; }""")
     assert geo["bottom"] <= geo["innerHeight"] and geo["top"] >= 0 and geo["scroll"] is True and geo["right"] <= geo["innerWidth"], geo
     shoot(host_app, "pr559-menu-low-window.png")
-    last = host_app.evaluate("() => [...document.querySelectorAll('#hostMenu [data-cmd]')].pop().dataset.cmd")
+    last = host_app.evaluate("() => [...document.querySelectorAll('#hostMenu > [data-cmd]')].pop().dataset.cmd")   # #657: the last row of the panel (not in a closed fold)
     host_app.locator(f'#hostMenu [data-cmd="{last}"]').scroll_into_view_if_needed()
     box = host_app.locator(f'#hostMenu [data-cmd="{last}"]').bounding_box()
     assert box["y"] + box["height"] <= 320 + 1
     # the keyboard reaches it too, and the item of the low window works: the track height
     host_app.keyboard.press("End")
     assert host_app.evaluate("() => document.activeElement.dataset.cmd") == last
+    reveal(host_app, "height_medium")
     item(host_app, "height_medium").scroll_into_view_if_needed()
     item(host_app, "height_medium").click()
     assert host_app.evaluate("() => S.trackHeight") == "medium"
@@ -329,9 +345,7 @@ def test_a_dialog_opened_from_the_menu_gives_the_focus_back_to_the_button(host_a
     host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
     host_app.focus("#hostMenuBtn")
     host_app.keyboard.press("Enter")
-    host_app.keyboard.press("ArrowRight")   # into Drum Spike
-    host_app.keyboard.press("ArrowDown")
-    assert host_app.evaluate("() => document.activeElement.dataset.cmd") == "settings"
+    assert host_app.evaluate("() => document.activeElement.dataset.cmd") == "settings"   # #657: the first row of the first level
     host_app.keyboard.press("Enter")
     host_app.wait_for_selector("#settingsModal:not(.hidden)")
     host_app.keyboard.press("Escape")
@@ -344,9 +358,7 @@ def test_a_click_inside_the_panel_keeps_the_focus_in_the_panel(host_app, make_pr
     analyzed(host_app, make_project(tracks=FOUR, seconds=6.0))
     open_menu(host_app); group(host_app, "View")
     state = host_app.evaluate("() => [PH.v, S.playing, S.view.t0]")
-    host_app.locator("#hostMenu .hmHead").first.scroll_into_view_if_needed()
-    head = host_app.locator("#hostMenu .hmHead").first.bounding_box()
-    host_app.mouse.click(head["x"] + 5, head["y"] + 3)
+    host_app.click('#hostMenu .hmFold[data-sub="Track Height"]')   # #657: a click on a fold row keeps the focus in the panel as well
     pad = host_app.locator("#hostMenu").bounding_box()
     host_app.mouse.click(pad["x"] + pad["width"] / 2, pad["y"] + 2)   # the padding above the first item
     assert host_app.evaluate("() => document.querySelector('#hostMenu').contains(document.activeElement)") is True
