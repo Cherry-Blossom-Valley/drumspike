@@ -152,7 +152,7 @@ def test_the_tempo_is_read_only_when_the_daw_gives_it(host):
     host.evaluate("() => setMsg('')")
     assert host.evaluate("async () => await setBar1AtAudioStart()") is False and "The DAW gives the tempo" in host.locator("#stMsg").inner_text()
     items = host.evaluate("() => DSHostMenu.model().flatMap(g => g.items).filter(i => /^set_bar1/.test(i.id)).map(i => [i.id, i.enabled])")
-    assert items == [["set_bar1", False], ["set_bar1_audio", False]], items
+    assert items == [], items   # #657: the two items are not in the panel of a DAW
     # a typed tempo, a typed meter and a typed bar 1: no field opens
     for kind, it in (("tempo", { "id": "start", "i": -1, "t": 0, "text": "101" }), ("meter", { "id": "start", "i": -1, "t": 0, "text": "4/4" }),
                      ("beats", { "id": "bar1", "i": -1, "t": 0, "text": "0.000" })):

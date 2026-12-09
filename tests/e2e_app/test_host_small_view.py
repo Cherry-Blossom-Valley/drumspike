@@ -46,9 +46,10 @@ def host_item(page, cmd):
     return page.evaluate("c => { const m = DSHostMenu.model().flatMap(g => g.items).find(i => i.id === c); return m ? m.enabled : null; }", cmd)
 
 
-def test_set_marker_is_disabled_in_host_mode(small, make_project):
+def test_set_marker_is_absent_in_host_mode(small, make_project):
+    """#657: it was greyed (#631); a dead item is noise, so the panel does not show it."""
     host_open(small, make_project(tracks=FOUR, seconds=6.0))
-    assert host_item(small, "markers_set") is False
+    assert host_item(small, "markers_set") is None
     assert host_item(small, "zoom_in") is True   # the rule is for the one item
 
 
