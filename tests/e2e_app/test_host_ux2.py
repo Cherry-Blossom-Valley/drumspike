@@ -379,3 +379,38 @@ def test_the_standalone_counts_are_those_of_one_audio_file(app, make_project):
     select(app, NAMES[0], 1)
     got = counts(app)
     assert got["sel"] == f"{NAMES[0]}: hit 2/2" and got["index"] == "2/2" and got["det"] == "2" and got["head"] is None, got
+
+
+# ---------------------------------------------------------------- #655 1: the flag of the selected hit in the lane
+
+SPY = """() => { window.__flags = []; if (!window.__fillSpy) { const f = CanvasRenderingContext2D.prototype.fillText; window.__fillSpy = f;
+  CanvasRenderingContext2D.prototype.fillText = function (t, x, y, ...r) { if (this.font === '9px sans-serif' && y === 9) window.__flags.push(String(t)); return f.call(this, t, x, y, ...r); }; } }"""
+
+
+def flags_after_redraw(page):
+    page.evaluate("() => { window.__flags = []; invalidate(F.VIEW); }")
+    idle(page)
+    return page.evaluate("() => [...new Set(window.__flags)]")
+
+
+def test_the_flag_of_the_selected_hit_in_the_lane_uses_the_rule_of_the_daw_track(host):
+    a, b = two_files(host)
+    host.evaluate(SPY)
+    host.evaluate("() => { const d = S.view.t1 - S.view.t0; S.view.t0 = 0; S.view.t1 = Math.max(d, 15); invalidate(F.VIEW); }")
+    idle(host)
+    select(host, b, 0)   # the file that lies at song 0 s: its first hit is the first hit of the DAW track
+    assert counts(host)["sel"] == "Drums: hit 1/4"
+    assert flags_after_redraw(host) == ["1/4"], "the flag says what the status line says (the file alone has 2 hits)"
+    select(host, a, 0)   # the other file lies at song 10 s: its first hit is the third one
+    assert counts(host)["sel"] == "Drums: hit 3/4"
+    assert flags_after_redraw(host) == ["3/4"]
+
+
+def test_the_flag_of_the_selected_hit_on_the_standalone_page_counts_the_hits_of_the_track(app, make_project):
+    open_project(app, make_project(tracks=TRACKS, seconds=6.0))
+    app.evaluate(SPY)
+    app.evaluate("([t]) => { S.sel = { track: t, index: 1 }; updateStatus(); invalidate(F.VIEW); }", [NAMES[0]])
+    idle(app)
+    app.evaluate("() => { window.__flags = []; invalidate(F.VIEW); }")
+    idle(app)
+    assert app.evaluate("() => [...new Set(window.__flags)]") == ["2/2"]

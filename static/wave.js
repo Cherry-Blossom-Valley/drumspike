@@ -391,7 +391,7 @@ function drawEventLines(canvas, name) {
     const t0 = ev.t;
     const pv = lnPreview(src, ev);   // P4-6c: a threshold drag shows the grey of the live threshold
     const evGrey = pv === null ? hgIsCut(ev) : pv || hgCutOnly(ev);
-    if (S.sel && S.sel.track===src && S.sel.index===i) { sel = { x, i, n: evs.length, grey: evGrey }; continue; }   // #175: a selected deactivated hit keeps its state visible
+    if (S.sel && S.sel.track===src && S.sel.index===i) { sel = { x, i, n: evs.length, no: hitNo(src, i), grey: evGrey }; continue; }   // #175: a selected deactivated hit keeps its state visible
     const lnNot = lnNotOf(src);
     const notTint = !evGrey && lnNot && lnNot.length && lnNear(lnNot, t0);   // marked "not", still in the output (filter off, or an edited hit)
     const c = evGrey ? HG_GREY : notTint ? LN_NOT_TINT : (isManual(ev) || ev.edited) ? MANUAL_COLOR : (isSpike ? color : "#cdd3de");   // P4-3: a cut hit is grey; P4-6c: so is a hit the Learn filter took out; a "not" example still in the output is tinted; P4-40f: a hand velocity keeps the manual colour
@@ -428,7 +428,7 @@ function drawEventLines(canvas, name) {
         ctx.beginPath(); ctx.arc(sel.x, 3.5, 7, 0, 2 * Math.PI); ctx.stroke();
         ctx.font = "9px sans-serif";
         ctx.fillStyle = "#cdd3de";
-        ctx.fillText(`${sel.i+1}/${sel.n === undefined ? events.length : sel.n} · deactivated`, sel.x+5, 9);
+        ctx.fillText(`${selNo(sel)} · deactivated`, sel.x+5, 9);
       }
     } else {
       ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 2;
@@ -437,7 +437,7 @@ function drawEventLines(canvas, name) {
         ctx.fillStyle = "#ffe066";
         ctx.beginPath(); ctx.moveTo(sel.x-4, 0); ctx.lineTo(sel.x+4, 0); ctx.lineTo(sel.x, 7); ctx.closePath(); ctx.fill();
         ctx.font = "9px sans-serif"; ctx.fillStyle = "#ffe066";
-        ctx.fillText(`${sel.i+1}/${sel.n === undefined ? events.length : sel.n}`, sel.x+5, 9);
+        ctx.fillText(selNo(sel), sel.x+5, 9);
       }
     }
   }
@@ -487,3 +487,5 @@ async function fetchWindow(name, start, end) {
     c2.data = c2.data.slice(keep0 - c2.start, keep1 - c2.start); c2.start = keep0; c2.end = keep1;
   }
 }
+/* #655: the flag of the selected hit in the lane says the number of the status line (in a DAW: the rule of the DAW track, hitNo), a hit that is in no clip says "-". */
+function selNo(sel) { return sel.no === undefined ? `${sel.i + 1}/${sel.n}` : sel.no === "not in the song" ? "-" : sel.no; }
