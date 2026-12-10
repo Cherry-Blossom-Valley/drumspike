@@ -642,3 +642,20 @@ session, posts an event that leaves the process, or touches the general or drag 
   drag session. A real drag into a DAW (and where each file lands) is a hand check.
 - The fault run `no-button-check` now shows that the drag command passes with no button down (a test session); it does not start a session.
 - The folder sheet: a gate run never shows a real panel; with no `DS_ARA_PICK_DIR` the command answers cancel.
+
+## #660: the delivered MIDI is the MIDI export of the app, byte for byte
+
+Line 5 of the Gate of #510 says the MIDI file of the plugin has the same track data as the MIDI export of the desktop app for the same events and the
+same tempo map. `delivery-midi-positions` proves positions only (note-ons within 1 sample). The stage `delivery-midi-identity` proves the bytes.
+
+- The stage takes the events (in song time: the slice of the clip at its song position) and the tempo map of a delivery run, and makes the export
+  through the command layer of the app: `service_tool run` (the bridge `invoke`, no plugin, no host) with `project_new`, `tracks_add`, `events_set`,
+  `tempo_map_set` (only when the host gave a tempo), then `export_all` (one file per track), `export_all` with `midi_mode: single` (the one file) and
+  `export_midi` per track.
+- It compares every `MTrk` chunk of the plugin's file with the same chunk of the app's file byte for byte, and the 14 bytes of the header. It prints
+  the number of compared tracks and bytes and fails on 0 tracks, on a missing file or on any difference. Per case: 9 files, 21 track chunks.
+- Cases: the default map (no tempo from the host), a host tempo map with a tempo change (120 then 100 BPM, 3/4 from bar 5; the stage checks that the
+  files carry two tempos), and a clip moved in the host (song position 30 s).
+- First run: the files were identical. No change of the export code was needed (nothing in `crates/`).
+- Fault run (`delivery-midi-identity-fault`): the app's export of events with one velocity changed, and of events with one note a tick later, differ
+  from the delivered file; the plugin fault `DS_ARA_DELIVERY_FAULT=source-time` makes the delivered files differ from the export of the song.
