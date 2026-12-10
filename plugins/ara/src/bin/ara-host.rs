@@ -8,6 +8,7 @@
 //! ara-host <bundle> regions  --file <wav> --region <a>,<d>,<p>... the regions fixture
 //!                             [--update-region <i>:<a>,<d>,<p>] [--destroy-region <i>]
 //! ara-host <bundle> store    --files <wav>... --archive <file>    store the ARA archive
+//! ara-host <bundle> store-old / restore-old   the same with the older document calls (#662)
 //! ara-host <bundle> restore  --archive <file> --files <wav>...    restore in a NEW process
 //! ara-host <bundle> restore  ... --no-persistent-id               sources without a persistent ID
 //! ara-host <bundle> blocks   --files <wav>... [--frames N]        the audio-thread check
@@ -2000,7 +2001,10 @@ fn main() {
     let rc = match mode.as_str() {
         "session" => run_session(bundle, &files),
         "regions" => run_regions(bundle, &files, &rest),
-        "store" => run_store(bundle, &files, args_value(&rest, "--archive")),
+        "store" => run_store(bundle, &files, args_value(&rest, "--archive"), false),
+        // #662: the older document calls (Reaper 7): storeDocumentToArchive; begin, objects, endRestoringDocumentFromArchive
+        "store-old" => run_store(bundle, &files, args_value(&rest, "--archive"), true),
+        "restore-old" => run_restore_old(bundle, &files, args_value(&rest, "--archive")),
         "restore" => run_restore(
             bundle,
             &files,
@@ -2831,7 +2835,7 @@ fn run_docs(bundle: &str, first: &[String], second: &[String]) -> i32 {
 }
 
 /// `store`: analyse, then write the archive of the session.
-fn run_store(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
+fn run_store(bundle: &str, files: &[String], archive: Option<String>, old_call: bool) -> i32 {
     let Some(archive) = archive else {
         eprintln!("store: no --archive");
         return 64;
@@ -2842,13 +2846,17 @@ fn run_store(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
         // one writer; the plugin writes its state blob through the archive controller
         let dc = iface_of(inst);
         let dc_ref = dc_ref_of(inst);
-        let ok = (dc.storeObjectsToArchive.expect("storeObjectsToArchive"))(
-            dc_ref,
-            0 as ARAArchiveWriterHostRef,
-            std::ptr::null(),
-        );
+        let ok = if old_call {
+            (dc.storeDocumentToArchive.expect("storeDocumentToArchive"))(dc_ref, 0 as ARAArchiveWriterHostRef)
+        } else {
+            (dc.storeObjectsToArchive.expect("storeObjectsToArchive"))(
+                dc_ref,
+                0 as ARAArchiveWriterHostRef,
+                std::ptr::null(),
+            )
+        };
         if ok == 0 {
-            return Err("storeObjectsToArchive refused".into());
+            return Err("the store call refused".into());
         }
         let blob = state.writers.first().cloned().unwrap_or_default();
         if blob.is_empty() {
@@ -2950,6 +2958,49 @@ fn run_state(bundle: &str) -> i32 {
         ((*plugin).destroy.expect("destroy"))(plugin);
         ((*lib.entry).deinit.expect("deinit"))();
         i32::from(!(save_ok && own && empty && newer_ok && garbage))
+    }
+}
+
+/// `restore-old` (#662): the restore of Reaper 7 in a new process: `beginRestoringDocumentFromArchive` first, then the
+/// host makes its objects, then `endRestoringDocumentFromArchive` (the plugin restores there). No analysis.
+fn run_restore_old(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
+    let Some(bytes) = archive.and_then(|a| std::fs::read(a).ok()) else {
+        eprintln!("restore-old: no readable --archive");
+        return 64;
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, bytes)?;
+            let dc = iface_of(d.inst);
+            let r = 0 as ARAArchiveReaderHostRef;
+            if (dc
+                .beginRestoringDocumentFromArchive
+                .expect("beginRestoringDocumentFromArchive"))(dc_ref_of(d.inst), r)
+                == 0
+            {
+                return Err("beginRestoringDocumentFromArchive refused".into());
+            }
+            let (pairs, base) = d.add_only(files, "restore-old")?;
+            if (dc
+                .endRestoringDocumentFromArchive
+                .expect("endRestoringDocumentFromArchive"))(dc_ref_of(d.inst), r)
+                == 0
+            {
+                return Err("endRestoringDocumentFromArchive refused".into());
+            }
+            print_notes_at(d.inst, &*d.state, &pairs, base, None);
+            d.pairs.extend(pairs);
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
     }
 }
 
