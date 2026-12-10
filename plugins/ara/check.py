@@ -147,6 +147,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  editors of one document: no folder error, both drag tiles ready with a file count, a drag
                  starts, Export writes the files, a second open does the same, Choose keeps the folder for
                  the document (faults: the rule of M1c1, no memory of the chosen folder)
+  delivery-midi-identity  #660: the MIDI files that the plugin delivers (per track, the one file, the single-track export) have the same MTrk chunks and header
+                 as the MIDI export of the app (service_tool run, no plugin) for the same events and tempo map, byte for byte; default map, host
+                 tempo map with a change, moved clip (faults: one velocity, one note a tick later, the files keep the time of the source)
   export-rows    M1c4 (#589): the REAL Export dialog makes ONE file per DAW track and kind, byte-equal to the files of the handles: a track with clips
                  of three audio files, the merged MIDI, the scope Selected track, a chosen folder, an edit and Export at once (the dialog waits for
                  the new set), a set that never gets ready, forged rows, names and folders (faults: one file per audio file, a copy of a stale
@@ -8845,6 +8848,162 @@ def stage_host_tempo_exports_fault() -> bool:
     return ok
 
 
+# ---- #660: the MIDI that the plugin delivers is the MIDI export of the desktop app, byte for byte
+
+def midi_chunks(path: Path) -> tuple:
+    """`(the 14 bytes of the header, [every MTrk chunk with its 8 byte head])` of a standard MIDI file."""
+    b = path.read_bytes()
+    assert b[:4] == b"MThd"
+    pos, out = 14, []
+    while pos < len(b):
+        assert b[pos:pos + 4] == b"MTrk", f"{path}: no track chunk at byte {pos}"
+        n = int.from_bytes(b[pos + 4:pos + 8], "big")
+        out.append(b[pos:pos + 8 + n])
+        pos += 8 + n
+    return b[:14], out
+
+
+def app_midi_reference(label: str, d: dict, mutate=None) -> dict:
+    """The MIDI export of the app for the events and the tempo map of a delivery run, through the command layer (service_tool run: the
+    bridge `invoke`, as the page and the agents call it): no plugin, no host. The events are those of the run, in song time (the clip
+    slice and its song position), the map is the one the host gave (none: the default map). `mutate(events by track)` plants the fault.
+    Answers the pairs `(what, file of the plugin, file of the app)` and the failures of the steps."""
+    r, region = d["rep"], d.get("region")
+    names = r.get("names") or []
+    tempo = r.get("tempo") or {}
+    root = OUT / f"midi-ref-{label}"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    dirs = {k: root / k for k in ("each", "single", "one")}
+    for p in dirs.values():
+        p.mkdir()
+    events = {}
+    for k in names:
+        ev = [{"t": (region[2] + (e["t"] - region[0])) if region else e["t"], "v": e["v"]}
+              for e in (r.get("events") or {}).get(k, []) if not region or region[0] <= e["t"] < region[0] + region[1]]
+        events[k] = sorted(ev, key=lambda e: e["t"])
+    if mutate:
+        mutate(events)
+    steps = [{"cmd": "project_new", "args": {"name": "project", "dir": str(root)}},
+             {"cmd": "tracks_add", "args": {"sid": "$sid", "paths": [str(FIXTURES / f) for f in FILES], "copy": True}}]
+    steps += [{"cmd": "events_set", "args": {"sid": "$sid", "name": k, "events": events[k]}} for k in names]
+    if tempo.get("source") == "ara":
+        steps.append({"cmd": "tempo_map_set", "args": {"sid": "$sid", "map": tempo["map"]}})
+    steps.append({"cmd": "export_all", "args": {"sid": "$sid", "dest": str(dirs["each"]), "formats": ["midi"], "compensate": False}})
+    steps.append({"cmd": "export_all", "args": {"sid": "$sid", "dest": str(dirs["single"]), "formats": ["midi"], "midi_mode": "single", "compensate": False}})
+    steps += [{"cmd": "export_midi", "args": {"sid": "$sid", "name": k, "dest": str(dirs["one"]), "compensate": False}} for k in names]
+    script = OUT / f"midi-ref-{label}.json"
+    script.write_text(json.dumps(steps), encoding="utf-8")
+    rc, text = run([str(SERVICE_TOOL), "run", str(script)], env=no_switch(), log=f"midi-ref-{label}.log")
+    answers = [json.loads(ln) for ln in text.splitlines() if ln.startswith("{")]
+    errors = [a for a in answers if "error" in a]
+    pairs = []
+    stems = {k: (r.get("display") or {}).get(k, k) for k in names}
+    ex, one = r.get("exported") or {}, r.get("exported_one") or {}
+    for k in names:
+        theirs = Path(f"{stems[k]}_spike.mid")
+        mine = next((Path(f) for f in ex.get("files", []) if Path(f).name == theirs.name), None)
+        pairs.append((f"per-track export of {k}", mine, dirs["each"] / f"{k}_spike.mid"))
+        if (one.get(k) or {}).get("path"):
+            pairs.append((f"single-track export of {k}", Path(one[k]["path"]), dirs["one"] / f"{k}_spike.mid"))
+        else:
+            pairs.append((f"single-track export of {k}", None, dirs["one"] / f"{k}_spike.mid"))
+    single = (r.get("exported_single") or {}).get("midi_file")
+    pairs.append(("the one MIDI file", Path(single) if single else None, dirs["single"] / "project_drums.mid"))
+    return {"rc": rc, "errors": errors, "pairs": pairs, "answers": len(answers)}
+
+
+def midi_identity_compare(ref: dict) -> tuple:
+    """`(tracks compared, bytes compared, differences)`: the track chunks of the plugin's file and of the app's file, byte for byte, and
+    the header (format, track count, ticks per quarter)."""
+    n_tracks = n_bytes = 0
+    bad = []
+    for what, mine, theirs in ref["pairs"]:
+        if not (mine and mine.is_file() and theirs.is_file()):
+            bad.append((what, "no file", bool(mine and mine.is_file()), theirs.is_file()))
+            continue
+        (h_a, t_a), (h_b, t_b) = midi_chunks(mine), midi_chunks(theirs)
+        if h_a != h_b:
+            bad.append((what, "header", h_a.hex(), h_b.hex()))
+        if len(t_a) != len(t_b):
+            bad.append((what, "tracks", len(t_a), len(t_b)))
+            continue
+        for i, (a, b) in enumerate(zip(t_a, t_b)):
+            n_tracks += 1
+            n_bytes += len(a)
+            if a != b:
+                at = next((j for j in range(min(len(a), len(b))) if a[j] != b[j]), min(len(a), len(b)))
+                bad.append((what, f"track {i}", f"first difference at byte {at}", len(a), len(b)))
+    return n_tracks, n_bytes, bad
+
+
+def midi_identity_parts(d: dict, ref: dict, want_change: bool = False) -> dict:
+    n_tracks, n_bytes, bad = midi_identity_compare(ref)
+    parts = {"delivery-midi-identity": (n_tracks > 0 and n_bytes > 0 and not bad and not ref["errors"] and ref["rc"] == 0 and len(ref["pairs"]) == 9,
+                                        f"{len(ref['pairs'])} MIDI files of the plugin against the export of the app (service_tool rc={ref['rc']}, {len(ref['errors'])} failed steps): "
+                                        f"{n_tracks} tracks, {n_bytes} bytes compared, differences: {bad}")}
+    if want_change:
+        files = [m for _, m, _ in ref["pairs"] if m and m.is_file()]
+        steps = [sorted(set(midi_parse(f)[1])) for f in files]
+        parts["delivery-midi-identity-map"] = (bool(files) and all(len(s) >= 2 for s in steps),
+                                               f"the compared files carry a tempo change of the host: tempo events {steps[:1]}")
+    return parts
+
+
+def midi_identity_cases() -> list:
+    """(label, host tempo, shift of the clip, the song region of the run)."""
+    return [("default", False, None, DELIVERY_REGION), ("host-tempo", True, None, DELIVERY_REGION),
+            ("moved", False, 30.0, (DELIVERY_REGION[0], DELIVERY_REGION[1], 30.0))]
+
+
+def midi_identity_run(label: str, host_tempo: bool, shift: float | None, region: tuple, env: dict | None = None) -> dict:
+    d = song_delivery_run(f"id-{label}", env, shift=shift, extra=["--musical", "tempo"] if host_tempo else None)
+    d["region"] = region
+    return d
+
+
+def stage_delivery_midi_identity() -> bool:
+    if not HOST.exists() or not CLAP.exists() or not SERVICE_TOOL.exists():
+        return pass_fail("delivery-midi-identity", False, "no host, bundle or service_tool: run check.sh build")
+    ok = True
+    for label, host_tempo, shift, region in midi_identity_cases():
+        d = midi_identity_run(label, host_tempo, shift, region)
+        parts = midi_identity_parts(d, app_midi_reference(label, d), want_change=host_tempo)
+        parts = {"delivery-ran": delivery_parts(d)["delivery-ran"]} | parts
+        ok = print_parts(f"-{label}", parts) and ok
+    return ok
+
+
+def stage_delivery_midi_identity_fault() -> bool:
+    """The compare can fire: the app's export of events with one velocity changed, or one note a tick later, is not the delivered file; and
+    the plugin fault `source-time` (the files keep the time of the source) makes the delivered files differ from the app's export of the song."""
+    if not HOST.exists() or not CLAP.exists() or not SERVICE_TOOL.exists():
+        return pass_fail("delivery-midi-identity-fault", False, "no host, bundle or service_tool: run check.sh build")
+    label, host_tempo, shift, region = midi_identity_cases()[0]
+    d = midi_identity_run(f"fault-{label}", host_tempo, shift, region)
+    ticks = (d["rep"].get("exported") or {}).get("ticks_per_quarter") or 0
+
+    def velocity(ev: dict) -> None:
+        k = next(iter(ev))
+        ev[k][0]["v"] = ev[k][0]["v"] - 1 if ev[k][0]["v"] > 1 else 2
+
+    def tick(ev: dict) -> None:
+        k = next(iter(ev))
+        ev[k][0]["t"] += 0.5 / ticks   # one tick at 120 BPM
+
+    ok = True
+    for what, mutate in (("one velocity differs", velocity), ("one note a tick later", tick)):
+        ref = app_midi_reference(f"fault-{what.split()[1]}", d, mutate)
+        n_tracks, n_bytes, bad = midi_identity_compare(ref)
+        ok = pass_fail(f"delivery-midi-identity-fault-{what.split()[1]}", ticks > 0 and n_tracks > 0 and bool(bad) and not ref["errors"],
+                       f"the fault run ({what} in the events of the app's export) makes delivery-midi-identity fail: {n_tracks} tracks, {n_bytes} bytes compared; differences: {bad[:3]}") and ok
+    d = midi_identity_run("fault-source-time", host_tempo, shift, region, {"DS_ARA_DELIVERY_FAULT": "source-time"})
+    parts = midi_identity_parts(d, app_midi_reference("fault-source-time", d))
+    ok = fault_part("delivery-midi-identity-fault-source-time", parts, "delivery-midi-identity", "the plugin files keep the time of the source") and ok
+    return ok
+
+
 def stage_delivery_release() -> bool:
     """No mouse button down: the drag command refuses (no items made)."""
     d = song_delivery_run("release", pressed=False)
@@ -10668,6 +10827,8 @@ STAGES = {
     "delivery": stage_delivery,
     "host-tempo-exports": stage_host_tempo_exports,
     "host-tempo-exports-fault": stage_host_tempo_exports_fault,
+    "delivery-midi-identity": stage_delivery_midi_identity,
+    "delivery-midi-identity-fault": stage_delivery_midi_identity_fault,
     "drag-source": stage_drag_source,
     "drag-source-fault": stage_drag_source_fault,
     "deliver": stage_deliver,
@@ -10741,7 +10902,7 @@ ORDER = [
     "editor-selection", "editor-selection-fault",
     "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
-    "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
+    "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
     "conformance", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
