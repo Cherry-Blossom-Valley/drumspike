@@ -6320,7 +6320,7 @@ unsafe fn store_call(kind: &str, c: ARADocumentControllerRef, w: ARAArchiveWrite
     let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
         0
     } else {
-        (|| store_archive(c, w, &bytes))()
+        store_archive(c, w, &bytes)
     };
     session().log(json!({"event": "archive_store", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
     ok
@@ -6673,7 +6673,7 @@ unsafe fn restore_call(kind: &str, c: ARADocumentControllerRef, r: ARAArchiveRea
     let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
         0
     } else {
-        (|| restore_archive(c, r, &bytes))()
+        restore_archive(c, r, &bytes)
     };
     session().log(json!({"event": "archive_restore", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
     ok
