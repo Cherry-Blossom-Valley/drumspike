@@ -210,6 +210,12 @@ One document controller owns one `drumspike_app::Service` (made with the control
 dropped with it) and one project folder. The id of the folder is made by the plugin once per
 document and stored in the ARA archive, so a restore in a new process finds the same folder.
 
+Hosts use two families of archive calls. `storeObjectsToArchive` and `restoreObjectsFromArchive` are the newer ones. Reaper 7
+uses the older `storeDocumentToArchive`, `beginRestoringDocumentFromArchive` (answers true) and `endRestoringDocumentFromArchive`
+(#662); they run the same store and restore code, and the archive is the same. The report has a row `archive_store` or
+`archive_restore` (`kind` `objects` or `document`, `bytes`, `ok`) for every call. Stages: `doc-archive-old`,
+`doc-archive-old-fault`. See `docs/design/daw-plugin/reaper-archive-calls.md`.
+
 - A request to analyse sources adds them as tracks to the open project. The rule: whenever
   the set of analysed tracks of a document changes (a request adds sources, a source is
   destroyed, the regions or the properties of a source change), the result of ALL tracks is
@@ -510,7 +516,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_TESTHOST` | check | a file | check.sh only: the ARATestHost binary of the conformance stage |
 | `DS_ARA_FAULT` | fault | in-process | the analysis runs inside process on purpose, so the overrun check can fail |
 | `DS_ARA_TABLES_FAULT` | fault | 1 | the plugin serves a document controller table with one emptied slot |
-| `DS_ARA_RESTORE_FAULT` | fault | decode, newid, empty, late-events, result, no-repair, unknown-same, fail-clears-mark, keep-removed, no-late-try, no-candidates | the restore decodes one source, ignores the stored id, drops the stored events, sets the events of the document on the worker thread, or counts a source that the archive holds with no result as done (the way before #572: it is never analysed), or (F6, #582) does not point the record of a restored track at the new cache file when its audio is read (the track stays offline (changed)), or (F6, M1) counts a content that nobody compared (no hash and no sample count in the archive) as the same audio, or (F6b, #586) a failed read of a restored track gives up its repair (the next good read repairs nothing: the track stays offline), or the track of a restored source that is destroyed before its audio was read stays in the project (the track that comes back gets a second record), or (F6c, #605) makes no late try of the repair at the end of a round or of the wait for a job of the page, or (#630) does not make the detection candidates again after the repair (the Sensitivity slider of a restored document changes no hit)) |
+| `DS_ARA_RESTORE_FAULT` | fault | decode, newid, empty, late-events, result, no-repair, unknown-same, fail-clears-mark, keep-removed, no-late-try, no-candidates, old-archive-zero | the restore decodes one source, ignores the stored id, drops the stored events, sets the events of the document on the worker thread, or counts a source that the archive holds with no result as done (the way before #572: it is never analysed), or (F6, #582) does not point the record of a restored track at the new cache file when its audio is read (the track stays offline (changed)), or (F6, M1) counts a content that nobody compared (no hash and no sample count in the archive) as the same audio, or (F6b, #586) a failed read of a restored track gives up its repair (the next good read repairs nothing: the track stays offline), or the track of a restored source that is destroyed before its audio was read stays in the project (the track that comes back gets a second record), or (F6c, #605) makes no late try of the repair at the end of a round or of the wait for a job of the page, or (#630) does not make the detection candidates again after the repair (the Sensitivity slider of a restored document changes no hit), or (#662) the older archive calls of Reaper 7 (storeDocumentToArchive, beginRestoringDocumentFromArchive, endRestoringDocumentFromArchive) answer 0, the way before) |
 | `DS_ARA_SERVICE_FAULT` | fault | per-job | a new service for every job (the M1a way) |
 | `DS_ARA_TRACKS_FAULT` | fault | forget | a later request forgets the earlier tracks |
 | `DS_ARA_FOLDER_FAULT` | fault | shared | every document uses one folder |

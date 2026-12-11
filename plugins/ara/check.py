@@ -107,6 +107,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  process uses the same folder, opens the project with the stored events and
                  decodes nothing; an archive of M1a restores into a fresh id (fault: another
                  folder, no stored events)
+  doc-archive-old  #662: Reaper 7 saves with storeDocumentToArchive and restores with begin/endRestoringDocumentFromArchive
+                 (the objects made between the two calls); event lists and document id equal, no source analysed again,
+                 report rows archive_store / archive_restore with kind document (fault: the older calls answer 0)
   doc-destroy    M1b1 line 5: one of three sources is destroyed; the track leaves the
                  project and the plugin's source list (fault: the source stays)
   doc-home       M1b1 line 6: with HOME below out/, 0 files are written below the home
@@ -1462,10 +1465,10 @@ def archive_store() -> tuple[bool, Path, str]:
     return True, archive, ""
 
 
-def check_archive(archive: Path, restore_label: str, cache: str, audio_before: dict) -> tuple[bool, str]:
+def check_archive(archive: Path, restore_label: str, cache: str, audio_before: dict, store_label: str = "doc-archive-store") -> tuple[bool, str]:
     blob = json.loads(archive.read_text())
     doc_id = blob.get("doc_id")
-    stored = job_rows("doc-archive-store")
+    stored = job_rows(store_label)
     if not isinstance(doc_id, str) or not doc_id or not stored:
         return False, f"the archive stores no document id ({doc_id!r}) or the store run has no job row"
     want = stored[-1]
@@ -1564,6 +1567,83 @@ def stage_doc_archive_fault() -> bool:
         all(v[0] for v in refused.values()),
         "the fault switches (another folder, no stored events) were refused by the check: "
         + "; ".join(f"{k}: {v[0]}" for k, v in refused.items()),
+    )
+
+
+def old_archive_run(tag: str, fault: str | None) -> tuple[bool, str]:
+    """#662: Reaper 7 saves with `storeDocumentToArchive` and restores with `beginRestoringDocumentFromArchive`, the
+    objects, `endRestoringDocumentFromArchive`. One round trip with the older calls: save, restore in a NEW process; the
+    event lists and the document id equal, no source analysed again, one report row per call with kind `document`."""
+    extra = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
+    cache = f"cache-{tag}"
+    archive = OUT / f"{tag}.araarchive"
+    if archive.exists():
+        archive.unlink()
+    store_label, restore_label = f"{tag}-store", f"{tag}-restore"
+    rc, _text, _lines = host_run(
+        store_label, CLAP, ["store-old", "--files", *fixture_args(FILES), "--archive", str(archive)], cache, extra=extra
+    )
+    if rc != 0 or not archive.exists():
+        return False, f"ara-host store-old rc={rc}: the older store call gave no archive (out/host-{store_label}.log)"
+    if not archive_events(archive):
+        return False, "the archive of the older store call holds no event"
+    stores = event_rows(store_label, "archive_store")
+    size = archive.stat().st_size
+    store_ok = len(stores) == 1 and stores[0].get("kind") == "document" and stores[0].get("ok") is True and stores[0].get("bytes") == size
+    before = {k: v for k, v in file_state(OUT / cache).items() if k.endswith(".wav")}
+    rc, _text, _lines = host_run(
+        restore_label,
+        CLAP,
+        ["restore-old", "--files", *fixture_args(FILES), "--archive", str(archive)],
+        cache,
+        extra=extra,
+        keep_cache=True,
+    )
+    if rc != 0:
+        return False, f"ara-host restore-old rc={rc} (out/host-{restore_label}.log)"
+    restores = event_rows(restore_label, "archive_restore")
+    restore_ok = (
+        len(restores) == 1
+        and restores[0].get("kind") == "document"
+        and restores[0].get("ok") is True
+        and restores[0].get("bytes") == size
+    )
+    ok, evidence = check_archive(archive, restore_label, cache, before, store_label)
+    return ok and store_ok and restore_ok, (
+        f"older calls: {len(stores)} store row(s) {[(r.get('kind'), r.get('bytes'), r.get('ok')) for r in stores]} "
+        f"(archive {size} bytes), {len(restores)} restore row(s) {[(r.get('kind'), r.get('bytes'), r.get('ok')) for r in restores]}; {evidence}"
+    )
+
+
+def stage_doc_archive_old() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-old", False, "no host or no CLAP: run check.sh build first")
+    ok, evidence = old_archive_run("doc-archive-old", None)
+    return pass_fail("doc-archive-old", ok, evidence)
+
+
+def stage_doc_archive_old_fault() -> bool:
+    """The older calls answer 0 (the plugin of main): the stage must fail, on the store and on the restore of a good archive."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-old-fault", False, "no host or no CLAP: run check.sh build first")
+    ok_full, evidence = old_archive_run("doc-archive-old-fault", "old-archive-zero")
+    good = OUT / "doc-archive-old.araarchive"
+    if not good.exists():
+        old_archive_run("doc-archive-old", None)
+    if not good.exists():
+        return pass_fail("doc-archive-old-fault", False, "no archive of the older store call (the good run failed)")
+    rc, _text, _lines = host_run(
+        "doc-archive-old-fault-restore",
+        CLAP,
+        ["restore-old", "--files", *fixture_args(FILES), "--archive", str(good)],
+        "cache-doc-archive-old-fault-restore",
+        extra={"DS_ARA_RESTORE_FAULT": "old-archive-zero"},
+    )
+    return pass_fail(
+        "doc-archive-old-fault",
+        not ok_full and rc != 0,
+        f"the older calls answered 0: the round trip fails (refused: {not ok_full}; {evidence}); the restore of a good archive "
+        f"fails too (rc {rc})",
     )
 
 
@@ -10662,6 +10742,8 @@ STAGES = {
     "defaults-units": stage_defaults_units,
     "defaults-units-fault": stage_defaults_units_fault,
     "doc-archive-fault": stage_doc_archive_fault,
+    "doc-archive-old": stage_doc_archive_old,
+    "doc-archive-old-fault": stage_doc_archive_old_fault,
     "doc-destroy": stage_doc_destroy,
     "doc-destroy-fault": stage_doc_destroy_fault,
     "doc-close": stage_doc_close,
@@ -10872,7 +10954,7 @@ ORDER = [
     "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
-    "doc-archive", "doc-archive-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
+    "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
     "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",

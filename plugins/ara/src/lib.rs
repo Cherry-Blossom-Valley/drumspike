@@ -4643,16 +4643,26 @@ unsafe extern "C" fn dc_beginRestoringDocumentFromArchive(
     _c: ARADocumentControllerRef,
     _r: ARAArchiveReaderHostRef,
 ) -> ARABool {
-    guard("beginRestoringDocumentFromArchive", 0, move || 0)
+    // Reaper 7 restores a project with the older calls: this one says yes (the objects do not exist yet); the restore
+    // runs at the end call. (`DS_ARA_RESTORE_FAULT=old-archive-zero`: the way before #662, 0.)
+    guard("beginRestoringDocumentFromArchive", 0, move || {
+        if crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
+            0
+        } else {
+            1
+        }
+    })
 }
 unsafe extern "C" fn dc_endRestoringDocumentFromArchive(
-    _c: ARADocumentControllerRef,
-    _r: ARAArchiveReaderHostRef,
+    c: ARADocumentControllerRef,
+    r: ARAArchiveReaderHostRef,
 ) -> ARABool {
-    guard("endRestoringDocumentFromArchive", 0, move || 0)
+    guard("endRestoringDocumentFromArchive", 0, move || {
+        restore_call("document", c, r)
+    })
 }
-unsafe extern "C" fn dc_storeDocumentToArchive(_c: ARADocumentControllerRef, _w: ARAArchiveWriterHostRef) -> ARABool {
-    guard("storeDocumentToArchive", 0, move || 0)
+unsafe extern "C" fn dc_storeDocumentToArchive(c: ARADocumentControllerRef, w: ARAArchiveWriterHostRef) -> ARABool {
+    guard("storeDocumentToArchive", 0, move || store_call("document", c, w))
 }
 unsafe extern "C" fn dc_updateDocumentProperties(_c: ARADocumentControllerRef, _p: *const ARADocumentProperties) {
     guard("updateDocumentProperties", (), move || {})
@@ -6229,12 +6239,12 @@ fn find_archived<'a>(
 /// must not become an unbounded allocation.
 const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
 
-unsafe extern "C" fn dc_storeObjectsToArchive(
+unsafe fn store_archive(
     _c: ARADocumentControllerRef,
     writer: ARAArchiveWriterHostRef,
-    _filter: *const ARAStoreObjectsFilter,
+    bytes: &std::cell::Cell<usize>,
 ) -> ARABool {
-    guard("storeObjectsToArchive", 0, move || {
+    {
         let s = session();
         let ctl = controller_of(_c);
         // the events and the settings are read under both locks (the order everywhere: events, then
@@ -6297,9 +6307,31 @@ unsafe extern "C" fn dc_storeObjectsToArchive(
             return 0;
         };
         let host_ref = (*ctl.host).archivingControllerHostRef;
+        bytes.set(blob.len());
         let ok = write_bytes(host_ref, writer, 0, blob.len(), blob.as_ptr());
         ok as ARABool
-    })
+    }
+}
+
+/// One report row for every store call (`kind`: `objects` or `document`, the older call of Reaper 7), also when the
+/// call returns early: the check reads which call the host made and what it wrote.
+unsafe fn store_call(kind: &str, c: ARADocumentControllerRef, w: ARAArchiveWriterHostRef) -> ARABool {
+    let bytes = std::cell::Cell::new(0usize);
+    let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
+        0
+    } else {
+        store_archive(c, w, &bytes)
+    };
+    session().log(json!({"event": "archive_store", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
+    ok
+}
+
+unsafe extern "C" fn dc_storeObjectsToArchive(
+    c: ARADocumentControllerRef,
+    writer: ARAArchiveWriterHostRef,
+    _filter: *const ARAStoreObjectsFilter,
+) -> ARABool {
+    guard("storeObjectsToArchive", 0, move || store_call("objects", c, writer))
 }
 
 /// The audio of a source is not the stored one: the archive knows the sample count (not 0) and it differs.
@@ -6400,12 +6432,12 @@ fn restore_set_doc_copies(doc: &DocShared, st: &state::ArchiveState, s: &Session
     copies_set
 }
 
-unsafe extern "C" fn dc_restoreObjectsFromArchive(
+unsafe fn restore_archive(
     c: ARADocumentControllerRef,
     reader: ARAArchiveReaderHostRef,
-    _filter: *const ARARestoreObjectsFilter,
+    bytes_read: &std::cell::Cell<usize>,
 ) -> ARABool {
-    guard("restoreObjectsFromArchive", 0, move || {
+    {
         let s = session();
         let ctl = controller_of(c);
         if ctl.host.is_null() {
@@ -6422,6 +6454,7 @@ unsafe extern "C" fn dc_restoreObjectsFromArchive(
         };
         let host_ref = (*ctl.host).archivingControllerHostRef;
         let size = get_size(host_ref, reader);
+        bytes_read.set(size);
         if size == 0 || size > MAX_ARCHIVE_BYTES {
             return 0;
         }
@@ -6630,6 +6663,29 @@ unsafe extern "C" fn dc_restoreObjectsFromArchive(
         }
         s.write_out();
         1
+    }
+}
+
+/// One report row for every restore call (`kind`: `objects`, or `document` for the older end call of Reaper 7), also
+/// when the call returns early.
+unsafe fn restore_call(kind: &str, c: ARADocumentControllerRef, r: ARAArchiveReaderHostRef) -> ARABool {
+    let bytes = std::cell::Cell::new(0usize);
+    let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
+        0
+    } else {
+        restore_archive(c, r, &bytes)
+    };
+    session().log(json!({"event": "archive_restore", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
+    ok
+}
+
+unsafe extern "C" fn dc_restoreObjectsFromArchive(
+    c: ARADocumentControllerRef,
+    reader: ARAArchiveReaderHostRef,
+    _filter: *const ARARestoreObjectsFilter,
+) -> ARABool {
+    guard("restoreObjectsFromArchive", 0, move || {
+        restore_call("objects", c, reader)
     })
 }
 
