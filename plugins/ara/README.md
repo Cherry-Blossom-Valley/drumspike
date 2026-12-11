@@ -214,7 +214,8 @@ Hosts use two families of archive calls. `storeObjectsToArchive` and `restoreObj
 uses the older `storeDocumentToArchive`, `beginRestoringDocumentFromArchive` (answers true) and `endRestoringDocumentFromArchive`
 (#662); they run the same store and restore code, and the archive is the same. The report has a row `archive_store` or
 `archive_restore` (`kind` `objects` or `document`, `bytes`, `ok`) for every call. Stages: `doc-archive-old`,
-`doc-archive-old-fault`. See `docs/design/daw-plugin/reaper-archive-calls.md`.
+`doc-archive-old-fault`, `doc-archive-old-reopen`, `doc-archive-old-reopen-fault` (#664: a reopen as Reaper does it leaves no
+folder of the temporary document id; the report row is `temp_folder_removed`). See `docs/design/daw-plugin/reaper-archive-calls.md`.
 
 - A request to analyse sources adds them as tracks to the open project. The rule: whenever
   the set of analysed tracks of a document changes (a request adds sources, a source is
