@@ -2377,6 +2377,8 @@ enum Msg {
     Restore {
         doc: Arc<DocShared>,
         id: Option<String>,
+        /// #664: the temporary id the document had until the restore took the stored id (its folder is dealt with after the restore)
+        old: Option<String>,
         tracks: Vec<service::RestoredTrack>,
     },
     /// #630: a restored track is online again: the candidates of the restored tracks are made again from the audio
@@ -3433,9 +3435,9 @@ impl Session {
                 self.page_sync(&doc);
             }
             Msg::Candidates { doc, tries } => self.make_candidates(&doc, tries),
-            Msg::Restore { doc, id, tracks } => {
+            Msg::Restore { doc, id, old, tracks } => {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
-                self.restore_project(&doc, id, tracks);
+                self.restore_project(&doc, id, old, tracks);
                 // a source that was queued by its read before the restore and has its result now
                 // (S3: access, then restore) leaves the queue: it is not analysed
                 drop_done(st, &doc);
@@ -4016,7 +4018,13 @@ impl Session {
 
     /// The archive was restored: the project of the stored document id opens with the
     /// stored events. Nothing is decoded.
-    fn restore_project(&'static self, doc: &Arc<DocShared>, id: Option<String>, tracks: Vec<service::RestoredTrack>) {
+    fn restore_project(
+        &'static self,
+        doc: &Arc<DocShared>,
+        id: Option<String>,
+        old: Option<String>,
+        tracks: Vec<service::RestoredTrack>,
+    ) {
         doc.region_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut rr) = doc.round_regions.lock() {
             for t in &tracks {
@@ -4137,6 +4145,9 @@ impl Session {
                     row["dropped_copies"] = json!(result.dropped_copies); // #610: only when a copy was dropped
                 }
                 self.log(row.to_string());
+                if let Some(old) = &old {
+                    self.drop_temp_folder(doc, old, &id);
+                }
             }
             Err(e) => {
                 // #568 P2: a restore whose project failed to open (and one whose worker panicked)
@@ -4151,6 +4162,71 @@ impl Session {
         self.write_out();
         doc.names_changed(false);
         doc.announce_reload(&[]);
+    }
+
+    /// #664: the restore took the stored id; the folder of the temporary id (made at the first read, before the restore:
+    /// Reaper makes its audio sources first) is dealt with. The WAV files that a source holds there are MOVED into the audio
+    /// folder of the stored id (the same file name), so no audio is read twice and the repair of the track points at the
+    /// new file; then the old folder goes. Only `<cache>/documents/<temporary id>` is touched, and only when the id is the
+    /// form the plugin makes, no live document of this process has it, and the path is a real folder (no link).
+    /// One report row `temp_folder_removed` says what happened. (`DS_ARA_RESTORE_FAULT=keep-temp`: the folder stays, the way before.)
+    fn drop_temp_folder(&self, doc: &Arc<DocShared>, old: &str, new: &str) {
+        if crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("keep-temp") {
+            return;
+        }
+        let folder = service::folder_of(&doc.cache, old);
+        let plain = service::accept_doc_id(old) && folder == doc.cache.join("documents").join(old);
+        let in_use = old == new
+            || IDS_IN_USE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|u| u == old)
+            || LIVE_DOCS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .any(|d| d.id() == old);
+        let is_dir = std::fs::symlink_metadata(&folder).map(|m| m.is_dir()).unwrap_or(false);
+        if !plain || in_use || !is_dir {
+            if plain && in_use {
+                self.log(
+                    json!({"event": "temp_folder_kept", "doc": old, "why": "another document uses the id"}).to_string(),
+                );
+            }
+            return;
+        }
+        let old_audio = service::audio_dir_of(&doc.cache, old);
+        let new_audio = service::audio_dir_of(&doc.cache, new);
+        let members: Vec<Arc<SourceState>> = doc
+            .members
+            .lock()
+            .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+            .unwrap_or_default();
+        let mut moved = 0usize;
+        for src in &members {
+            let mut w = src.wav.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(p) = w.clone() else { continue };
+            if p.parent() != Some(old_audio.as_path()) {
+                continue;
+            }
+            let Some(file) = p.file_name() else { continue };
+            let target = new_audio.join(file);
+            // a file of an earlier session under the same name is replaced: the copy of this read is the newer one
+            if std::fs::create_dir_all(&new_audio).is_ok() && std::fs::rename(&p, &target).is_ok() {
+                *w = Some(target);
+                moved += 1;
+            }
+        }
+        let left = std::fs::read_dir(&old_audio).map(|d| d.count()).unwrap_or(0);
+        let removed = std::fs::remove_dir_all(&folder);
+        self.log(
+            json!({"event": "temp_folder_removed", "doc": old, "new_doc": new,
+                "folder": folder.display().to_string(), "files_moved": moved, "files_removed": left,
+                "error": removed.err().map(|e| e.to_string())})
+            .to_string(),
+        );
     }
 
     /// #630: make the candidates of the restored tracks again (see `DocService::rebuild_candidates`). A job of the page, or a
@@ -6473,14 +6549,19 @@ unsafe fn restore_archive(
         // archive of M1a has no id, and a fresh one stays. (Fault `newid`: the stored id is
         // ignored.)
         let mut id: Option<String> = None;
+        let mut old_id: Option<String> = None;
         if !st.doc_id.is_empty() && fault != "newid" {
             if !service::accept_doc_id(&st.doc_id) {
                 s.log(json!({"event": "doc_id_refused", "value": st.doc_id}).to_string());
             } else if !claim_id(&ctl.doc.id(), &st.doc_id) {
                 s.log(json!({"event": "doc_id_taken", "value": st.doc_id}).to_string());
             } else {
+                let before = ctl.doc.id();
                 *ctl.doc.id.lock().unwrap_or_else(|e| e.into_inner()) = st.doc_id.clone();
                 id = Some(st.doc_id.clone());
+                if before != st.doc_id {
+                    old_id = Some(before);
+                }
             }
         }
         *ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()) = st.export.clone();
@@ -6625,6 +6706,7 @@ unsafe fn restore_archive(
             Msg::Restore {
                 doc: ctl.doc.clone(),
                 id,
+                old: old_id,
                 tracks: restored,
             },
         );

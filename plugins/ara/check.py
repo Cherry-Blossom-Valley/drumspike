@@ -110,6 +110,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-archive-old  #662: Reaper 7 saves with storeDocumentToArchive and restores with begin/endRestoringDocumentFromArchive
                  (the objects made between the two calls); event lists and document id equal, no source analysed again,
                  report rows archive_store / archive_restore with kind document (fault: the older calls answer 0)
+  doc-archive-old-reopen  #664: a reopen as Reaper does it (the audio is read before the end call); two reopens leave
+                 no folder of the temporary document id, the tracks are repaired (fault: the folder stays)
   doc-destroy    M1b1 line 5: one of three sources is destroyed; the track leaves the
                  project and the plugin's source list (fault: the source stays)
   doc-home       M1b1 line 6: with HOME below out/, 0 files are written below the home
@@ -1644,6 +1646,88 @@ def stage_doc_archive_old_fault() -> bool:
         not ok_full and rc != 0,
         f"the older calls answered 0: the round trip fails (refused: {not ok_full}; {evidence}); the restore of a good archive "
         f"fails too (rc {rc})",
+    )
+
+
+def reaper_reopen_run(tag: str, fault: str | None) -> tuple[bool, int, str]:
+    """#664: a reopen as Reaper 7 does it: the audio sources are made and READ before `endRestoringDocumentFromArchive`
+    (the plugin copies the audio into the folder of its temporary document id), then the restore takes the stored id.
+    Two reopens in one cache (one more folder at each reopen was the fault). Returns (ok, leftover folders, evidence);
+    a leftover folder is a folder below documents/ that is not the stored document id."""
+    extra = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
+    cache = f"cache-{tag}"
+    archive = OUT / f"{tag}.araarchive"
+    if archive.exists():
+        archive.unlink()
+    rc, _text, _lines = host_run(
+        f"{tag}-store", CLAP, ["store-old", "--files", *fixture_args(FILES), "--archive", str(archive)], cache
+    )
+    if rc != 0 or not archive.exists():
+        return False, 0, f"ara-host store-old rc={rc}: no archive (out/host-{tag}-store.log)"
+    doc_id = json.loads(archive.read_text()).get("doc_id")
+    if not isinstance(doc_id, str) or not doc_id:
+        return False, 0, "the archive stores no document id"
+    want = job_rows(f"{tag}-store")
+    if not want:
+        return False, 0, "the store run has no job row"
+    n = len(FILES)
+    parts = []
+    all_ok = True
+    leftovers = 0
+    for k in (1, 2):
+        label = f"{tag}-restore{k}"
+        rc, _text, lines = host_run(
+            label,
+            CLAP,
+            ["restore-old", "--read-first", "--files", *fixture_args(FILES), "--archive", str(archive)],
+            cache,
+            extra=extra,
+            keep_cache=True,
+        )
+        if rc != 0:
+            return False, leftovers, f"ara-host restore-old --read-first rc={rc} (out/host-{label}.log)"
+        reads = [r for r in report_rows(label) if r.get("event") == "read"]
+        before_end = [r for r in lines if r.get("event") == "host_read_before_end"]
+        restored = event_rows(label, "doc_restored")
+        removed = event_rows(label, "temp_folder_removed")
+        repairs = [r for r in event_rows(label, "track_repair") if all(t.get("after") == "ok" for t in r.get("tracks", []))]
+        docs_root = OUT / cache / "documents"
+        folders = sorted(p.name for p in docs_root.iterdir() if p.is_dir()) if docs_root.is_dir() else []
+        leftover = [f for f in folders if f != doc_id]
+        leftovers = len(leftover)
+        audio = [p for p in (docs_root / doc_id / "audio").glob("*.wav")] if docs_root.is_dir() else []
+        in_order = (
+            len(before_end) == 1 and before_end[0].get("wavs") == n and len(reads) == n
+        )  # the copies exist before the end call, one read per source
+        restored_same = len(restored) == 1 and restored[0].get("doc") == doc_id and restored[0].get("events_json") == want[-1].get("events_json")
+        removal = len(removed) == 1 and removed[0].get("doc") != doc_id and removed[0].get("files_moved") == n and removed[0].get("error") is None
+        ok = in_order and restored_same and not leftover and len(audio) == n and (removal or fault) and len(repairs) == n
+        all_ok = all_ok and ok
+        parts.append(
+            f"reopen {k}: {len(reads)} read row(s) before the end call (host saw {[r.get('wavs') for r in before_end]} WAV copies), "
+            f"stored id {restored_same}, {len(removed)} temp_folder_removed row(s) "
+            f"{[(r.get('files_moved'), r.get('files_removed')) for r in removed]}, {len(leftover)} folder(s) of another id left of "
+            f"{len(folders)}, {len(audio)} WAV(s) in the stored folder, {len(repairs)} track(s) repaired"
+        )
+    return all_ok, leftovers, "; ".join(parts)
+
+
+def stage_doc_archive_old_reopen() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-old-reopen", False, "no host or no CLAP: run check.sh build first")
+    ok, leftovers, evidence = reaper_reopen_run("doc-archive-old-reopen", None)
+    return pass_fail("doc-archive-old-reopen", ok, f"{leftovers} folder(s) of the temporary id left; {evidence}")
+
+
+def stage_doc_archive_old_reopen_fault() -> bool:
+    """`DS_ARA_RESTORE_FAULT=keep-temp` (the way before #664): the folder of the temporary id stays; the check must see it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-archive-old-reopen-fault", False, "no host or no CLAP: run check.sh build first")
+    ok, leftovers, evidence = reaper_reopen_run("doc-archive-old-reopen-fault", "keep-temp")
+    return pass_fail(
+        "doc-archive-old-reopen-fault",
+        not ok and leftovers >= 1,
+        f"the folder of the temporary id stayed: the check fails on it (refused: {not ok}, {leftovers} folder(s) left; {evidence})",
     )
 
 
@@ -10744,6 +10828,8 @@ STAGES = {
     "doc-archive-fault": stage_doc_archive_fault,
     "doc-archive-old": stage_doc_archive_old,
     "doc-archive-old-fault": stage_doc_archive_old_fault,
+    "doc-archive-old-reopen": stage_doc_archive_old_reopen,
+    "doc-archive-old-reopen-fault": stage_doc_archive_old_reopen_fault,
     "doc-destroy": stage_doc_destroy,
     "doc-destroy-fault": stage_doc_destroy_fault,
     "doc-close": stage_doc_close,
@@ -10954,7 +11040,7 @@ ORDER = [
     "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
-    "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
+    "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
     "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",

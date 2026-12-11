@@ -2004,7 +2004,12 @@ fn main() {
         "store" => run_store(bundle, &files, args_value(&rest, "--archive"), false),
         // #662: the older document calls (Reaper 7): storeDocumentToArchive; begin, objects, endRestoringDocumentFromArchive
         "store-old" => run_store(bundle, &files, args_value(&rest, "--archive"), true),
-        "restore-old" => run_restore_old(bundle, &files, args_value(&rest, "--archive")),
+        "restore-old" => run_restore_old(
+            bundle,
+            &files,
+            args_value(&rest, "--archive"),
+            rest.iter().any(|a| a == "--read-first"),
+        ),
         "restore" => run_restore(
             bundle,
             &files,
@@ -2961,9 +2966,25 @@ fn run_state(bundle: &str) -> i32 {
     }
 }
 
+/// The number of `.wav` files below `root` (the cache copies of the audio the plugin made).
+fn count_wavs(root: &std::path::Path) -> usize {
+    let mut n = 0;
+    if let Ok(dir) = std::fs::read_dir(root) {
+        for e in dir.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                n += count_wavs(&p);
+            } else if p.extension().is_some_and(|x| x == "wav") {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// `restore-old` (#662): the restore of Reaper 7 in a new process: `beginRestoringDocumentFromArchive` first, then the
 /// host makes its objects, then `endRestoringDocumentFromArchive` (the plugin restores there). No analysis.
-fn run_restore_old(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
+fn run_restore_old(bundle: &str, files: &[String], archive: Option<String>, read_first: bool) -> i32 {
     let Some(bytes) = archive.and_then(|a| std::fs::read(a).ok()) else {
         eprintln!("restore-old: no readable --archive");
         return 64;
@@ -2982,12 +3003,30 @@ fn run_restore_old(bundle: &str, files: &[String], archive: Option<String>) -> i
                 return Err("beginRestoringDocumentFromArchive refused".into());
             }
             let (pairs, base) = d.add_only(files, "restore-old")?;
+            if read_first {
+                // #664: Reaper makes its audio sources and reads them BEFORE the end call: the plugin copies the audio into
+                // the folder of its temporary document id. Wait until every copy is on disk (bounded), then end.
+                let cache = std::env::var("DS_ARA_CACHE").unwrap_or_default();
+                let docs = std::path::Path::new(&cache).join("documents");
+                let base_wavs = count_wavs(&docs); // the copies of an earlier session stay: only new ones count
+                enable_access(d.inst, &pairs);
+                let t0 = Instant::now();
+                while count_wavs(&docs) < base_wavs + pairs.len() && t0.elapsed() < Duration::from_secs(15) {
+                    pump_for(d.inst, 20);
+                }
+                let got = count_wavs(&docs).saturating_sub(base_wavs);
+                println!("{{\"event\":\"host_read_before_end\",\"wavs\":{got}}}");
+            }
             if (dc
                 .endRestoringDocumentFromArchive
                 .expect("endRestoringDocumentFromArchive"))(dc_ref_of(d.inst), r)
                 == 0
             {
                 return Err("endRestoringDocumentFromArchive refused".into());
+            }
+            if read_first {
+                // the repair of the restored tracks runs after the end call
+                pump_for(d.inst, 1500);
             }
             print_notes_at(d.inst, &*d.state, &pairs, base, None);
             d.pairs.extend(pairs);
