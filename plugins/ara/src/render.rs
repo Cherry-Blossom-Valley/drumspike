@@ -43,8 +43,30 @@ pub struct Table {
 }
 
 /// The fault switch `DS_ARA_RENDER_FAULT` (read once at `activate`, off the audio thread): 1 = `silent` (the
-/// renderer writes zeros), 2 = `shift` (every clip plays one sample late).
+/// renderer writes zeros), 2 = `shift` (every clip plays one sample late), 3 = `nearest` (#666: a source at another
+/// rate is not converted; the renderer picks the nearest sample).
 static FAULT: AtomicU32 = AtomicU32::new(0);
+
+/// #666: the fault `nearest` is on (the table is built without the rate conversion).
+pub fn fault_nearest() -> bool {
+    FAULT.load(Ordering::Relaxed) == 3
+}
+
+/// #666: the source at the process rate `rate`: the same source when its rate is that rate, else a band-limited
+/// conversion (see `resample.rs`). Allocates; runs on a control thread, never on the audio thread.
+pub fn at_rate(a: &Arc<SourceAudio>, rate: f64) -> Arc<SourceAudio> {
+    if !(rate.is_finite() && rate > 0.0) || (a.rate - rate).abs() < 1e-9 || !(a.rate.is_finite() && a.rate > 0.0) {
+        return a.clone();
+    }
+    Arc::new(SourceAudio {
+        rate,
+        channels: a
+            .channels
+            .iter()
+            .map(|c| crate::resample::convert(c, a.rate, rate))
+            .collect(),
+    })
+}
 
 /// Read the test switch. Called by `activate`, never by the audio thread.
 pub fn read_switches() {
@@ -53,6 +75,7 @@ pub fn read_switches() {
         match v.as_str() {
             "silent" => 1,
             "shift" => 2,
+            "nearest" => 3,
             _ => 0,
         },
         Ordering::Relaxed,

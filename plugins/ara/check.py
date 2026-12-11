@@ -92,6 +92,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  missing, and over a clip the host removed; an instance without the role passes its input through; the
                  report names the stretch flags and both lengths of each clip, the input of `process` and the clips
                  added to and removed from the renderer (faults: DS_ARA_RENDER_FAULT=silent, =shift)
+  render-rate    a source at another rate than the session (96 kHz and 44.1 kHz in a 48 kHz session) is converted with a
+                 band-limited filter (#666): tone level within 0.1 dB, content above the output Nyquist frequency at
+                 least 60 dB down, position and length of each clip exact (fault: DS_ARA_RENDER_FAULT=nearest)
   doc-late-audio a source whose samples access never comes does not block the document: the
                  round goes on without it, names it and is partial (fault: wait for ever)
   doc-late-audio-arrives  the audio of the late source comes after the first round: a second
@@ -3587,6 +3590,142 @@ def stage_render_fault() -> bool:
             f"render-fault-{fault}",
             rc != 0 and row.get("ok") is False and differs > 0,
             f"the fault switch DS_ARA_RENDER_FAULT={fault} made {differs} samples differ from the source audio and the check refused it (rc={rc})",
+        ) and ok
+    return ok
+
+
+# ---- #666: a source at another rate than the session is converted with a band-limited filter
+
+# (file name, source rate, tones as (Hz, amplitude)); the session runs at 48 kHz. The 30 kHz tone of the 96 kHz file lies
+# above the output Nyquist frequency (24 kHz): without a filter it folds to 18 kHz.
+RATE_CASES = [
+    ("m666_tone_96k.wav", 96000, [(1000.0, 0.5), (30000.0, 0.25)]),
+    ("m666_tone_44k1.wav", 44100, [(1000.0, 0.5), (15000.0, 0.25)]),
+]
+RATE_REGIONS = [("0.0,1.0,0.25", 0.25, 1.0), ("0.0,0.5,1.5", 1.5, 0.5)]  # (spec, song start s, length s)
+SESSION_RATE = 48000
+
+
+def tone_wav(path: Path, rate: int, secs: float, tones: list) -> None:
+    """A mono 16 bit WAV of cosine tones (the cosine starts at its peak, so the first sample is not zero)."""
+    import array
+
+    n = int(rate * secs)
+    pcm = array.array("h", [0]) * n
+    for i in range(n):
+        v = sum(a * math.cos(2 * math.pi * f * i / rate) for f, a in tones)
+        pcm[i] = int(round(max(-1.0, min(1.0, v)) * 32767))
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    frames = pcm.tobytes()
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16)
+    body = (
+        b"WAVE"
+        + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+        + b"data" + struct.pack("<I", len(frames)) + frames
+        + b"iXML" + struct.pack("<I", len(IXML_CHUNK)) + IXML_CHUNK
+    )
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+def tone_fit(y: list, hz: float, rate: int) -> tuple:
+    """The cosine and sine coefficients of the frequency in the samples (a whole number of cycles in `y`)."""
+    n = len(y)
+    w = 2 * math.pi * hz / rate
+    c = sum(v * math.cos(w * i) for i, v in enumerate(y)) * 2 / n
+    s = sum(v * math.sin(w * i) for i, v in enumerate(y)) * 2 / n
+    return c, s
+
+
+def rate_measure(label: str, name: str, rate: int, tones: list, extra: dict | None = None) -> tuple[dict, str]:
+    """Play the tone file in a 48 kHz session and measure the dump of the output."""
+    import array
+
+    wdir = OUT / "rate-fixtures"
+    wdir.mkdir(parents=True, exist_ok=True)
+    wav = wdir / name
+    tone_wav(wav, rate, 1.0, tones)
+    dump = wdir / f"{label}.f32"
+    if dump.exists():
+        dump.unlink()
+    args = ["render", "--file", str(wav), "--frames", "997", "--out-channels", "2", "--no-compare", "--dump", str(dump)]
+    for spec, _, _ in RATE_REGIONS:
+        args += ["--region", spec]
+    rc, _text, lines = host_run(label, CLAP, args, f"cache-{label}", extra=extra)
+    rows = [r for r in lines if r.get("event") == "render"]
+    row = rows[-1] if rows else {}
+    raw = array.array("f")
+    if dump.exists():
+        raw.frombytes(dump.read_bytes())
+    y = list(raw)
+    parts = {"rc": rc == 0 and row.get("ok") is True, "samples": len(y) > 0}
+    # position and length of each clip: the first and the last sample that is not zero
+    pos = []
+    for _spec, start_s, length_s in RATE_REGIONS:
+        a, n = int(round(start_s * SESSION_RATE)), int(round(length_s * SESSION_RATE))
+        nz = [i for i in range(a - 50, a + n + 50) if 0 <= i < len(y) and y[i] != 0.0]
+        pos.append((nz[0] if nz else -1, (nz[-1] + 1 - nz[0]) if nz else 0, a, n))
+    parts["position"] = all(f == a and ln == n for f, ln, a, n in pos)
+    # level and stop band in the middle of the first clip: 0.8 s, a whole number of cycles of every tone
+    a0 = int(round(RATE_REGIONS[0][1] * SESSION_RATE)) + 4800
+    mid = y[a0 : a0 + 38400]
+    levels = []
+    rest = list(mid)
+    for hz, amp in tones:
+        out_hz = hz if hz < SESSION_RATE / 2 else None
+        if out_hz is None:
+            continue
+        c, s = tone_fit(mid, hz, SESSION_RATE)
+        got = math.hypot(c, s)
+        levels.append((hz, 20 * math.log10(got / amp) if got > 0 else -999.0))
+        w = 2 * math.pi * hz / SESSION_RATE
+        rest = [v - c * math.cos(w * i) - s * math.sin(w * i) for i, v in enumerate(rest)]
+    parts["level"] = len(levels) > 0 and all(abs(db) <= 0.1 for _hz, db in levels)
+    ref = math.sqrt(sum(a * a / 2 for _hz, a in tones if _hz < SESSION_RATE / 2)) if mid else 1.0
+    res = math.sqrt(sum(v * v for v in rest) / max(1, len(rest)))
+    res_db = 20 * math.log10(res / ref) if res > 0 else -999.0
+    # the folded copy of a tone above the output Nyquist frequency
+    alias = []
+    for hz, amp in tones:
+        if hz >= SESSION_RATE / 2:
+            folded = SESSION_RATE - hz
+            c, s = tone_fit(mid, folded, SESSION_RATE)
+            got = math.hypot(c, s)
+            alias.append((folded, 20 * math.log10(got / tones[0][1]) if got > 0 else -999.0))
+    parts["stop"] = res_db <= -60.0 and all(db <= -60.0 for _f, db in alias)
+    evidence = (
+        f"{name} ({rate} Hz) in a {SESSION_RATE} Hz session: {len(mid)} samples measured; level error "
+        + ", ".join(f"{hz:.0f} Hz {db:+.3f} dB" for hz, db in levels)
+        + f"; content above the output Nyquist frequency: "
+        + (", ".join(f"{f:.0f} Hz at {db:.1f} dB" for f, db in alias) if alias else "none in the file")
+        + f"; everything but the tones {res_db:.1f} dB; clips (first sample, length): "
+        + ", ".join(f"({f}, {ln}) want ({a}, {n})" for f, ln, a, n in pos)
+        + f"; host rc {rc}"
+    )
+    return parts, evidence
+
+
+def stage_render_rate() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render-rate", False, "no host or no CLAP: run check.sh build first")
+    ok = True
+    for k, (name, rate, tones) in enumerate(RATE_CASES):
+        parts, evidence = rate_measure(f"render-rate-{k}", name, rate, tones)
+        ok = pass_fail(f"render-rate-{name}", all(parts.values()), evidence) and ok
+    return ok
+
+
+def stage_render_rate_fault() -> bool:
+    """The fault run: a renderer that picks the nearest sample (no conversion) is refused for both files."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render-rate-fault", False, "no host or no CLAP: run check.sh build first")
+    ok = True
+    for k, (name, rate, tones) in enumerate(RATE_CASES):
+        parts, evidence = rate_measure(f"render-rate-fault-{k}", name, rate, tones, {"DS_ARA_RENDER_FAULT": "nearest"})
+        ok = pass_fail(
+            f"render-rate-fault-{name}",
+            parts["samples"] and parts["stop"] is False,
+            f"the fault switch DS_ARA_RENDER_FAULT=nearest and the check refused it (stop band {parts['stop']}, level {parts['level']}): {evidence}",
         ) and ok
     return ok
 
@@ -10878,6 +11017,8 @@ STAGES = {
     "doc-region-move-fault": stage_doc_region_move_fault,
     "render": stage_render,
     "render-fault": stage_render_fault,
+    "render-rate": stage_render_rate,
+    "render-rate-fault": stage_render_rate_fault,
     "doc-late-audio": stage_doc_late_audio,
     "doc-late-audio-fault": stage_doc_late_audio_fault,
     "doc-late-audio-arrives": stage_doc_late_audio_arrives,
@@ -11047,7 +11188,7 @@ ORDER = [
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-panic", "doc-panic-fault",
-    "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
+    "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
     "no-request-update", "no-request-update-fault", "no-request-retry", "no-request-retry-fault", "no-request-retry-limit", "no-request-retry-limit-fault",

@@ -3237,6 +3237,12 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     let n_out = args_value(rest, "--out-channels")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(2);
+    // #666: `--dump <file>` writes the first output channel of the play pass as raw f32 (little endian);
+    // `--no-compare` does not compare the play passes with the source samples (a source at another rate is
+    // converted: the check measures the dump instead)
+    let dump = args_value(rest, "--dump");
+    let compare = !rest.iter().any(|a| a == "--no-compare");
+    let mut dumped: Vec<f32> = Vec::new();
     let state_ptr = Box::into_raw(Box::new(HostState::default()));
     let rc = (|| -> Result<(), String> {
         unsafe {
@@ -3329,7 +3335,9 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                     );
                     for (c, ch) in out.iter().enumerate() {
                         for (i, v) in ch.iter().enumerate() {
-                            let want = if transport == Some(playing) {
+                            let want = if transport == Some(playing) && !compare {
+                                *v
+                            } else if transport == Some(playing) {
                                 render_expected(chans, regions_now, rate, c, (done + i) as i64)
                             } else {
                                 0.0
@@ -3344,6 +3352,9 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                                 }
                             }
                         }
+                    }
+                    if name == "play" {
+                        dumped.extend_from_slice(&out[0]);
                     }
                     done += n;
                     steady += 1;
@@ -3417,6 +3428,10 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 && after.1 > 0
                 && after.1 < play.1
                 && pass_bad == 0;
+            if let Some(path) = &dump {
+                let raw: Vec<u8> = dumped.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::fs::write(path, raw).map_err(|e| format!("render: {path}: {e}"))?;
+            }
             println!(
             "{{\"event\":\"render\",\"clips\":{},\"frames\":{frames},\"out_channels\":{n_out},\"samples\":{total},\"passes\":{{{}}},\"passthrough_mismatches\":{pass_bad},\"ok\":{ok}}}",
             regions.len(),
