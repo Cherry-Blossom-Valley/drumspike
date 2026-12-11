@@ -49,6 +49,7 @@ pub mod names;
 pub mod playback;
 pub mod prepare;
 pub mod render;
+pub mod resample;
 pub mod rows;
 pub mod selection;
 pub mod service;
@@ -587,6 +588,9 @@ struct PlaybackRegion {
     src: Option<Arc<SourceState>>,
 }
 
+/// #666: a source audio, the rate bits it was converted to, and the converted copy.
+type ConvertedSource = (Arc<render::SourceAudio>, u64, Arc<render::SourceAudio>);
+
 /// #640: the playback renderer of one plugin instance: the clips the host added to it, and the table the audio
 /// thread plays (see `render.rs`).
 #[derive(Default)]
@@ -594,6 +598,9 @@ struct RenderInstance {
     /// The clips added to this renderer: the region id and its source. Held while a new table is built and swapped in.
     members: Mutex<Vec<(u64, Arc<SourceState>)>>,
     published: render::Published,
+    /// #666: the sources converted to the process rate, by the source audio and the rate (kept while a member uses
+    /// them; built on the control thread that builds the table).
+    converted: Mutex<Vec<ConvertedSource>>,
     added: AtomicUsize,
     removed: AtomicUsize,
 }
@@ -604,6 +611,11 @@ impl RenderInstance {
     fn rebuild(&self) {
         let members = self.members.lock().unwrap_or_else(|e| e.into_inner());
         let mut clips = Vec::with_capacity(members.len());
+        // #666: the rate of the session (the process rate; 0 until the host activates the plugin)
+        let rate = f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed));
+        let convert = rate.is_finite() && rate > 0.0 && !render::fault_nearest();
+        let mut cache = self.converted.lock().unwrap_or_else(|e| e.into_inner());
+        let mut used: Vec<ConvertedSource> = Vec::new();
         for (id, src) in members.iter() {
             let Some(audio) = src.audio.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
                 continue;
@@ -616,6 +628,21 @@ impl RenderInstance {
                 .find(|slot| slot.id == *id)
                 .map(|slot| slot.rec);
             let Some(rec) = rec else { continue };
+            let audio = if convert && (audio.rate - rate).abs() >= 1e-9 {
+                let key = rate.to_bits();
+                let hit = cache
+                    .iter()
+                    .chain(used.iter())
+                    .find(|(o, k, _)| Arc::ptr_eq(o, &audio) && *k == key)
+                    .map(|(_, _, c)| c.clone());
+                let conv = hit.unwrap_or_else(|| render::at_rate(&audio, rate));
+                if !used.iter().any(|(o, k, _)| Arc::ptr_eq(o, &audio) && *k == key) {
+                    used.push((audio.clone(), key, conv.clone()));
+                }
+                conv
+            } else {
+                audio
+            };
             let dur_play = src
                 .doc
                 .play_len
@@ -632,6 +659,8 @@ impl RenderInstance {
                 audio,
             });
         }
+        *cache = used; // a source no member holds any more is freed with the old table
+        drop(cache);
         self.published.publish(render::Table { clips });
     }
 }
@@ -7041,6 +7070,10 @@ unsafe extern "C" fn p_activate(p: *const clap_plugin, sr: f64, _min: u32, _max:
         PROCESS_RATE_BITS.store(sr.to_bits(), Ordering::Relaxed);
         transport::read_switches(); // off the audio thread: the process call reads atomics only
         render::read_switches();
+        // #666: the sources are converted to this rate (off the audio thread; a clip added before the activation too)
+        if let Some(r) = plugin.render.get() {
+            r.rebuild();
+        }
         let _ = transport::now_us(); // makes the clock the process call stamps with
         true
     })
