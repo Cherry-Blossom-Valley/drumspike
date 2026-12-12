@@ -88,6 +88,7 @@ def repo(tmp_path):
     (r / "apps/desktop/src-tauri").mkdir(parents=True)
     (r / "apps/desktop/selftest").mkdir(parents=True)
     (r / "docs/migration").mkdir(parents=True)
+    (r / "plugins/ara").mkdir(parents=True)
     (r / "Cargo.toml").write_text('[workspace.package]\nversion = "0.9.3"\nedition = "2021"\n')
     (r / "apps/desktop/src-tauri/tauri.conf.json").write_text('{\n  "version": "0.9.3",\n  "name": "x"\n}\n')
     (r / "apps/desktop/package.json").write_text('{\n  "name": "x",\n  "version": "0.9.3",\n  "scripts": {}\n}\n')
@@ -99,6 +100,12 @@ def repo(tmp_path):
         'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "ab"\n\n'
         '[[package]]\nname = "drumspike-app"\nversion = "0.9.3"\ndependencies = [\n "drumspike-core",\n]\n\n'
         '[[package]]\nname = "drumspike-core"\nversion = "0.9.3"\n')
+    # #511: the plugin crate (no workspace member) has its own manifest and lock file
+    (r / "plugins/ara/Cargo.toml").write_text(
+        '[package]\nname = "drumspike-ara"\nversion = "0.9.3"\nedition = "2021"\n\n[dependencies]\nx = "0.9.3"\n')
+    (r / "plugins/ara/Cargo.lock").write_text(
+        'version = 4\n\n[[package]]\nname = "drumspike-ara"\nversion = "0.9.3"\n\n'
+        '[[package]]\nname = "x"\nversion = "0.9.3"\nsource = "registry+r"\n')
     (r / "apps/desktop/package-lock.json").write_text(
         '{\n  "name": "x",\n  "version": "0.9.3",\n  "lockfileVersion": 3,\n  "packages": {\n'
         '    "": {\n      "name": "x",\n      "version": "0.9.3",\n      "license": "x"\n    },\n'
@@ -243,7 +250,7 @@ def test_notes_refuses_to_overwrite(repo):
 
 # ---------------------------------------------------------------- bump
 
-def test_bump_sets_the_version_in_all_four_files(repo):
+def test_bump_sets_the_version_in_all_version_files_and_the_plugin(repo):
     p = run_cut(["bump"], repo)
     assert p.returncode == 0, p.stderr
     r = repo[0]
@@ -251,6 +258,12 @@ def test_bump_sets_the_version_in_all_four_files(repo):
     assert '"version": "0.9.4"' in (r / "apps/desktop/src-tauri/tauri.conf.json").read_text()
     assert '"version": "0.9.4"' in (r / "apps/desktop/package.json").read_text()
     assert '"version": "0.9.4"' in (r / "apps/desktop/selftest/shell.json").read_text()
+    # #511: the plugin crate and its lock file move with the app, a dependency at the same number stays
+    plugin = (r / "plugins/ara/Cargo.toml").read_text()
+    assert 'name = "drumspike-ara"\nversion = "0.9.4"' in plugin and 'x = "0.9.3"' in plugin
+    plock = (r / "plugins/ara/Cargo.lock").read_text()
+    assert 'name = "drumspike-ara"\nversion = "0.9.4"' in plock
+    assert 'name = "x"\nversion = "0.9.3"' in plock
     # the diff is printed (the changed lines carry the new version, the removed ones the old)
     assert '"0.9.4"' in p.stdout and '"0.9.3"' in p.stdout
     # the lock files move with the version: the two workspace members and the root entry's two
@@ -276,6 +289,19 @@ def test_bump_refuses_a_stale_lock_file_and_plan_says_to_wait(repo):
     assert "Cargo.lock: 0.9.2, 0.9.3" in p.stderr
     assert 'version = "0.9.3"' in (r / "Cargo.toml").read_text()
     assert "WAIT: lock files not at 0.9.3" in run_cut(["plan"], repo).stdout
+
+
+def test_bump_refuses_a_stale_plugin_lock_file(repo):
+    """#511: a plugin lock file behind the plugin version stops the bump (the plugin build is --locked)."""
+    r = repo[0]
+    lock = r / "plugins/ara/Cargo.lock"
+    lock.write_text(lock.read_text().replace('name = "drumspike-ara"\nversion = "0.9.3"',
+                                             'name = "drumspike-ara"\nversion = "0.1.0"'))
+    subprocess.run(["git", "commit", "-qam", "stale plugin lock"], cwd=r, check=True, capture_output=True)
+    p = run_cut(["bump"], repo)
+    assert p.returncode == 2
+    assert "plugins/ara/Cargo.lock: 0.1.0" in p.stderr
+    assert 'version = "0.9.3"' in (r / "Cargo.toml").read_text()
 
 
 def test_bump_refuses_a_dirty_tree(repo):

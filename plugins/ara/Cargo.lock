@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "drumspike-ara"
-version = "0.1.0"
+version = "0.9.35"
 dependencies = [
  "bindgen",
  "block2",

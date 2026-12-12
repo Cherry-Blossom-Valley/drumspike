@@ -1,0 +1,60 @@
+# #511 proposal for the owner: the change of .github/workflows/release.yml that moves the plugin
+# installer from the build job to the publish job. Maintainers only change .github/workflows.
+#   git apply docs/release-plugin-pkg-workflow.diff     (from the repository root; lines with '#' above the first
+#   '---' line are skipped by git apply)
+# What it does: reads the repository variable DRUMSPIKE_INSTALLER_IDENTITY (the NAME of the
+# "Developer ID Installer" certificate, no secret); gives the build job 90 minutes (the plugin build
+# is long); uploads the package as the artifact plugin-pkg when it exists; downloads it in the
+# publish job (continue-on-error: no package, no problem). release.sh does the rest (checks, SHA256SUMS,
+# draft check). Without the variable nothing changes: the release has the app files only.
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -40,6 +40,8 @@
+   # The signing identity is a repository variable (Settings, Actions, Variables), not a line of this file.
+   DRUMSPIKE_SIGN_IDENTITY: ${{ vars.DRUMSPIKE_SIGN_IDENTITY }}
+   DRUMSPIKE_NOTARY_PROFILE: drumspike-notary
++  # #511: the name of the "Developer ID Installer" certificate for the plugin package; empty = no package
++  DRUMSPIKE_INSTALLER_IDENTITY: ${{ vars.DRUMSPIKE_INSTALLER_IDENTITY }}
+ 
+ jobs:
+   check:
+@@ -147,7 +149,7 @@
+   build:
+     needs: check
+     runs-on: [self-hosted, arm64-mac]
+-    timeout-minutes: 60
++    timeout-minutes: 90
+     steps:
+       - uses: actions/checkout@v7
+         with:
+@@ -256,6 +258,16 @@
+           if-no-files-found: error
+           retention-days: 7
+ 
++      # #511: the plugin installer; absent when DRUMSPIKE_PLUGIN_PKG=off, no installer identity, or a
++      # failed plugin build (release.sh warns and goes on): then the release has the app files only
++      - name: Upload plugin pkg
++        uses: actions/upload-artifact@v7
++        with:
++          name: plugin-pkg
++          path: target/plugin-pkg/Drum-Spike-Plugin_${{ needs.check.outputs.version }}.pkg
++          if-no-files-found: ignore
++          retention-days: 7
++
+   # The Intel app under the hardened runtime needs the right Team ID and must start
+   # (docs/RELEASING.md, "Check the Intel app on x86-mac"). Everything stays in
+   # $HOME/release-check.
+@@ -342,6 +354,13 @@
+           name: dmg-x86_64
+           path: target/x86_64-apple-darwin/release/bundle/dmg
+ 
++      - name: Download the plugin pkg (optional)
++        continue-on-error: true
++        uses: actions/download-artifact@v8
++        with:
++          name: plugin-pkg
++          path: target/plugin-pkg
++
+       - name: Same files as the build and the Intel check
+         env:
+           V: ${{ needs.check.outputs.version }}

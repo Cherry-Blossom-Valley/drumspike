@@ -84,3 +84,61 @@ def test_build_dmg_knows_the_phases_and_the_dmg_phase_needs_the_app(tmp_path):
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 1 and "no app at" in r.stderr, r.stdout + r.stderr
     assert "release build" not in r.stdout and "ON" + "NX Runtime" not in r.stdout   # the dmg phase builds nothing
+
+
+# ---- #511: the plugin installer package in the release
+
+INSTALLER = {"DRUMSPIKE_INSTALLER_IDENTITY": "Developer ID Installer: Test Only (TEST000000)"}
+
+
+def dry_run_env(*args, extra=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DRUMSPIKE_")}
+    env.update(FAKE)
+    env.update(extra or {})
+    r = subprocess.run([str(RELEASE), "--dry-run", *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.splitlines()
+
+
+def test_the_plugin_package_is_built_after_the_app_files_and_listed_in_the_sums():
+    lines = dry_run_env("--publish-only", "--draft", extra=INSTALLER)
+    assert any("Drum-Spike-Plugin_" in x and x.rstrip().endswith(".pkg") and x.startswith("  ") for x in lines), lines
+    first(lines, "DRY-RUN plugin package:", "would be checked and included")
+    create = first(lines, "'gh' 'release' 'create'", "Drum-Spike-Plugin_", ".pkg", "SHA256SUMS")
+    first(lines, "DRY-RUN would check the draft:", "check_plugin_pkg.sh", "--sums", after=create)
+    # the build run: the package comes after the notarized .dmg of the last architecture
+    lines = dry_run_env(extra=INSTALLER)
+    last_dmg = max(i for i, x in enumerate(lines) if "'stapler' 'validate'" in x and ".dmg" in x)
+    pkg = first(lines, "== plugin package (after the app files", after=last_dmg)
+    first(lines, "'notarytool' 'submit'", "Drum-Spike-Plugin_", after=pkg)
+
+
+def test_one_switch_turns_the_plugin_package_off():
+    for value in ("off", "0"):
+        lines = dry_run_env("--publish-only", "--draft", extra={**INSTALLER, "DRUMSPIKE_PLUGIN_PKG": value})
+        text = "\n".join(lines)
+        assert "plugin package: off" in text and ".pkg" not in text, text
+    lines = dry_run_env(extra={**INSTALLER, "DRUMSPIKE_PLUGIN_PKG": "off"})
+    assert "== plugin package: off (DRUMSPIKE_PLUGIN_PKG=off); the release has the app files only" in lines
+    assert not any("pkgbuild" in x or "Drum-Spike-Plugin" in x for x in lines)
+    assert lines[-1] == "DRY-RUN done. Nothing was built, signed or sent."
+
+
+def test_without_the_installer_identity_the_plugin_step_is_skipped_and_the_app_release_is_whole():
+    lines = dry_run_env("--publish-only", "--draft")
+    text = "\n".join(lines)
+    assert ".pkg" not in text
+    first(lines, "'gh' 'release' 'create'", "Drum-Spike_", "_aarch64.dmg", "_x86_64.dmg", "SHA256SUMS")
+    lines = dry_run_env()
+    assert any("plugin package: skipped (DRUMSPIKE_INSTALLER_IDENTITY is not set)" in x for x in lines)
+
+
+def test_a_plugin_failure_is_a_warning_and_never_stops_the_release():
+    text = RELEASE.read_text(encoding="utf-8")
+    # the child runs in its own shell, in an if: its failure cannot reach set -e of release.sh
+    assert 'elif ! "$pkg_tool" --build --out "$pkg_dir"; then' in text
+    assert "WARNING: the plugin package failed; the release goes on with the app files only" in text
+    assert "WARNING: the plugin package fails its check: it is NOT in this release" in text
+    assert "WARNING: the plugin package of the draft FAILS its check" in text
+    # the app files are built and checked in the loop BEFORE the plugin step
+    assert text.index('"$builder" --arch "$a" --dmg-only') < text.index("== plugin package (after the app files")
