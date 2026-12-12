@@ -1,5 +1,5 @@
 #!/bin/sh
-# #511 (arm64-mac, run by the OWNER or by release.sh): the signed and notarized installer package of the
+# #511 (the signing Mac, run by the OWNER or by release.sh): the signed and notarized installer package of the
 # DAW plugin (VST3). It installs one thing: the VST3 bundle in /Library/Audio/Plug-Ins/VST3. It writes
 # nothing into the app bundle.
 #   DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \

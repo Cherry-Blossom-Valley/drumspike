@@ -3,10 +3,10 @@
 #   git apply docs/release-plugin-pkg-workflow.diff     (from the repository root; lines with '#' above the first
 #   '---' line are skipped by git apply)
 # What it does: reads the repository variable DRUMSPIKE_INSTALLER_IDENTITY (the NAME of the
-# "Developer ID Installer" certificate, no secret); gives the build job 90 minutes (the plugin build
-# is long); uploads the package as the artifact plugin-pkg when it exists; downloads it in the
+# "Developer ID Installer" certificate, no secret); uploads the package as the artifact plugin-pkg when it exists; downloads it in the
 # publish job (continue-on-error: no package, no problem). release.sh does the rest (checks, SHA256SUMS,
-# draft check). Without the variable nothing changes: the release has the app files only.
+# draft check). By hand, not in this diff: set timeout-minutes of the build job from 60 to 90 (the
+# plugin build is long). Without the variable nothing changes: the release has the app files only.
 --- a/.github/workflows/release.yml
 +++ b/.github/workflows/release.yml
 @@ -40,6 +40,8 @@
@@ -18,16 +18,7 @@
  
  jobs:
    check:
-@@ -147,7 +149,7 @@
-   build:
-     needs: check
-     runs-on: [self-hosted, arm64-mac]
--    timeout-minutes: 60
-+    timeout-minutes: 90
-     steps:
-       - uses: actions/checkout@v7
-         with:
-@@ -256,6 +258,16 @@
+@@ -256,4 +258,14 @@
            if-no-files-found: error
            retention-days: 7
  
@@ -42,8 +33,6 @@
 +          retention-days: 7
 +
    # The Intel app under the hardened runtime needs the right Team ID and must start
-   # (docs/RELEASING.md, "Check the Intel app on x86-mac"). Everything stays in
-   # $HOME/release-check.
 @@ -342,6 +354,13 @@
            name: dmg-x86_64
            path: target/x86_64-apple-darwin/release/bundle/dmg
