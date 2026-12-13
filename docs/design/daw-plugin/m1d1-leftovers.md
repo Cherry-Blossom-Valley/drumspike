@@ -101,6 +101,8 @@ The list of what the DAW owns follows. The first open shows one line in the stat
 Help shows all five steps." It goes away at the first click or key in the page (the capture listeners of `hostIntroInit`). The service
 setting `host_intro_done` keeps that it went; the settings are inside the document folder in the plugin, so the line shows once for
 each document. A key of the settings needs no change of the service (the key is `[a-z_]`).
+Since #674 the line is a chip "Step N of 5" at the right end of the status bar: the sentence is its tooltip, and a press on it opens the
+help at the five steps. The rule when it goes away is the same.
 
 ### Line 6: a reload that the DAW caused
 

@@ -694,3 +694,14 @@ body.host .hstLine[data-state="done"] { position: absolute; width: 1px; height: 
    The zone is a child of the row (the lanes clip their own children); under the last row it lies in the padding of the list. */
 .track { position: relative; }
 .rowEdge { position: absolute; left: 0; right: 0; bottom: -4px; height: 5px; cursor: ns-resize; z-index: 4; }
+
+/* #674: short texts in the status line and the Inspector (one block; the elements of the DAW are made by state.js, tracks.js and hostdefaults.js in host mode only).
+   The step chip at the right end of the status line; the info icon with "N audio files" next to the role; the menu of the button Defaults. */
+body.host #statusbar #hostIntro { flex: none; font: inherit; font-size: 10px; line-height: 14px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 9px; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }
+body.host #statusbar #hostIntro:hover { background: var(--accent); color: #fff; }
+#insRowNote { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 10px; color: var(--dim); cursor: help; white-space: nowrap; vertical-align: middle; }
+#hdInsBox { position: relative; }
+#hdMenu { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); font-size: 11px; }
+#hdMenu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 5px 10px; cursor: pointer; font: inherit; white-space: normal; }
+#hdMenu button:hover:not(:disabled), #hdMenu button:focus-visible { background: var(--accent); color: #fff; outline: none; }
+#hdMenu button:disabled { opacity: .45; cursor: default; }

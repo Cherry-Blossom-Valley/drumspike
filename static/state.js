@@ -220,42 +220,50 @@ function hostApply() {
   if (eb) { if (!eb.dataset.title0) eb.dataset.title0 = eb.title; eb.title = "Export… (Cmd+E): choose what to export (MIDI, spike WAV) and where"; }
 }
 
-/* #575: the first-open line and the message after a change of the audio. Both exist in host mode only.
+/* #575: the first-open chip and the message after a change of the audio. Both exist in host mode only.
    The line names the step of the five steps of the help that the user is at (#644) ("DAW" section of help.js) and goes away after the first action of the user (a click or a
    key in the page); the service settings keep that it went (`host_intro_done`), so the next opening of the editor of the document does not show it.
    A key or a click of the DAW does not reach this page. */
-const HOST_INTRO_TEXT = "Step 1 of 5: put the plugin on the drum clips. The page shows the tracks that have the plugin; select one in your DAW. Help shows all five steps.";
-/* #644: the line names the step the user is at, not always the first one: no track yet = step 1, tracks with no hit yet = step 2 (the analysis),
-   hits = step 3 (check them; the rest of the path follows in one clause). */
-const HOST_INTRO_WAIT = "Step 2 of 5: wait for the analysis. The page says when the hits are ready. Help shows all five steps.";
-const HOST_INTRO_CHECK = "Step 3 of 5: check the hits and correct them. Then set the note and the role of each track and drag the MIDI or the spikes into the DAW. Help shows all five steps.";
-function hostIntroText() {
+/* #644: the chip names the step the user is at, not always the first one: no track yet = step 1, tracks with no hit yet = step 2 (the analysis),
+   hits = step 3 (check them; the rest of the path follows in one clause). #674: the status line shows the chip "Step N of 5" only; the full
+   sentence of the step is its tooltip. */
+const HOST_INTRO_STEPS = [
+  { n: 1, title: "Step 1 of 5: put the plugin on the drum clips. The page shows the tracks that have the plugin; select one in your DAW. Help shows all five steps." },
+  { n: 2, title: "Step 2 of 5: wait for the analysis. The page says when the hits are ready. Help shows all five steps." },
+  { n: 3, title: "Step 3 of 5: check the hits and correct them. Then set the note and the role of each track and drag the MIDI or the spikes into the DAW. Help shows all five steps." },
+];
+function hostIntroStep() {
   const order = typeof S !== "undefined" && S.order || [];
-  if (!order.length) return HOST_INTRO_TEXT;
-  return order.some(n => ((S.events || {})[n] || []).length > 0) ? HOST_INTRO_CHECK : HOST_INTRO_WAIT;
+  if (!order.length) return HOST_INTRO_STEPS[0];
+  return HOST_INTRO_STEPS[order.some(n => ((S.events || {})[n] || []).length > 0) ? 2 : 1];
 }
-/* #644: the rows of the DAW and their hits arrive after the line is made, so the line is set again while it is shown (updateStatus calls this after a
-   load, an analysis and an edit of hits): step 1 -> 2 -> 3 with no reload. A line that the first action removed has no element and stays away. */
+function hostIntroPaint(el) {
+  const st = hostIntroStep(), label = `Step ${st.n} of 5`;
+  if (el.textContent !== label) el.textContent = label;
+  if (el.title !== st.title) { el.title = st.title; el.setAttribute("aria-label", st.title); }
+}
+/* #644: the rows of the DAW and their hits arrive after the chip is made, so the chip is set again while it is shown (updateStatus calls this after a
+   load, an analysis and an edit of hits): step 1 -> 2 -> 3 with no reload. A chip that the first action removed has no element and stays away. */
 function hostIntroRefresh() {
   const el = hostMode() ? document.getElementById("hostIntro") : null;
-  if (!el) return;
-  const t = hostIntroText();
-  if (el.textContent !== t) el.textContent = t;
+  if (el) hostIntroPaint(el);
 }
 async function hostIntroInit() {
   if (!hostMode() || document.getElementById("hostIntro")) return;
   let done = false;
-  try { const st = await B.appSettingsGet(); done = !!(st && st.host_intro_done); } catch (e) { /* no settings: the line shows */ }
+  try { const st = await B.appSettingsGet(); done = !!(st && st.host_intro_done); } catch (e) { /* no settings: the chip shows */ }
   if (done || document.getElementById("hostIntro")) return;
-  const el = document.createElement("span");
-  el.id = "hostIntro"; el.textContent = hostIntroText(); el.title = "Your next step of the path in the DAW. It goes away after your first action.";
-  const spacer = document.querySelector("#statusbar .spacer");
-  spacer.parentNode.insertBefore(el, spacer);
-  const gone = () => {
+  const el = document.createElement("button");
+  el.type = "button"; el.id = "hostIntro"; el.tabIndex = -1;   // a key is a first action and removes the chip, so it is no stop of the Tab order
+  hostIntroPaint(el);
+  document.getElementById("statusbar").appendChild(el);   // the right end of the status line
+  const gone = ev => {
+    if (ev && ev.type === "pointerdown" && ev.target === el) return;   // a press on the chip: its click below ends it (the chip must live until the click)
     document.removeEventListener("pointerdown", gone, true); document.removeEventListener("keydown", gone, true);
     el.remove();
     try { B.appSettingsSet("host_intro_done", true).catch(() => {}); } catch (e) { /* not kept */ }
   };
+  el.onclick = () => { gone(); if (window.DSHelp) DSHelp.open("daw"); };   // a press is a first action too: the chip goes and the help opens at the DAW steps
   document.addEventListener("pointerdown", gone, true); document.addEventListener("keydown", gone, true);
 }
 /* The DAW changed the audio of some tracks and the plugin analysed them again: the shell script of the plugin calls this once the page has

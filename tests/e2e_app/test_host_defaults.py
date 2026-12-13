@@ -47,6 +47,13 @@ def open_track_menu(page):
     page.wait_for_selector("#hostMenu[data-level='1']")
 
 
+def open_defaults(page):
+    """#674: the two default actions lie in the menu of the button Defaults (the Inspector)."""
+    assert not page.locator("#hdSaveBtn").is_visible(), "the menu is closed before the press"
+    page.click("#hdMenuBtn")
+    page.wait_for_selector("#hdMenu:not(.hidden)")
+
+
 def test_the_menu_has_the_two_entries_and_the_audit_still_passes(host):
     open_track_menu(host)
     texts = host.evaluate("() => [...document.querySelectorAll('#hostMenu [data-host]')].map(e => [e.dataset.host, e.textContent, e.getAttribute('role')])")
@@ -152,6 +159,7 @@ def test_save_preset_takes_a_typed_name_and_the_first_track_of_each_role(host):
 @pytest.mark.parametrize("track,role", [(0, "kick"), (1, "snare"), (2, "tom"), (3, "cymbal")])
 def test_the_inspector_buttons_name_the_role_and_act_on_it(host, track, role):
     host.evaluate("([i]) => { setSelTrack(S.order[i]); syncInspector(true); }", [track])
+    open_defaults(host)
     save, reset = host.inner_text("#hdSaveBtn"), host.inner_text("#hdResetBtn")
     assert save.startswith(f"Save as default for new {role} tracks: "), save
     assert reset == f"Reset to default for new {role} tracks"
@@ -161,6 +169,7 @@ def test_the_inspector_buttons_name_the_role_and_act_on_it(host, track, role):
     assert c[0] == "save" and c[1] == role and len(c[2]) >= 1
     assert "shift_samples" not in c[3], "the shift is no default"
     assert f"new {role} tracks" in host.inner_text("#stMsg")
+    open_defaults(host)
     host.click("#hdResetBtn")
     host.wait_for_function("() => window.__calls.length === 2")
     assert host.evaluate("() => window.__calls[1]") == ["reset", role]
@@ -188,6 +197,7 @@ def test_saving_over_an_existing_preset_asks_first_and_cancel_writes_nothing(hos
 
 def test_the_button_is_disabled_when_the_role_has_no_note(host):
     host.evaluate("() => { const t = S.tracks[S.order[1]]; t.note = null; setSelTrack(S.order[1]); syncInspector(true); }")
+    open_defaults(host)
     assert host.locator("#hdSaveBtn").is_disabled()
     assert "no MIDI note" in host.locator("#hdSaveBtn").get_attribute("title")
 
@@ -198,6 +208,7 @@ def test_a_role_with_no_role_uses_the_words_tracks_with_no_role(host):
 
 def test_a_failed_save_says_why_in_the_status_line_and_breaks_nothing(host):
     host.evaluate("() => { B.defaultsSaveRole = async () => { throw new Error('409: the defaults could not be saved: Permission denied'); }; setSelTrack(S.order[1]); syncInspector(true); }")
+    open_defaults(host)
     host.click("#hdSaveBtn")
     host.wait_for_function("() => document.querySelector('#stMsg').textContent.startsWith('error: ')")
     assert host.inner_text("#stMsg") == "error: the defaults could not be saved: Permission denied"

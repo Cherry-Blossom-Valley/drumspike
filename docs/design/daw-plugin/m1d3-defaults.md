@@ -191,7 +191,8 @@ a document that lost its cache starts again from the defaults file for them. We 
 
 Two buttons in the Inspector, under the role and note line (`insRoleLine`, `insRoleControls` in `static/inspector.js`). They are made
 by new code in a new file `static/hostdefaults.js` that returns at once when `hostMode()` is false, so the standalone page has no new
-element, nothing focusable and no new text. Both act on the ROLE of the selected row, never on the track:
+element, nothing focusable and no new text. Both act on the ROLE of the selected row, never on the track.
+Since #674 the two actions are the entries of the menu of one small button "Defaults" (the texts and the effects below are the same):
 
 - "Save as default for new snare tracks": writes the MIDI notes of ALL tracks of that role in the document (DAW track order; for toms the text is "for new tom tracks: 50, 48, 47") and the detection settings (`params` filtered to section 3) of the
   selected row as the entry `snare` of the file. Tooltip: "New snare tracks in every session start with this MIDI note and these
