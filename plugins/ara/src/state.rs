@@ -59,6 +59,24 @@ pub struct ArchiveSource {
     /// compares it: the same hash keeps the hits and the settings, another one makes a new analysis.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_hash: String,
+    /// #678: the detected list of the track: the times (seconds) of the hits its last round gave and of the deletes
+    /// that round carried. A time of the list with no hit in the events is a hit the user deleted; a round after the
+    /// restore removes it again. Absent in an archive of an earlier plugin (the restore then takes the times of the
+    /// stored events: only a delete made after the restore is known). Optional in both directions and read
+    /// leniently (anything that is not a list of finite numbers is "none"); the version stays 1.
+    #[serde(default, deserialize_with = "lenient_times", skip_serializing_if = "Option::is_none")]
+    pub detected: Option<Vec<f64>>,
+}
+
+/// #678: `detected` is read leniently like `settings`: a damaged field never makes the whole archive fail to parse.
+fn lenient_times<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<f64>>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(a) => a
+            .iter()
+            .map(|v| v.as_f64().filter(|t| t.is_finite()))
+            .collect::<Option<Vec<f64>>>(),
+        _ => None,
+    })
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -202,6 +220,7 @@ mod tests {
                 settings: serde_json::Map::new(),
                 sample_count: 0,
                 content_hash: String::new(),
+                detected: Some(vec![0.25, 0.9, 1.5]),
             }],
         };
         let bytes = encode(&state);
@@ -212,6 +231,11 @@ mod tests {
         );
         let back = decode(&bytes).unwrap();
         assert_eq!(back, state);
+        assert_eq!(
+            back.sources[0].detected.as_deref(),
+            Some(&[0.25, 0.9, 1.5][..]),
+            "#678: the detected list survives store and restore"
+        );
         assert!(
             back.sources[0].stale,
             "the stale mark of a track survives store and restore"
@@ -227,6 +251,22 @@ mod tests {
         assert_eq!(st.sources[0].track, "");
         assert!(!st.sources[0].stale, "an archive without the mark loads as not stale");
         assert_eq!(st.sources[0].notes, vec![[4800.0, 0.7]]);
+        assert_eq!(st.sources[0].detected, None, "and without a detected list");
+    }
+
+    /// #678: a damaged detected list is "none" and loses nothing else of the archive.
+    #[test]
+    fn a_damaged_detected_list_reads_as_none_and_the_archive_loads() {
+        for bad in ["null", "7", "\"x\"", "{\"a\":1}", "[0.1,\"x\"]", "[0.1,null]"] {
+            let text = format!(
+                r#"{{"version":1,"archive_id":"x","events":{{"k":[{{"t":0.1}}]}},"sources":[{{"persistent_id":"p","name":"k.wav","sample_rate":48000.0,"notes":[],"detected":{bad}}}]}}"#
+            );
+            let st = decode(text.as_bytes()).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert_eq!(st.sources[0].detected, None, "{bad}");
+            assert_eq!(st.events["k"][0]["t"], 0.1, "the hits stay: {bad}");
+        }
+        let ok = decode(br#"{"version":1,"archive_id":"x","events":{},"sources":[{"persistent_id":"p","name":"k.wav","sample_rate":48000.0,"notes":[],"detected":[0.5,1]}]}"#).unwrap();
+        assert_eq!(ok.sources[0].detected, Some(vec![0.5, 1.0]));
     }
 
     #[test]
@@ -271,6 +311,7 @@ mod tests {
                 settings: serde_json::Map::new(),
                 sample_count: 0,
                 content_hash: String::new(),
+                detected: None,
             }],
         };
         let old: OldState = serde_json::from_slice(&encode(&state)).unwrap();
@@ -320,6 +361,7 @@ mod tests {
                 settings,
                 sample_count: 96_000,
                 content_hash: String::new(),
+                detected: None,
             }],
         };
         let bytes = encode(&state);

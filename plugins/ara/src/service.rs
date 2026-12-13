@@ -294,6 +294,11 @@ pub struct JobResult {
     /// #610: the copies of Learn marks that the archive named without their vectors and the first round of a source left
     /// out, as `<track>: <mark id> of <origin file>` (none for an archive of this build).
     pub dropped_copies: Vec<String>,
+    /// #678: per analysed track, how many detected hits the round removed again because the user had deleted them
+    /// (only tracks with a detected list of an earlier round; 0 when no delete was hit).
+    pub deletes_kept: Vec<(String, usize)>,
+    /// #678: the detected list of every source after the round (the archive stores it), by creation index.
+    pub detected: HashMap<usize, Vec<f64>>,
 }
 
 impl JobResult {
@@ -328,8 +333,53 @@ impl JobResult {
             regions: HashMap::new(),
             role_audio: Vec::new(),
             dropped_copies: Vec::new(),
+            deletes_kept: Vec::new(),
+            detected: HashMap::new(),
         }
     }
+}
+
+/// #678: two times closer than this (seconds) are the same hit time: far below one sample of any rate.
+const SAME_TIME: f64 = 1e-6;
+
+/// The times of the hits of an event list.
+#[must_use]
+pub fn times_of(list: &[Value]) -> Vec<f64> {
+    list.iter().filter_map(|e| e.get("t").and_then(Value::as_f64)).collect()
+}
+
+/// #678: the deletes of a track: the times of its detected list (the hits the last round gave, and the deletes
+/// that round carried) that have no hit in the user's events. A hit that was moved away leaves one at its old place.
+#[must_use]
+pub fn deletes_of(detected: &[f64], user: &[f64]) -> Vec<f64> {
+    detected
+        .iter()
+        .copied()
+        .filter(|d| !user.iter().any(|u| (u - d).abs() < SAME_TIME))
+        .collect()
+}
+
+/// #678: the events of a round without the hits the user had deleted: a hit within the merge window of the app
+/// (20 ms) of a delete leaves, unless the user placed or keeps it (`is_kept`) or the user's events held a hit at
+/// exactly its time before the round. Returns the list and the count of removed hits.
+#[must_use]
+pub fn drop_deleted(round: &[Value], deletes: &[f64], user: &[f64]) -> (Vec<Value>, usize) {
+    let left: Vec<Value> = round
+        .iter()
+        .filter(|e| {
+            let Some(t) = e.get("t").and_then(Value::as_f64) else {
+                return true;
+            };
+            e.as_object().is_some_and(drumspike_app::edit::is_kept)
+                || user.iter().any(|u| (u - t).abs() < SAME_TIME)
+                || !deletes
+                    .iter()
+                    .any(|d| (d - t).abs() < drumspike_app::edit::MERGE_WINDOW)
+        })
+        .cloned()
+        .collect();
+    let removed = round.len() - left.len();
+    (left, removed)
 }
 
 /// One source the archive restore brings back: its snapshot, its track name and the stored
@@ -537,6 +587,13 @@ pub struct DocService {
     /// #577 (Q4): the settings that the archive holds for a source that has no result yet (F5). The first round makes the new
     /// record of that track and lays them over it, so the values of the session win over any start value.
     kept: HashMap<usize, Map<String, Value>>,
+    /// #678: the detected list of every track by the creation index of its source: the times of the hits the last
+    /// round gave (before the deletes of the user were removed again) and the deletes it carried. A source without
+    /// an entry has no known deletes: its next round is a plain round with keep-my-edits.
+    detected: HashMap<usize, Vec<f64>>,
+    /// #678: the sources whose hits are those of other audio or of a failed round (the caller names them before a
+    /// round): their detected list ends.
+    new_audio: Vec<usize>,
 }
 
 /// The home folder of the service of a document: inside the document's folder, so inside
@@ -808,7 +865,21 @@ impl DocService {
             page,
             fail_restores: 0,
             kept: HashMap::new(),
+            detected: HashMap::new(),
+            new_audio: Vec::new(),
         }
+    }
+
+    /// #678: the detected lists that the archive held, by creation index (after [`Self::restore`], which forgets the
+    /// old ones): the deletes of the user hold across a save and a restore.
+    pub fn keep_detected(&mut self, detected: HashMap<usize, Vec<f64>>) {
+        self.detected = detected;
+    }
+
+    /// #678: the sources whose stored hits are not the result of an analysis of their audio of now (other audio
+    /// after a restore, a round that ended with an error): the next round ends their deletes.
+    pub fn new_audio_sources(&mut self, seqs: Vec<usize>) {
+        self.new_audio = seqs;
     }
 
     /// #577 (Q4, S7, S8): the settings that the document holds for a source (by its creation index) that has no track in the project yet: a source
@@ -998,6 +1069,7 @@ impl DocService {
             .only
             .take()
             .filter(|_| switch("DS_ARA_FIRSTOPEN_FAULT").as_deref() != Some("retry-all-tracks"));
+        let new_audio = std::mem::take(&mut self.new_audio);
         if self.canceller.cancelled() {
             return Err("the analysis was cancelled before it started".into());
         }
@@ -1036,6 +1108,19 @@ impl DocService {
             idle.repair_error = repair_error;
             return Ok(idle);
         }
+        // #678: a delete ends with the audio it was made on (a new generation, another length or rate), with a
+        // source the caller names (other audio after a restore, a failed round) and with a Retry of the track
+        for s in snaps {
+            let other_audio = self.snaps.get(&s.seq).is_some_and(|old| {
+                old.audio_gen != s.audio_gen || old.sample_count != s.sample_count || old.sample_rate != s.sample_rate
+            });
+            if other_audio {
+                self.detected.remove(&s.seq);
+            }
+        }
+        for seq in new_audio.iter().chain(only.iter().flatten()) {
+            self.detected.remove(seq);
+        }
         let sid = self.ensure_open()?;
         let svc = self.service()?;
         if switch("DS_ARA_TRACKS_FAULT").as_deref() == Some("forget") && !self.tracks.is_empty() {
@@ -1044,6 +1129,7 @@ impl DocService {
             svc.tracks_remove(&sid, &names, false).map_err(err)?;
             self.tracks.clear();
             self.events.clear();
+            self.detected.clear();
         }
         let dir = self.project_dir();
         // a changed source: its track record is made again (the new segments), in its place
@@ -1245,6 +1331,7 @@ impl DocService {
             }
         }
         let mut errors: Vec<(String, String)> = Vec::new();
+        let mut deletes_kept: Vec<(String, usize)> = Vec::new();
         if !analysed.is_empty() {
             if self.canceller.cancelled() {
                 return Err("the analysis was cancelled before it started".into());
@@ -1253,6 +1340,15 @@ impl DocService {
             // "keep my edits": they stay in the new events and win within 20 ms over the
             // detected ones). `DS_ARA_EDITOR_FAULT=drop-edits` brings back the plain analysis.
             let keep = switch("DS_ARA_EDITOR_FAULT").as_deref() != Some("drop-edits");
+            // #678: the user's events before the round: what is not in them of the detected list is a delete
+            let mut user: HashMap<String, Vec<f64>> = HashMap::new();
+            for name in &analysed {
+                let ev = svc.events_get(&sid, name).map_err(err)?;
+                user.insert(
+                    name.clone(),
+                    times_of(ev["events"].as_array().map_or(&[][..], Vec::as_slice)),
+                );
+            }
             retry_busy(|| svc.analyze_start_keep(&sid, Some(analysed.clone()), None, None, None, keep, false))
                 .map_err(err)?;
             let mut idle_since: Option<std::time::Instant> = None;
@@ -1292,6 +1388,42 @@ impl DocService {
                         errors.push((name.clone(), t["error"].as_str().unwrap_or("error").to_string()));
                     }
                 }
+            }
+            // #678: a hit the user deleted stays deleted. The analysis gave the detected hits again (keep-my-edits
+            // of the app keeps only what the user placed): those at a delete leave, and the detected list of the
+            // track becomes the result of this round plus the deletes (so a delete holds in every later round).
+            // A track with an error keeps its list as it is (its events are not of this round); a follower has the
+            // hits of its leader and no list.
+            let records = svc.tracks_get(&sid).map_err(err)?;
+            for name in &analysed {
+                let Some(seq) = self.tracks.iter().find(|(n, _)| n == name).map(|(_, q)| *q) else {
+                    continue;
+                };
+                if errors.iter().any(|(n, _)| n == name) {
+                    continue;
+                }
+                if records["tracks"][name.as_str()]["follows"]
+                    .as_str()
+                    .is_some_and(|f| !f.is_empty())
+                {
+                    self.detected.remove(&seq);
+                    continue;
+                }
+                let ev = svc.events_get(&sid, name).map_err(err)?;
+                let round: Vec<Value> = ev["events"].as_array().cloned().unwrap_or_default();
+                let mut detected = times_of(&round);
+                if let (true, Some(before), Some(user)) = (keep, self.detected.get(&seq), user.get(name)) {
+                    let deletes = deletes_of(before, user);
+                    let (left, removed) = drop_deleted(&round, &deletes, user);
+                    if removed > 0 {
+                        let left = Value::Array(left);
+                        retry_busy(|| svc.events_set(&sid, name, &left)).map_err(err)?;
+                    }
+                    let carried = deletes_of(&deletes, &detected);
+                    detected.extend(carried);
+                    deletes_kept.push((name.clone(), removed));
+                }
+                self.detected.insert(seq, detected);
             }
         }
         let mut all = Map::new();
@@ -1346,6 +1478,8 @@ impl DocService {
                 .collect(),
             role_audio,
             dropped_copies,
+            deletes_kept,
+            detected: self.detected.clone(),
         })
     }
 
@@ -1400,6 +1534,7 @@ impl DocService {
     fn forget_track(&mut self, name: &str, seq: usize) {
         self.tracks.retain(|(n, _)| n != name);
         self.snaps.remove(&seq);
+        self.detected.remove(&seq);
         self.events.shift_remove(name);
     }
 
@@ -1425,6 +1560,7 @@ impl DocService {
         }
         self.tracks.retain(|(n, _)| *n != name);
         self.snaps.remove(&seq);
+        self.detected.remove(&seq);
         self.dirty = true;
         self.events.shift_remove(&name);
         Ok(self.track_names())
@@ -1497,6 +1633,7 @@ impl DocService {
         let svc = self.service()?;
         self.tracks = tracks.iter().map(|t| (t.track.clone(), t.snapshot.seq)).collect();
         self.snaps = tracks.iter().map(|t| (t.snapshot.seq, t.snapshot.clone())).collect();
+        self.detected.clear(); // #678: the caller gives the lists of the archive (`keep_detected`)
         let mut events = Map::new();
         for (name, _) in &self.tracks {
             let ev = svc.events_get(&sid, name).map_err(err)?;
@@ -3946,6 +4083,163 @@ pub(crate) mod tests {
         assert_eq!(second.stale, ["kick"]);
         assert_eq!(second.events["kick"], old, "the old events stay, marked stale");
         assert!(second.partial());
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A source with drum hits at `hits` (seconds) in a file of `secs`.
+    fn snapshot_hits(cache: &Path, id: &str, seq: usize, name: &str, hits: &[f64], secs: f64) -> SourceSnapshot {
+        let mut s = snapshot_of(cache, id, seq, name);
+        write_drum_wav(&s.wav, hits, secs);
+        s.sample_count = (48_000.0 * secs) as i64;
+        s.wav_len = std::fs::metadata(&s.wav).map_or(0, |m| m.len());
+        s
+    }
+
+    /// #678: a document with one analysed track `kick` (hits at 0.2, 0.9, 1.5 and 2.1 s) that the user edited as
+    /// the page does: the hit at 0.2 deleted, the hit at 0.9 moved to 1.2, the velocity of the hit at 1.5 set to
+    /// 33, a hit added at 2.6. Returns the document, the source, the events after the edits and the detected list
+    /// of the round (what the archive stores).
+    fn edited_kick(tag: &str) -> (PathBuf, String, DocService, SourceSnapshot, Value, Vec<f64>) {
+        let cache = scratch(tag);
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let kick = snapshot_hits(&cache, &id, 0, "kick.wav", &[0.2, 0.9, 1.5, 2.1], 3.0);
+        let first = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
+        let times = times_of(first.events["kick"].as_array().unwrap());
+        let at = |t: f64| {
+            times
+                .iter()
+                .position(|x| (x - t).abs() < 0.05)
+                .unwrap_or_else(|| panic!("the detector found no hit near {t}: {times:?}"))
+        };
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        svc.events_edit(
+            &sid,
+            "kick",
+            &[
+                json!({"op": "delete", "index": at(0.2)}),
+                json!({"op": "move", "index": at(0.9), "t": 1.2}),
+                json!({"op": "velocity", "index": at(1.5), "v": 33, "edited": true}),
+                json!({"op": "add", "t": 2.6}),
+            ],
+        )
+        .unwrap();
+        let edited = svc.events_get(&sid, "kick").unwrap()["events"].clone();
+        let detected = first.detected[&0].clone();
+        (cache, id, doc, kick, edited, detected)
+    }
+
+    fn snare_of(cache: &Path, id: &str) -> SourceSnapshot {
+        snapshot_hits(cache, id, 1, "snare.wav", &[0.45, 1.05, 1.75, 2.35], 3.0)
+    }
+
+    /// #678: an edit of the user survives a round that the user did not ask for.
+    #[test]
+    fn a_hit_the_user_deleted_stays_deleted_when_another_source_joins() {
+        let (cache, id, mut doc, kick, edited, _) = edited_kick("deletes-join");
+        let snare = snare_of(&cache, &id);
+        let second = doc.analyse(&[kick.clone(), snare.clone()], false).unwrap();
+        assert_eq!(second.analysed, ["kick", "snare"], "the round analyses both tracks");
+        assert_eq!(
+            second.events["kick"], edited,
+            "the deleted, the moved, the added hit and the velocity are as before the round"
+        );
+        // the hit at 0.2 and the old place of the moved hit (0.9)
+        assert_eq!(second.deletes_kept, [("kick".to_string(), 2)], "the round reports it");
+        // and in every later round, also with no new delete
+        let third = doc.analyse(&[kick, snare], true).unwrap();
+        assert_eq!(third.events["kick"], edited, "a delete holds in the round after");
+        assert_eq!(third.deletes_kept, [("kick".to_string(), 2), ("snare".to_string(), 0)]);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// The document of [`edited_kick`] after a save and a restore in a new service, with the detected list of the
+    /// archive (`Some`) or without one, then a round in which a second source joins. Returns the events of `kick`
+    /// before the save and after the round.
+    fn restored_then_joined(tag: &str, with_list: bool) -> (Value, Value) {
+        let (cache, id, mut doc, kick, edited, detected) = edited_kick(tag);
+        doc.shutdown();
+        let mut again = DocService::new(cache.clone(), id.clone());
+        let mut restored_snap = kick.clone();
+        restored_snap.ready = false;
+        again
+            .restore(&[RestoredTrack {
+                snapshot: restored_snap,
+                track: "kick".into(),
+                events: edited.clone(),
+                settings: Map::new(),
+            }])
+            .unwrap();
+        if with_list {
+            again.keep_detected(HashMap::from([(0, detected)]));
+        }
+        let round = again.analyse(&[kick, snare_of(&cache, &id)], false).unwrap();
+        assert_eq!(
+            round.analysed,
+            ["kick", "snare"],
+            "the restored track is analysed with the new one"
+        );
+        again.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+        (edited, round.events["kick"].clone())
+    }
+
+    /// #678: the deletes hold after a save and a restore of the document.
+    #[test]
+    fn a_hit_the_user_deleted_stays_deleted_after_a_restore_when_another_source_joins() {
+        let (edited, after) = restored_then_joined("deletes-restore", true);
+        assert_eq!(
+            after, edited,
+            "the events of the archive are the events after the round"
+        );
+        // the control: without the detected list of the archive the plugin knows no delete, and the hit is back
+        let (edited, after) = restored_then_joined("deletes-restore-control", false);
+        let back = times_of(after.as_array().unwrap());
+        assert!(
+            back.iter().any(|t| (t - 0.2).abs() < 0.05) && after != edited,
+            "the control must show the defect: {back:?}"
+        );
+    }
+
+    #[test]
+    fn a_delete_is_a_detected_time_without_a_hit_and_only_a_detected_hit_leaves_for_it() {
+        let detected = [0.2, 0.9, 1.5];
+        let user = [0.9, 1.2];
+        assert_eq!(deletes_of(&detected, &user), [0.2, 1.5]);
+        let round = [
+            json!({"t": 0.2, "v": 90}),                 // detected again at a delete: leaves
+            json!({"t": 0.21, "v": 90, "added": true}), // the user placed it: stays
+            json!({"t": 0.9, "v": 90}),                 // no delete here
+            json!({"t": 1.2, "v": 80}),                 // in the user's events before the round, 1.5 is far
+            json!({"t": 1.51, "v": 70}),                // within 20 ms of the delete at 1.5: leaves
+            json!({"t": 1.53, "v": 70}),                // 30 ms away: a new hit, stays
+        ];
+        let (left, removed) = drop_deleted(&round, &deletes_of(&detected, &user), &user);
+        assert_eq!(removed, 2);
+        assert_eq!(times_of(&left), [0.21, 0.9, 1.2, 1.53]);
+        // a hit that the user's events held at exactly that time is never removed, however near a delete lies
+        let (left, removed) = drop_deleted(&[json!({"t": 0.21, "v": 90})], &[0.2], &[0.21]);
+        assert_eq!((left.len(), removed), (1, 0));
+    }
+
+    /// #678: a delete ends with the audio it was made on.
+    #[test]
+    fn new_audio_of_a_source_ends_its_deletes() {
+        let (cache, id, mut doc, kick, _, _) = edited_kick("deletes-audio");
+        let mut new = kick.clone();
+        new.audio_gen = 1;
+        new.wav = wav_of_gen(&cache, &id, 0, "kick.wav", 1);
+        write_drum_wav(&new.wav, &[0.2, 0.9, 1.5, 2.1], 3.0);
+        new.wav_len = std::fs::metadata(&new.wav).map_or(0, |m| m.len());
+        let second = doc.analyse(&[new], false).unwrap();
+        let times = times_of(second.events["kick"].as_array().unwrap());
+        assert!(
+            times.iter().any(|t| (t - 0.2).abs() < 0.05),
+            "the new audio is analysed without the deletes of the old: {times:?}"
+        );
+        assert!(second.deletes_kept.is_empty(), "{:?}", second.deletes_kept);
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }

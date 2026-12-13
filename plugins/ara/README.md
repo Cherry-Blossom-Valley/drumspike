@@ -69,9 +69,18 @@ service of the ARA document. The design, the threads and the measured results ar
 - The web view is made, used and dropped on the host's main thread only. One web view lives
   as long as the plugin instance (wry 0.57 leaks a dropped web view, see the design note).
 - Which hand edits survive a round: hits the user added, moved or edited, and the settings of a track
-  (role, mix, params), also across a region change. A hit the user DELETED comes back at the next
-  round (the app's "keep my edits" keeps added, moved and edited hits only; the note names the two
-  options for the owner).
+  (role, mix, params), also across a region change. A hit the user DELETED stays deleted too (#678).
+  The rule: the plugin keeps, per track, the times of the hits that the last round gave (the
+  detected list). A time of that list with no hit in the user's events is a delete (a hit that was
+  moved away leaves a delete at its old place). After a round, a detected hit within 20 ms of a
+  delete is removed again, unless the user's events held a hit at exactly that time before the
+  round or the hit is one the user placed. The deletes are carried from round to round and the
+  detected list is in the archive, so they hold after a save and a restore. A delete ends when the
+  user's events hold a hit at its time again (an undo, a Re-analyze or a changed detection setting
+  in the page puts the hits of its result into the user's events), when the track is analysed
+  again after an error (Retry), and when the audio of the source changes. The `job` row of a round
+  names the count of hits removed again per track (`deletes_kept`). The design note is
+  `docs/design/daw-plugin/m678-deletes.md`.
 - A round of the plugin keeps the hits the user placed in the page (the app's "keep my edits"),
   and after a round the page loads its project again (the event `plugin-reload`). The host owns
   the track set and the project files: the editor answers 403 for the commands that change them,
