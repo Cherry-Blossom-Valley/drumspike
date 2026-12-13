@@ -9851,6 +9851,8 @@ def deliver_parts(d: dict) -> dict:
                              and all(Path(x).parent.name == "Dragged" and Path(x).parent.parent.name == "Exports" for x in started[-1].get("files", [])) and len(prep_dirs) == 1,
                              f"the drag of all files through the page: {r.get('drag')}; the drag command got {len(started[-1].get('files', [])) if started else 0} files (want 6), all in Exports/Dragged/, "
                              f"as a private pasteboard (no system session)")
+    parts["deliver-banner"] = (r.get("banner_held") is True and r.get("banner_gone") is True,
+                               f"#679: the drop banner outlives the answer of the drag call ({r.get('banner_held')}) and goes when the pointer is back in the page ({r.get('banner_gone')})")
     expo = Path(next(iter(prep_dirs))).parent if prep_dirs else None
     # #599: the folder as the host saw it while the editor was still open (the closing editor and the unload remove the audio sets, so the disk after the run holds the MIDI sets only)
     seen = [w for w in host_rows(d["rows_label"], "prepared_watch") if w.get("phase") == "open"] if d.get("rows_label") else []

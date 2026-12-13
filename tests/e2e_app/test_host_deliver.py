@@ -56,6 +56,13 @@ def press_move(page, selector, move=12):
     page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x + move, y + 2, steps=3); page.mouse.up()
 
 
+def pointer_back(page):
+    """#679: after a drag the banner waits for the pointer (two listeners on the document); a move with no button down ends the wait."""
+    page.wait_for_function("() => document.getElementById('stMsg').textContent.startsWith('dragged')")
+    page.mouse.move(5, 300)
+    page.wait_for_function("() => !document.getElementById('dlvDrop') && !DLV.bannerOff")
+
+
 def test_every_row_header_has_three_handles_and_the_toolbar_one(host):
     give(host, payload())
     home = host.evaluate("() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => !r.classList.contains('hostMerged') && r.querySelector('.tdel')).length")
@@ -248,6 +255,7 @@ def test_a_ready_menu_item_is_a_drag_source_and_no_listener_is_left_after_the_me
     host.wait_for_function("() => window.__calls.length > 0")
     assert host.evaluate("() => window.__calls[0]") == ["take", [{"row": "q1", "kind": "midi"}]], "a press and a move on the item is the drag: no click first"
     assert host.locator("#dlvMenu").count() == 0, "the menu closed with the drag"
+    pointer_back(host)
     assert listeners(host) == before, "no listener of the handles or the menu is left on the document"
     assert host.evaluate("() => window.__synth") == 0, "no synthetic mouse event anywhere"
     # closed by a click away
@@ -288,6 +296,7 @@ def test_the_narrow_toolbar_has_the_same_single_handle_and_no_text_button(host):
     press_move(host, "#dlvBar .dlvH")
     host.wait_for_function("() => window.__calls.length > 0")
     assert host.evaluate("() => window.__calls[0]") == ["take", [{"row": "", "kind": "merged"}]]
+    pointer_back(host)
     assert listeners(host) == before, "no listener of the handle or the menu is left on the document"
     choose_kind(host, "midi")
     host.set_viewport_size({"width": 1280, "height": 720})
@@ -339,9 +348,30 @@ def test_the_drop_hint_is_not_in_the_page_at_rest_shows_on_a_press_on_a_ready_ha
     assert host.locator("#dlvDrop").count() == 0
     host.mouse.up()
     choose_kind(host, "midi")
-    # a drag ends the banner when the system drag ends
+    # #679: the drag call answers when the system drag STARTS; the banner stays until the pointer is back in the page with no button down
     press_move(host, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='midi']" % FOUR[0][0])
-    host.wait_for_function("() => (window.__DS_DRAG__ || []).length > 0 && !document.getElementById('dlvDrop')")
+    host.wait_for_function("() => (window.__DS_DRAG__ || []).length > 0 && document.getElementById('stMsg').textContent.startsWith('dragged')")
+    assert host.locator("#dlvDrop").count() == 1, "the banner outlives the answer of the drag call"
+    host.evaluate("() => document.dispatchEvent(new MouseEvent('mousemove', {buttons: 1, bubbles: true}))")
+    assert host.locator("#dlvDrop").count() == 1, "a move with the button down (the drag itself) keeps it"
+    host.evaluate("() => document.dispatchEvent(new MouseEvent('mousemove', {buttons: 0, bubbles: true}))")
+    assert host.locator("#dlvDrop").count() == 0, "the pointer is back: the banner goes"
+    # Escape and the time limit end it too; a new press starts a new banner with no old timer
+    for end in ("() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))", None):
+        if end is None:
+            host.evaluate("() => { DLV.BANNER_MS = 200; }")
+        host.evaluate("() => { DLV.banner(true); DLV.bannerEnd(); }")
+        assert host.locator("#dlvDrop").count() == 1
+        if end:
+            host.evaluate(end)
+        else:
+            host.wait_for_timeout(400)
+        assert host.locator("#dlvDrop").count() == 0
+    # a window blur after the drag started does not take the banner (the old listener stayed for ever)
+    host.evaluate("() => { DLV.BANNER_MS = 30000; DLV.banner(true); DLV.bannerEnd(); window.dispatchEvent(new Event('blur')); }")
+    assert host.locator("#dlvDrop").count() == 1
+    host.evaluate("() => DLV.bannerOff()")
+    assert host.locator("#dlvDrop").count() == 0
 
 
 def test_a_row_the_page_cannot_show_is_named_in_the_tooltip_of_the_toolbar_handle(host):
