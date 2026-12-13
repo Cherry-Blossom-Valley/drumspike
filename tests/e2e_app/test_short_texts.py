@@ -291,7 +291,31 @@ def no_overflow(page):
     """True when the status bar and the Inspector hold their content in the window (no part is cut at the right edge)."""
     return page.evaluate("""() => { const bar = document.getElementById('statusbar'), ins = document.getElementById('inspector');
         const kids = [...bar.children].filter(e => e.getBoundingClientRect().width > 0);
-        return bar.scrollWidth <= bar.clientWidth + 1 && kids.every(e => e.getBoundingClientRect().right <= innerWidth + 0.5) && ins.scrollWidth <= ins.clientWidth + 1; }""")
+        return document.documentElement.scrollWidth <= innerWidth && bar.scrollWidth <= bar.clientWidth + 1 && kids.every(e => e.getBoundingClientRect().right <= innerWidth + 0.5) && ins.scrollWidth <= ins.clientWidth + 1; }""")
+
+
+def settled(page):
+    """The frame of a resize is drawn: innerWidth changes before it, and the lanes keep their old width until the observer measured the editor again."""
+    page.wait_for_function("() => !FR.raf && FR.flags === 0 && GEO.editorW === document.querySelector('#editor').clientWidth")
+
+
+@pytest.mark.parametrize("width", [1000, 1316, 1890])
+def test_the_host_page_with_the_chip_the_icon_and_the_open_menu_does_not_scroll_sideways(host, width):
+    """The chip, the info icon and the menu of Defaults never make the page wider than the window of the DAW."""
+    host.set_viewport_size({"width": width, "height": 680})
+    take(host, rows_payload())
+    select(host, NAMES[0])
+    host.evaluate("async () => { S.sel = null; updateStatus(); await B.appSettingsSet('host_intro_done', false); await hostIntroInit(); }")
+    settled(host)
+    assert host.locator("#hostIntro").is_visible() and host.locator("#insRowNote").is_visible()
+    wide = "() => [document.documentElement.scrollWidth, innerWidth]"
+    sw, iw = host.evaluate(wide)
+    assert sw <= iw == width, f"with the chip and the icon the page is {sw} px wide in a window of {iw} px"
+    host.click("#hdMenuBtn")
+    assert host.locator("#hdSaveBtn").is_visible()
+    settled(host)
+    sw, iw = host.evaluate(wide)
+    assert sw <= iw, f"with the open menu the page is {sw} px wide in a window of {iw} px"
 
 
 def test_the_host_page_at_1316_x_680_holds_the_short_texts_in_the_window(host):
@@ -300,7 +324,7 @@ def test_the_host_page_at_1316_x_680_holds_the_short_texts_in_the_window(host):
     take(host, rows_payload())
     select(host, NAMES[0])
     host.evaluate("async () => { S.sel = null; updateStatus(); await B.appSettingsSet('host_intro_done', false); await hostIntroInit(); }")
-    host.wait_for_function("() => !FR.raf && FR.flags === 0")
+    settled(host)
     assert host.locator("#hostIntro").is_visible() and host.locator("#insRowNote").is_visible() and host.locator("#hdMenuBtn").is_visible()
     assert no_overflow(host)
     host.screenshot(path=str(shot_dir("674-host-1316x680.png")))
@@ -321,7 +345,7 @@ def test_the_standalone_page_holds_the_short_texts_in_the_window(app, make_proje
     open_project(app, make_project(tracks=(("Clap_01", "other", 36), ("Kick In", "kick", 36, None, {"role_source": "scheme", "role_match": "kick"}))))
     inspect_track(app, "Clap_01")
     app.evaluate("() => { INSSEC.open.track = true; INSSEC.open.detection = true; insSecApply(); S.sel = null; updateStatus(); }")
-    app.wait_for_function("() => !FR.raf && FR.flags === 0")
+    settled(app)
     assert app.locator("#ilEmpty").inner_text() == "No hit selected" and app.locator("#insRoleSrc").inner_text() == "choose the role"
     assert no_overflow(app)
     app.screenshot(path=str(shot_dir("674-standalone-1316x680.png")))

@@ -35,7 +35,8 @@ def measure(page, width):
     if page.evaluate("() => innerWidth") != width:   # the wait is false before the resize
         page.set_viewport_size({"width": width, "height": HEIGHT})
         page.wait_for_function("w => innerWidth === w", arg=width)
-    page.wait_for_function("() => !FR.raf && FR.flags === 0")
+    # #674: innerWidth changes before the frame of the resize: the lanes keep their old width until the observer measured the editor again
+    page.wait_for_function("() => !FR.raf && FR.flags === 0 && GEO.editorW === document.querySelector('#editor').clientWidth")
     return page.evaluate(MEASURE)
 
 
