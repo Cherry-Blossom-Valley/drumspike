@@ -516,6 +516,10 @@ the stages prove that they pass while "another app" has the keyboard. The gate f
 not become the active app, and ends the helper (by its PID) when the stages end. The mode is off by default: while it
 runs, the helper is the active app, so the keys of a real user would go to its window. Use it when nobody types.
 
+A newer macOS can refuse the activation of a process that a background shell started while another app is in front.
+Then the helper ends, the gate names the app in front (that real app has the keyboard and plays the busy user), and the
+real half of `editor-focus-fault` prints `skip` with the same reason: no test host can take the keyboard on such a host.
+
 ## Test switches of the check
 
 A real host sets none of these. The list is `switches.json`: the table below is made from

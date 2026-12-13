@@ -550,12 +550,26 @@ fn pump(app: &NSApplication) {
         app.updateWindows();
         // #670: a sample point of the focus check: is this host the active app now?
         FOCUS_SAMPLES.fetch_add(1, Ordering::Relaxed);
-        if app.isActive() || FOCUS_FAKE.load(Ordering::Relaxed) {
+        if app.isActive() || is_front_app() || FOCUS_FAKE.load(Ordering::Relaxed) {
             FOCUS_ACTIVE.fetch_add(1, Ordering::Relaxed);
         }
         if app.keyWindow().is_some() {
             FOCUS_KEY.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// #670: is this process the app in front, as the system sees it? `NSApplication.isActive` alone is blind here: the
+/// pump takes no AppKit-defined event, so the app never learns that it became active.
+fn is_front_app() -> bool {
+    unsafe {
+        let ws: Option<Retained<objc2::runtime::AnyObject>> =
+            msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
+        let Some(ws) = ws else { return false };
+        let front: Option<Retained<objc2::runtime::AnyObject>> = msg_send![&*ws, frontmostApplication];
+        let Some(front) = front else { return false };
+        let pid: i32 = msg_send![&*front, processIdentifier];
+        pid == std::process::id() as i32
     }
 }
 
@@ -696,8 +710,9 @@ pub fn busy_user(rest: &[String]) -> i32 {
             pump(&app);
             // the gate reads one line: as soon as the helper is the active app, else after 3 s with what it is (a locked
             // screen lets no app become active)
-            let (active, key) = (app.isActive(), window.isKeyWindow());
-            if !said && ((active && key) || start.elapsed().as_secs_f64() > 3.0) {
+            // active: the app in front as the system sees it (see is_front_app); its one window then has the keys
+            let (active, key) = (app.isActive() || is_front_app(), window.isKeyWindow());
+            if !said && (active || start.elapsed().as_secs_f64() > 3.0) {
                 said = true;
                 println!("busy-user: pid={} active={active} key={key}", std::process::id());
                 let _ = std::io::Write::flush(&mut std::io::stdout());

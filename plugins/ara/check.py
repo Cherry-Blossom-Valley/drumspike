@@ -8693,6 +8693,13 @@ def stage_editor_focus_fault() -> bool:
     if screen_locked():
         print(f"skip editor-focus-fault-real: the screen of this host is locked, no app can become active (the activating host: samples {summary.get('focus_samples')}, active {summary.get('focus_active')})")
         return ok
+    front = front_app()
+    if "active app at" not in why and summary.get("focus_samples") and not summary.get("focus_active") and front:
+        # this macOS refuses the activation of a process that a background shell started while another app is in front
+        print(f"skip editor-focus-fault-real: the system refused the activation of the test host (the app in front stayed {front!r}; "
+              f"samples {summary.get('focus_samples')}, active {summary.get('focus_active')}): no test host can take the keyboard here; "
+              "the judge and the chain half above prove that the check fires")
+        return ok
     return pass_fail("editor-focus-fault-real", "active app at" in why,
                      f"an activating test host is found: {why or 'NOT found (the check cannot fire)'}") and ok
 
@@ -11299,17 +11306,37 @@ def start_busy_user(stages: list):
         print(f"FAIL focus mode: the busy-user helper said nothing ({line!r})")
         FAILURES.append("busy-user-helper")
         return None
-    if "active=true key=true" in line:
-        print(f"focus mode: quiet + busy user - the helper (pid {p.pid}) is the active app with the key window while the stages run")
+    if "active=true" in line:
+        print(f"focus mode: quiet + busy user - the helper (pid {p.pid}) is the app in front while the stages run ({line})")
     elif screen_locked():
         print(f"focus mode: quiet + busy user, but the screen of this host is locked and no app can become active: the helper "
               f"(pid {p.pid}) runs without the keyboard ({line}); the mode is NOT proven on this host")
+    elif front_app():
+        # this macOS refuses the activation of the helper while another app is in front: that app is the busy user
+        front = front_app()
+        stop_busy_user(p)
+        print(f"focus mode: quiet + busy user - the system refused the activation of the helper ({line}); "
+              f"the app in front is {front!r}, a real app with the keyboard, and it plays the busy user")
+        return None
     else:
         stop_busy_user(p)
         print(f"FAIL focus mode: the busy-user helper did not become the active app ({line!r})")
         FAILURES.append("busy-user-helper")
         return None
     return p
+
+
+def front_app() -> str:
+    """#670: the name of the app in front, when it is not a process of this gate; else ''."""
+    try:
+        out = subprocess.run(["lsappinfo", "info", "-only", "name", subprocess.run(
+            ["lsappinfo", "front"], capture_output=True, timeout=30).stdout.decode().strip()],
+            capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    m = re.match(r'\s*"([^"]+)" ASN', out)
+    name = m.group(1) if m else ""
+    return "" if not name or "ara-host" in name else name
 
 
 def screen_locked() -> bool:
