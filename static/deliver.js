@@ -75,22 +75,24 @@ DLV.rowFor = function (name) {
 
 /* A press on an element that is a drag source: a press and a move of 4 px on a READY element starts the drag (the plugin checks the hits and gives the
    items); a press with no move on an element that says "press to prepare" or "error" runs `act` (the first use of a spike kind, or a new try).
-   The listeners on the document live from the press to the mouse up (or the loss of the window focus) and nowhere else. */
+   The listeners on the document live from the press to the mouse up, the start of the drag or the loss of the window focus, and nowhere else. */
 DLV.arm = function (el, get, items, act) {
   el.addEventListener("mousedown", ev => {
     if (ev.button !== 0) return;
     ev.preventDefault(); ev.stopPropagation();
     const s = get(), x0 = ev.clientX, y0 = ev.clientY;
     if (s.state === "ready") DLV.banner(true);   // #673: the drop hint shows from the press on a ready handle until the end of the drag
-    const off = () => { document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true); window.removeEventListener("blur", off); };
+    const off = () => { document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true); window.removeEventListener("blur", blur); };
     const mv = e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 4) { off(); if (s.state === "ready") { DLV.closeMenu(); DLV.drag(items()); } } };
+    const blur = () => { off(); DLV.banner(false); };
     const up = () => { off(); DLV.banner(false); if (s.state === "off" || s.state === "error") { DLV.closeMenu(); act(); } };
-    document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); window.addEventListener("blur", () => { off(); DLV.banner(false); });
+    document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); window.addEventListener("blur", blur);
   });
 };
 /* The banner of the drop: an overlay (it moves no lane) that shows only while a ready handle is pressed or dragged. At rest the page has no such element. */
 DLV.banner = function (on) {
   let b = document.getElementById("dlvDrop");
+  if (on && DLV.bannerOff) DLV.bannerOff();   // a new press ends the wait of the last drag
   if (!on) { if (b) b.remove(); return; }
   if (b) return;
   b = document.createElement("div"); b.id = "dlvDrop"; b.className = "dlvDrop"; b.setAttribute("role", "status");
@@ -99,6 +101,19 @@ DLV.banner = function (on) {
   const tb = document.getElementById("topbar");
   b.style.top = (tb ? Math.round(tb.getBoundingClientRect().bottom) + 6 : 40) + "px";
   document.body.appendChild(b);
+};
+/* #679: the end of the banner after a drag. The drag call answers when the system drag STARTS (the plugin) or when it ends (the app): the page
+   cannot see the drop. The banner stays until the pointer is back in the page with no button down, Escape, or 30 s. */
+DLV.BANNER_MS = 30000;
+DLV.bannerEnd = function () {
+  if (DLV.bannerOff) DLV.bannerOff();
+  if (!document.getElementById("dlvDrop")) return;
+  const off = () => { document.removeEventListener("mousemove", mv, true); document.removeEventListener("keydown", key, true); clearTimeout(t); DLV.bannerOff = null; DLV.banner(false); };
+  const mv = e => { if (!e.buttons) off(); };
+  const key = e => { if (e.key === "Escape") off(); };
+  const t = setTimeout(off, DLV.BANNER_MS);
+  DLV.bannerOff = off;
+  document.addEventListener("mousemove", mv, true); document.addEventListener("keydown", key, true);
 };
 /* Keyboard: Enter or Space on an element runs the press (prepare, try again); a drag is mouse only. */
 DLV.keys = function (el, get, act) {
@@ -145,10 +160,14 @@ DLV.drag = async function (items) {
   let files;
   try { files = (await B.deliverTake(items)).files; }
   catch (e) { DLV.banner(false); setMsg(`drag refused: ${errText(e)}`, "error"); DLV.pull(); return; }
+  return DLV.dragFiles(files);
+};
+/* The drag of files that are taken. The banner outlives the answer of the drag call (#679): see `DLV.bannerEnd`. */
+DLV.dragFiles = function (files) {
   const n = `${files.length} item${files.length === 1 ? "" : "s"}`;
   setMsg(`Dragging ${n}: ${DLV_HINT.charAt(0).toLowerCase() + DLV_HINT.slice(1)}`);   // R12: the hint shows at the START of the drag, before the system drag runs
-  B.dragFiles(files).then(() => { DLV.banner(false); setMsg(`dragged ${n}. ${DLV_LATE}`); })
-    .catch(e => { DLV.banner(false); setMsg(`drag failed: ${errText(e)}`, "error"); });
+  return B.dragFiles(files).then(() => { DLV.bannerEnd(); setMsg(`dragged ${n}. ${DLV_LATE}`); return "ok"; })
+    .catch(e => { DLV.banner(false); setMsg(`drag failed: ${errText(e)}`, "error"); return String(e && e.message || e); });
 };
 
 /* A small menu of handles (the collapsed header, the narrow toolbar). An entry is a drag source itself: a press and a move on a ready entry starts the
