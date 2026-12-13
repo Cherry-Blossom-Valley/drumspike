@@ -5356,7 +5356,22 @@ def editor_run(
                 summary = json.loads(ln)
             except ValueError:
                 pass
+    # #670: the test host is never the active app at any sample point of an editor stage (the self-test of the check
+    # passes --host-activate and judges the summary itself)
+    if summary and "--host-activate" not in cmd and focus_problem(summary):
+        pass_fail(f"editor-focus-{label}", False, focus_problem(summary))
     return rc, summary, report_rows(label)
+
+
+def focus_problem(summary: dict) -> str:
+    """#670: why a run of the editor host took the keyboard focus, or '' when it did not. A run with no sample point
+    is a problem too: the check could not look."""
+    n, active, key = summary.get("focus_samples"), summary.get("focus_active"), summary.get("focus_key")
+    if not n:
+        return f"the host reported no sample point of the focus (samples {n})"
+    if active or key:
+        return f"the test host was the active app at {active} of {n} sample points and had a key window at {key}"
+    return ""
 
 
 def page_reports(rows: list, kind: str) -> list:
@@ -8646,6 +8661,42 @@ def stage_editor_keys() -> bool:
     return ok
 
 
+def stage_editor_focus() -> bool:
+    """#670: the test window never takes the keyboard from a user at the machine. One run of the key stage's host (real keys
+    posted to its window): the host is the active app at no sample point and has no key window, and the keys still reach the
+    plugin's view (the stage editor-keys judges that)."""
+    rc, summary, _rows, _rec, krec = hostkeys_run("editor-focus", CLAP)
+    why = focus_problem(summary)
+    ok = pass_fail("editor-focus", rc == 0 and not why and bool(krec),
+                   f"rc={rc}; the test host was never the active app and never had a key window in {summary.get('focus_samples')} sample points" if not why and rc == 0 and krec
+                   else f"rc={rc}; {why or 'no key record'}")
+    return ok
+
+
+def stage_editor_focus_fault() -> bool:
+    """#670: the check can fire. (1) The judge `focus_problem` finds a summary of an active host, of a host with a key window,
+    and a run with no sample point, and passes a quiet one. (2) The host with --host-activate (the old way: a regular app
+    that activates and makes its window key) is found in a real run - when the screen is locked no app can become active,
+    so this half cannot run and says so."""
+    quiet = {"focus_samples": 100, "focus_active": 0, "focus_key": 0}
+    judged = (focus_problem({**quiet, "focus_active": 3}), focus_problem({**quiet, "focus_key": 1}),
+              focus_problem({"focus_samples": 0}), focus_problem(quiet))
+    ok = pass_fail("editor-focus-fault-judge", all(judged[:3]) and not judged[3],
+                   f"an active host, a key window and a run with no sample point are found ({[bool(x) for x in judged[:3]]}); a quiet run is not ({bool(judged[3])})")
+    base = ["--transport", "follow", "--arg", "full", "--snap", str(PB_SNAP), "--playback", "full",
+            "--regions-all", ",".join(str(x) for x in TRANSPORT_REGION), "--host-activate"]
+    _rc, fsum, _rows = run_phase("editor-focus-fake", "hostkeys", CLAP, None, [*base, "--focus-fake-active"], files=transport_files())
+    ok = pass_fail("editor-focus-fault-chain", "active app at" in focus_problem(fsum),
+                   f"a host that counts every sample point as active (the whole chain, host summary to judge): {focus_problem(fsum) or 'NOT found (the check cannot fire)'}") and ok
+    _rc, summary, _rows = run_phase("editor-focus-activating", "hostkeys", CLAP, None, base, files=transport_files())
+    why = focus_problem(summary)
+    if screen_locked():
+        print(f"skip editor-focus-fault-real: the screen of this host is locked, no app can become active (the activating host: samples {summary.get('focus_samples')}, active {summary.get('focus_active')})")
+        return ok
+    return pass_fail("editor-focus-fault-real", "active app at" in why,
+                     f"an activating test host is found: {why or 'NOT found (the check cannot fire)'}") and ok
+
+
 def stage_editor_keys_fault() -> bool:
     ok = True
     for label, env, part, what, reason in (
@@ -11173,6 +11224,8 @@ STAGES = {
     "editor-selection-fault": stage_editor_selection_fault,
     "editor-menu-fault": stage_editor_menu_fault,
     "editor-keys": stage_editor_keys,
+    "editor-focus": stage_editor_focus,
+    "editor-focus-fault": stage_editor_focus_fault,
     "editor-keys-fault": stage_editor_keys_fault,
     "editor-keys-twin": stage_editor_keys_twin,
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
@@ -11209,7 +11262,7 @@ ORDER = [
     "editor-playback-tracks", "editor-playback-tracks-fault",
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
-    "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
+    "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
@@ -11217,6 +11270,65 @@ ORDER = [
     "conformance", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
     "crate", "workspace",
 ]
+
+
+BUSY_ENV = "DS_ARA_BUSY_USER"
+
+
+def start_busy_user(stages: list):
+    """#670: the line that names the focus mode of the run, and in the busy-user mode (DS_ARA_BUSY_USER=1) the helper: a
+    process of this gate (`ara-host busy-user`, a small window of its own, the active app and the key window) that
+    stays in front while the stages run. The editor stages must pass with it; it plays the user who types in another
+    app. Returns the Popen or None."""
+    if not any(s == "all" or "editor" in s for s in stages):
+        print("focus mode: no editor stage in this run")
+        return None
+    if os.environ.get(BUSY_ENV) != "1":
+        print("focus mode: quiet - the test host is an accessory app, its window is ordered front and never made key; "
+              "no helper (busy-user mode is off, set DS_ARA_BUSY_USER=1)")
+        return None
+    p = subprocess.Popen([str(HOST), "busy-user", "--seconds", "7200"], stdout=subprocess.PIPE, text=True)
+    line = ""
+    t_end = time.time() + 30
+    while time.time() < t_end and p.poll() is None:
+        line = p.stdout.readline().strip()
+        if line.startswith("busy-user:"):
+            break
+    if not line.startswith("busy-user:"):
+        stop_busy_user(p)
+        print(f"FAIL focus mode: the busy-user helper said nothing ({line!r})")
+        FAILURES.append("busy-user-helper")
+        return None
+    if "active=true key=true" in line:
+        print(f"focus mode: quiet + busy user - the helper (pid {p.pid}) is the active app with the key window while the stages run")
+    elif screen_locked():
+        print(f"focus mode: quiet + busy user, but the screen of this host is locked and no app can become active: the helper "
+              f"(pid {p.pid}) runs without the keyboard ({line}); the mode is NOT proven on this host")
+    else:
+        stop_busy_user(p)
+        print(f"FAIL focus mode: the busy-user helper did not become the active app ({line!r})")
+        FAILURES.append("busy-user-helper")
+        return None
+    return p
+
+
+def screen_locked() -> bool:
+    """#670: is the screen of this host locked (then no app can become active and a page can be occluded)?"""
+    try:
+        out = subprocess.run(["ioreg", "-l", "-n", "Root"], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', out))
+
+
+def stop_busy_user(p) -> None:
+    if p is not None and p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
 
 
 def main() -> int:
@@ -11228,6 +11340,14 @@ def main() -> int:
     if stages == ["all"]:
         stages = ORDER
     OUT.mkdir(parents=True, exist_ok=True)
+    busy = start_busy_user(stages)
+    try:
+        return main_stages(stages)
+    finally:
+        stop_busy_user(busy)
+
+
+def main_stages(stages: list) -> int:
     global T0
     if (OUT / "t0").exists() and "fixture" not in stages:
         T0 = float((OUT / "t0").read_text())
