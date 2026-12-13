@@ -39,8 +39,7 @@ function hgAttach(div, name, p) {   // buildParamsPanel: the controls of this tr
   HG.sens = { base: null, want: null, busy: false, n: null, weak: null }; HG.vel = { base: null, drag: null };
   HG.el = { sens: div.querySelector(".pSens"), sensCanvas: div.querySelector(".hgSensCanvas"), sensWrap: div.querySelector(".hgSensWrap"),
     count: div.querySelector(".hgSensCount"), gapBtn: div.querySelector(".hgGapBtn"), loud: div.querySelector(".hgLoudCanvas"),
-    loudInfo: div.querySelector(".hgLoudInfo"), vlo: div.querySelector(".pVLo"), vhi: div.querySelector(".pVHi"), vcut: div.querySelector(".pVCut"),
-    hint: div.querySelector(".pactions .phint") };
+    loudInfo: div.querySelector(".hgLoudInfo"), vlo: div.querySelector(".pVLo"), vhi: div.querySelector(".pVHi"), vcut: div.querySelector(".pVCut") };
   hgRememberParams(p);
   HG.el.gapBtn.onclick = () => hgSetInGap();
   HG.el.sensWrap.onpointermove = hgSensHover; HG.tip = "";
@@ -125,7 +124,6 @@ function hgDrawSens() {
   el.gapBtn.classList.toggle("hidden", !d || !d.gap);
   const [ctx, W, H] = hgCanvas(el.sensCanvas);
   if (!d) {
-    if (el.hint && st !== "follows" && !(t && t.follows)) el.hint.textContent = "detection changes apply on the next re-analyze";
     el.count.textContent = st === "follows" ? "" : st === "no_model" ? "the slider applies on the next re-analyze"
       : st === "missing" ? "no candidates yet" : "";
     // #630: the short text fits the line; the whole reason is the tooltip (a long text was cut off at the edge of the panel)

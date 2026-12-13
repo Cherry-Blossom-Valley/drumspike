@@ -302,7 +302,7 @@ def test_the_standalone_help_has_no_daw_path(plain):
 def test_the_first_open_line_follows_the_tracks_without_a_reload(host):
     """#644: the DAW sends its rows after the page started, so the line made at the start must change by itself: step 1 (no track), step 2 (a track,
     no hit), step 3 (hits). The state is set BEFORE the line exists in the older test; here it changes while the line is shown. Each wait is false before its action."""
-    text = "() => document.getElementById('hostIntro')?.textContent ?? ''"
+    text = "() => document.getElementById('hostIntro')?.title ?? ''"   # #674: the chip shows "Step N of 5"; the sentence is its tooltip
     host.evaluate("""async () => { document.getElementById('hostIntro')?.remove(); await B.appSettingsSet('host_intro_done', false);
         window.__keep = [S.order, S.events, S.sel]; S.order = []; S.events = {}; S.sel = null; await hostIntroInit(); }""")
     try:
@@ -323,7 +323,7 @@ def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_actio
     def intro_with(setup):
         return host.evaluate("async setup => { document.getElementById('hostIntro')?.remove(); await B.appSettingsSet('host_intro_done', false);"
                              " const keep = [S.order, S.events]; try { new Function(setup)(); await hostIntroInit(); } finally { [S.order, S.events] = keep; }"
-                             " const t = document.getElementById('hostIntro').textContent; document.getElementById('hostIntro').remove(); return t; }", setup)
+                             " const t = document.getElementById('hostIntro').title; document.getElementById('hostIntro').remove(); return t; }", setup)   # #674: the sentence is the tooltip of the chip
     assert host.evaluate("() => S.order.length") > 0, "the fixture has tracks"
     wait = intro_with("S.events = {};")
     assert wait.startswith("Step 2 of 5") and "analysis" in wait, wait
@@ -331,8 +331,9 @@ def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_actio
     assert check.startswith("Step 3 of 5") and "check the hits" in check and "drag" in check, check
     host.evaluate("async () => { const keep = [S.order, S.events]; S.order = []; try { await hostIntroInit(); } finally { [S.order, S.events] = keep; } }")
     line = host.locator("#hostIntro")
-    assert line.count() == 1 and "Step 1 of 5" in line.inner_text() and "plugin" in line.inner_text() and "drum clips" in line.inner_text()
-    assert "select one in your DAW" in line.inner_text(), "#578 (R6): the line says that the page shows the tracks that have the plugin"
+    tip = line.get_attribute("title")
+    assert line.count() == 1 and line.inner_text() == "Step 1 of 5" and "Step 1 of 5" in tip and "plugin" in tip and "drum clips" in tip
+    assert "select one in your DAW" in tip, "#578 (R6): the line says that the page shows the tracks that have the plugin"
     assert host.evaluate("() => document.querySelectorAll('#hostIntro').length") == 1
     host.keyboard.press("ArrowRight")
     assert host.locator("#hostIntro").count() == 0

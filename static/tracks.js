@@ -560,24 +560,35 @@ document.addEventListener("keydown", ev => { if (ev.key === "Escape") closeTrack
    answers the previous state (role, note, hits) as the undo state. One undo step; the note offer
    takes the new role's default note when the track played on the old role's default. */
 const INS_ROLES = ["kick", "snare", "tom", "hat", "cymbal", "other"];
-function insRoleSourceText(t) {   // where the role comes from; absent: an older project (the role came from the name)
+/* Where the role comes from; absent: an older project (the role came from the name). #674: the visible text has three words or fewer; the
+   matched words of the name are in the tooltip. `warn`: the name gave no role (the warning colour). */
+function insRoleSourceText(t) {
   const s = t.role_source, m = t.role_match;
-  if (s === "user") return "set by you";
-  if (s === "audio") return "suggested from the audio";
-  if (s === "preset") return m ? `from kit preset (${m} = ${t.role})` : "from kit preset";
-  if (s === "scheme") return m ? `from the name (${m} = ${t.role})` : "from the name";
-  if (s === "fuzzy") return m ? `guessed from the name (${m} ≈ ${t.role}): check it` : "guessed from the name: check it";   // #285
-  if (s === "none" || s === "guess") return "not recognised from the name: choose the role";
-  return t.role === "other" ? "not recognised from the name: choose the role" : "from the name";
+  const none = { text: "choose the role", title: "The name gave no role: choose the role.", warn: true };
+  if (s === "user") return { text: "set by you", title: "You set the role of this track." };
+  if (s === "audio") return { text: "from the audio", title: "The role is suggested from the audio." };
+  if (s === "preset") return { text: "from kit preset", title: m ? `The role comes from the kit preset: ${m} = ${t.role}.` : "The role comes from the kit preset." };
+  if (s === "scheme") return { text: "from the name", title: m ? `The role comes from the name: ${m} = ${t.role}.` : "The role comes from the name." };
+  if (s === "fuzzy") return { text: "guessed: check it", title: m ? `The role is guessed from the name: ${m} ≈ ${t.role}. Check it.` : "The role is guessed from the name. Check it." };   // #285
+  if (s === "none" || s === "guess") return none;
+  return t.role === "other" ? none : { text: "from the name", title: "The role comes from the name." };
 }
-/* #555: a DAW track with several sources: one short line says what the settings of the row reach. The row owns role and note (every source gets them);
-   Sensitivity, Loudness, Learn and the hits stay with one source: the first one (the Inspector shows it) or the source of the hit or clip you work in. */
+/* #555: a DAW track with several sources: a short note says what the settings of the row reach. The row owns role and note (every source gets them);
+   Sensitivity, Loudness, Learn and the hits stay with one source: the first one (the Inspector shows it) or the source of the hit or clip you work in.
+   #674: the note is an info icon with "N audio files" next to the role; the full sentence is its tooltip and its aria-label. */
 function insRowNote(name) {
   let n = document.getElementById("insRowNote");
   const k = HT.srcsOf(name).length;
   if (k <= 1) { if (n) n.remove(); return; }
-  if (!n) { n = document.createElement("div"); n.id = "insRowNote"; n.style.cssText = "font-size:11px;color:#8a93a3;margin:4px 0;line-height:1.35"; $("#insRoleSrcRow").after(n); }
-  n.textContent = `This DAW track has ${k} audio files: role, note, Sensitivity, Loudness and Shift apply to all of them (one undo step). Learn marks and hit edits belong to the audio file of the clip you work in.`;
+  if (!n) {
+    n = document.createElement("span"); n.id = "insRowNote"; n.setAttribute("role", "note");
+    const icon = document.createElement("span"); icon.className = "pinfo"; icon.setAttribute("aria-hidden", "true"); icon.textContent = "ⓘ";
+    n.append(icon, document.createElement("span"));
+    $("#insRoleSel").after(n);
+  }
+  n.lastChild.textContent = `${k} audio files`;
+  n.title = `This DAW track has ${k} audio files: role, note, Sensitivity, Loudness and Shift apply to all of them (one undo step). Learn marks and hit edits belong to the audio file of the clip you work in.`;
+  n.setAttribute("aria-label", n.title);
 }
 function insRoleControls(offer) {   // the role select, the source hint and the note offer of the selected track
   const t = S.tracks[INS.name], sel = $("#insRoleSel");
@@ -586,9 +597,9 @@ function insRoleControls(offer) {   // the role select, the source hint and the 
   sel.value = INS_ROLES.includes(t.role) ? t.role : "other";
   $("#insRoleSrcRow").classList.remove("hidden");
   insRowNote(INS.name);
-  const srcTxt = insRoleSourceText(t);
-  $("#insRoleSrc").textContent = srcTxt;
-  $("#insRoleSrc").classList.toggle("lyWarn", srcTxt.startsWith("not recognised"));
+  const src = insRoleSourceText(t), srcEl = $("#insRoleSrc");
+  srcEl.textContent = src.text; srcEl.title = src.title;
+  srcEl.classList.toggle("lyWarn", !!src.warn);
   // #285: the Name pattern field of #232 is gone; the hint above names the matched words.
   const orow = $("#insNoteOfferRow");
   INS.offer = offer && offer.suggest_note != null && offer.note !== offer.suggest_note
