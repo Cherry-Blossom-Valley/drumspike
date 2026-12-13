@@ -701,7 +701,9 @@ pub fn busy_user(rest: &[String]) -> i32 {
         // `--give-back <pid>`: the app in front before the helper (the gate names it). It gets the front back at the
         // end. Else the system has no app in front when the helper ends, and the next test host that starts becomes
         // the app in front without a call of its own.
-        let before: Option<Retained<AnyObject>> = match args_value(rest, "--give-back").and_then(|v| v.parse::<i32>().ok()) {
+        let before: Option<Retained<AnyObject>> = match args_value(rest, "--give-back")
+            .and_then(|v| v.parse::<i32>().ok())
+        {
             Some(pid) => msg_send![objc2::class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid],
             None => None,
         };
@@ -731,7 +733,10 @@ pub fn busy_user(rest: &[String]) -> i32 {
                 while t.elapsed().as_secs_f64() < 1.0 && is_front_app() {
                     pump(&app);
                 }
-                println!("busy-user: end, front given back to pid {back}, helper still in front: {}", is_front_app());
+                println!(
+                    "busy-user: end, front given back to pid {back}, helper still in front: {}",
+                    is_front_app()
+                );
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 return 0;
             }
