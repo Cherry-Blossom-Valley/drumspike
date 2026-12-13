@@ -310,20 +310,26 @@ def deliver_state(ids):
             "merged": ok, "used": {"spike": False, "audio": False}, "hint": "Drop at the start of the session, not at the clip"}
 
 
-def bar_kinds(page):
-    return page.evaluate("() => [...document.querySelectorAll('#dlvBar .dlvH')].map(e => e.dataset.kind)")
+def menu_kinds(page):
+    """#673: the kinds that the menu of the one toolbar handle offers."""
+    page.locator("#dlvBar .dlvC").click()
+    page.wait_for_selector("#dlvMenu .dlvKind")
+    kinds = page.evaluate("() => [...document.querySelectorAll('#dlvMenu .dlvKind')].map(e => e.dataset.kind)")
+    page.keyboard.press("Escape")
+    return kinds
 
 
 def test_the_merged_midi_handle_is_there_with_two_tracks_and_not_with_one(host):
     host.evaluate("() => { B.deliverTake = async () => ({ files: [] }); B.deliverWant = async () => null; DLV.init(); }")
     host.evaluate("p => DLV.take(p)", deliver_state(["q1"]))
     idle(host)
-    assert bar_kinds(host) == ["midi", "spike", "all"], "one DAW track: Drag merged MIDI would be the file of Drag MIDI"
+    assert menu_kinds(host) == ["midi", "spike", "audio"], "one DAW track: merged MIDI would be the file of MIDI"
     host.evaluate("p => DLV.take(p)", dict(deliver_state(["q1", "q2"]), gen=2))
-    host.wait_for_function("() => document.querySelectorAll('#dlvBar .dlvH').length === 4")
-    assert bar_kinds(host) == ["midi", "spike", "all", "merged"]
+    idle(host)
+    assert menu_kinds(host) == ["midi", "merged", "spike", "audio"]
     host.evaluate("p => DLV.take(p)", dict(deliver_state(["q1"]), gen=3))
-    host.wait_for_function("() => document.querySelectorAll('#dlvBar .dlvH').length === 3")
+    idle(host)
+    assert menu_kinds(host) == ["midi", "spike", "audio"]
     host.evaluate("() => { DLV.st = null; DLV.paint(); }")
 
 
@@ -443,7 +449,7 @@ def test_the_top_bar_keeps_one_row_when_the_labels_of_the_handles_change_after_t
     before = host.evaluate(BAR_BOX)
     assert before["bar"] < 45, f"the bar of the first state is one row: {before}"
     host.evaluate("p => DLV.take(p)", prepared(ids, "ready", 8))
-    host.wait_for_function("() => document.querySelector('#dlvBar .dlvT').textContent.includes('ready')")
+    host.wait_for_function("() => document.querySelector('#dlvBar .dlvH').dataset.state === 'ready'")
     idle(host)
     after = host.evaluate(BAR_BOX)
     assert after["bar"] == before["bar"] and after["ruler"] == before["ruler"], f"the bar and the rows moved: {before} -> {after}"

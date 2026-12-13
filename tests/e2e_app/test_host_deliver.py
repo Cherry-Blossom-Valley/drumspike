@@ -1,8 +1,8 @@
 """#576: the drag handles of the DAW (DAW plugin M1c3).
 
 The plugin makes the MIDI and spike files of every DAW track in the background and gives their states (plugins/ara/src/prepare.rs: the shell
-command plugin_deliver_state and the page event plugin-deliver). static/deliver.js shows them as handles: three in the header of a row, four in
-the toolbar. These tests send the payload the plugin sends. The plugin side has its own stages (plugins/ara/check.py, deliver-*).
+command plugin_deliver_state and the page event plugin-deliver). static/deliver.js shows them as handles (#673): three icon handles in the header
+of a row, ONE handle with a kind menu in the toolbar, no state text, the drop hint only as a banner during a press. These tests send the payload the plugin sends. The plugin side has its own stages (plugins/ara/check.py, deliver-*).
 The standalone app has none of it: the last tests (they also run once with the fault `leak`, which must make the check fail)."""
 import pytest
 
@@ -47,7 +47,7 @@ def give(page, p):
 
 def handles(page, where):
     return page.evaluate("""w => [...document.querySelectorAll(w + ' .dlvH')].map(h => ({kind: h.dataset.kind, state: h.dataset.state,
-        text: h.querySelector('.dlvT').textContent, title: h.title}))""", where)
+        text: h.getAttribute('aria-label').split(', ').slice(1).join(', '), shown: h.innerText, title: h.title, aria: h.getAttribute('aria-label')}))""", where)
 
 
 def press_move(page, selector, move=12):
@@ -56,24 +56,27 @@ def press_move(page, selector, move=12):
     page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x + move, y + 2, steps=3); page.mouse.up()
 
 
-def test_every_row_header_has_three_handles_and_the_toolbar_four(host):
+def test_every_row_header_has_three_handles_and_the_toolbar_one(host):
     give(host, payload())
     home = host.evaluate("() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => !r.classList.contains('hostMerged') && r.querySelector('.tdel')).length")
     assert home == 3, "one strip per DAW track (the merged DOM row of the second source has none)"
     row = handles(host, "#lanesScroll .track[data-name='%s'] .tdel" % FOUR[0][0])
     assert [h["kind"] for h in row] == ["midi", "spike", "audio"]
     assert [h["state"] for h in row] == ["ready", "off", "off"]
-    assert [h["text"] for h in row] == ["1 file ready", "press to prepare", "press to prepare"]
+    assert [h["text"] for h in row] == ["1 file ready", "press to prepare", "press to prepare"], "the whole state is in the aria-label"
     bar = handles(host, "#dlvBar")
-    assert [h["kind"] for h in bar] == ["midi", "spike", "all", "merged"]
-    assert [h["state"] for h in bar] == ["ready", "off", "off", "ready"]
-    assert all("Drop at the start of the session" in h["title"] for h in row + bar), "the hint is in every tooltip"
-    assert host.inner_text("#dlvHint") == "Drop at the start of the session, not at the clip"
+    assert [h["kind"] for h in bar] == ["midi"] and bar[0]["state"] == "ready", "#673: ONE handle in the top bar, the kind MIDI by default"
+    assert host.inner_text("#dlvBar .dlvH") == "MIDI", "the handle shows the name of the kind and no state text"
+    old = ["Drag MIDI", "Drag spikes", "Drag all", "Drag merged MIDI"]
+    assert host.evaluate("(old) => [...document.querySelectorAll('#topbar *')].filter(e => old.some(w => e.innerText === w || (e.getAttribute('title') || '').startsWith(w) || (e.getAttribute('aria-label') || '').startsWith(w))).length", old) == 0
+    assert host.locator("#dlvHint").count() == 0, "no permanent hint"
+    assert all("Drop at the start of the session" in h["title"] for h in row + bar), "the full hint is in every tooltip"
     assert "current tempo map" in row[0]["title"] and "current tempo map" in bar[0]["title"]
+    assert "for all DAW tracks" in bar[0]["aria"] and "Drag it into your DAW with the mouse" in bar[0]["title"]
 
 
 def test_a_ready_handle_says_how_many_files_are_ready_with_the_right_plural(host):
-    """#644 finding 6: "ready 1" did not say what is ready. 0, 1 and 2 files in the row handle, the toolbar handle, the label and the tooltip."""
+    """#644 finding 6: "ready 1" did not say what is ready. 0, 1 and 2 files in the tooltip and the aria-label (#673: no count on the page)."""
     r1, r2 = {"state": "ready", "n": 1, "why": ""}, {"state": "ready", "n": 2, "why": ""}
     give(host, payload(midi=r1, spike=r2, audio=S_NONE))
     row = handles(host, "#lanesScroll .track[data-name='%s'] .tdel" % FOUR[0][0])
@@ -87,14 +90,23 @@ def test_a_ready_handle_says_how_many_files_are_ready_with_the_right_plural(host
     assert [h["state"] for h in row] == ["ready", "ready", "none"]
 
 
+def choose_kind(page, kind):
+    page.locator("#dlvBar .dlvC").click()
+    page.wait_for_selector("#dlvMenu .dlvKind")
+    page.locator("#dlvMenu .dlvKind[data-kind='%s']" % kind).click()
+    page.wait_for_function("k => document.querySelector('#dlvBar .dlvH').dataset.kind === k && !document.getElementById('dlvMenu')", arg=kind)
+
+
 def test_a_state_is_one_of_ready_preparing_error_and_press_to_prepare(host):
     give(host, payload(midi=err("sources of one DAW track have different sample rates"), spike=S_PREP))
     row = handles(host, "#lanesScroll .track[data-name='%s'] .tdel" % FOUR[0][0])
-    assert row[0]["state"] == "error" and row[0]["text"].startswith("error: ")
+    assert row[0]["state"] == "error" and row[0]["text"] == "error, press to retry" and "sample rates" in row[0]["title"]
     assert row[1]["state"] == "preparing" and row[1]["text"] == "preparing…"
     bar = handles(host, "#dlvBar")
     assert bar[0]["state"] == "error", "one row in error makes the toolbar handle an error"
-    assert bar[1]["state"] == "preparing"
+    choose_kind(host, "spike")
+    assert handles(host, "#dlvBar")[0]["state"] == "preparing"
+    choose_kind(host, "midi")
     give(host, payload(gen=2, midi=S_NONE, spike=S_NONE, audio=S_NONE, merged=S_NONE))
     assert handles(host, "#dlvBar")[0]["state"] == "none"
 
@@ -108,13 +120,17 @@ def test_only_a_ready_handle_drags_and_the_drag_asks_for_its_items(host):
     assert host.evaluate("() => (window.__DS_DRAG__ || []).length") == 1
     host.evaluate("() => { window.__calls.length = 0; window.__DS_DRAG__ = []; }")
     press_move(host, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='spike']" % FOUR[0][0])   # preparing: no drag
-    press_move(host, "#dlvBar .dlvH[data-kind='spike']")
+    choose_kind(host, "spike")
+    assert handles(host, "#dlvBar")[0]["state"] == "preparing"
+    press_move(host, "#dlvBar .dlvH[data-kind='spike']")   # preparing: no drag, no new work
     host.wait_for_timeout(200)
-    assert host.evaluate("() => window.__calls") == []
+    assert host.evaluate("() => [window.__calls, (window.__DS_DRAG__ || []).length]") == [[], 0]
+    choose_kind(host, "midi")
 
 
 def test_a_press_on_press_to_prepare_starts_the_preparation_and_drags_nothing(host):
     give(host, payload())
+    choose_kind(host, "spike")
     box = host.locator("#dlvBar .dlvH[data-kind='spike']").bounding_box()
     host.mouse.click(box["x"] + 5, box["y"] + 5)
     host.wait_for_function("() => window.__calls.length > 0")
@@ -122,16 +138,53 @@ def test_a_press_on_press_to_prepare_starts_the_preparation_and_drags_nothing(ho
     assert host.evaluate("() => (window.__DS_DRAG__ || []).length") == 0
 
 
-def test_the_toolbar_handles_carry_all_rows_and_drag_all_carries_midi_and_spikes(host):
-    give(host, payload(spike=S_READY, used={"spike": True, "audio": False}))
-    press_move(host, "#dlvBar .dlvH[data-kind='all']")
+def test_the_toolbar_handle_carries_the_chosen_kind_of_all_rows(host):
+    give(host, payload(spike=S_READY, audio=S_READY, used={"spike": True, "audio": True}))
+    press_move(host, "#dlvBar .dlvH")
     host.wait_for_function("() => window.__calls.length > 0")
     items = host.evaluate("() => window.__calls[0][1]")
-    assert sorted((i["row"], i["kind"]) for i in items) == sorted([(r, k) for r in ("q1", "q2", "s3") for k in ("midi", "spike")])
+    assert sorted((i["row"], i["kind"]) for i in items) == [("q1", "midi"), ("q2", "midi"), ("s3", "midi")]
+    for kind, name in (("spike", "Spikes"), ("audio", "Audio spikes")):
+        choose_kind(host, kind)
+        assert host.inner_text("#dlvBar .dlvH") == name
+        host.evaluate("() => { window.__calls.length = 0; }")
+        press_move(host, "#dlvBar .dlvH")
+        host.wait_for_function("() => window.__calls.length > 0")
+        items = host.evaluate("() => window.__calls[0][1]")
+        assert sorted((i["row"], i["kind"]) for i in items) == [(r, kind) for r in ("q1", "q2", "s3")], "the items of the take name the chosen kind"
+    choose_kind(host, "merged")
+    assert host.inner_text("#dlvBar .dlvH") == "Merged MIDI"
     host.evaluate("() => { window.__calls.length = 0; }")
-    press_move(host, "#dlvBar .dlvH[data-kind='merged']")
+    press_move(host, "#dlvBar .dlvH")
     host.wait_for_function("() => window.__calls.length > 0")
     assert host.evaluate("() => window.__calls[0]") == ["take", [{"row": "", "kind": "merged"}]]
+    choose_kind(host, "midi")
+
+
+def test_the_kind_menu_offers_merged_midi_only_with_two_tracks_and_the_choice_survives_a_reload(host):
+    give(host, payload(spike=S_READY, used={"spike": True, "audio": False}))
+    host.locator("#dlvBar .dlvC").click()
+    host.wait_for_selector("#dlvMenu .dlvKind")
+    assert host.evaluate("() => [...document.querySelectorAll('#dlvMenu .dlvKind')].map(e => [e.dataset.kind, e.textContent])") == [
+        ["midi", "MIDI"], ["merged", "Merged MIDI"], ["spike", "Spikes"], ["audio", "Audio spikes"]]
+    assert host.evaluate("() => document.querySelector('#dlvMenu .dlvKind[aria-checked=true]').dataset.kind") == "midi"
+    host.keyboard.press("Escape")
+    assert host.locator("#dlvMenu").count() == 0
+    one = payload(); one["rows"] = one["rows"][:1]
+    give(host, dict(one, gen=2))
+    host.locator("#dlvBar .dlvC").click()
+    host.wait_for_selector("#dlvMenu .dlvKind")
+    assert host.evaluate("() => [...document.querySelectorAll('#dlvMenu .dlvKind')].map(e => e.dataset.kind)") == ["midi", "spike", "audio"], "one DAW track: no merged MIDI"
+    host.keyboard.press("Escape")
+    give(host, dict(payload(), gen=3))
+    choose_kind(host, "spike")
+    stored = host.evaluate("() => window.localStorage.getItem('dsHostDeliverKind')")
+    assert stored == "spike"
+    # a reload of the page: the module state is gone, the storage stays
+    host.evaluate("() => { DLV.pick = null; DLV.st = null; DLV.paint(); }")
+    give(host, dict(payload(), gen=4))
+    assert host.inner_text("#dlvBar .dlvH") == "Spikes" and host.evaluate("() => document.querySelector('#dlvBar .dlvH').dataset.kind") == "spike"
+    host.evaluate("() => { window.localStorage.setItem('dsHostDeliverKind', 'midi'); DLV.pick = null; DLV.paint(); }")
 
 
 def test_a_refused_take_shows_the_reason_and_asks_the_plugin_again(host):
@@ -222,20 +275,21 @@ def test_a_mouse_move_after_a_click_on_a_menu_item_starts_no_drag(host):
     host.evaluate("() => { setTrackHeight('large'); DLV.paint(); }")
 
 
-def test_the_narrow_toolbar_menu_works_the_same_way(host):
+def test_the_narrow_toolbar_has_the_same_single_handle_and_no_text_button(host):
     give(host, payload())
     host.set_viewport_size({"width": 480, "height": 700})
     host.evaluate("() => DLV.paint()")
+    assert host.locator("#dlvBar .dlvH").count() == 1 and host.locator("#dlvBar .dlvM").count() == 0
+    assert host.evaluate("() => [...document.querySelectorAll('#topbar button, #topbar [role=button]')].filter(e => e.innerText.trim() === 'Drag…').length") == 0
     track_listeners(host)
     before = listeners(host)
-    host.locator("#dlvBar .dlvM").click()
-    host.wait_for_selector("#dlvMenu .dlvItem")
-    labels = host.evaluate("() => [...document.querySelectorAll('#dlvMenu .dlvItem')].map(b => b.dataset.kind)")
-    assert labels == ["midi", "spike", "all", "merged"]
-    press_move(host, "#dlvMenu .dlvItem[data-kind='merged']")
+    choose_kind(host, "merged")
+    assert host.inner_text("#dlvBar .dlvH") == "Merged MIDI"
+    press_move(host, "#dlvBar .dlvH")
     host.wait_for_function("() => window.__calls.length > 0")
     assert host.evaluate("() => window.__calls[0]") == ["take", [{"row": "", "kind": "merged"}]]
-    assert listeners(host) == before
+    assert listeners(host) == before, "no listener of the handle or the menu is left on the document"
+    choose_kind(host, "midi")
     host.set_viewport_size({"width": 1280, "height": 720})
     host.evaluate("() => DLV.paint()")
 
@@ -263,33 +317,53 @@ def test_a_handle_is_a_button_with_a_label_and_the_keyboard_prepares_and_retries
     assert host.evaluate("() => window.__calls[0]") == ["want", "midi"]
 
 
-def test_a_press_on_drag_all_with_the_spike_kinds_off_prepares_both(host):
+def test_the_drop_hint_is_not_in_the_page_at_rest_shows_on_a_press_on_a_ready_handle_and_goes_with_the_release(host):
     give(host, payload())
-    box = host.locator("#dlvBar .dlvH[data-kind='all']").bounding_box()
-    assert "prepares the spike and the audio spike" in host.locator("#dlvBar .dlvH[data-kind='all']").get_attribute("title")
-    host.mouse.click(box["x"] + 5, box["y"] + 5)
-    host.wait_for_function("() => window.__calls.length >= 2")
-    kinds = [c[1] for c in host.evaluate("() => window.__calls")]
-    assert "spike" in kinds and "audio" in kinds
+    assert host.locator("#dlvDrop").count() == 0, "at rest the page has no hint"
+    assert host.evaluate("() => document.body.innerText.includes('Drop at')") is False
+    box = host.locator("#dlvBar .dlvH").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    lanes_before = host.evaluate("() => document.getElementById('lanesScroll').getBoundingClientRect().top")
+    host.mouse.move(x, y); host.mouse.down()
+    host.wait_for_selector("#dlvDrop", state="visible")
+    assert host.inner_text("#dlvDrop") == "Drop at the session start"
+    assert host.evaluate("() => document.getElementById('lanesScroll').getBoundingClientRect().top") == lanes_before, "the banner moves no lane"
+    assert host.evaluate("() => getComputedStyle(document.getElementById('dlvDrop')).backgroundColor") == "rgb(77, 163, 255)", "an accent background: hard to miss"
+    host.mouse.up()
+    host.wait_for_function("() => !document.getElementById('dlvDrop')")
+    # a press on a handle that is not ready shows no banner
+    choose_kind(host, "spike")
+    box = host.locator("#dlvBar .dlvH").bounding_box()
+    host.mouse.move(box["x"] + 5, box["y"] + 5); host.mouse.down()
+    host.wait_for_timeout(150)
+    assert host.locator("#dlvDrop").count() == 0
+    host.mouse.up()
+    choose_kind(host, "midi")
+    # a drag ends the banner when the system drag ends
+    press_move(host, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='midi']" % FOUR[0][0])
+    host.wait_for_function("() => (window.__DS_DRAG__ || []).length > 0 && !document.getElementById('dlvDrop')")
 
 
-def test_a_row_the_page_cannot_show_is_named_in_the_hint(host):
+def test_a_row_the_page_cannot_show_is_named_in_the_tooltip_of_the_toolbar_handle(host):
     give(host, payload())
+    assert "no handle in the header" not in host.get_attribute("#dlvBar .dlvH", "title")
     host.evaluate("() => { HT.dropped = 2; DLV.repaint(); }")
-    assert "2 DAW tracks have no handle in the header: use the toolbar handles" in host.inner_text("#dlvHint")
-    host.evaluate("() => { HT.dropped = 0; }")
+    assert "2 DAW tracks have no handle in the header: use the handle in the top bar" in host.get_attribute("#dlvBar .dlvH", "title")
+    host.evaluate("() => { HT.dropped = 0; DLV.repaint(); }")
 
 
 def standalone_state(page):
     return page.evaluate("""() => { DLV.take(%s); DLV.paint();
       return { strips: document.querySelectorAll('.tdel').length, bar: !!document.getElementById('dlvBar'), handles: document.querySelectorAll('.dlvH').length,
+               extra: document.querySelectorAll('.dlvC, .dlvM, .dlvKind, .dlvD, #dlvDrop, #dlvMenu').length,
                focusable: [...document.querySelectorAll('.dlvH, .tdel *, .dlvBar *')].filter(e => e.tabIndex >= 0).length, host: hostMode() }; }""" % __import__("json").dumps(payload()))
 
 
 def test_the_standalone_page_has_no_handle_and_nothing_focusable(app, make_project):
     app.evaluate("() => { DLV.fault = ''; }")
     s = standalone_state(app)
-    assert s == {"strips": 0, "bar": False, "handles": 0, "focusable": 0, "host": False}, s
+    assert s == {"strips": 0, "bar": False, "handles": 0, "extra": 0, "focusable": 0, "host": False}, s
+    app.evaluate("() => DLV.banner(false)")   # no press on a handle can make the banner: the handles do not exist
 
 
 def test_the_fault_run_leak_makes_the_standalone_check_fail(app):
@@ -310,9 +384,9 @@ def strip_boxes(page, name):
       const box = e => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
       const shown = e => !!e && e.checkVisibility({ visibilityProperty: true });
       return { head: box(th), art: shown(art) ? box(art) : null, collapsed: th.querySelector('.tdel').classList.contains('collapsed'),
-        hs: [...th.querySelectorAll('.tdel .dlvH')].map(h => ({ kind: h.dataset.kind, box: box(h), badge: h.querySelector('.dlvB').textContent,
-          label: h.querySelector('.dlvL').textContent, icon: shown(h.querySelector('.dlvI svg')), text_shown: shown(h.querySelector('.dlvT')),
-          aria: h.getAttribute('aria-label'), title: h.title })) };
+        text: th.querySelector('.tdel').innerText.trim(), menu: !!th.querySelector('.tdel .dlvM'),
+        hs: [...th.querySelectorAll('.tdel .dlvH')].map(h => ({ kind: h.dataset.kind, state: h.dataset.state, box: box(h), icon: shown(h.querySelector('.dlvI svg')), text: h.innerText.trim(),
+          dot: shown(h.querySelector('.dlvD')), aria: h.getAttribute('aria-label'), title: h.title })) };
     }""", name)
 
 
@@ -331,29 +405,29 @@ def assert_fit(s):
 
 
 @pytest.mark.parametrize("height", ["medium", "large"])
-def test_the_three_handles_fit_the_row_header_and_do_not_lie_on_the_role_drawing(heights, height):
+def test_a_track_header_shows_three_icon_handles_with_no_visible_text_at_1316_px(heights, height):
     host = heights
+    host.set_viewport_size({"width": 1316, "height": 680})
     host.evaluate("h => { setTrackHeight(h); DLV.paint(); }", height)
     give(host, payload())
     s = strip_boxes(host, FOUR[0][0])
     assert s["art"] is not None, "the role drawing shows at this height (else the test proves nothing)"
     assert not s["collapsed"] and [h["kind"] for h in s["hs"]] == ["midi", "spike", "audio"], s
     assert_fit(s)
-    assert all(h["icon"] and not h["text_shown"] for h in s["hs"]), s
-    assert [h["label"] for h in s["hs"]] == ["MIDI", "Spike", "Audio"]
-    assert [h["badge"] for h in s["hs"]] == ["1", "+", "+"]
+    assert s["text"] == "" and all(h["icon"] and h["text"] == "" for h in s["hs"]), "icons only: no label, no count, no state text"
+    assert [h["state"] for h in s["hs"]] == ["ready", "off", "off"]
     assert s["hs"][2]["aria"] == "Audio spike, press to prepare" and s["hs"][2]["title"].startswith("Audio spike: press to prepare"), "the whole text is in the label and the tooltip"
     give(host, payload(gen=2, midi=S_PREP, spike=err("no room"), audio=S_NONE))
-    assert [h["badge"] for h in strip_boxes(host, FOUR[0][0])["hs"]] == ["…", "!", "–"]
-    # a new state arrives with no new paint of the strips (the poll): long counts must still fit, the strip is not built again
+    s = strip_boxes(host, FOUR[0][0])
+    assert [h["state"] for h in s["hs"]] == ["preparing", "error", "none"] and s["text"] == ""
+    assert [h["dot"] for h in s["hs"]] == [True, True, False], "the state is a dot (none has no dot)"
+    # a new state arrives with no new paint of the strips (the poll): long counts keep the fit, the count only in the tooltip
     counts = [{"state": "ready", "n": n, "why": ""} for n in (999, 1234, 123456)]
     give(host, payload(gen=3, midi=counts[0], spike=counts[1], audio=counts[2]))
     s = strip_boxes(host, FOUR[0][0])
-    assert not s["collapsed"] and [h["badge"] for h in s["hs"]] == ["999", "1k", "99k"], s
+    assert not s["collapsed"] and s["text"] == "", s
     assert "1234 files ready" in s["hs"][1]["title"], "the tooltip has the whole count"
     assert_fit(s)
-    assert host.evaluate("""n => [...document.querySelectorAll(`#lanesScroll .track[data-name="${n}"] .tdel .dlvH`)].every(h =>
-        h.scrollWidth <= h.clientWidth + 1 && [...h.children].every(c => c.scrollWidth <= c.clientWidth + 1))""", FOUR[0][0]), "no text of a tile is cut"
 
 
 def test_a_header_that_is_too_narrow_for_the_three_falls_back_to_the_one_handle_with_the_menu(heights):
@@ -361,7 +435,12 @@ def test_a_header_that_is_too_narrow_for_the_three_falls_back_to_the_one_handle_
     host.evaluate("() => { setTrackHeight('medium'); DLV.paint(); }")
     give(host, payload())
     assert not strip_boxes(host, FOUR[0][0])["collapsed"], "the three fit the default header (else the test proves nothing)"
-    host.evaluate("() => { document.documentElement.style.setProperty('--thead-w', '180px'); DLV.paint(); }")
+    host.evaluate("() => { document.documentElement.style.setProperty('--thead-w', '150px'); DLV.paint(); }")
     host.wait_for_function("() => !FR.raf && FR.flags === 0")
     s = strip_boxes(host, FOUR[0][0])
     assert s["collapsed"] and [h["kind"] for h in s["hs"]] == ["one"], s
+    assert s["menu"] and s["text"] == "" and s["hs"][0]["text"] == "", "the one handle and its menu button show no text"
+    host.locator("#lanesScroll .track[data-name='%s'] .dlvM" % FOUR[0][0]).click()
+    host.wait_for_selector("#dlvMenu .dlvItem")
+    assert host.evaluate("() => [...document.querySelectorAll('#dlvMenu .dlvItem')].map(b => b.dataset.kind)") == ["midi", "spike", "audio"]
+    host.keyboard.press("Escape")

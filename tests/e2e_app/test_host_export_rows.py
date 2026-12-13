@@ -278,7 +278,7 @@ HINT = "Drop at the start of the session, not at the clip"
 
 def test_the_hint_shows_before_the_drag_starts_and_after_it_says_what_to_do_when_notes_are_late(host):
     """R12 (#589): a MIDI file dropped at the clip start puts every note late. The message is set BEFORE the system drag is asked for, and after the drop
-    it says what to do; the toolbar hint is a visible note (the accent colour) and the dialog shows the same sentence next to its tiles."""
+    it says what to do; the toolbar handle has the sentence in its tooltip (#673) and the dialog shows the same sentence next to its tiles."""
     give(host, payload())
     host.evaluate("""() => { window.__order = []; B.dragFiles = async files => { window.__order.push(['drag', document.querySelector('#stMsg').textContent]); return true; }; }""")
     host.evaluate("() => DLV.drag([{ row: 'q1', kind: 'midi' }, { row: 'q2', kind: 'midi' }])")
@@ -286,8 +286,8 @@ def test_the_hint_shows_before_the_drag_starts_and_after_it_says_what_to_do_when
     during = host.evaluate("() => window.__order[0][1]")
     assert during == "Dragging 2 items: drop at the start of the session, not at the clip", during
     assert host.locator("#stMsg").inner_text() == "dragged 2 items. If the notes are late, move the clip to the start of the session"
-    assert host.inner_text("#dlvHint") == HINT
-    assert host.evaluate("() => getComputedStyle(document.querySelector('#dlvHint')).color") == "rgb(77, 163, 255)"
+    assert host.locator("#dlvHint").count() == 0, "#673: the toolbar has no permanent hint; the dialog keeps its sentence"
+    assert "Drop at the start of the session, not at the clip" in host.get_attribute("#dlvBar .dlvH", "title")
     open_dialog(host)
     host.wait_for_function("() => document.querySelector('#exDragMidi').dataset.state === 'ready'")
     assert host.inner_text("#exDragHint") == HINT and host.locator("#exDragHint").is_visible()

@@ -444,3 +444,5 @@ Found in a DAW: three handles with a label line and a state line were wider than
 - A tile has a fixed width, so the fit never depends on a count. From 1000 hits the badge counts in thousands (`1k`, `12k`); the tooltip has the number.
 - The strip ends before the role drawing. A header that is too narrow for the three tiles gets the one handle with the menu. All strips are measured in one pass.
 - The toolbar handles and the menu are unchanged.
+
+Update #673: the toolbar has ONE handle with a kind menu (MIDI, Merged MIDI, Spikes, Audio spikes; "Drag all" is gone), the row header has three icon handles with no text, and the drop hint is a banner only while a ready handle is pressed.

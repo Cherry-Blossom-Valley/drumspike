@@ -350,7 +350,7 @@ def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_actio
 def test_the_drag_handles_of_the_top_bar_are_a_target_of_24_px_in_a_daw(host):
     """#644: in a DAW the handles of the top bar are the main way out; 16 px was too small to grab."""
     hs = host.evaluate("() => [...document.querySelectorAll('.dlvBar .dlvH')].map(e => { const r = e.getBoundingClientRect(); return [r.width, r.height, parseFloat(getComputedStyle(e).fontSize)]; })")
-    assert len(hs) >= 3, hs
+    assert len(hs) == 1, hs
     assert all(h >= 22 and fs >= 11 for _, h, fs in hs), hs
     bar = host.evaluate("() => { const t = document.getElementById('topbar'); return [t.scrollWidth, t.clientWidth, t.getBoundingClientRect().height]; }")
     assert bar[0] <= bar[1] + 1, f"the top bar does not overflow: {bar}"
