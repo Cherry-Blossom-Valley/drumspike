@@ -9863,12 +9863,20 @@ def deliver_parts(d: dict) -> dict:
                                       f"the worker wrote no file in Exports/ itself (files there: {loose}); the takes linked 7 files into Exports/Dragged/ ({delivered})")
     d1, d2 = r.get("dom1") or {}, r.get("dom2") or {}
     strips = list((d1.get("rows") or {}).values())
-    parts["deliver-handles"] = (len(strips) == 2 and all([h["kind"] for h in s_] == ["midi", "spike", "audio"] for s_ in strips)
-                                and all([h["state"] for h in s_] == ["ready", "off", "off"] for s_ in strips)
-                                and [h["kind"] for h in d1.get("bar", [])] == ["midi", "spike", "all", "merged"]
-                                and [h["state"] for h in d2.get("bar", [])] == ["ready"] * 4 and d1.get("hint") == "Drop at the start of the session, not at the clip",
-                                f"two DAW tracks have a strip of three handles ({[[h['state'] for h in s_] for s_ in strips]}), the toolbar has four ({[h['kind'] for h in d1.get('bar', [])]}) and "
-                                f"all are ready after the first use ({[h['state'] for h in d2.get('bar', [])]}); the hint {d1.get('hint')!r}")
+    # #673: a DAW track has three icon handles (MIDI, spike, audio), or one handle and a menu when the row is too small;
+    # the top bar has one handle (MIDI at first) and a menu; the hint is in the tooltip of the top handle
+    menus = d1.get("row_menus")
+    wide = (all([h["kind"] for h in s_] == ["midi", "spike", "audio"] for s_ in strips)
+            and all([h["state"] for h in s_] == ["ready", "off", "off"] for s_ in strips) and menus == 0)
+    small = all([(h["kind"], h["state"]) for h in s_] == [("one", "ready")] for s_ in strips) and menus == 2
+    bar1, bar2 = d1.get("bar", []), d2.get("bar", [])
+    parts["deliver-handles"] = (len(strips) == 2 and (wide or small)
+                                and [h["kind"] for h in bar1] == ["midi"] and [h["state"] for h in bar2] == ["ready"] and d1.get("bar_menu") is True
+                                and all(h["text"] for s_ in strips for h in s_)
+                                and "Drop at the start of the session, not at the clip" in (d1.get("hint") or ""),
+                                f"two DAW tracks have their handles ({'three icons each' if wide else 'one handle and a menu each' if small else 'NOT as designed'}: "
+                                f"{[[(h['kind'], h['state']) for h in s_] for s_ in strips]}, {menus} menus), the top bar has one handle and a menu "
+                                f"({[h['kind'] for h in bar1]}, menu {d1.get('bar_menu')}), ready after the first use ({[h['state'] for h in bar2]}); the tooltip {d1.get('hint')!r}")
     return parts
 
 
@@ -11291,10 +11299,10 @@ def start_busy_user(stages: list):
         print("focus mode: no editor stage in this run")
         return None
     if os.environ.get(BUSY_ENV) != "1":
-        print("focus mode: quiet - the test host is an accessory app, its window is ordered front and never made key; "
+        print("focus mode: quiet - the test host cannot be made the active app, its window is ordered front and never made key; "
               "no helper (busy-user mode is off, set DS_ARA_BUSY_USER=1)")
         return None
-    p = subprocess.Popen([str(HOST), "busy-user", "--seconds", "7200"], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([str(HOST), "busy-user", "--seconds", "7200", *(["--give-back", str(front_pid())] if front_pid() else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     line = ""
     t_end = time.time() + 30
     while time.time() < t_end and p.poll() is None:
@@ -11339,6 +11347,37 @@ def front_app() -> str:
     return "" if not name or "ara-host" in name else name
 
 
+def front_pid() -> int:
+    """#670: the pid of the app in front, or 0."""
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, timeout=30).stdout.decode().strip()
+        out = subprocess.run(["lsappinfo", "info", "-only", "pid", asn], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    m = re.search(r'"?pid"?\s*=\s*(\d+)', out)
+    return int(m.group(1)) if m else 0
+
+
+def front_log() -> None:
+    """#670, diagnosis only (DS_ARA_FRONT_LOG=<file>): a thread writes a line at every change of the app in front."""
+    path = os.environ.get("DS_ARA_FRONT_LOG")
+    if not path:
+        return
+    import threading
+
+    def loop():
+        last = None
+        while True:
+            now = (front_app() or "(a gate process or none)", front_pid())
+            if now != last:
+                with open(path, "a") as f:
+                    f.write(f"{time.strftime('%H:%M:%S')} front: {now[0]} pid {now[1]}\n")
+                last = now
+            time.sleep(0.5)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def screen_locked() -> bool:
     """#670: is the screen of this host locked (then no app can become active and a page can be occluded)?"""
     try:
@@ -11350,6 +11389,15 @@ def screen_locked() -> bool:
 
 def stop_busy_user(p) -> None:
     if p is not None and p.poll() is None:
+        # closing its stdin asks the helper to give the front back to the app that had it, then to end
+        try:
+            p.stdin.close()
+            p.wait(timeout=10)
+            last = (p.stdout.read() or "").strip().splitlines()
+            print(f"focus mode: {last[-1] if last else 'the helper ended and said nothing'}")
+            return
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
         p.terminate()
         try:
             p.wait(timeout=10)
@@ -11360,6 +11408,7 @@ def stop_busy_user(p) -> None:
 
 def main() -> int:
     stages = sys.argv[1:] or ["all"]
+    front_log()
     if stages == ["write-readme"]:
         write_readme()
         print("README.md: the switches block is made from switches.json")

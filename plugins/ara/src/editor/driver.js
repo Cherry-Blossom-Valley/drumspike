@@ -582,10 +582,12 @@
     async function state() { var r = await inv("plugin_deliver_state"); return r.ok ? r.v : null; }
     function allIn(st, kind, want) { return st && st.rows.length > 0 && st.rows.every(function (r) { return r[kind].state === want; }); }
     function dom() {
-      function hs(sel) { return Array.prototype.map.call(document.querySelectorAll(sel + " .dlvH"), function (h) { return { kind: h.dataset.kind, state: h.dataset.state, text: h.querySelector(".dlvT").textContent }; }); }
-      var rows = {};
-      Array.prototype.forEach.call(document.querySelectorAll("#lanesScroll .track"), function (el) { var s = el.querySelector(".tdel"); if (s) rows[el.dataset.name] = hs('#lanesScroll .track[data-name="' + CSS.escape(el.dataset.name) + '"] .tdel'); });
-      return { rows: rows, bar: hs("#dlvBar"), hint: (document.getElementById("dlvHint") || {}).textContent };
+      function hs(sel) { return Array.prototype.map.call(document.querySelectorAll(sel + " .dlvH"), function (h) { return { kind: h.dataset.kind, state: h.dataset.state, text: h.getAttribute("aria-label") || "", title: h.title || "" }; }); }
+      var rows = {}, menus = 0;
+      Array.prototype.forEach.call(document.querySelectorAll("#lanesScroll .track"), function (el) { var s = el.querySelector(".tdel"); if (s) { rows[el.dataset.name] = hs('#lanesScroll .track[data-name="' + CSS.escape(el.dataset.name) + '"] .tdel'); if (s.querySelector(".dlvM")) menus++; } });
+      // #673: the top bar has ONE handle (its kind is the choice of the user, MIDI at first) and a menu button; the hint is in its tooltip
+      var bar = hs("#dlvBar");
+      return { rows: rows, row_menus: menus, bar: bar, bar_menu: !!document.querySelector("#dlvBar .dlvC"), hint: bar.length ? bar[0].title : "" };
     }
     await until(function () { return S.order.length > 0 && S.order.every(function (n) { return (S.events[n] || []).length > 0; }); }, 40000);
     await settle();

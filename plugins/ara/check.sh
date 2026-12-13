@@ -24,6 +24,7 @@
 #                      clap-validator, universal, standalone, crate trio, workspace trio).
 #   ./check.sh stage <stage>...   only these stages of check.py, with the environment of `check`
 #   ./check.sh all     deps, build, check
+#   DS_ARA_FRONT_LOG=<file> ./check.sh ...   (#670, diagnosis) a line in <file> at every change of the app in front
 #   DS_ARA_BUSY_USER=1 ./check.sh stage <stage>...   (#670) the busy-user mode: a helper process of the gate (ara-host busy-user)
 #                      is the active app with the key window while the stages run (README.md, "The test window and the keyboard")
 #   ./check.sh guard   only the start guard: fails when a fault or test switch of

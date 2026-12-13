@@ -559,17 +559,15 @@ fn pump(app: &NSApplication) {
     }
 }
 
-/// #670: is this process the app in front, as the system sees it? `NSApplication.isActive` alone is blind here: the
+/// #670: is this process the active app, as the system sees it? `NSApplication.isActive` alone is blind here: the
 /// pump takes no AppKit-defined event, so the app never learns that it became active.
 fn is_front_app() -> bool {
     unsafe {
-        let ws: Option<Retained<objc2::runtime::AnyObject>> =
-            msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        let Some(ws) = ws else { return false };
-        let front: Option<Retained<objc2::runtime::AnyObject>> = msg_send![&*ws, frontmostApplication];
-        let Some(front) = front else { return false };
-        let pid: i32 = msg_send![&*front, processIdentifier];
-        pid == std::process::id() as i32
+        let me: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSRunningApplication), currentApplication];
+        match me {
+            Some(me) => msg_send![&*me, isActive],
+            None => false,
+        }
     }
 }
 
@@ -700,6 +698,20 @@ pub fn busy_user(rest: &[String]) -> i32 {
         window.setReleasedWhenClosed(false);
         window.setTitle(&objc2_foundation::NSString::from_str("gate: busy user"));
         window.setLevel(4);
+        // `--give-back <pid>`: the app in front before the helper (the gate names it). It gets the front back at the
+        // end. Else the system has no app in front when the helper ends, and the next test host that starts becomes
+        // the app in front without a call of its own.
+        let before: Option<Retained<AnyObject>> = match args_value(rest, "--give-back").and_then(|v| v.parse::<i32>().ok()) {
+            Some(pid) => msg_send![objc2::class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid],
+            None => None,
+        };
+        // the gate ends the helper by closing its stdin
+        static END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        std::thread::spawn(|| {
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+            END.store(true, Ordering::Relaxed);
+        });
         window.makeKeyAndOrderFront(None);
         app.finishLaunching();
         #[allow(deprecated)]
@@ -707,6 +719,22 @@ pub fn busy_user(rest: &[String]) -> i32 {
         let start = std::time::Instant::now();
         let mut said = false;
         while start.elapsed().as_secs_f64() < seconds {
+            if END.load(Ordering::Relaxed) {
+                let mut back = -1;
+                if let Some(b) = &before {
+                    // 2 = NSApplicationActivateIgnoringOtherApps
+                    let _: bool = msg_send![&**b, activateWithOptions: 2usize];
+                    back = msg_send![&**b, processIdentifier];
+                }
+                window.orderOut(None);
+                let t = std::time::Instant::now();
+                while t.elapsed().as_secs_f64() < 1.0 && is_front_app() {
+                    pump(&app);
+                }
+                println!("busy-user: end, front given back to pid {back}, helper still in front: {}", is_front_app());
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                return 0;
+            }
             pump(&app);
             // the gate reads one line: as soon as the helper is the active app, else after 3 s with what it is (a locked
             // screen lets no app become active)
@@ -834,14 +862,16 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         app.setActivationPolicy(if take_focus {
             NSApplicationActivationPolicy::Regular
         } else {
-            NSApplicationActivationPolicy::Accessory
+            // Prohibited, not Accessory: the system gives the front to an accessory app with a window when no other
+            // app is in front (seen in a gate run); an app with this policy cannot be made active at all
+            NSApplicationActivationPolicy::Prohibited
         });
         eprintln!(
             "editor: focus mode {}",
             if take_focus {
                 "activate (the host takes the focus, self-test only)"
             } else {
-                "quiet (accessory app, window ordered front, never key, never active)"
+                "quiet (the app cannot be made active, window ordered front, never key)"
             }
         );
         let rect = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(1000.0, 640.0));
