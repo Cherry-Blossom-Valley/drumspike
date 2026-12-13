@@ -94,7 +94,7 @@ DLV.banner = function (on) {
   if (!on) { if (b) b.remove(); return; }
   if (b) return;
   b = document.createElement("div"); b.id = "dlvDrop"; b.className = "dlvDrop"; b.setAttribute("role", "status");
-  b.innerHTML = `<span class="dlvDropI" aria-hidden="true"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2v10M5 7h7M8.5 3.5L12 7l-3.5 3.5"/></svg></span>`;
+  b.innerHTML = `<span class="dlvDropI" aria-hidden="true"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2v10M12 7H5M8.5 3.5L5 7l3.5 3.5"/></svg></span>`;
   const t = document.createElement("span"); t.textContent = DLV_BANNER; b.appendChild(t);
   const tb = document.getElementById("topbar");
   b.style.top = (tb ? Math.round(tb.getBoundingClientRect().bottom) + 6 : 40) + "px";
