@@ -2,6 +2,8 @@
   {"name": "DS_ARA_CACHE", "kind": "config", "values": "a folder", "meaning": "the cache folder the plugin writes below (default ~/Library/Caches/DrumSpike/ARA)"},
   {"name": "DS_ARA_OUT", "kind": "config", "values": "a file", "meaning": "where the plugin writes its report, one JSON object per line"},
   {"name": "DS_ARA_DEPS", "kind": "check", "values": "a folder", "meaning": "check.sh only: the folder of the third-party parts (default .deps)"},
+  {"name": "DS_ARA_FRONT_LOG", "kind": "check", "values": "a file path", "meaning": "check only (#670, diagnosis): the gate writes a line into this file at every change of the app in front; off by default"},
+  {"name": "DS_ARA_BUSY_USER", "kind": "check", "values": "1", "meaning": "check only (#670, busy-user mode): the gate starts a helper process (ara-host busy-user) whose own small window is the active app and the key window while the editor stages run; the test host must still never be the active app and its key checks must still pass; off by default, because the helper takes the keyboard of a user who types at the machine"},
   {"name": "DS_ARA_TESTHOST", "kind": "check", "values": "a file", "meaning": "check.sh only: the ARATestHost binary of the conformance stage"},
   {"name": "DS_ARA_FAULT", "kind": "fault", "values": "in-process", "meaning": "the analysis runs inside process on purpose, so the overrun check can fail"},
   {"name": "DS_ARA_TABLES_FAULT", "kind": "fault", "values": "1", "meaning": "the plugin serves a document controller table with one emptied slot"},

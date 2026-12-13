@@ -548,8 +548,36 @@ fn pump(app: &NSApplication) {
             app.sendEvent(&ev);
         }
         app.updateWindows();
+        // #670: a sample point of the focus check: is this host the active app now?
+        FOCUS_SAMPLES.fetch_add(1, Ordering::Relaxed);
+        if app.isActive() || is_front_app() || FOCUS_FAKE.load(Ordering::Relaxed) {
+            FOCUS_ACTIVE.fetch_add(1, Ordering::Relaxed);
+        }
+        if app.keyWindow().is_some() {
+            FOCUS_KEY.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
+
+/// #670: is this process the active app, as the system sees it? `NSApplication.isActive` alone is blind here: the
+/// pump takes no AppKit-defined event, so the app never learns that it became active.
+fn is_front_app() -> bool {
+    unsafe {
+        let me: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSRunningApplication), currentApplication];
+        match me {
+            Some(me) => msg_send![&*me, isActive],
+            None => false,
+        }
+    }
+}
+
+/// #670: the sample points of the focus check (every `pump`): all, with the host as the active app, with a key window.
+static FOCUS_SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FOCUS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// `--focus-fake-active` (the self-test of the check only): every sample point counts as active, so the whole chain from the
+/// host's summary to the FAIL line can be shown on a host where no app can become active (a locked screen).
+static FOCUS_FAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FOCUS_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The rows of the plugin's report file (it is rewritten atomically).
 fn rows() -> Vec<serde_json::Value> {
@@ -643,6 +671,88 @@ fn prepared_sig(dir: &std::path::Path) -> u64 {
 
 fn arg_flag(rest: &[String], name: &str) -> bool {
     rest.iter().any(|a| a == name)
+}
+
+/// #670: the helper of the busy-user mode. It plays a user who works in another app: its own window is key and the
+/// helper is the active app, for as long as the gate runs (a PID that the gate started and ends).
+pub fn busy_user(rest: &[String]) -> i32 {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        eprintln!("busy-user: must run on the main thread");
+        return 2;
+    };
+    let seconds: f64 = args_value(rest, "--seconds")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3600.0);
+    unsafe {
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        // small, in the lower left corner: it must not cover the test window (120,120 and up)
+        let rect = NSRect::new(NSPoint::new(10.0, 10.0), NSSize::new(220.0, 90.0));
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            rect,
+            NSWindowStyleMask::Titled,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        window.setReleasedWhenClosed(false);
+        window.setTitle(&objc2_foundation::NSString::from_str("gate: busy user"));
+        window.setLevel(4);
+        // `--give-back <pid>`: the app in front before the helper (the gate names it). It gets the front back at the
+        // end. Else the system has no app in front when the helper ends, and the next test host that starts becomes
+        // the app in front without a call of its own.
+        let before: Option<Retained<AnyObject>> = match args_value(rest, "--give-back")
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            Some(pid) => msg_send![objc2::class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid],
+            None => None,
+        };
+        // the gate ends the helper by closing its stdin
+        static END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        std::thread::spawn(|| {
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+            END.store(true, Ordering::Relaxed);
+        });
+        window.makeKeyAndOrderFront(None);
+        app.finishLaunching();
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        let start = std::time::Instant::now();
+        let mut said = false;
+        while start.elapsed().as_secs_f64() < seconds {
+            if END.load(Ordering::Relaxed) {
+                let mut back = -1;
+                if let Some(b) = &before {
+                    // 2 = NSApplicationActivateIgnoringOtherApps
+                    let _: bool = msg_send![&**b, activateWithOptions: 2usize];
+                    back = msg_send![&**b, processIdentifier];
+                }
+                window.orderOut(None);
+                let t = std::time::Instant::now();
+                while t.elapsed().as_secs_f64() < 1.0 && is_front_app() {
+                    pump(&app);
+                }
+                println!(
+                    "busy-user: end, front given back to pid {back}, helper still in front: {}",
+                    is_front_app()
+                );
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                return 0;
+            }
+            pump(&app);
+            // the gate reads one line: as soon as the helper is the active app, else after 3 s with what it is (a locked
+            // screen lets no app become active)
+            // active: the app in front as the system sees it (see is_front_app); its one window then has the keys
+            let (active, key) = (app.isActive() || is_front_app(), window.isKeyWindow());
+            if !said && (active || start.elapsed().as_secs_f64() > 3.0) {
+                said = true;
+                println!("busy-user: pid={} active={active} key={key}", std::process::id());
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+        }
+    }
+    0
 }
 
 pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
@@ -749,7 +859,26 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     };
     unsafe {
         let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        // #670: the test window never takes the keyboard from a user at the machine: an accessory app (no Dock
+        // icon, no menu bar, never made active by itself) and a window that is ordered front but never made key.
+        // `--host-activate` is the old way (a regular app that activates), only for the self-test of the focus check.
+        let take_focus = rest.iter().any(|a| a == "--host-activate");
+        FOCUS_FAKE.store(rest.iter().any(|a| a == "--focus-fake-active"), Ordering::Relaxed);
+        app.setActivationPolicy(if take_focus {
+            NSApplicationActivationPolicy::Regular
+        } else {
+            // Prohibited, not Accessory: the system gives the front to an accessory app with a window when no other
+            // app is in front (seen in a gate run); an app with this policy cannot be made active at all
+            NSApplicationActivationPolicy::Prohibited
+        });
+        eprintln!(
+            "editor: focus mode {}",
+            if take_focus {
+                "activate (the host takes the focus, self-test only)"
+            } else {
+                "quiet (the app cannot be made active, window ordered front, never key)"
+            }
+        );
         let rect = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(1000.0, 640.0));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
         let window: Retained<NSWindow> = if mode == "hostkeys" {
@@ -791,12 +920,14 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         } else {
             None
         };
-        window.makeKeyAndOrderFront(None);
         window.orderFrontRegardless();
         window.setLevel(3);
         app.finishLaunching();
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+        if take_focus {
+            window.makeKeyAndOrderFront(None);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
 
         let mut shown = false;
         for _ in 0..25 {
@@ -1703,14 +1834,17 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         ((*lib.entry).deinit.expect("deinit"))();
         let audio = audio_stats.lock().map(|s| *s).unwrap_or_default();
         println!(
-            "{{\"event\":\"editor_run\",\"mode\":{mode:?},\"cycles\":{cycles},\"opened\":{opened},\"ok\":{},\"why\":{:?},\"window_visible\":{window_visible},\"rss_closed_mb\":{rss_closed:.1},\"rss_open_mb\":{rss_open:.1},\"rss_after_mb\":{rss_after:.1},\"audio_blocks\":{},\"audio_overruns\":{},\"audio_worst_us\":{},\"audio_budget_us\":{},\"content\":{}}}",
+            "{{\"event\":\"editor_run\",\"mode\":{mode:?},\"cycles\":{cycles},\"opened\":{opened},\"ok\":{},\"why\":{:?},\"window_visible\":{window_visible},\"rss_closed_mb\":{rss_closed:.1},\"rss_open_mb\":{rss_open:.1},\"rss_after_mb\":{rss_after:.1},\"audio_blocks\":{},\"audio_overruns\":{},\"audio_worst_us\":{},\"audio_budget_us\":{},\"content\":{},\"focus_samples\":{},\"focus_active\":{},\"focus_key\":{}}}",
             failed.is_none(),
             failed.clone().unwrap_or_default(),
             audio.0,
             audio.1,
             audio.2,
             audio.3,
-            content_counters()
+            content_counters(),
+            FOCUS_SAMPLES.load(Ordering::Relaxed),
+            FOCUS_ACTIVE.load(Ordering::Relaxed),
+            FOCUS_KEY.load(Ordering::Relaxed)
         );
         if failed.is_none() {
             0

@@ -37,6 +37,11 @@
 //!                             `deactivate`: plays 2 s, then deactivates the plugin with no stopped
 //!                             process call (the segments end with a stopped one at that time).
 //!                             `--regions-all a,d,p`: every source gets this one region.
+//! ara-host busy-user [--seconds N]   (#670) the helper of the busy-user gate mode: a regular app with its own small
+//!                             window that is the active app and the key window, held in front until the
+//!                             gate ends it (or N seconds, default 3600); no bundle, no plugin
+//! ara-host <bundle> editor ... --host-activate   (#670) the old way, for the self-test of the focus check only: the
+//!                             test window becomes the key window and the host the active app
 //! ara-host <bundle> render   --file <wav> --region <a>,<d>,<p>... [--frames N] [--out-channels N]
 //!                             the playback renderer (#640): one instance with the playback renderer role plays the
 //!                             clips at the song position; the output is compared with the source audio sample by
@@ -1923,6 +1928,10 @@ fn run_tables(bundle: &str) -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("busy-user") {
+        // #670: the helper of the busy-user gate mode (it takes no bundle)
+        std::process::exit(editor_mode::busy_user(&args[1..]));
+    }
     let Some(bundle) = args.first() else {
         eprintln!("usage: ara-host <bundle> session|regions|store|restore|blocks [...]");
         std::process::exit(64);

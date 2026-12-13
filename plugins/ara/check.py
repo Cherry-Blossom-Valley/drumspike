@@ -5356,7 +5356,22 @@ def editor_run(
                 summary = json.loads(ln)
             except ValueError:
                 pass
+    # #670: the test host is never the active app at any sample point of an editor stage (the self-test of the check
+    # passes --host-activate and judges the summary itself)
+    if summary and "--host-activate" not in cmd and focus_problem(summary):
+        pass_fail(f"editor-focus-{label}", False, focus_problem(summary))
     return rc, summary, report_rows(label)
+
+
+def focus_problem(summary: dict) -> str:
+    """#670: why a run of the editor host took the keyboard focus, or '' when it did not. A run with no sample point
+    is a problem too: the check could not look."""
+    n, active, key = summary.get("focus_samples"), summary.get("focus_active"), summary.get("focus_key")
+    if not n:
+        return f"the host reported no sample point of the focus (samples {n})"
+    if active or key:
+        return f"the test host was the active app at {active} of {n} sample points and had a key window at {key}"
+    return ""
 
 
 def page_reports(rows: list, kind: str) -> list:
@@ -8646,6 +8661,49 @@ def stage_editor_keys() -> bool:
     return ok
 
 
+def stage_editor_focus() -> bool:
+    """#670: the test window never takes the keyboard from a user at the machine. One run of the key stage's host (real keys
+    posted to its window): the host is the active app at no sample point and has no key window, and the keys still reach the
+    plugin's view (the stage editor-keys judges that)."""
+    rc, summary, _rows, _rec, krec = hostkeys_run("editor-focus", CLAP)
+    why = focus_problem(summary)
+    ok = pass_fail("editor-focus", rc == 0 and not why and bool(krec),
+                   f"rc={rc}; the test host was never the active app and never had a key window in {summary.get('focus_samples')} sample points" if not why and rc == 0 and krec
+                   else f"rc={rc}; {why or 'no key record'}")
+    return ok
+
+
+def stage_editor_focus_fault() -> bool:
+    """#670: the check can fire. (1) The judge `focus_problem` finds a summary of an active host, of a host with a key window,
+    and a run with no sample point, and passes a quiet one. (2) The host with --host-activate (the old way: a regular app
+    that activates and makes its window key) is found in a real run - when the screen is locked no app can become active,
+    so this half cannot run and says so."""
+    quiet = {"focus_samples": 100, "focus_active": 0, "focus_key": 0}
+    judged = (focus_problem({**quiet, "focus_active": 3}), focus_problem({**quiet, "focus_key": 1}),
+              focus_problem({"focus_samples": 0}), focus_problem(quiet))
+    ok = pass_fail("editor-focus-fault-judge", all(judged[:3]) and not judged[3],
+                   f"an active host, a key window and a run with no sample point are found ({[bool(x) for x in judged[:3]]}); a quiet run is not ({bool(judged[3])})")
+    base = ["--transport", "follow", "--arg", "full", "--snap", str(PB_SNAP), "--playback", "full",
+            "--regions-all", ",".join(str(x) for x in TRANSPORT_REGION), "--host-activate"]
+    _rc, fsum, _rows = run_phase("editor-focus-fake", "hostkeys", CLAP, None, [*base, "--focus-fake-active"], files=transport_files())
+    ok = pass_fail("editor-focus-fault-chain", "active app at" in focus_problem(fsum),
+                   f"a host that counts every sample point as active (the whole chain, host summary to judge): {focus_problem(fsum) or 'NOT found (the check cannot fire)'}") and ok
+    _rc, summary, _rows = run_phase("editor-focus-activating", "hostkeys", CLAP, None, base, files=transport_files())
+    why = focus_problem(summary)
+    if screen_locked():
+        print(f"skip editor-focus-fault-real: the screen of this host is locked, no app can become active (the activating host: samples {summary.get('focus_samples')}, active {summary.get('focus_active')})")
+        return ok
+    front = front_app()
+    if "active app at" not in why and summary.get("focus_samples") and not summary.get("focus_active") and front:
+        # this macOS refuses the activation of a process that a background shell started while another app is in front
+        print(f"skip editor-focus-fault-real: the system refused the activation of the test host (the app in front stayed {front!r}; "
+              f"samples {summary.get('focus_samples')}, active {summary.get('focus_active')}): no test host can take the keyboard here; "
+              "the judge and the chain half above prove that the check fires")
+        return ok
+    return pass_fail("editor-focus-fault-real", "active app at" in why,
+                     f"an activating test host is found: {why or 'NOT found (the check cannot fire)'}") and ok
+
+
 def stage_editor_keys_fault() -> bool:
     ok = True
     for label, env, part, what, reason in (
@@ -9805,12 +9863,20 @@ def deliver_parts(d: dict) -> dict:
                                       f"the worker wrote no file in Exports/ itself (files there: {loose}); the takes linked 7 files into Exports/Dragged/ ({delivered})")
     d1, d2 = r.get("dom1") or {}, r.get("dom2") or {}
     strips = list((d1.get("rows") or {}).values())
-    parts["deliver-handles"] = (len(strips) == 2 and all([h["kind"] for h in s_] == ["midi", "spike", "audio"] for s_ in strips)
-                                and all([h["state"] for h in s_] == ["ready", "off", "off"] for s_ in strips)
-                                and [h["kind"] for h in d1.get("bar", [])] == ["midi", "spike", "all", "merged"]
-                                and [h["state"] for h in d2.get("bar", [])] == ["ready"] * 4 and d1.get("hint") == "Drop at the start of the session, not at the clip",
-                                f"two DAW tracks have a strip of three handles ({[[h['state'] for h in s_] for s_ in strips]}), the toolbar has four ({[h['kind'] for h in d1.get('bar', [])]}) and "
-                                f"all are ready after the first use ({[h['state'] for h in d2.get('bar', [])]}); the hint {d1.get('hint')!r}")
+    # #673: a DAW track has three icon handles (MIDI, spike, audio), or one handle and a menu when the row is too small;
+    # the top bar has one handle (MIDI at first) and a menu; the hint is in the tooltip of the top handle
+    menus = d1.get("row_menus")
+    wide = (all([h["kind"] for h in s_] == ["midi", "spike", "audio"] for s_ in strips)
+            and all([h["state"] for h in s_] == ["ready", "off", "off"] for s_ in strips) and menus == 0)
+    small = all([(h["kind"], h["state"]) for h in s_] == [("one", "ready")] for s_ in strips) and menus == 2
+    bar1, bar2 = d1.get("bar", []), d2.get("bar", [])
+    parts["deliver-handles"] = (len(strips) == 2 and (wide or small)
+                                and [h["kind"] for h in bar1] == ["midi"] and [h["state"] for h in bar2] == ["ready"] and d1.get("bar_menu") is True
+                                and all(h["text"] for s_ in strips for h in s_)
+                                and "Drop at the start of the session, not at the clip" in (d1.get("hint") or ""),
+                                f"two DAW tracks have their handles ({'three icons each' if wide else 'one handle and a menu each' if small else 'NOT as designed'}: "
+                                f"{[[(h['kind'], h['state']) for h in s_] for s_ in strips]}, {menus} menus), the top bar has one handle and a menu "
+                                f"({[h['kind'] for h in bar1]}, menu {d1.get('bar_menu')}), ready after the first use ({[h['state'] for h in bar2]}); the tooltip {d1.get('hint')!r}")
     return parts
 
 
@@ -11173,6 +11239,8 @@ STAGES = {
     "editor-selection-fault": stage_editor_selection_fault,
     "editor-menu-fault": stage_editor_menu_fault,
     "editor-keys": stage_editor_keys,
+    "editor-focus": stage_editor_focus,
+    "editor-focus-fault": stage_editor_focus_fault,
     "editor-keys-fault": stage_editor_keys_fault,
     "editor-keys-twin": stage_editor_keys_twin,
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
@@ -11209,7 +11277,7 @@ ORDER = [
     "editor-playback-tracks", "editor-playback-tracks-fault",
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
-    "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
+    "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
@@ -11219,8 +11287,128 @@ ORDER = [
 ]
 
 
+BUSY_ENV = "DS_ARA_BUSY_USER"
+
+
+def start_busy_user(stages: list):
+    """#670: the line that names the focus mode of the run, and in the busy-user mode (DS_ARA_BUSY_USER=1) the helper: a
+    process of this gate (`ara-host busy-user`, a small window of its own, the active app and the key window) that
+    stays in front while the stages run. The editor stages must pass with it; it plays the user who types in another
+    app. Returns the Popen or None."""
+    if not any(s == "all" or "editor" in s for s in stages):
+        print("focus mode: no editor stage in this run")
+        return None
+    if os.environ.get(BUSY_ENV) != "1":
+        print("focus mode: quiet - the test host cannot be made the active app, its window is ordered front and never made key; "
+              "no helper (busy-user mode is off, set DS_ARA_BUSY_USER=1)")
+        return None
+    p = subprocess.Popen([str(HOST), "busy-user", "--seconds", "7200", *(["--give-back", str(front_pid())] if front_pid() else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    line = ""
+    t_end = time.time() + 30
+    while time.time() < t_end and p.poll() is None:
+        line = p.stdout.readline().strip()
+        if line.startswith("busy-user:"):
+            break
+    if not line.startswith("busy-user:"):
+        stop_busy_user(p)
+        print(f"FAIL focus mode: the busy-user helper said nothing ({line!r})")
+        FAILURES.append("busy-user-helper")
+        return None
+    if "active=true" in line:
+        print(f"focus mode: quiet + busy user - the helper (pid {p.pid}) is the app in front while the stages run ({line})")
+    elif screen_locked():
+        print(f"focus mode: quiet + busy user, but the screen of this host is locked and no app can become active: the helper "
+              f"(pid {p.pid}) runs without the keyboard ({line}); the mode is NOT proven on this host")
+    elif front_app():
+        # this macOS refuses the activation of the helper while another app is in front: that app is the busy user
+        front = front_app()
+        stop_busy_user(p)
+        print(f"focus mode: quiet + busy user - the system refused the activation of the helper ({line}); "
+              f"the app in front is {front!r}, a real app with the keyboard, and it plays the busy user")
+        return None
+    else:
+        stop_busy_user(p)
+        print(f"FAIL focus mode: the busy-user helper did not become the active app ({line!r})")
+        FAILURES.append("busy-user-helper")
+        return None
+    return p
+
+
+def front_app() -> str:
+    """#670: the name of the app in front, when it is not a process of this gate; else ''."""
+    try:
+        out = subprocess.run(["lsappinfo", "info", "-only", "name", subprocess.run(
+            ["lsappinfo", "front"], capture_output=True, timeout=30).stdout.decode().strip()],
+            capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    m = re.match(r'\s*"([^"]+)" ASN', out)
+    name = m.group(1) if m else ""
+    return "" if not name or "ara-host" in name else name
+
+
+def front_pid() -> int:
+    """#670: the pid of the app in front, or 0."""
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, timeout=30).stdout.decode().strip()
+        out = subprocess.run(["lsappinfo", "info", "-only", "pid", asn], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    m = re.search(r'"?pid"?\s*=\s*(\d+)', out)
+    return int(m.group(1)) if m else 0
+
+
+def front_log() -> None:
+    """#670, diagnosis only (DS_ARA_FRONT_LOG=<file>): a thread writes a line at every change of the app in front."""
+    path = os.environ.get("DS_ARA_FRONT_LOG")
+    if not path:
+        return
+    import threading
+
+    def loop():
+        last = None
+        while True:
+            now = (front_app() or "(a gate process or none)", front_pid())
+            if now != last:
+                with open(path, "a") as f:
+                    f.write(f"{time.strftime('%H:%M:%S')} front: {now[0]} pid {now[1]}\n")
+                last = now
+            time.sleep(0.5)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def screen_locked() -> bool:
+    """#670: is the screen of this host locked (then no app can become active and a page can be occluded)?"""
+    try:
+        out = subprocess.run(["ioreg", "-l", "-n", "Root"], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', out))
+
+
+def stop_busy_user(p) -> None:
+    if p is not None and p.poll() is None:
+        # closing its stdin asks the helper to give the front back to the app that had it, then to end
+        try:
+            p.stdin.close()
+            p.wait(timeout=10)
+            last = (p.stdout.read() or "").strip().splitlines()
+            print(f"focus mode: {last[-1] if last else 'the helper ended and said nothing'}")
+            return
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        p.terminate()
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
 def main() -> int:
     stages = sys.argv[1:] or ["all"]
+    front_log()
     if stages == ["write-readme"]:
         write_readme()
         print("README.md: the switches block is made from switches.json")
@@ -11228,6 +11416,14 @@ def main() -> int:
     if stages == ["all"]:
         stages = ORDER
     OUT.mkdir(parents=True, exist_ok=True)
+    busy = start_busy_user(stages)
+    try:
+        return main_stages(stages)
+    finally:
+        stop_busy_user(busy)
+
+
+def main_stages(stages: list) -> int:
     global T0
     if (OUT / "t0").exists() and "fixture" not in stages:
         T0 = float((OUT / "t0").read_text())

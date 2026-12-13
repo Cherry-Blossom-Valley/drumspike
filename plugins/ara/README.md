@@ -491,6 +491,41 @@ EditorView) on the CLAP and on the wrapped VST3, each must exit 0. The plugin ha
 editor GUI, but it implements the EditorView role interface and its playback renderer
 plays the clips from memory since #640 (before that it passed audio through), so no test is skipped.
 
+### The test window and the keyboard (#670)
+
+The gate must not take the keyboard from a user who works at the machine, and the keys of that user must not reach a
+test window. Since #670 the `editor` modes of `ara-host` open the test window quietly: the host has the activation
+policy "prohibited" (no Dock icon, no menu bar, the system cannot make it the active app; an accessory app was not
+enough, the system gave it the front when no other app was in front), the window is ordered front with `orderFrontRegardless` and
+is never made key, and the host never calls `activateIgnoringOtherApps`. The key stages (`editor-keys`,
+`editor-keys-twin`) send their events straight to the window with `[NSApp sendEvent:]`, as before; a window's first
+responder does not need the window to be key, so the web view is still the first responder and the key rule is still
+tested. The gate prints one line that names the mode, for example
+`focus mode: quiet - the test host cannot be made the active app ...`. The sample of the focus check reads
+`NSRunningApplication.currentApplication.isActive` (what the system sees), because the host's event loop takes no
+AppKit event and `NSApplication.isActive` would stay false. `DS_ARA_FRONT_LOG=<file>` (diagnosis only) writes a line
+at every change of the app in front.
+
+Every `pump` of the host is a sample point: the host counts the points at which it is the active app and at which it
+has a key window, and the summary row `editor_run` carries `focus_samples`, `focus_active` and `focus_key`. Every
+editor run of the check fails (`FAIL editor-focus-<label>`) when `focus_active` or `focus_key` is above 0, or when
+there was no sample point. The stage `editor-focus` is one key run that must have 0 and 0; its fault run
+`editor-focus-fault` runs the host with `--host-activate` (the old way: a regular app that activates and makes its
+window key; only the self-test of the check uses it) and must be found.
+
+**Busy-user mode.** `DS_ARA_BUSY_USER=1 ./check.sh stage editor-keys ...` starts a helper before the stages:
+`ara-host busy-user`, a process of the gate (not a user app) with one small window of its own at the lower left
+corner. The helper is the active app and its window the key window, and it holds them while the stages run, so
+the stages prove that they pass while "another app" has the keyboard. The gate fails at the start when the helper does
+not become the active app, and ends the helper (by its PID) when the stages end. The mode is off by default: while it
+runs, the helper is the active app, so the keys of a real user would go to its window. Use it when nobody types.
+
+A newer macOS can refuse the activation of a process that a background shell started while another app is in front.
+Then the helper ends, the gate names the app in front (that real app has the keyboard and plays the busy user), and the
+real half of `editor-focus-fault` prints `skip` with the same reason: no test host can take the keyboard on such a host.
+When the gate ends the helper (it closes the helper's stdin), the helper gives the front back to the app that had it
+before (`--give-back <pid>`).
+
 ## Test switches of the check
 
 A real host sets none of these. The list is `switches.json`: the table below is made from
@@ -520,6 +555,8 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_CACHE` | config | a folder | the cache folder the plugin writes below (default ~/Library/Caches/DrumSpike/ARA) |
 | `DS_ARA_OUT` | config | a file | where the plugin writes its report, one JSON object per line |
 | `DS_ARA_DEPS` | check | a folder | check.sh only: the folder of the third-party parts (default .deps) |
+| `DS_ARA_FRONT_LOG` | check | a file path | check only (#670, diagnosis): the gate writes a line into this file at every change of the app in front; off by default |
+| `DS_ARA_BUSY_USER` | check | 1 | check only (#670, busy-user mode): the gate starts a helper process (ara-host busy-user) whose own small window is the active app and the key window while the editor stages run; the test host must still never be the active app and its key checks must still pass; off by default, because the helper takes the keyboard of a user who types at the machine |
 | `DS_ARA_TESTHOST` | check | a file | check.sh only: the ARATestHost binary of the conformance stage |
 | `DS_ARA_FAULT` | fault | in-process | the analysis runs inside process on purpose, so the overrun check can fail |
 | `DS_ARA_TABLES_FAULT` | fault | 1 | the plugin serves a document controller table with one emptied slot |
