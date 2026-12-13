@@ -10,9 +10,9 @@ a status line or an element that starts hidden. This is a reading of the source,
 
 ## Totals
 
-- Texts: 1026 (6607 words)
-- Always visible: 599 texts, 3045 words
-- Area: shared 952, plugin 74
+- Texts: 1025 (6602 words)
+- Always visible: 598 texts, 3042 words
+- Area: shared 952, plugin 73
 
 ## Per file
 
@@ -31,7 +31,7 @@ a status line or an element that starts hidden. This is a reading of the source,
 | edit.js | shared | 24 | 94 | 85 |
 | state.js | shared | 8 | 111 | 82 |
 | hostdefaults.js | plugin | 35 | 158 | 74 |
-| deliver.js | plugin | 16 | 101 | 70 |
+| deliver.js | plugin | 15 | 96 | 67 |
 | plugins.js | shared | 20 | 65 | 64 |
 | commands.js | shared | 18 | 73 | 62 |
 | backend.js | shared | 17 | 94 | 52 |
@@ -60,12 +60,12 @@ a status line or an element that starts hidden. This is a reading of the source,
 
 | Kind | Texts | Words |
 | --- | ---: | ---: |
-| label | 523 | 1052 |
-| tooltip | 184 | 2336 |
+| label | 521 | 1044 |
+| tooltip | 184 | 2334 |
 | hint | 33 | 728 |
 | status | 36 | 200 |
 | confirm | 61 | 368 |
-| other | 189 | 1923 |
+| other | 190 | 1928 |
 
 ## The 60 longest texts
 
@@ -132,7 +132,7 @@ a status line or an element that starts hidden. This is a reading of the source,
 | 23 | tooltip | index.html:125 | Which hits the Tab and Option+Tab keys step to. Active hits only skips the deactivated (grey) hits; all found hits visits them too. |
 | 23 | tooltip | index.html:439 | Meter changes. Double-click: add a change at a bar or edit a value (for example 7/8). Click a value, then Delete: remove it. |
 
-## Always-visible texts over 8 words (84)
+## Always-visible texts over 8 words (83)
 
 | Words | Kind | Where | Text |
 | ---: | --- | --- | --- |
@@ -145,10 +145,9 @@ a status line or an element that starts hidden. This is a reading of the source,
 | 9 | other | backend.js:376 | The third-party list is part of the app bundle. |
 | 16 | other | commands.js:283 | The span is {} s. The name shows in the zoom dropdown and in View > Zoom Presets. |
 | 12 | other | commands.js:297 | No own presets yet: Add Current saves the span of the view. |
-| 11 | hint | deliver.js:25 | Drop at the start of the session, not at the clip |
-| 14 | other | deliver.js:26 | If the notes are late, move the clip to the start of the session |
-| 15 | other | deliver.js:27 | If your DAW asks about the tempo of this MIDI, choose the current tempo map. |
-| 10 | label | deliver.js:224 | A press prepares the spike and the audio spike items. |
+| 11 | hint | deliver.js:34 | Drop at the start of the session, not at the clip |
+| 14 | other | deliver.js:35 | If the notes are late, move the clip to the start of the session |
+| 15 | other | deliver.js:36 | If your DAW asks about the tempo of this MIDI, choose the current tempo map. |
 | 10 | other | edit.js:148 | {} before it could not be taken back ({}): check the hits |
 | 15 | other | export.js:132 | No track to export: every track in this choice is offline or has no hits. |
 | 11 | other | export.js:189 | MIDI tempo: none from the host, the file has 120 BPM |
@@ -238,7 +237,7 @@ a status line or an element that starts hidden. This is a reading of the source,
 | Apply Learn Marks | 3 | learn.js:312, learn.js:404, learn.js:409 |
 | Learn This | 3 | inspector.js:126, keymap.js:129, learn.js:751 |
 | ms | 3 | inspector.js:69, inspector.js:77, inspector.js:81 |
-| no hits | 3 | deliver.js:36, export.js:63, export.js:71 |
+| no hits | 3 | deliver.js:45, export.js:63, export.js:71 |
 | Transport > Follow Playhead | 3 | keymap.js:108, keymap.js:109, keymap.js:110 |
 | Velocity | 3 | index.html:70, velocity.js:45, velocity.js:51 |
 | View > Waveform Zoom | 3 | keymap.js:66, keymap.js:67, keymap.js:68 |
@@ -255,7 +254,6 @@ a status line or an element that starts hidden. This is a reading of the source,
 | Delete Hit | 2 | edit.js:43, keymap.js:51 |
 | Detector plug-ins | 2 | index.html:94, index.html:152 |
 | Done | 2 | index.html:171, index.html:374 |
-| Drag MIDI | 2 | deliver.js:222, index.html:252 |
 | Drum Spike Help | 2 | index.html:369, keymap.js:145 |
 | Export | 2 | index.html:211, index.html:256 |
 | follow {} | 2 | addtracks.js:62, inspector.js:165 |
@@ -281,6 +279,7 @@ a status line or an element that starts hidden. This is a reading of the source,
 | Track | 2 | index.html:66, index.html:405 |
 | Untitled project | 2 | files.js:26, files.js:55 |
 | View | 2 | index.html:91, index.html:116 |
+| {} for all DAW tracks | 2 | deliver.js:245, deliver.js:246 |
 | {}: no change | 2 | markers.js:41, tempomap.js:543 |
 | · follows {} | 2 | tracks.js:91, tracks.js:302 |
 
