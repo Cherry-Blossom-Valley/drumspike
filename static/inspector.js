@@ -86,7 +86,6 @@ function buildParamsPanel(div, name, p) {
       </div>` : ""}
       <div class="pactions">
         <button class="btn primary bReanalyze" title="Re-run detection on this track. Edited hits (magenta) are offered to be kept.">↻ Re-analyze</button>
-        <span class="phint">detection changes apply on the next re-analyze</span>
       </div>
       `)}
       ${sec("velocity", "Velocity", `
@@ -185,8 +184,9 @@ function buildParamsPanel(div, name, p) {
   if (t.follows) {   // the detection settings are not used for a follower
     for (const sel of [".pSens", ".pGap", ".pRefine", ".pRefineLo", ".pRefineHi", ".pFlam"]) { const el = div.querySelector(sel); if (el) el.disabled = true; }
     noteRow.classList.remove("hidden"); note.textContent = `follows ${trackLabel(t.follows)}: the hits are derived from it, the detection settings are not used`;
-    div.querySelector(".pactions .phint").textContent = "re-analyze derives the hits from the followed track again";
   }
+  // #674: the page keeps no state "a detection change waits for a re-analyze", so the sentence is the tooltip of the Detection group, not a line that always shows
+  div.querySelector('.insSec[data-sec="detection"] .insSecHead').title = t.follows ? "Re-analyze derives the hits from the followed track again" : "Detection changes apply on the next re-analyze";
   div.querySelector(".pGap").onchange = ev => p.min_gap_ms = +ev.target.value;
   div.querySelector(".pRefine").onchange = ev => p.refine = ev.target.checked;
   // #232: the refine window is stored at once (track_params_set, one undo step), so an agent and

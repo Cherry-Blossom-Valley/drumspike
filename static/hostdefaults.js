@@ -47,30 +47,71 @@ function hdParamsOf(t) {
 }
 
 /* ---------------- the Inspector ---------------- */
+/* #674: one small menu button "Defaults" under the section Track; its menu holds the two actions with their full texts (the role and the notes).
+   The menu is made closed. Keys: Tab reaches the button from the note field; Enter, Space or Down open the menu with the focus on the first entry
+   that can run; Up and Down move, Enter or Space run the entry, Escape closes the menu and gives the focus back to the button, Tab leaves and closes it. */
+function hdMenuOpen(on, focus) {
+  const btn = document.getElementById("hdMenuBtn"), menu = document.getElementById("hdMenu");
+  if (!btn || !menu) return;
+  menu.classList.toggle("hidden", !on);
+  btn.setAttribute("aria-expanded", on ? "true" : "false");
+  document.removeEventListener("pointerdown", HD.away, true);
+  if (on) {
+    HD.away = ev => { if (!HD.box.contains(ev.target)) hdMenuOpen(false); };
+    document.addEventListener("pointerdown", HD.away, true);
+    const first = menu.querySelector("button:not(:disabled)");
+    if (focus && first) first.focus();
+  } else if (focus) btn.focus();
+}
+function hdMenuKey(ev) {
+  const menu = document.getElementById("hdMenu"), btn = document.getElementById("hdMenuBtn"), k = ev.key;
+  if (!menu || !["Tab", "Enter", " ", "ArrowDown", "ArrowUp", "Escape"].includes(k)) return;
+  const open = !menu.classList.contains("hidden");
+  if (k === "Escape" && !open) return;
+  ev.stopPropagation();   // the keys of the menu are no keys of the page: Tab moves the focus (no next hit), Space and Enter press the button (no play), Escape closes
+  if (k === "Tab") { if (open) hdMenuOpen(false); return; }
+  if (k === "Escape") { ev.preventDefault(); hdMenuOpen(false, true); return; }
+  if (k !== "ArrowDown" && k !== "ArrowUp") return;   // Enter and Space: the click of the button
+  ev.preventDefault();
+  if (!open) { hdMenuOpen(true, true); return; }
+  const items = [...menu.querySelectorAll("button:not(:disabled)")], i = items.indexOf(ev.target);
+  if (items.length) items[(i + (k === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+}
+/* The menu is one template that starts closed (class hidden); it is written again only when its texts change (another role, other notes). */
+const hdEsc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function hdInspectorSync() {
   if (!hostMode()) return;
   const name = INS.name, t = name && S.tracks[name];
   if (!HD.box) {
-    const anchor = document.querySelector('#inspector .insSec[data-sec="track"]');   // #652: the buttons lie under the section Track (role and note), not over it
+    const anchor = document.querySelector('#inspector .insSec[data-sec="track"]');   // #652: the button lies under the section Track (role and note), not over it
     if (!anchor) return;
     const box = document.createElement("div");
     box.id = "hdInsBox"; box.className = "insRow";
-    const save = document.createElement("button"), reset = document.createElement("button");
-    for (const b of [save, reset]) { b.type = "button"; b.className = "btn mini"; }
-    save.id = "hdSaveBtn"; reset.id = "hdResetBtn";
-    save.onclick = () => hdSaveRole(); reset.onclick = () => hdResetRole();
-    box.append(save, reset);
+    box.addEventListener("click", ev => {
+      const b = ev.target.closest("button"); if (!b || b.disabled) return;
+      if (b.id === "hdMenuBtn") hdMenuOpen(document.getElementById("hdMenu").classList.contains("hidden"), ev.detail === 0);   // detail 0: a key pressed the button, so the focus goes into the menu
+      else if (b.id === "hdSaveBtn") { hdMenuOpen(false, true); hdSaveRole(); }
+      else if (b.id === "hdResetBtn") { hdMenuOpen(false, true); hdResetRole(); }
+    });
+    box.addEventListener("keydown", hdMenuKey);
     anchor.parentNode.insertBefore(box, anchor.nextSibling);
-    HD.box = box;
+    HD.box = box; HD.menuHtml = "";
   }
-  const save = document.getElementById("hdSaveBtn"), reset = document.getElementById("hdResetBtn");
-  if (!t) { HD.box.classList.add("hidden"); return; }
+  if (!t) { hdMenuOpen(false); HD.box.classList.add("hidden"); return; }
   HD.box.classList.remove("hidden");
   const role = t.role || "other", word = hdWord(role), notes = hdRoleNotes(role);
   const why = !notes.length ? "This track has no MIDI note to save." : t.follows ? "This track takes its hits from another track." : analysisRunning ? "An analysis is running." : HD.data && HD.data.status === "newer" ? "The defaults file is from a newer version of the plugin." : "";
-  save.textContent = `Save as default for new ${word}${notes.length ? ": " + notes.join(", ") : ""}`;
+  const html = `<button type="button" id="hdMenuBtn" class="btn mini" aria-haspopup="menu" aria-expanded="false" aria-controls="hdMenu">Defaults ▾</button>
+    <div id="hdMenu" class="hidden" role="menu" aria-label="Defaults"><button type="button" id="hdSaveBtn" role="menuitem">Save as default for new ${hdEsc(word)}${notes.length ? ": " + notes.map(hdEsc).join(", ") : ""}</button><button type="button" id="hdResetBtn" role="menuitem">Reset to default for new ${hdEsc(word)}</button></div>`;
+  if (html !== HD.menuHtml) {
+    const had = HD.box.contains(document.activeElement);
+    document.removeEventListener("pointerdown", HD.away, true);
+    HD.box.innerHTML = HD.menuHtml = html;
+    if (had) document.getElementById("hdMenuBtn").focus();   // the focus stays in the Inspector when the texts change
+  }
+  const save = document.getElementById("hdSaveBtn"), reset = document.getElementById("hdResetBtn");
+  document.getElementById("hdMenuBtn").title = `Defaults for new ${word}: save or reset`;
   save.title = why || `New ${word} in every session start with the MIDI notes and the detection settings of the ${role} tracks of this session. Tracks that exist keep theirs.`;
-  reset.textContent = `Reset to default for new ${word}`;
   reset.title = why || `New ${word} start with the built-in values again. Tracks that exist keep theirs.`;
   save.disabled = reset.disabled = !!why;
 }

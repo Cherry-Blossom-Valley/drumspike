@@ -598,39 +598,51 @@ body.host .track.hostHidden, body.host .track.hostMerged { display: none; }   /*
 
 /* #576 (DAW plugin M1c3): the drag handles of the DAW. Host mode only: static/deliver.js makes the elements, nothing makes them with the mode off. */
 .tdel { position: absolute; left: 12px; right: 22px; bottom: 4px; display: flex; gap: 3px; align-items: center; z-index: 2; }
-/* #592: the strip ends before the role drawing (it lay on it), and a handle of a row header is a small tile: the icon and a badge (the count,
-   or one sign) over a small label. The state text is in the tooltip; the collapsed form (one handle and the menu) keeps the text. */
+/* #592: the strip ends before the role drawing. #673: a handle of a row header is an icon of 26 x 22 px with a state dot, no text; the state is the colour,
+   the border and the dot. The collapsed form (one handle and a menu button) has no text either. */
 #lanesScroll:not([data-height="small"]) .thead:not(.tart-hidden) .tdel { right: calc(30px + var(--tart-size, 54px)); }
-.dlvB, .dlvI { display: none; }
-.dlvH.dlvTile { display: inline-grid; grid-template-columns: auto auto; grid-template-areas: "i b" "l l"; column-gap: 2px; justify-content: center; align-items: center;
-  flex: 0 0 38px; width: 38px; box-sizing: border-box; padding: 1px 2px; max-width: none; }   /* a fixed width: the fit never depends on a count */
-.dlvTile .dlvI { display: block; grid-area: i; width: 14px; height: 13px; color: var(--text, #d6dbe4); }
+.dlvH.dlvTile { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 26px; width: 26px; height: 22px; box-sizing: border-box; padding: 0; max-width: none; }
+.dlvTile .dlvI { display: block; width: 15px; height: 14px; color: var(--dim); }
 .dlvTile .dlvI svg { display: block; width: 100%; height: 100%; }
-.dlvTile .dlvB { display: block; grid-area: b; font-size: 9px; min-width: 6px; text-align: center; overflow: hidden; }
-.dlvTile .dlvL { grid-area: l; font-size: 9px; line-height: 11px; font-weight: 500; text-align: center; color: var(--dim); }
-.dlvTile .dlvT { display: none; }
-.dlvTile[data-state="ready"] .dlvI, .dlvTile[data-state="ready"] .dlvB { color: var(--accent); }
-.dlvTile[data-state="ready"] .dlvB { font-weight: 600; }
-.dlvTile[data-state="error"] .dlvI, .dlvTile[data-state="error"] .dlvB { color: var(--red, #e5534b); }
+.dlvD { position: absolute; top: 2px; right: 2px; width: 5px; height: 5px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--dim); background: transparent; }
+.dlvTile[data-state="ready"] .dlvI { color: var(--accent); }
+.dlvH[data-state="ready"] .dlvD { background: #36c5a0; border-color: #36c5a0; }
+.dlvH[data-state="preparing"] .dlvD { border-color: var(--accent); border-top-color: transparent; }
+.dlvH[data-state="error"] .dlvD { background: var(--red, #e5534b); border-color: var(--red, #e5534b); border-radius: 1px; }
+.dlvTile[data-state="error"] .dlvI { color: var(--red, #e5534b); }
+.dlvH[data-state="none"] .dlvD { display: none; }
 .dlvTile[data-state="off"] { border-style: dashed; }
-.tdel.collapsed .dlvH { flex: 0 1 auto; min-width: 0; }
-.dlvH { display: inline-flex; flex-direction: column; gap: 0; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2, #1d222b);
+.tdel.collapsed .dlvH { flex: 0 0 26px; }
+.dlvH { display: inline-flex; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2, #1d222b);
   font-size: 10px; line-height: 12px; cursor: grab; user-select: none; color: var(--dim); max-width: 120px; overflow: hidden; white-space: nowrap; }
-.dlvH .dlvL { font-weight: 600; color: var(--text, #d6dbe4); }
-.dlvH .dlvT { overflow: hidden; text-overflow: ellipsis; }
 .dlvH[data-state="ready"] { border-color: var(--accent); }
-.dlvH[data-state="ready"] .dlvT { color: var(--accent); }
 .dlvH[data-state="preparing"], .dlvH[data-state="off"], .dlvH[data-state="none"] { cursor: default; opacity: 0.8; }
 .dlvH[data-state="off"] { cursor: pointer; }
 .dlvH[data-state="error"] { border-color: var(--red, #e5534b); }
-.dlvH[data-state="error"] .dlvT { color: var(--red, #e5534b); }
-.dlvBar { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; }
-.dlvBar .dlvH { flex-direction: row; gap: 4px; align-items: center; max-width: 200px; }
-/* #644: in a DAW the handles of the top bar are the main way out: a target of 24 px, not 16 px, and text of 11 px */
-body.host .dlvBar .dlvH { padding: 4px 8px; font-size: 11px; line-height: 14px; }
-.dlvHint { font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }   /* R12 (#589): a visible note, not dim */
+/* #673: the one handle of the top bar: grip, the name of the chosen kind, a state dot; the chevron button is joined to it and opens the menu of the kinds. */
+.dlvBar { display: inline-flex; align-items: center; margin-left: 6px; }
+.dlvBar .dlvTop { align-items: center; gap: 6px; max-width: none; border-radius: 4px 0 0 4px; }
+body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px; min-height: 26px; box-sizing: border-box; }
+.dlvTop .dlvG { display: block; width: 8px; height: 12px; color: var(--dim); }
+.dlvTop .dlvG svg { display: block; width: 100%; height: 100%; }
+.dlvTop .dlvL { font-weight: 600; color: var(--text, #d6dbe4); }
+.dlvTop .dlvD { position: static; flex: 0 0 8px; width: 8px; height: 8px; }
+.dlvTop[data-state="ready"] .dlvG { color: var(--accent); }
+.dlvC, .dlvM { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--panel2, #1d222b); color: var(--dim); cursor: pointer; padding: 0; }
+.dlvC { align-self: stretch; width: 22px; border-left: 0; border-radius: 0 4px 4px 0; }
+.dlvC svg, .dlvM svg { display: block; width: 10px; height: 10px; }
+.dlvC:hover, .dlvM:hover { color: var(--text, #d6dbe4); }
+.dlvM { width: 20px; height: 22px; border-radius: 4px; margin-left: 2px; }
+.dlvC:focus-visible, .dlvM:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dlvBar .dlvTop[data-state="ready"] + .dlvC { border-color: var(--accent); }
+.dlvBar .dlvTop[data-state="error"] + .dlvC { border-color: var(--red, #e5534b); }
+/* #673: the drop hint is a banner over the lanes (it moves none), only while a ready handle is pressed or dragged. Accent background: hard to miss (#589 R12). */
+.dlvDrop { position: fixed; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 6px;
+  background: var(--accent); color: #07121f; font-size: 15px; font-weight: 700; line-height: 18px; white-space: nowrap; pointer-events: none; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
+.dlvDropI { display: block; width: 16px; height: 16px; }
+.dlvDropI svg { display: block; width: 100%; height: 100%; }
+.dlvHint { font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }   /* R12 (#589): the note of the Export dialog (exDragHint) */
 #exportModal .exDragHint { white-space: normal; margin: 4px 0 0; }
-.dlvM { padding: 0 6px; }
 .dlvH[data-state="error"] { cursor: pointer; }
 .dlvH:focus-visible, .dlvItem:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dlvMenu { position: fixed; z-index: 50; min-width: 180px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 2px; display: flex; flex-direction: column; gap: 1px; }
@@ -638,13 +650,14 @@ body.host .dlvBar .dlvH { padding: 4px 8px; font-size: 11px; line-height: 14px; 
 .dlvItem:hover { background: var(--panel2, #1d222b); }
 .dlvItem[data-state="preparing"], .dlvItem[data-state="none"] { opacity: 0.6; cursor: default; }
 .dlvItem[data-state="off"], .dlvItem[data-state="error"] { cursor: pointer; }
+.dlvKinds { min-width: 150px; }
+.dlvKind { padding: 5px 10px 5px 26px; font-size: 12px; color: var(--text, #d6dbe4); cursor: pointer; user-select: none; border-radius: 3px; white-space: nowrap; position: relative; }
+.dlvKind:hover, .dlvKind:focus-visible { background: var(--panel2, #1d222b); outline: none; }
+.dlvKind[aria-checked="true"]::before { content: "\2713"; position: absolute; left: 9px; color: var(--accent); }
 /* #644 finding 4: the top bar of a DAW panel is one row down to 1000 px. Under 1500 px the handle shows its label over its state text (two lines of 12 px = 28 px, the target
    stays above 24 px) and the drop hint (owner rule: hard to miss, never hidden) breaks into two lines of the same height. The sizes are for body.host only. */
 body.host #topbar { padding: 2px 8px; gap: 4px; }
 @media (max-width: 1500px) {
-  body.host .dlvBar { gap: 3px; margin-left: 2px; }
-  body.host .dlvBar .dlvH { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding: 1px 6px; line-height: 12px; max-width: 130px; }
-  body.host .dlvHint { white-space: normal; width: 120px; line-height: 12px; font-size: 11px; }
   body.host .time { min-width: 0; font-size: 13px; }
   body.host .nudgeSel { width: 56px; }
   body.host .btn.icon { width: 26px; }
@@ -653,7 +666,6 @@ body.host #topbar { padding: 2px 8px; gap: 4px; }
   body.host .brandIcon { width: 24px; height: 24px; margin: 0; }
   body.host .transport { gap: 3px; }
   body.host .zoomSel { width: 50px; }
-  body.host .dlvBar .dlvH { padding: 1px 4px; }
 }
 /* #644 finding 5: the info line shares the status bar (hostPlaceInfoLine in state.js): top bar, then lanes, then one slim row. The info line shrinks first; the message keeps 200 px. */
 body.host #statusbar { align-items: center; gap: 12px; padding: 2px 12px; line-height: 16px; }
@@ -678,13 +690,18 @@ body.host .thead .tnote:hover { color: var(--text); text-decoration: underline; 
 body.host .hostCount { margin-left: 8px; color: var(--dim); font-size: 10px; white-space: nowrap; }
 body.host .hstLine[data-state="done"] { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* #655: the state text of a drag handle changes after the load ("preparing…" -> "4 files ready", "press to prepare"). The text has the width of its longest form, so the
-   toolbar does not grow, wrap and move the rows by a line when the first state of the plugin arrives. */
-body.host .dlvBar .dlvH:not(.dlvTile) .dlvT { display: block; }
-body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="midi"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="merged"] .dlvT { min-width: 5.2em; }
-body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="spike"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="all"] .dlvT, body.host .dlvBar .dlvH:not(.dlvTile)[data-kind="audio"] .dlvT { min-width: 7.1em; }
-
 /* #655: the lower edge of a row is also a grab zone below the row (the row border and 4 px under it): a drag from 1 px below the edge did nothing, 2 px above it worked.
    The zone is a child of the row (the lanes clip their own children); under the last row it lies in the padding of the list. */
 .track { position: relative; }
 .rowEdge { position: absolute; left: 0; right: 0; bottom: -4px; height: 5px; cursor: ns-resize; z-index: 4; }
+
+/* #674: short texts in the status line and the Inspector (one block; the elements of the DAW are made by state.js, tracks.js and hostdefaults.js in host mode only).
+   The step chip at the right end of the status line; the info icon with "N audio files" next to the role; the menu of the button Defaults. */
+body.host #statusbar #hostIntro { flex: none; font: inherit; font-size: 10px; line-height: 14px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 9px; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }
+body.host #statusbar #hostIntro:hover { background: var(--accent); color: #fff; }
+#insRowNote { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 10px; color: var(--dim); cursor: help; white-space: nowrap; vertical-align: middle; }
+#hdInsBox { position: relative; }
+#hdMenu { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); font-size: 11px; }
+#hdMenu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 5px 10px; cursor: pointer; font: inherit; white-space: normal; }
+#hdMenu button:hover:not(:disabled), #hdMenu button:focus-visible { background: var(--accent); color: #fff; outline: none; }
+#hdMenu button:disabled { opacity: .45; cursor: default; }

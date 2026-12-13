@@ -1,6 +1,8 @@
 /* Drum Spike - the handles that deliver the files to the DAW (DAW plugin M1c3, #576)
    In a DAW the plugin makes the MIDI and spike files of every DAW track in the background (plugins/ara/src/prepare.rs). This file shows them as
-   drag handles: three in the header of a row (MIDI, Spike, Audio spike), four in the toolbar (Drag MIDI, Drag spikes, Drag all, Drag merged MIDI).
+   drag handles (#673): three icon handles in the header of a row (MIDI, Spike, Audio spike), and ONE handle in the toolbar with a menu for the kind
+   (MIDI, Merged MIDI, Spikes, Audio spikes). The page shows no state text: the state is a dot, a colour or a border; the whole text is in the tooltip
+   and the aria-label. The drop hint is a banner that shows only while the user presses a ready handle and drags.
    A handle is in one state: ready (count), preparing, error: reason, or "press to prepare" (a spike kind before its first use). Only a ready
    handle drags. The plugin gives the states as the shell command plugin_deliver_state and the page event plugin-deliver.
    Everything here is behind hostMode(): with the mode off nothing runs, no element is made, nothing is focusable (the standalone page is the page of today).
@@ -13,13 +15,20 @@ const DLV = {
   poll: null,        // the timer that asks again while a handle is preparing (the page never shows a dead "preparing…")
   menuFor: null,
 };
-const DLV_KINDS = [["midi", "MIDI", "MIDI"], ["spike", "Spike", "Spike"], ["audio", "Audio spike", "Audio"]];   // key, full label (tooltip, menu, screen reader), small label of the row header (#592)
+const DLV_KINDS = [["midi", "MIDI"], ["spike", "Spike"], ["audio", "Audio spike"]];   // key, full label (tooltip, menu, screen reader)
+/* #673: the kinds of the one handle in the toolbar: key, the short name that the handle shows. */
+const DLV_TOP = [["midi", "MIDI"], ["merged", "Merged MIDI"], ["spike", "Spikes"], ["audio", "Audio spikes"]];
+const DLV_KEY = "dsHostDeliverKind";   // the choice of the kind, kept in the page storage like the other host choices (dsHostFollowSel)
+const DLV_BANNER = "Drop at the session start";
 /* #592: the icons of the three kinds in a row header (inline SVG, no image files): a note, one spike on a line, a waveform. */
 const DLV_ICONS = {
   midi: '<path d="M5 11.2V3l6-1.4v8.2"/><ellipse cx="3.6" cy="11.2" rx="1.6" ry="1.2" fill="currentColor"/><ellipse cx="9.6" cy="9.8" rx="1.6" ry="1.2" fill="currentColor"/>',
   spike: '<path d="M1 11.5h5l1-9.5 1 9.5h5"/>',
   audio: '<path d="M1.5 6v2M4 4v6M6.5 2v10M9 4.5v5M11.5 3v8M13.5 6v2"/>',
 };
+const DLV_SVG = d => `<svg viewBox="0 0 15 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const DLV_GRIP = '<svg viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1.1"/><circle cx="7" cy="3" r="1.1"/><circle cx="3" cy="7" r="1.1"/><circle cx="7" cy="7" r="1.1"/><circle cx="3" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/></svg>';
+const DLV_CHEV = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l3 3 3-3"/></svg>';
 /* R12 (#589): the files start at song position 0, so a drop at the clip puts every note late. The sentence is the same in the toolbar, the tooltips, the message of a
    drag, the dialog and the plugin's payload (plugins/ara/src/prepare.rs, `hint`): one text. */
 const DLV_HINT = "Drop at the start of the session, not at the clip";
@@ -50,11 +59,6 @@ DLV.text = function (s) {
   const w = `error: ${s.why || "could not be prepared"}`;
   return w.length > 40 ? w.slice(0, 37) + "…" : w;
 };
-/* The badge of a handle in a row header (#592: the header is 230 px wide, three handles with the whole state text do not fit and lay on the
-   role drawing): the count when ready, else one sign. The whole text stays in the tooltip, in the screen reader label and in `.dlvT`.
-   A tile has a fixed width, so the badge is 3 signs at most: from 1000 hits it counts in thousands ("1k", "12k"; the tooltip has the number). */
-DLV.count = n => (n < 1000 ? String(n) : n < 100000 ? `${Math.floor(n / 1000)}k` : "99k");
-DLV.badge = s => (s.state === "ready" ? DLV.count(s.n) : s.state === "preparing" ? "…" : s.state === "off" ? "+" : s.state === "error" ? "!" : "–");
 DLV.title = function (label, s, extra) {   // no word "file" or "folder" in what the user reads (the host page test of the visible words)
   const why = s.state === "error" ? `error: ${s.why}. Press to try again` : s.state === "none" ? "no hits" : s.state === "off" ? "press to prepare (a press starts it)" : s.state === "preparing" ? "preparing: made in the background" : `${DLV.ready1(s.n)}. Drag it into your DAW with the mouse. Keyboard: use Export… (Cmd+E)`;
   return `${label}: ${why}. ${DLV_HINT}.${extra ? " " + extra : ""}`;
@@ -77,11 +81,24 @@ DLV.arm = function (el, get, items, act) {
     if (ev.button !== 0) return;
     ev.preventDefault(); ev.stopPropagation();
     const s = get(), x0 = ev.clientX, y0 = ev.clientY;
+    if (s.state === "ready") DLV.banner(true);   // #673: the drop hint shows from the press on a ready handle until the end of the drag
     const off = () => { document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true); window.removeEventListener("blur", off); };
     const mv = e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 4) { off(); if (s.state === "ready") { DLV.closeMenu(); DLV.drag(items()); } } };
-    const up = () => { off(); if (s.state === "off" || s.state === "error") { DLV.closeMenu(); act(); } };
-    document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); window.addEventListener("blur", off);
+    const up = () => { off(); DLV.banner(false); if (s.state === "off" || s.state === "error") { DLV.closeMenu(); act(); } };
+    document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true); window.addEventListener("blur", () => { off(); DLV.banner(false); });
   });
+};
+/* The banner of the drop: an overlay (it moves no lane) that shows only while a ready handle is pressed or dragged. At rest the page has no such element. */
+DLV.banner = function (on) {
+  let b = document.getElementById("dlvDrop");
+  if (!on) { if (b) b.remove(); return; }
+  if (b) return;
+  b = document.createElement("div"); b.id = "dlvDrop"; b.className = "dlvDrop"; b.setAttribute("role", "status");
+  b.innerHTML = `<span class="dlvDropI" aria-hidden="true"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2v10M12 7H5M8.5 3.5L5 7l3.5 3.5"/></svg></span>`;
+  const t = document.createElement("span"); t.textContent = DLV_BANNER; b.appendChild(t);
+  const tb = document.getElementById("topbar");
+  b.style.top = (tb ? Math.round(tb.getBoundingClientRect().bottom) + 6 : 40) + "px";
+  document.body.appendChild(b);
 };
 /* Keyboard: Enter or Space on an element runs the press (prepare, try again); a drag is mouse only. */
 DLV.keys = function (el, get, act) {
@@ -96,23 +113,19 @@ DLV.keys = function (el, get, act) {
 /* `wants`: [{kind, row?}] that a press starts: the first use of the spike kinds, or a new try of what failed. */
 DLV.act = wants => () => { wants.forEach(w => DLV.want(w.kind, w.row)); };
 
-/* One handle element. `get()` gives its state; `items()` the items of a drag; `wants` what a press starts. */
-DLV.handle = function (label, kind, get, items, extra, wants, small) {
+/* One handle element of a row header (#673): the icon of its kind and a state dot, no text. `get()` gives its state; `items()` the items of a drag; `wants` what a press starts.
+   The state is the colour of the icon, the border and the dot (ready: accent and a filled dot; preparing: a ring; press to prepare: a dashed border; error: red). */
+DLV.dot = () => { const d = document.createElement("span"); d.className = "dlvD"; d.setAttribute("aria-hidden", "true"); return d; };
+DLV.handle = function (label, kind, get, items, extra, wants, icon) {
   const h = document.createElement("div");
   h.className = "dlvH"; h.dataset.kind = kind; h.draggable = false;
   h.setAttribute("role", "button"); h.tabIndex = 0;
-  const lb = document.createElement("span"); lb.className = "dlvL"; lb.textContent = small || label;
-  const tx = document.createElement("span"); tx.className = "dlvT";
-  const bd = document.createElement("span"); bd.className = "dlvB"; bd.setAttribute("aria-hidden", "true");
-  h.append(lb, tx, bd);
-  if (small && DLV_ICONS[kind]) {   // a row header: the icon and the badge over a small label
-    const ic = document.createElement("span"); ic.className = "dlvI"; ic.setAttribute("aria-hidden", "true");
-    ic.innerHTML = `<svg viewBox="0 0 15 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${DLV_ICONS[kind]}</svg>`;
-    h.prepend(ic); h.classList.add("dlvTile");
-  }
+  const ic = document.createElement("span"); ic.className = "dlvI"; ic.setAttribute("aria-hidden", "true");
+  ic.innerHTML = DLV_SVG(DLV_ICONS[icon || kind] || "");
+  h.append(ic, DLV.dot()); h.classList.add("dlvTile");
   h._paint = () => {
     const s = get();
-    h.dataset.state = s.state; tx.textContent = DLV.text(s); bd.textContent = DLV.badge(s); h.title = DLV.title(label, s, extra);
+    h.dataset.state = s.state; h.title = DLV.title(label, s, extra);
     h.setAttribute("aria-label", `${label}, ${s.state === "error" ? "error, press to retry" : DLV.text(s)}`);
   };
   const act = DLV.act(wants || [{ kind }]);
@@ -128,14 +141,14 @@ DLV.want = async function (kind, row) {
 /* The drag: the plugin checks that every item is ready for the CURRENT hits; a refused take is not an error of the user (the state says
    why and the page asks again by itself). The files exist already: nothing is made at the press. */
 DLV.drag = async function (items) {
-  if (!items.length) return;
+  if (!items.length) { DLV.banner(false); return; }
   let files;
   try { files = (await B.deliverTake(items)).files; }
-  catch (e) { setMsg(`drag refused: ${errText(e)}`, "error"); DLV.pull(); return; }
+  catch (e) { DLV.banner(false); setMsg(`drag refused: ${errText(e)}`, "error"); DLV.pull(); return; }
   const n = `${files.length} item${files.length === 1 ? "" : "s"}`;
   setMsg(`Dragging ${n}: ${DLV_HINT.charAt(0).toLowerCase() + DLV_HINT.slice(1)}`);   // R12: the hint shows at the START of the drag, before the system drag runs
-  B.dragFiles(files).then(() => setMsg(`dragged ${n}. ${DLV_LATE}`))
-    .catch(e => setMsg(`drag failed: ${errText(e)}`, "error"));
+  B.dragFiles(files).then(() => { DLV.banner(false); setMsg(`dragged ${n}. ${DLV_LATE}`); })
+    .catch(e => { DLV.banner(false); setMsg(`drag failed: ${errText(e)}`, "error"); });
 };
 
 /* A small menu of handles (the collapsed header, the narrow toolbar). An entry is a drag source itself: a press and a move on a ready entry starts the
@@ -173,12 +186,13 @@ DLV.menu = function (anchor, entries) {
 
 DLV.rowItems = (row, kinds) => kinds.map(k => ({ row: row.id, kind: k }));
 DLV.rowsOf = () => (DLV.st ? DLV.st.rows : []);
-DLV.collapsed = function (th) {
+/* Only a low row has no room for the icons (they stand under the name and the count). A narrow header is found by measuring (DLV.paint). */
+DLV.collapsed = function () {
   const lanes = document.getElementById("lanesScroll");
-  return innerWidth < 520 || (lanes && lanes.dataset.height === "small") || (th && th.classList.contains("tart-hidden"));
+  return !!(lanes && lanes.dataset.height === "small");
 };
 
-/* The strip of one row header. */
+/* The strip of one row header: three icon handles; when they do not fit, one icon handle and a menu of the three. */
 DLV.strip = function (rowEl, name, narrow) {
   const row = DLV.rowFor(name), th = rowEl.querySelector(".thead");
   let old = th.querySelector(".tdel"); if (old) old.remove();
@@ -186,12 +200,17 @@ DLV.strip = function (rowEl, name, narrow) {
   const strip = document.createElement("div"); strip.className = "tdel";
   const cur = () => DLV.rowFor(name) || row;
   const get = k => () => { const r = DLV.rowFor(name); return r ? r[k] : { state: "none", n: 0, why: "" }; };
-  const hs = DLV_KINDS.map(([k, label, small]) => DLV.handle(label, k, get(k), () => DLV.rowItems(cur(), [k]), k === "midi" ? DLV_TEMPO : "", [{ kind: k, row: row.id }], small));
-  if (narrow || DLV.collapsed(th)) {
-    // one handle (the first kind that is ready, MIDI then Spike) and a small menu with the three
+  const hs = DLV_KINDS.map(([k, label]) => DLV.handle(label, k, get(k), () => DLV.rowItems(cur(), [k]), k === "midi" ? DLV_TEMPO : "", [{ kind: k, row: row.id }]));
+  if (narrow || DLV.collapsed()) {
+    // one handle (the first kind that is ready, MIDI then Spike) and a small menu with the three; no visible text
     const pick = () => ["midi", "spike", "audio"].find(k => cur()[k].state === "ready") || "midi";
-    const one = DLV.handle("Drag", "one", () => cur()[pick()], () => DLV.rowItems(cur(), [pick()]), "", [{ kind: "midi", row: row.id }]);
-    const more = document.createElement("button"); more.className = "btn mini dlvM"; more.textContent = "…"; more.title = "The three kinds of this DAW track";
+    const one = DLV.handle("Drag", "one", () => cur()[pick()], () => DLV.rowItems(cur(), [pick()]), "", [{ kind: "midi", row: row.id }], "midi");
+    one._icon = one.querySelector(".dlvI");
+    const paint = one._paint;
+    one._paint = () => { one._icon.innerHTML = DLV_SVG(DLV_ICONS[pick()]); paint(); };
+    const more = document.createElement("button"); more.className = "dlvM"; more.type = "button";
+    more.title = "The three kinds of this DAW track"; more.setAttribute("aria-label", "The three kinds of this DAW track"); more.setAttribute("aria-haspopup", "menu");
+    more.innerHTML = DLV_CHEV;
     more.onclick = ev => {
       const r = cur();
       DLV.menu(more, DLV_KINDS.map(([k, label]) => ({ kind: k, label, get: () => cur()[k], items: () => DLV.rowItems(cur(), [k]), wants: [{ kind: k, row: r.id }] })));
@@ -205,40 +224,86 @@ DLV.strip = function (rowEl, name, narrow) {
   return strip;
 };
 
-/* The toolbar. */
+/* The toolbar (#673): ONE handle with the name of the chosen kind, a state dot and a chevron that opens the menu of the kinds. */
+DLV.kind = function () {
+  let k = DLV.pick;
+  if (!k) { try { k = window.localStorage.getItem(DLV_KEY); } catch (e) { /* no storage: the choice lasts for this page */ } }
+  if (!DLV_TOP.some(([x]) => x === k)) k = "midi";
+  if (k === "merged" && DLV.rowsOf().length < 2) k = "midi";   // #652: with one DAW track the merged MIDI is the file of MIDI
+  return k;
+};
+DLV.setKind = function (k) {
+  DLV.pick = k;
+  try { window.localStorage.setItem(DLV_KEY, k); } catch (e) { /* no storage */ }
+  DLV.repaint();
+};
+DLV.topDef = function (k) {
+  const rows = () => DLV.rowsOf();
+  const aggK = x => () => DLV.agg(rows().map(r => r[x]));
+  const itemsK = x => () => rows().filter(r => r[x].state !== "none" && r[x].state !== "off").map(r => ({ row: r.id, kind: x }));
+  const name = DLV_TOP.find(([x]) => x === k)[1];
+  if (k === "merged") return { kind: k, name, label: `${name} for all DAW tracks`, get: () => (DLV.st ? DLV.st.merged : { state: "preparing", n: 0, why: "" }), items: () => [{ row: "", kind: "merged" }], extra: "One MIDI track with all drums. " + DLV_TEMPO, wants: [{ kind: "merged" }] };
+  return { kind: k, name, label: `${name} for all DAW tracks`, get: aggK(k), items: itemsK(k), extra: k === "midi" ? DLV_TEMPO : "", wants: [{ kind: k }] };
+};
 DLV.bar = function () {
   let bar = document.getElementById("dlvBar"); if (bar) bar.remove();
   DLV.closeMenu();
   const anchor = document.getElementById("exportAllBtn");
   if (!anchor) return;
   bar = document.createElement("span"); bar.id = "dlvBar"; bar.className = "dlvBar";
-  const rows = () => DLV.rowsOf();
-  const aggK = k => () => DLV.agg(rows().map(r => r[k]));
-  const all = () => { const l = [aggK("midi")(), aggK("spike")()]; if (DLV.st && DLV.st.used.audio) l.push(aggK("audio")()); return DLV.agg(l); };
-  const allKinds = () => ["midi", "spike", ...(DLV.st && DLV.st.used.audio ? ["audio"] : [])];
-  const itemsK = ks => () => rows().flatMap(r => ks.filter(k => r[k].state !== "none" && r[k].state !== "off").map(k => ({ row: r.id, kind: k })));
-  const merged = () => (DLV.st ? DLV.st.merged : { state: "preparing", n: 0, why: "" });
-  const defs = [
-    { kind: "midi", label: "Drag MIDI", get: aggK("midi"), items: itemsK(["midi"]), extra: DLV_TEMPO, wants: [{ kind: "midi" }] },
-    { kind: "spike", label: "Drag spikes", get: aggK("spike"), items: itemsK(["spike"]), extra: "", wants: [{ kind: "spike" }] },
-    { kind: "all", label: "Drag all", get: all, items: () => itemsK(allKinds())(), extra: "A press prepares the spike and the audio spike items.", wants: [{ kind: "spike" }, { kind: "audio" }, { kind: "midi" }] },
-    { kind: "merged", label: "Drag merged MIDI", get: merged, items: () => [{ row: "", kind: "merged" }], extra: "One MIDI track with all drums. " + DLV_TEMPO, wants: [{ kind: "merged" }] },
-  ];
-  if (rows().length < 2) defs.splice(defs.findIndex(d => d.kind === "merged"), 1);   // #652: with one DAW track the merged MIDI is the file of Drag MIDI: no second handle
-  const hs = defs.map(d => DLV.handle(d.label, d.kind, d.get, d.items, d.extra, d.wants));
-  const hint = document.createElement("span"); hint.id = "dlvHint"; hint.className = "dlvHint"; hint.textContent = DLV_HINT;
-  bar._hs = hs; bar._hint = hint;
-  if (innerWidth < 520) {
-    const more = document.createElement("button"); more.className = "btn mini dlvM"; more.textContent = "Drag…"; more.title = "Drag the prepared items into your DAW";
-    more.onclick = ev => { DLV.menu(more, defs.map(d => ({ kind: d.kind, label: d.label, get: d.get, items: d.items, wants: d.wants }))); ev.stopPropagation(); };
-    bar.append(more, hint);
-  } else bar.append(...hs, hint);
+  const def = () => DLV.topDef(DLV.kind());
+  const h = document.createElement("div");
+  h.className = "dlvH dlvTop"; h.draggable = false; h.setAttribute("role", "button"); h.tabIndex = 0;
+  const g = document.createElement("span"); g.className = "dlvG"; g.setAttribute("aria-hidden", "true"); g.innerHTML = DLV_GRIP;
+  const lb = document.createElement("span"); lb.className = "dlvL";
+  h.append(g, lb, DLV.dot());
+  const chev = document.createElement("button"); chev.className = "dlvC"; chev.type = "button"; chev.innerHTML = DLV_CHEV;
+  chev.title = "Choose what the handle delivers"; chev.setAttribute("aria-label", "Choose what the handle delivers"); chev.setAttribute("aria-haspopup", "menu"); chev.setAttribute("aria-expanded", "false");
+  h._paint = () => {
+    const d = def(), s = d.get();
+    h.dataset.kind = d.kind; h.dataset.state = s.state; lb.textContent = d.name;
+    h.title = DLV.title(d.label, s, [d.extra, DLV.hintText()].filter(Boolean).join(" "));
+    h.setAttribute("aria-label", `${d.label}, ${s.state === "error" ? "error, press to retry" : DLV.text(s)}`);
+  };
+  const live = () => def();
+  DLV.arm(h, () => live().get(), () => live().items(), () => DLV.act(live().wants)());
+  DLV.keys(h, () => live().get(), () => DLV.act(live().wants)());
+  chev.onclick = ev => { DLV.kindMenu(chev); ev.stopPropagation(); };
+  bar._hs = [h]; bar._chev = chev;
+  bar.append(h, chev);
   anchor.after(bar);
 };
+/* The menu of the kinds: a choice, not a drag source. "Merged MIDI" is offered with two or more DAW tracks. */
+DLV.kindMenu = function (anchor) {
+  if (document.getElementById("dlvMenu")) { DLV.closeMenu(); anchor.setAttribute("aria-expanded", "false"); return; }
+  DLV.closeMenu();
+  const m = document.createElement("div"); m.id = "dlvMenu"; m.className = "dlvMenu dlvKinds"; m.setAttribute("role", "menu");
+  const cur = DLV.kind();
+  for (const [k, name] of DLV_TOP) {
+    if (k === "merged" && DLV.rowsOf().length < 2) continue;
+    const it = document.createElement("div"); it.className = "dlvKind"; it.setAttribute("role", "menuitemradio"); it.tabIndex = 0;
+    it.dataset.kind = k; it.textContent = name; it.setAttribute("aria-checked", k === cur ? "true" : "false");
+    const pick = () => { DLV.closeMenu(); anchor.setAttribute("aria-expanded", "false"); DLV.setKind(k); };
+    it.addEventListener("click", pick);
+    it.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); pick(); } });
+    m.appendChild(it);
+  }
+  document.body.appendChild(m);
+  anchor.setAttribute("aria-expanded", "true");
+  const b = anchor.getBoundingClientRect();
+  m.style.left = Math.max(0, Math.min(b.right - m.offsetWidth, innerWidth - m.offsetWidth)) + "px";
+  m.style.top = Math.max(0, Math.min(b.bottom + 2, innerHeight - m.offsetHeight)) + "px";
+  const away = ev => { if (!m.contains(ev.target) && !anchor.contains(ev.target)) { DLV.closeMenu(); anchor.setAttribute("aria-expanded", "false"); } };
+  const esc = ev => { if (ev.key === "Escape") { DLV.closeMenu(); anchor.setAttribute("aria-expanded", "false"); anchor.focus(); } };
+  document.addEventListener("mousedown", away, true); document.addEventListener("keydown", esc, true);
+  DLV.menuOff = () => { document.removeEventListener("mousedown", away, true); document.removeEventListener("keydown", esc, true); };
+  const first = m.querySelector(`.dlvKind[aria-checked="true"]`) || m.querySelector(".dlvKind"); if (first) first.focus();
+};
 
+/* The sentence about DAW tracks that have no handle in their header goes into the tooltip of the toolbar handle (#673). */
 DLV.hintText = function () {
   const dropped = typeof HT !== "undefined" && HT.on() ? HT.dropped : 0;
-  return dropped ? `${DLV_HINT}. ${dropped} DAW track${dropped === 1 ? " has" : "s have"} no handle in the header: use the toolbar handles` : DLV_HINT;
+  return dropped ? `${dropped} DAW track${dropped === 1 ? " has" : "s have"} no handle in the header: use the handle in the top bar` : "";
 };
 
 DLV.paint = function () {
@@ -254,7 +319,7 @@ DLV.paint = function () {
 DLV.repaint = function () {
   document.querySelectorAll("#lanesScroll .tdel").forEach(s => (s._hs || []).forEach(h => h._paint()));
   const bar = document.getElementById("dlvBar");
-  if (bar) { (bar._hs || []).forEach(h => h._paint()); bar._hint.textContent = DLV.hintText(); }
+  if (bar) (bar._hs || []).forEach(h => h._paint());
 };
 
 DLV.take = function (p) {
