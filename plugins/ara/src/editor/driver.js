@@ -621,7 +621,12 @@
     if (T.arg === "close") { post(Object.assign({ kind: "deliver" }, out)); return; }   // #599: every set is ready; the host closes the editor, watches the prepared folder and opens it again
     var items = []; st2.rows.forEach(function (r) { ["midi", "spike", "audio"].forEach(function (k) { items.push({ row: r.id, kind: k }); }); });
     var all = await inv("plugin_deliver_take", { items: items }); out.take_all = all;
-    if (all.ok) { try { await B.dragFiles(all.v.files); out.drag = "ok"; } catch (e) { out.drag = String(e && e.message || e); } }
+    if (all.ok) {   // #679: the page's own drag path; the banner outlives the answer of the drag call and goes when the pointer is back
+      DLV.banner(true); out.drag = await DLV.dragFiles(all.v.files);
+      out.banner_held = !!document.getElementById("dlvDrop");
+      document.dispatchEvent(new MouseEvent("mousemove", { buttons: 0, bubbles: true }));
+      out.banner_gone = !document.getElementById("dlvDrop");
+    }
     out.count_before = (await state()).counters;
     if (T.arg === "noedit") { out.dom3 = dom(); post(Object.assign({ kind: "deliver" }, out)); return; }   // the run that reads the files as they were made
     // an edit of one hit of the first source of the first row, taken at once (the set is stale) and later (the set is new)
