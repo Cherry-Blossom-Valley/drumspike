@@ -212,7 +212,7 @@ function setHitTime(trk, i, t, label) {   // move hit i of the track to the samp
       step: { type: "move", track: trk, id, from, to, ...(label ? { label } : {}), was: hitWas(evs[j]) } };
   });
 }
-function zoomStep(inward) { flashBtn($("#zoomSel")); zoomPlayhead(inward ? 0.5 : 2); }
+function zoomStep(inward) { flashBtn(hostMode() ? document.querySelector(`.zBtn[data-z="${inward ? "in" : "out"}"]`) : $("#zoomSel")); zoomPlayhead(inward ? 0.5 : 2); }
 function zoomPreset(i) {   // 0 = Full, 1 = 30 s, 2 = 5 s, 3 = 500 ms, 4 = 50 ms, 5 = 5 ms (the toolbar buttons, largest span first)
   const opts = [...document.querySelectorAll("#zoomSel option[value]:not([value=''])")]   // P3-14e: the dropdown, largest span first
     .map(o => o.value);

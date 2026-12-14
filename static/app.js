@@ -593,6 +593,7 @@ function setupGlobal() {
   $("#setZoomTall").onchange = ev => setZoomTall(ev.target.checked);   // P4-27
   $("#setTabMode").value = SETTINGS().ui.tabMode === "all" ? "all" : "active";   // #175
   $("#setTabMode").onchange = ev => setTabMode(ev.target.value);
+  document.querySelectorAll(".zBtn").forEach(b => b.onclick = () => zoomPlayhead(b.dataset.z === "in" ? 0.5 : 2));   // #688: the buttons exist for host mode (the Zoom select is hidden there); the standalone page hides them
   setupMaster();   // P3-16
   $("#tempoDetectBtn").onclick = () => DSShell.menu({id: "detect_tempo"});   // owner 2026-10-14: the same as Track > Detect Tempo
   setupInspector();   // P3-14a

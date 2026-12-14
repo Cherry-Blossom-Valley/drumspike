@@ -16,6 +16,10 @@
   <button id="analyzeAllBtn" class="btn icon" title="Hits &gt; Analyze All: detect the hits of every track"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M1 8.5h2l1.5-4 2 7 2-5.5 1.5 2.5H15" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="1.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="1.5" r="1.2" fill="currentColor"/></svg></button>
   <button id="exportAllBtn" class="btn icon" title="File &gt; Export… (Cmd+E): choose what to export (MIDI, spike WAV) and where">⬇</button>
   <div class="sep"></div>
+  <div class="tgroup zoomBtns" title="Zoom around the playhead (View menu; Cmd+] and Cmd+[, also T and R, + and -)">
+    <button class="btn icon zBtn" data-z="out" title="Zoom out around playhead (-)">−</button>
+    <button class="btn icon zBtn" data-z="in" title="Zoom in around playhead (+)">＋</button>
+  </div>
   <select id="zoomSel" class="zoomSel" title="View &gt; Zoom Presets (keys 1 to 6): the span of the view, centred on the playhead. Zoom around the playhead: Cmd+] and Cmd+[, also + and -.">
     <option value="" selected>Zoom</option>
     <option value="full">Full</option>

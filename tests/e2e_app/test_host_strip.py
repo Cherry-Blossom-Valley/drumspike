@@ -63,7 +63,7 @@ def test_the_top_bar_shows_at_most_8_controls_in_host_mode(strip):
     assert strip.locator("#dirtyDot").is_hidden()
     # the Inspector toggle goes below the low-height limit; Analyze, Export, Zoom - and + and the menu stay
     assert strip.locator("#inspectorBtn").is_hidden()
-    for sel in ("#hostMenuBtn", "#analyzeAllBtn", "#exportAllBtn"):
+    for sel in ("#hostMenuBtn", "#analyzeAllBtn", "#exportAllBtn", ".zBtn[data-z=out]", ".zBtn[data-z=in]"):
         assert strip.locator(sel).is_visible(), sel
 
 

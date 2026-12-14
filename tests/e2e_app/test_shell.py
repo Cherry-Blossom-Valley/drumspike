@@ -485,6 +485,6 @@ def test_the_window_has_no_in_page_menu_sidebar_or_help_button(app):
     """P3-13a: the native menu bar is the only menu; the page keeps the toolbar of the reference."""
     for sel in ("#menuBtn", "#fileBtn", "#fileMenu", "#helpBtn", "#sidebar", "#sidebarBackdrop", ".menuWrap", ".sbProj"):
         expect(app.locator(sel)).to_have_count(0)
-    for sel in ("#dirtyDot", "#addTracksBtn", "#analyzeAllBtn", "#exportAllBtn", "#zoomSel", "#snapChk",
+    for sel in ("#dirtyDot", "#addTracksBtn", "#analyzeAllBtn", "#exportAllBtn", ".zBtn", "#zoomSel", "#snapChk",
                 "#followBtn", "#clickBtn", "#playBtn", "#stopBtn", "#timeDisplay", "#sampleDisplay"):
         assert app.locator(sel).count() >= 1, sel

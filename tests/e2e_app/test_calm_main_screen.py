@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 
 from app_support import inspect_track, menu, open_project
 
-REMOVED = ["#insClose", "#setAuditionTab", "#setClickOn", ".zBtn", "#nudgeSel"]
+REMOVED = ["#insClose", "#setAuditionTab", "#setClickOn", "#nudgeSel"]
 
 
 def words(text):
@@ -20,6 +20,7 @@ def test_the_removed_controls_are_absent_and_each_action_works_from_the_place_th
         assert app.locator(sel).count() == 0, sel
     # the selection text is the info line's: the status bar element is not shown (a drag shows its live text)
     assert app.locator("#stSel").is_hidden()
+    assert app.locator(".zBtn").count() == 2 and not app.locator(".zBtn").first.is_visible()   # host mode only; the Zoom select is the standalone control
     # zoom: the select, the menu and the keys
     app.evaluate("() => setView(0, 6)")
     menu(app, "zoom_in")
