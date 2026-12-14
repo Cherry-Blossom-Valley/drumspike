@@ -93,6 +93,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-edit-notice  #693: an edit that changes no hit (mix, markers) reaches the host as a change notice (fault: it tells nobody)
   doc-restore-guard  #693: a restored track never replaces a live track of another source, unsaved edits and a job of the
                  page stop a restore (unit tests; fault runs: same-name, force-close)
+  doc-deletes-page  #692: a delete after a re-analyze of the page, a content update or a Retry with the same samples, and an edit by
+                 index on a changed list (unit tests; fault runs: no-job-list, no-hash, no-stale-list)
   doc-panic      a panic in the reader thread, and one in the worker thread: reported, the
                  worker goes on, a new request gives the reference result (fault: threads
                  without the guard)
@@ -10711,6 +10713,47 @@ def stage_doc_restore_guard_fault() -> bool:
     return ok
 
 
+PAGE_DELETES_TESTS = [
+    "a_delete_after_a_page_re_analyze_holds_in_the_next_round",
+    "a_content_update_with_the_same_samples_keeps_the_deletes_and_other_samples_end_them",
+    "a_retry_of_a_track_with_the_same_samples_keeps_its_deletes",
+    "an_edit_by_index_on_a_list_a_round_changed_is_refused_until_the_page_reads_again",
+]
+
+
+def page_deletes_units(label: str, fault: dict) -> tuple[int, int, str]:
+    env = {**no_switch_env(), "ARA_API_DIR": str(DEPS / "ARA_SDK" / "ARA_API"), "LIBCLANG_PATH": f"{CLT}/usr/lib", "CARGO_TARGET_DIR": str(HERE / "target"), **fault}
+    rc, text = run(
+        ["cargo", "test", "--locked", "--features", "test-switches", "--lib", "--", *PAGE_DELETES_TESTS],
+        env=env, log=f"{label}.log", cwd=HERE,
+    )
+    passed = sum(int(m) for m in re.findall(r"test result: ok\. (\d+) passed", text))
+    failed = re.findall(r"^test \S*?(\w+) \.\.\. FAILED", text, re.M)
+    return rc, passed, ",".join(failed)
+
+
+def stage_doc_deletes_page() -> bool:
+    """#692: a delete after a re-analyze of the page holds in the next round, a content update or a Retry with the same samples keeps the
+    deletes, an edit by index on a list the plugin changed after the page read it is refused (unit tests of the service and the editor)."""
+    rc, passed, failed = page_deletes_units("doc-deletes-page-units", {})
+    return pass_fail("doc-deletes-page", rc == 0 and passed == len(PAGE_DELETES_TESTS), f"cargo test of the page delete paths: rc={rc}, {passed} passed (want {len(PAGE_DELETES_TESTS)}), failed: {failed or 'none'}")
+
+
+def stage_doc_deletes_page_fault() -> bool:
+    """The fault runs: `no-job-list` (the list ignores a job of the page), `no-hash` (a new generation ends the deletes), `no-stale-list` (no check of the list)."""
+    ok = True
+    for fault, must in (
+        ({"DS_ARA_DELETES_FAULT": "no-job-list"}, "a_delete_after_a_page_re_analyze"),
+        ({"DS_ARA_DELETES_FAULT": "no-hash"}, "a_content_update_with_the_same_samples"),
+        ({"DS_ARA_DELETES_FAULT": "no-hash"}, "a_retry_of_a_track_with_the_same_samples"),
+        ({"DS_ARA_EDITOR_FAULT": "no-stale-list"}, "an_edit_by_index_on_a_list"),
+    ):
+        label = f"doc-deletes-page-fault-{list(fault.values())[0]}-{must[:12]}"
+        rc, _passed, failed = page_deletes_units(label, fault)
+        ok = pass_fail(label, rc != 0 and must in failed, f"the fault {fault} was seen by the unit tests (rc={rc}): failed {failed or 'none'}") and ok
+    return ok
+
+
 def stage_defaults_units() -> bool:
     """The unit tests of the rules (kept session values, hostile files, the notes of a role, the stale sets after a note) pass."""
     ok = True
@@ -11370,6 +11413,8 @@ STAGES = {
     "doc-edit-notice-fault": stage_doc_edit_notice_fault,
     "doc-restore-guard": stage_doc_restore_guard,
     "doc-restore-guard-fault": stage_doc_restore_guard_fault,
+    "doc-deletes-page": stage_doc_deletes_page,
+    "doc-deletes-page-fault": stage_doc_deletes_page_fault,
     "defaults-units": stage_defaults_units,
     "defaults-units-fault": stage_defaults_units_fault,
     "doc-archive-fault": stage_doc_archive_fault,
@@ -11597,7 +11642,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",

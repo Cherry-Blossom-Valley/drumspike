@@ -170,6 +170,9 @@ pub struct SourceSnapshot {
     pub wav_len: u64,
     /// The generation of the audio (a content update of the host makes a new one).
     pub audio_gen: u64,
+    /// #692: the hash of the samples the cached WAV holds (`None`: no read of this process has ended). A content update
+    /// with the same samples gives the same hash.
+    pub content: Option<u64>,
     /// The playback regions of the source.
     pub regions: Vec<RegionRec>,
     /// M1b10: the name the DAW shows for the track of the source (the name of the region sequence
@@ -594,6 +597,8 @@ pub struct DocService {
     /// round gave (before the deletes of the user were removed again) and the deletes it carried. A source without
     /// an entry has no known deletes: its next round is a plain round with keep-my-edits.
     detected: HashMap<usize, Vec<f64>>,
+    /// #692: the hash of the audio each detected list was made on (a source that has no entry has an unknown one).
+    detected_on: HashMap<usize, u64>,
     /// #678: the sources whose hits are those of other audio or of a failed round (the caller names them before a
     /// round): their detected list ends.
     new_audio: Vec<usize>,
@@ -613,6 +618,14 @@ fn home_of(cache: &Path, id: &str) -> PathBuf {
     }
 }
 
+/// #692: one analysis the page started: the track it analyses (`None`: all tracks of the project) and, for a re-analysis
+/// of a selection, its range in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageJob {
+    pub track: Option<String>,
+    pub range: Option<(f64, f64)>,
+}
+
 /// The way the editor window reaches the service of a document (M1b2): a clone of the
 /// service (it is one `Arc`, shared with the worker) and the log of its events. The worker
 /// holds the `DocService` lock for a whole round, so the editor must never wait for that
@@ -628,6 +641,15 @@ pub struct PageHandle {
     /// uses it to decide whether a watcher has to record the result of the job (the page can no
     /// longer do it); the watcher asks the service for the real state.
     page_job: std::sync::atomic::AtomicBool,
+    /// #692: what the running jobs of the page analyse (an `analyze_start` or a `reanalyze_selection`); a job that
+    /// answers `done` moves its entry to `ended`, where the worker takes it before the next sync.
+    jobs: std::sync::Mutex<Vec<PageJob>>,
+    /// #692 (path 3): the plugin changed the hit list of a track (a round, a restore) at this count; the page read the list
+    /// of the track at this count. An edit by index is safe only on a list the page read after the last change.
+    list_tick: std::sync::atomic::AtomicU64,
+    list_changed: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    list_read: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    ended: std::sync::Mutex<Vec<PageJob>>,
     /// The events of the service (`project-dirty`, `track-layer`) as a numbered log; the page
     /// reads them with its own number, so an editor that opens later misses none it needs.
     pub log: std::sync::Arc<drumspike_app::bridge::EventLog>,
@@ -666,6 +688,70 @@ impl PageHandle {
     /// #568: the shell saw a job of the page start (`true`) or one answer `done` (`false`).
     pub fn note_page_job(&self, running: bool) {
         self.page_job.store(running, Ordering::SeqCst);
+    }
+
+    /// #692: the plugin changed the hit lists of these tracks (a round or a restore made new ones).
+    pub fn mark_lists_changed(&self, tracks: &[String]) {
+        if tracks.is_empty() {
+            return;
+        }
+        let at = self.list_tick.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut m = self.list_changed.lock().unwrap_or_else(|e| e.into_inner());
+        for t in tracks {
+            m.insert(t.clone(), at);
+        }
+    }
+
+    /// #692: the count to take BEFORE the page's read of a list starts (a change during the read leaves the list stale).
+    #[must_use]
+    pub fn list_count(&self) -> u64 {
+        self.list_tick.load(Ordering::SeqCst)
+    }
+
+    /// #692: the page read the list of this track (`at` is the count taken before the read).
+    pub fn note_list_read(&self, track: &str, at: u64) {
+        let mut m = self.list_read.lock().unwrap_or_else(|e| e.into_inner());
+        let e = m.entry(track.to_string()).or_insert(0);
+        *e = (*e).max(at);
+    }
+
+    /// #692: the plugin changed the list of this track after the page read it last.
+    #[must_use]
+    pub fn list_is_stale(&self, track: &str) -> bool {
+        let changed = self
+            .list_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(track)
+            .copied()
+            .unwrap_or(0);
+        changed
+            > self
+                .list_read
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(track)
+                .copied()
+                .unwrap_or(0)
+    }
+
+    /// #692: a job of the page started: the tracks it analyses (`None`: all) and, for a selection, its range.
+    pub fn note_page_job_start(&self, job: PageJob) {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(job);
+    }
+
+    /// #692: the jobs of the page that ran answered `done`.
+    pub fn note_page_job_done(&self) {
+        let mut j = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        self.ended
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(std::mem::take(&mut *j));
+    }
+
+    /// #692: the jobs of the page that ended since the last call (the worker's sync takes them).
+    pub fn take_ended_jobs(&self) -> Vec<PageJob> {
+        std::mem::take(&mut *self.ended.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// #568: a job of the page may still be queued or running (the cheap shell hint; the watcher
@@ -883,6 +969,7 @@ impl DocService {
             fail_restores: 0,
             kept: HashMap::new(),
             detected: HashMap::new(),
+            detected_on: HashMap::new(),
             new_audio: Vec::new(),
         }
     }
@@ -1133,15 +1220,30 @@ impl DocService {
         // #678: a delete ends with the audio it was made on (a new generation, another length or rate), with a
         // source the caller names (other audio after a restore, a failed round) and with a Retry of the track
         for s in snaps {
+            // #692 (path 2): a content update of the host with the same samples (undo of an audio edit, a relink to the
+            // same file) makes a new generation but the same hash: the audio is the same, the deletes stay
+            let same_samples = s.content.is_some()
+                && switch("DS_ARA_DELETES_FAULT").as_deref() != Some("no-hash")
+                && self.snaps.get(&s.seq).is_some_and(|old| old.content == s.content);
             let other_audio = self.snaps.get(&s.seq).is_some_and(|old| {
-                old.audio_gen != s.audio_gen || old.sample_count != s.sample_count || old.sample_rate != s.sample_rate
+                (old.audio_gen != s.audio_gen && !same_samples)
+                    || old.sample_count != s.sample_count
+                    || old.sample_rate != s.sample_rate
             });
             if other_audio {
                 self.detected.remove(&s.seq);
             }
         }
-        for seq in new_audio.iter().chain(only.iter().flatten()) {
+        for seq in new_audio.iter() {
             self.detected.remove(seq);
+        }
+        // a Retry of a track (#692, path 2) ends its deletes only when the audio is not the one its list was made on
+        for seq in only.iter().flatten() {
+            let on = self.detected_on.get(seq).copied();
+            let now = snaps.iter().find(|s| s.seq == *seq).and_then(|s| s.content);
+            if on.is_none() || on != now || switch("DS_ARA_DELETES_FAULT").as_deref() == Some("no-hash") {
+                self.detected.remove(seq);
+            }
         }
         let sid = self.ensure_open()?;
         let svc = self.service()?;
@@ -1446,6 +1548,14 @@ impl DocService {
                     deletes_kept.push((name.clone(), removed));
                 }
                 self.detected.insert(seq, detected);
+                match snaps.iter().find(|s| s.seq == seq).and_then(|s| s.content) {
+                    Some(h) => {
+                        self.detected_on.insert(seq, h);
+                    }
+                    None => {
+                        self.detected_on.remove(&seq);
+                    }
+                }
             }
         }
         let mut all = Map::new();
@@ -1503,6 +1613,55 @@ impl DocService {
             deletes_kept,
             detected: self.detected.clone(),
         })
+    }
+
+    /// #692 (path 1): a job of the page ended (a re-analyze, other detection settings, a re-analysis of a selection). The
+    /// events of its tracks are now an analysis the plugin's rounds did not make, so the detected list follows them: a
+    /// hit that only the new analysis has and that the user deletes is a delete the next round knows. A whole-track job
+    /// replaces the list; a selection replaces the part of the list inside its range and keeps the rest.
+    ///
+    /// # Errors
+    ///
+    /// A message when the service cannot answer.
+    pub fn page_job_ended(&mut self, jobs: &[PageJob]) -> Result<(), String> {
+        let (Some(svc), Some(sid)) = (self.svc.clone(), self.sid.clone()) else {
+            return Ok(());
+        };
+        if jobs.is_empty() || switch("DS_ARA_DELETES_FAULT").as_deref() == Some("no-job-list") {
+            return Ok(());
+        }
+        let records = svc.tracks_get(&sid).map_err(err)?;
+        for (name, seq) in self.tracks.clone() {
+            if records["tracks"][name.as_str()]["follows"]
+                .as_str()
+                .is_some_and(|f| !f.is_empty())
+            {
+                continue;
+            }
+            let mine: Vec<&PageJob> = jobs
+                .iter()
+                .filter(|j| j.track.as_deref().is_none_or(|t| t == name))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let ev = svc.events_get(&sid, &name).map_err(err)?;
+            let now = times_of(ev["events"].as_array().map_or(&[][..], Vec::as_slice));
+            let mut list: Vec<f64> = if mine.iter().any(|j| j.range.is_none()) {
+                now
+            } else {
+                let mut keep = self.detected.get(&seq).cloned().unwrap_or_default();
+                keep.retain(|t| !mine.iter().any(|j| j.range.is_some_and(|(a, b)| *t >= a && *t <= b)));
+                keep.extend(
+                    now.into_iter()
+                        .filter(|t| mine.iter().any(|j| j.range.is_some_and(|(a, b)| *t >= a && *t <= b))),
+                );
+                keep
+            };
+            list.sort_by(f64::total_cmp);
+            self.detected.insert(seq, list);
+        }
+        Ok(())
     }
 
     /// The page changed the project (an edit, a job of the page): read the events of every
@@ -2505,6 +2664,7 @@ pub(crate) mod tests {
             ready: false,
             wav_len: 0,
             audio_gen: 0,
+            content: None,
             regions: Vec::new(),
             label: label.map(str::to_string),
             order: i32::MAX,
@@ -2773,6 +2933,7 @@ pub(crate) mod tests {
             wav,
             ready: true,
             audio_gen: 0,
+            content: None,
             regions: Vec::new(),
             label: None,
             order: i32::MAX,
@@ -4664,6 +4825,130 @@ pub(crate) mod tests {
         );
         let ok = doc.restore_merge(std::slice::from_ref(&older)).unwrap();
         assert_eq!(ok.project_tracks, ["kick", "snare"]);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #692: the page sets a detection setting (the sensitivity), starts an analysis as the editor does and waits for its end.
+    fn page_analyse(doc: &DocService, sensitivity: f64) {
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let mut params = Map::new();
+        params.insert("sensitivity".into(), json!(sensitivity));
+        svc.track_params_set(&sid, "kick", &params, false).unwrap();
+        svc.analyze_start_keep(&sid, Some(vec!["kick".into()]), None, None, None, true, true)
+            .unwrap();
+        for _ in 0..4000 {
+            if svc.analyze_status(&sid)["state"] == "done" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the job of the page did not end");
+    }
+
+    /// #692: a kick with three loud hits and three weak ones (the sensitivity of the page decides the weak ones).
+    fn weak_kick(cache: &Path, id: &str) -> SourceSnapshot {
+        let mut snap = snapshot_of(cache, id, 0, "kick.wav");
+        write_drum_wav_amp(
+            &snap.wav,
+            &[
+                (0.2, 0.9),
+                (0.9, 0.9),
+                (1.5, 0.9),
+                (2.0, 0.05),
+                (2.5, 0.03),
+                (3.0, 0.02),
+            ],
+            3.6,
+        );
+        snap.sample_count = 3 * 57_600;
+        snap.wav_len = std::fs::metadata(&snap.wav).map_or(0, |m| m.len());
+        snap
+    }
+
+    /// #692 (path 1): a re-analyze of the page with another setting gives a list that the plugin's `detected` list does not
+    /// hold. A hit that only the new list has and that the user deletes was no delete for the next round: it came back.
+    #[test]
+    fn a_delete_after_a_page_re_analyze_holds_in_the_next_round() {
+        let cache = scratch("deletes-page-job");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let kick = weak_kick(&cache, &id);
+        let first = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
+        let before = times_of(first.events["kick"].as_array().unwrap());
+        // the page raises the sensitivity and re-analyzes: weak hits join the list
+        page_analyse(&doc, 150.0);
+        // the worker's sync after the end of the job (the plugin tells the service which tracks the job analysed)
+        doc.page_job_ended(&[PageJob {
+            track: Some("kick".into()),
+            range: None,
+        }])
+        .unwrap(); // FIX-CALL
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let list = svc.events_get(&sid, "kick").unwrap()["events"].clone();
+        let times = times_of(list.as_array().unwrap());
+        let only_new = times
+            .iter()
+            .position(|t| !before.iter().any(|b| (b - t).abs() < 0.03))
+            .unwrap_or_else(|| panic!("the new list has no hit the old one lacks: {times:?} against {before:?}"));
+        svc.events_edit(&sid, "kick", &[json!({"op": "delete", "index": only_new})])
+            .unwrap();
+        let edited = svc.events_get(&sid, "kick").unwrap()["events"].clone();
+        doc.sync_page_edits().unwrap();
+        // a second source joins: the round analyses both tracks again (with the settings of the track)
+        let snare = snare_of(&cache, &id);
+        let second = doc.analyse(&[kick, snare], false).unwrap();
+        assert_eq!(second.analysed, ["kick", "snare"]);
+        assert_eq!(
+            second.events["kick"], edited,
+            "the hit the user deleted after the re-analyze is back, or another hit changed"
+        );
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #692 (path 2): the host updates the content of a source with the same samples (a new generation, the same hash): the
+    /// deletes of the user hold in the next round. Other samples end them (the rule of #678).
+    #[test]
+    fn a_content_update_with_the_same_samples_keeps_the_deletes_and_other_samples_end_them() {
+        let (cache, id, mut doc, kick, edited, _) = edited_kick("deletes-same-samples");
+        doc.sync_page_edits().unwrap();
+        let mut known = kick.clone();
+        known.content = Some(7);
+        // the round after the edits knows the hash of the audio its list was made on
+        let again = doc.analyse(&[known.clone()], true).unwrap();
+        assert_eq!(again.events["kick"], edited);
+        let mut same = known.clone();
+        same.audio_gen += 1;
+        let after = doc.analyse(&[same.clone()], false).unwrap();
+        assert_eq!(after.events["kick"], edited, "the same samples: every delete holds");
+        assert_eq!(after.deletes_kept, [("kick".to_string(), 2)]);
+        let mut other = same.clone();
+        other.audio_gen += 1;
+        other.content = Some(8);
+        let end = doc.analyse(&[other], false).unwrap();
+        assert!(
+            end.deletes_kept.is_empty(),
+            "other samples end the deletes: {:?}",
+            end.deletes_kept
+        );
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #692 (path 2): a Retry of a track whose audio is the one its list was made on keeps the deletes.
+    #[test]
+    fn a_retry_of_a_track_with_the_same_samples_keeps_its_deletes() {
+        let (cache, id, mut doc, kick, edited, _) = edited_kick("deletes-retry");
+        doc.sync_page_edits().unwrap();
+        let mut known = kick.clone();
+        known.content = Some(7);
+        doc.analyse(&[known.clone()], true).unwrap();
+        doc.only_sources(Some(vec![0]));
+        let retried = doc.analyse(&[known], true).unwrap();
+        assert_eq!(retried.events["kick"], edited, "the Retry brings no deleted hit back");
+        assert_eq!(retried.deletes_kept, [("kick".to_string(), 2)]);
+        let _ = id;
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }

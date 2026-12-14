@@ -431,6 +431,11 @@ impl SourceState {
             ready,
             wav_len: self.wav_len.load(Ordering::SeqCst),
             audio_gen,
+            content: if ready {
+                *self.content_hash.lock().unwrap_or_else(|e| e.into_inner())
+            } else {
+                None
+            },
             regions: self
                 .regions
                 .lock()
@@ -2094,6 +2099,7 @@ impl DocShared {
                 doc.late_watcher.store(false, Ordering::SeqCst);
                 doc.page.note_page_job(false);
                 if recorded {
+                    doc.page.note_page_job_done();
                     // the same follow-up a status poll of the page runs after its record
                     // (changed_after): the wake of the preparation and the change signal
                     if let Some(p) = doc.prep.get() {
@@ -3892,6 +3898,15 @@ impl Session {
             .iter()
             .filter_map(|n| st.get(n).map(|v| (n.clone(), v.clone())))
             .collect();
+        // #692 (path 3): the page's lists of the tracks that this round changed are stale until it reads them again
+        let list_changes: Vec<String> = result
+            .events
+            .iter()
+            .filter(|(k, v)| ev.get(k.as_str()) != Some(*v))
+            .map(|(k, _)| k.clone())
+            .chain(ev.keys().filter(|k| !result.events.contains_key(k.as_str())).cloned())
+            .collect();
+        doc.page.mark_lists_changed(&list_changes);
         *ev = result.events.clone();
         doc.merge_settings_in(&mut st, fresh_settings);
         for (n, v) in kept_events {
@@ -4135,8 +4150,12 @@ impl Session {
         // the page that ended after its poll (R3)
         doc.refresh_settings();
         let worker_doc = doc.clone();
+        let jobs = doc.page.take_ended_jobs();
         let outcome = guard("page sync", Err("the page sync panicked".to_string()), move || {
-            worker_doc.lock_svc().sync_page_edits()
+            let mut svc = worker_doc.lock_svc();
+            // #692: a job of the page ended: the detected lists follow its result before the events are read
+            svc.page_job_ended(&jobs)?;
+            svc.sync_page_edits()
         });
         match outcome {
             Ok((None, saved)) => {
@@ -4438,6 +4457,7 @@ impl Session {
                         *m = result.events.clone();
                     }
                 }
+                doc.page.mark_lists_changed(&result.project_tracks); // #692 (path 3)
                 let mut row = json!({
                     "event": "doc_restored",
                     "doc": id,

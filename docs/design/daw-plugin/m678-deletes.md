@@ -39,19 +39,17 @@ Re-analyze behaviour.
   the user's events, and the plugin compares with the user's events only.
 - The track is analysed again after an error: a Retry, or the next round of a track whose events
   are stale. The round is then a plain round with keep my edits.
-- The audio of the source changes: a content update of the host (a new generation, another length
-  or rate), or other audio after a restore.
+- The audio of the source changes: a content update of the host with other samples (another hash, another length
+  or rate; the same samples keep the deletes, #692), or other audio after a restore.
 - The track or its source leaves the document.
 
 A follower track has the hits of its leader and no detected list.
 
 ## A known limit
 
-The plugin does not see that the page ran a job. A hit that the last round of the plugin gave, that
-a Re-analyze in the page did not give (the page analysed the track without the others), and that
-the next round of the plugin finds again, is taken as a delete and removed. The track then shows
-what the user saw before the round, which is the goal of the ticket; it is not the plain result of
-the round.
+Closed by #692 (`m692-page-deletes.md`): the plugin sees the jobs of the page now, and a content update with the same samples
+keeps the deletes. What stays: a hit that the user placed or kept is never taken as a delete, and a delete in the range of a
+re-analyzed selection ends with that range.
 
 ## The report
 
