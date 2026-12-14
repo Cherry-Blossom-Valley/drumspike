@@ -208,6 +208,7 @@ function hostApply() {
   document.body.classList.toggle("host", on);
   let st = document.getElementById("hostStyle");
   hostPlaceInfoLine(on);
+  for (const id of ["ilIndex", "ilTime", "ilVel"]) { const f = document.getElementById(id); if (f && f.closest(".ilf")) f.closest(".ilf").classList.toggle("ilKeep", on); }   // #689: the three fields of a hit in a DAW (style.css hides the others)
   if (!on) {
     if (st) st.remove();
     const e0 = document.getElementById("exportAllBtn");
@@ -283,12 +284,21 @@ function hostAudioChanged(keys) {
    when the window grows again the page puts back what it changed, unless the user has changed it since. The class
    hostLow on <body> compacts the empty state (style.css, host mode only). */
 const HOST_LOW_H = 520;
-const HOST_FIT = { low: false, mem: null, busy: false, touched: {} };
+/* #689: under HOST_STRIP_H (a strip of 180 points in LUNA) the small height gets lower lanes (STRIP_LANES, inspector.js) and the header strips are one line, so two rows are whole. */
+const HOST_STRIP_H = 260;
+const HOST_FIT = { low: false, strip: false, mem: null, busy: false, touched: {} };
 function hostFitTouch(what) { if (hostMode() && HOST_FIT.low && !HOST_FIT.busy) HOST_FIT.touched[what] = true; }   // the user changed it while the window was low
 function hostFit() {
   if (!hostMode()) return;
-  const low = innerHeight < HOST_LOW_H;
+  const low = innerHeight < HOST_LOW_H, strip = innerHeight < HOST_STRIP_H;
   document.body.classList.toggle("hostLow", low);
+  document.body.classList.toggle("hostStrip", strip);
+  if (strip !== HOST_FIT.strip) {   // #689: the lane heights of the small height change; the page sizes them again
+    HOST_FIT.strip = strip; HOST_FIT.busy = true;
+    if (S.trackHeight === "small") setTrackHeight("small", false);
+    HOST_FIT.busy = false;
+    invalidate(F.SIZE | F.VIEW);
+  }
   if (low === HOST_FIT.low) return;
   HOST_FIT.low = low;
   if (low) {

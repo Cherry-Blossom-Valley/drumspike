@@ -56,7 +56,7 @@ function hitNo(track, index) {
 function updateStatus() {   // P3-14b: the status bar is short; the info line has the details
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
-  $("#stSel").textContent = e ? `${trackLabel(S.sel.track)}: hit ${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}` : "no selection";
+  $("#stSel").textContent = e ? `${trackLabel(S.sel.track)}: hit ${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}` : hostMode() ? "" : "no selection";   // #689: a DAW strip says nothing without a selection
   ensureSelTrack();   // P4-39c
   hostIntroRefresh();   // #644: the first-open line names the step of the tracks as they are now (host mode only)
   drawInfo();
@@ -161,6 +161,7 @@ function drawInfo() {
   const lm = lyLayer(S.sel.track) ? lyMatchOf(S.sel.track, e.t) : null, mf = $("#ilMatchF");   // P4-7b: the layer match of the hit
   ilSet("ilMatch", lm ? `${lm.match === null ? "-" : lm.match.toFixed(2)}${lm.uncertain ? " uncertain" : ""}${lm.sign !== null && LY.align[S.sel.track] && lm.sign !== (LY.align[S.sel.track].polarity === "inverted" ? -1 : 1) ? " flip" : ""}` : "");
   if (mf.classList.contains("hidden") === !!lm) mf.classList.toggle("hidden", !lm);
+  if (hostMode()) HT.infoTip();   // #689: in a DAW the strip shows Hit, Time and Velocity; the other fields are the tooltip
 }
 function setInfoLine(on) {   // View > Show Info Line
   SETTINGS().ui.infoLine = !!on; saveSettings();

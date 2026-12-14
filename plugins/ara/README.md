@@ -112,6 +112,11 @@ service of the ARA document. The design, the threads and the measured results ar
   line, and one message after the DAW changed the audio of a track (the page event `plugin-reload` carries the keys of those tracks as `audio`,
   the `job` row as `audio_changed`). The rules, the list of places and the hand check are in `docs/design/daw-plugin/m1d1-leftovers.md`; the
   stage is `editor-leftovers` (fault runs `left-key`, `no-audio-reason`).
+- A calm strip (#689): in a DAW the top bar does not repeat what the DAW owns. Play, stop, follow, the counters, the nudge value, snap, the zoom list, the brand icon and the dirty dot are
+  hidden (they stay in the menu button and on their keys), and the Inspector toggle is hidden in a low window. The document line is a text of the status bar; with no track the lanes
+  carry the one text. A selected hit shows Hit, Time and Velocity (the rest is the tooltip). A row header says "snare · D2" (the note number and the hit count are its tooltip). A track error
+  has at most 40 characters after the DAW name (`firstopen::SHORT_MAX`); the long explanation is the row field `tip`. Under 260 points the small height has lower lanes, so two rows are whole at
+  900 x 180; the stage `editor-geometry` measures it (part `editor-geometry-strip`, fault run `old-strip`).
 - The web view uses a non-persistent data store: the page keeps no settings between two
   openings of the editor (open point: wry 0.57 cannot place a persistent store in the cache folder).
 

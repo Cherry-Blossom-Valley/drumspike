@@ -7211,7 +7211,7 @@ def stage_editor_hit_fault() -> bool:
                      "a run with no page report fails with 'no usable run'") and ok
 
 
-GEO_PARTS = ["editor-geometry-span", "editor-geometry-store", "editor-geometry-window"]
+GEO_PARTS = ["editor-geometry-span", "editor-geometry-store", "editor-geometry-window", "editor-geometry-strip"]
 
 
 def geometry_parts(rc: int, rep: dict) -> dict:
@@ -7240,7 +7240,11 @@ def geometry_parts(rc: int, rep: dict) -> dict:
             short.append(f"{st['name']}: only {n_here} lane(s) with a line in the view, the step proves nothing")
     lo, hi = next((s for s in steps if s["name"] == "window-low"), {}), next((s for s in steps if s["name"] == "window-high"), {})
     win_ok = bool(rep.get("went_low")) and bool(rep.get("went_high")) and lo.get("win", [0, 9999])[1] < 520 and lo.get("low") is True and hi.get("win", [0, 0])[1] >= 520 and hi.get("low") is False
+    sp = rep.get("strip") or {}
+    strip_ok = bool(sp.get("went")) and 850 <= sp.get("win", [0, 0])[0] <= 950 and 170 <= sp.get("win", [0, 0])[1] <= 190 and sp.get("whole", 0) >= 2 and "hostStrip" in str(sp.get("class"))
     return {
+        "editor-geometry-strip": (strip_ok, f"in a strip of {sp.get('win')} points {sp.get('whole')} of {sp.get('rows')} track rows lie whole in the lanes area {sp.get('lanes')} (want at least 2; "
+                                  f"body class {sp.get('class')!r})" + ("; fewer than two whole rows: the old layout (one row of 90 px fits)" if sp.get("whole", 0) < 2 else "")),
         "editor-geometry-span": (not short, f"after {len(steps)} steps (zoom, track height, a row with its own height, the window below and above 520 px) the lines of the hits span the whole lane on {checked} lanes"
                                  if not short else "the lines span only part of the lane: " + "; ".join(short[:4])),
         "editor-geometry-store": (not store, "the store of every lane canvas is as high as its box" if not store else "the canvas store is not the lane size: " + "; ".join(store[:3])),
@@ -7259,6 +7263,8 @@ def stage_editor_geometry() -> bool:
 def stage_editor_geometry_fault() -> bool:
     rc, _rows, rep = lane_runs("editor-fault-geometry", "geometry", {"DS_ARA_EDITOR_FAULT": "stale-geometry"})
     ok = fault_reason("editor-geometry-fault-stale", geometry_parts(rc, rep), "editor-geometry-span", "the page measures the rows after it drew them and does not draw again (the page before #559)", "the lines span only part")
+    rc, _rows, rep = lane_runs("editor-fault-geometry-strip", "geometry", {"DS_ARA_EDITOR_FAULT": "old-strip"})
+    ok = fault_reason("editor-geometry-fault-strip", geometry_parts(rc, rep), "editor-geometry-strip", "the lane heights of the strip are the old small height (34 + 56 px)", "fewer than two whole rows") and ok
     parts = geometry_parts(2, {})
     return pass_fail("editor-geometry-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
                      "a run with no page report fails with 'no usable run'") and ok
@@ -8006,7 +8012,7 @@ def fo_limit_parts(run: dict) -> dict:
         return bad
     tl, rep = run["rep"]["timeline"], run["rep"]
     nm = FO_NAMES[1]
-    text = f"{nm}: reading or analysing took too long. Press Retry."
+    text = f"{nm}: reading or analysing took too long"   # #689: the strip is short; the tooltip has "Press Retry."
     seen = fo_first(tl, lambda s: any(r["text"] == text and r["retry"] for r in s.get("rows", [])))
     reading = fo_first(tl, lambda s: fo_row_text(s, f"{nm}: reading the audio"))
     ans = rep.get("answers") or [{}]
@@ -8121,7 +8127,7 @@ def offline_parts(run: dict) -> dict:
         wait is not None,
         f"a source that the host gave no audio shows {nm!r} as waiting for the audio from your DAW"
         + ("" if wait else f": never shown: the old empty state (the line says {first_line!r}, lanes {tl[len(tl) // 2].get('lanes', '')[:60]!r})"))
-    off_text = f"{nm}: the DAW gives no audio for this track. In the DAW, make sure the clip is on a track and its audio file is present, then press Retry."
+    off_text = f"{nm}: the DAW gives no audio"   # #689: short in the strip (at most 40 characters after the name); the tooltip has what to do in the DAW
     off = fo_first(tl, lambda s: any(r["text"] == off_text and r["retry"] for r in s.get("rows", [])))
     gap = (off["t"] - wait["t"]) if (off and wait) else None
     parts["editor-firstopen-offline"] = (
@@ -8160,9 +8166,10 @@ def failed_parts(run: dict) -> dict:
     parts: dict = {}
     fs = fo_first(tl, lambda s: any(r["text"].startswith(f"{nm}: ") and r["retry"] for r in s.get("rows", [])))
     text = next((r["text"] for r in (fs or {}).get("rows", []) if r["text"].startswith(f"{nm}: ")), "")
+    tip = next((r.get("tip", "") for r in (fs or {}).get("rows", []) if r["text"].startswith(f"{nm}: ")), "")
     parts["editor-firstopen-failed"] = (
-        fs is not None and "the analysis did not finish" in text and text.endswith("Press Retry.") and "1 of 4 tracks needs attention." == fs.get("line") and not fs.get("retry_all"),
-        f"a track that failed shows its reason in plain words and Retry: {text!r} (want the reason 'the analysis did not finish' and 'Press Retry.' - no reason if it says only failed); "
+        fs is not None and text == f"{nm}: the analysis did not finish" and len(text) - len(f"{nm}: ") <= 40 and tip.endswith("Press Retry.") and "1 of 4 tracks needs attention." == fs.get("line") and not fs.get("retry_all"),
+        f"a track that failed shows its reason in plain words (at most 40 characters) and Retry: {text!r}, tooltip {tip!r} (want the reason 'the analysis did not finish' and a tooltip that ends 'Press Retry.' - no reason if it says only failed); "
         f"line {(fs or {}).get('line')!r}; Retry all shown {(fs or {}).get('retry_all')} (want no, only one row failed)")
     ans = rep.get("answers") or [{}, {}]
     before, after = rep.get("before") or {}, rep.get("after") or {}
@@ -8198,7 +8205,7 @@ def stale_parts(run: dict) -> dict:
     key = track_names(FILES)[3]
     parts: dict = {}
     fs = fo_first(tl, lambda s: any(r["text"].startswith(f"{nm}: ") and r["retry"] for r in s.get("rows", [])))
-    text = next((r["text"] for r in (fs or {}).get("rows", []) if r["text"].startswith(f"{nm}: ")), "")
+    text = next((r.get("tip") or r["text"] for r in (fs or {}).get("rows", []) if r["text"].startswith(f"{nm}: ")), "")   # #689: the tooltip holds the long text with the note about the hits of before
     edited = rep.get("edited") or {}
     after = rep.get("after") or {}
     kept = False
