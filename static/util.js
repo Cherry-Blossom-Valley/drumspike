@@ -34,7 +34,7 @@ function askConfirm(o) {
     const acts = $("#confirmActions"); acts.innerHTML = "";
     for (const b of confirmButtonOrder(o.buttons)) {
       const btn = document.createElement("button"); btn.className = "btn" + (b.cls ? " " + b.cls : ""); btn.textContent = b.label; btn.dataset.act = b.act;
-      if (confirmIsDanger(b)) { btn.dataset.danger = "1"; btn.style.cssText = "background:var(--red,#e5534b);border-color:var(--red,#e5534b);color:#fff"; }   // style.css is not edited here (#691): the colour is the page's own --red
+      if (confirmIsDanger(b)) { btn.dataset.danger = "1"; btn.style.cssText = "background:var(--danger);border-color:var(--danger);color:#fff"; }   // style.css is not edited here (#691): the colour is the page's own --red
       btn.onclick = () => { m.classList.add("hidden"); resolve(b.act); };
       acts.appendChild(btn);
     }

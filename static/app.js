@@ -30,7 +30,9 @@ let _eid = 0;
 function newId(){ return "n" + (++_eid); }
 
 /* manual/edited hits: added by hand, or moved away from their detected position */
-const MANUAL_COLOR = "#ff4fd8";
+/* #687: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const CSS_TOKEN = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const MANUAL_COLOR = CSS_TOKEN("--edited", "#ff4fd8"), PLAYHEAD_COLOR = CSS_TOKEN("--playhead", "#ff9f43");
 function isManual(e) { return !!e.added || (e.orig !== undefined && Math.abs(e.t - e.orig) > 1e-9); }
 /* a kept hit: manual, a hand velocity or a restored hit (`edited: true`), or one of the user's
    per-hit overrides of #242 (`keep`/`deactivated`) — the page's copy of edit::is_kept
@@ -424,10 +426,10 @@ function drawOverview() {
   ctx.strokeStyle = "#4da3ff"; ctx.strokeRect(x0+0.5, 0.5, x1-x0-1, H-1);
   ctx.fillStyle = "#4da3ff"; ctx.fillRect(x0-1, 0, 3, H); ctx.fillRect(x1-2, 0, 3, H);
   const px = S.playhead/maxD*W;
-  ctx.strokeStyle = "#ff9f43"; ctx.lineWidth = 1.5;
+  ctx.strokeStyle = PLAYHEAD_COLOR; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(px,0); ctx.lineTo(px,H); ctx.stroke();
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#ff9f43";
+  ctx.fillStyle = PLAYHEAD_COLOR;
   ctx.beginPath(); ctx.moveTo(px-5,0); ctx.lineTo(px+5,0); ctx.lineTo(px,7); ctx.closePath(); ctx.fill();
 }
 

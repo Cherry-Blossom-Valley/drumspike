@@ -18,7 +18,7 @@
    place; click a value and press Delete: remove it. */
 const TM = { map: null, isDefault: true, host: false, grid: null, gridOn: false, vis: { tempo: false, meter: false, beats: false, markers: false }, cans: null,
   ui: { tempo: null, meter: null, beats: null, markers: null, grid: null }, sel: null, edit: null, chain: Promise.resolve(), pending: 0, mk: {}, widths: new Map(), mctx: null,
-  col: { bar: "rgba(138,147,163,0.34)", beat: "rgba(138,147,163,0.14)", sub: "rgba(138,147,163,0.07)", text: "#cdd3de", dim: "#7d8593", accent: "#4da3ff", line: "#2c313c", orange: "#ff9f43" } };
+  col: { bar: "rgba(138,147,163,0.34)", beat: "rgba(138,147,163,0.14)", sub: "rgba(138,147,163,0.07)", text: "#cdd3de", dim: "#7d8593", accent: "#4da3ff", line: "#2c313c", marker: "#ff9f43" } };
 const TM_KINDS = ["tempo", "meter", "beats", "markers"], TM_H = 18;
 const TM_SETTING = { tempo: "ruler_tempo", meter: "ruler_meter", beats: "ruler_beats", markers: "ruler_markers", grid: "grid_lines" };
 const TM_NAME = { tempo: "Tempo ruler", meter: "Meter ruler", beats: "Bars|Beats ruler", markers: "Markers ruler", grid: "Bar and beat grid" };
@@ -32,7 +32,7 @@ const tmMeterText = m => `${m[0]}/${m[1]}`;
 function tmColors() {   // outside the frame: getComputedStyle is a layout read
   const cs = getComputedStyle(document.documentElement), get = (n, d) => cs.getPropertyValue(n).trim() || d;
   TM.col = { bar: get("--grid-bar", TM.col.bar), beat: get("--grid-beat", TM.col.beat), sub: get("--grid-sub", TM.col.sub), text: get("--text", TM.col.text), dim: get("--dim", TM.col.dim),
-    accent: get("--accent", TM.col.accent), line: get("--line", TM.col.line), orange: get("--orange", TM.col.orange) };
+    accent: get("--accent", TM.col.accent), line: get("--line", TM.col.line), marker: get("--marker", TM.col.marker) };
 }
 function tmInit() {   // at boot: the canvases and the events of the rulers
   if (TM.cans) return;
@@ -241,7 +241,7 @@ function drawMarkerRuler(kind, c) {
     const x = Math.round(tToX(it.t, W)) + 0.5;
     if (x > W) break;
     const on = it.id === selId;
-    ctx.strokeStyle = on ? col.accent : (kind === "markers" ? col.orange : col.dim);
+    ctx.strokeStyle = on ? col.accent : (kind === "markers" ? col.marker : col.dim);
     ctx.fillStyle = on ? col.accent : col.text;
     ctx.beginPath(); ctx.moveTo(x, 2); ctx.lineTo(x, H); ctx.stroke();
     if (kind === "markers") {   // a flag: the marker's note, or its number
