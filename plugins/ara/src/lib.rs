@@ -8615,7 +8615,7 @@ mod tests {
         assert_eq!(r["hits"], json!(3));
         assert_eq!(r["old_hits"], json!(true));
         assert!(
-            r["text"].as_str().unwrap().ends_with("The hits shown are from before."),
+            r["tip"].as_str().unwrap().ends_with("The hits shown are from before."), // #689: the long explanation is the tooltip
             "{r}"
         );
     }

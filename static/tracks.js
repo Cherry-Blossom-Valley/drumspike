@@ -65,7 +65,7 @@ function buildTrackDOM() {
         <div class="thead" title="${hostMode() ? "Click: select the track (the Inspector shows it). Right-click: Re-analyze" : "Click: select the track (the Inspector shows it). Drag: reorder. Right-click: Export…, Re-analyze, Reset Volume and Pan"}">
           <span class="tstrip" style="background:${t.color}"></span>
           <div class="tname"></div>
-          <div class="tnote">${t.role} · <span class="nnote">${nameFromNote(t.note)}</span> (${t.note})<span class="tfollow"></span></div>
+          <div class="tnote">${t.role} · <span class="nnote">${nameFromNote(t.note)}</span>${hostMode() ? "" : ` (${t.note})`}<span class="tfollow"></span></div>
           <div class="tctl">
             <button class="btn mini bMute" title="Mute (Track > Mute Selected Track, Shift+M)">M</button>
             <button class="btn mini bSolo" title="Solo (Track > Solo Selected Track, Shift+S)">S</button>
@@ -92,7 +92,7 @@ function buildTrackDOM() {
     const tn = row.querySelector(".tname");   // C1: name as text node — no HTML injection
     const nm = document.createElement("span"); nm.className = "tnm"; nm.textContent = trackLabel(name); nm.title = trackLabel(name);   // #558: a host shows the name of its track; the key stays the name
     tn.appendChild(nm);
-    if (hostMode()) row.querySelector(".tnote").title = "Click: set the role and the MIDI note of this track";   // #652
+    if (hostMode()) hostNoteTip(row, t);   // #652, #689
     setHeadIcon(row, t.role);   // 0.9.3: the role icon left of the name
     // P3-14c: the header is compact; the 🔗 badge and the hit counts are in the Inspector (source state, Detected, Edited)
     if (t.offline) {
@@ -286,6 +286,13 @@ function setHeadIcon(row, role) {   // the drawing sits right-aligned in the hea
   if (t && t.color) s.style.color = t.color;
   th.appendChild(s);
 }
+/* #689: the tooltip of the role line in a DAW: what a click does, the MIDI note number and the hit count (the line itself is "snare · D2"). */
+function hostNoteTip(row, t) {
+  const n = row.querySelector(".hostCount"), c = n && n.textContent ? ` ${n.textContent}.` : "";
+  const tip = `Click: set the role and the MIDI note of this track. MIDI note ${t.note}.${c}`;
+  const el = row.querySelector(".tnote");
+  if (el && el.title !== tip) el.title = tip;
+}
 function roleLineText(t) { return `${t.role} · ${nameFromNote(t.note)} (${t.note})` + (t.follows ? ` · follows ${trackLabel(t.follows)}` : ""); }
 function followerLocked(name) {   // true (with the message) when the track's hits are derived from another track
   const t = S.tracks[name];
@@ -298,7 +305,7 @@ function refreshHeadRole(name) {   // the role line of the header, and the Inspe
   if (row && t) {
     setHeadIcon(row, t.role);   // 0.9.3: a role change swaps the icon at once
     row.querySelector(".nnote").textContent = nameFromNote(t.note);
-    if (hostMode()) { const nn = row.querySelector(".nnote").nextSibling; if (nn && nn.nodeType === 3) nn.textContent = ` (${t.note})`; }   // #652: the header opens the note, so its number follows too
+    if (hostMode()) hostNoteTip(row, t);   // #689: no number in brackets in the header (role and note name); the number is in the tooltip with the count
     row.querySelector(".tfollow").textContent = t.follows ? ` · follows ${trackLabel(t.follows)}` : "";   // textContent: a track name is data
     row.classList.toggle("follower", !!t.follows);
   }

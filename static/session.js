@@ -92,7 +92,7 @@ async function openProjectPath(path) {
   if (!await guardDirty("open another project")) return false;
   try {
     const r = await B.openProject(path);
-    await useProject(r); setMsg(`opened ${r.name}`); return true;
+    await useProject(r); if (!hostMode()) setMsg(`opened ${r.name}`); return true;   // #689: in a DAW the host opened it: no text in the strip
   } catch(e) { setMsg(`open failed: ${e.message}`, "error"); return false; }
 }
 async function closeProject(sid, name) {

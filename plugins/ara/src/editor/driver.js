@@ -660,7 +660,7 @@
     var before = null, after = null, edited = null, seenAttention = false, pressAt = 0, attentionAt = 0, answers2 = null;
     function dom() {
       var line = document.getElementById("hstLine"), rows = [].map.call(document.querySelectorAll("#lanesScroll .hostState, #lanesScroll .hostCard"), function (e) {
-        return { row: e.dataset.row, state: e.dataset.state, text: e.querySelector(".hstRowText").textContent, retry: !!e.querySelector(".hstRetry") };
+        return { row: e.dataset.row, state: e.dataset.state, text: e.querySelector(".hstRowText").textContent, tip: e.title, retry: !!e.querySelector(".hstRetry") };   // #689: the long explanation is the tooltip
       });
       return { line: line ? line.querySelector(".hstText").textContent : null, lstate: line ? line.dataset.state : null, retry_all: !!(line && line.querySelector(".hstRetryAll")),
         rows: rows, lanes: String(document.getElementById("lanesScroll").innerText || "").slice(0, 400), tracks: (S.order || []).length, writes: HST.writes,
@@ -1234,7 +1234,16 @@
     hostAsk("host-high"); var high = await until(function () { return innerHeight >= 520; }, 30000);
     await rec("window-high");
     setTrackHeight("medium"); centre(); await rec("high-track-medium");
-    post({ kind: "geometry", visibility: document.visibilityState, went_low: low, went_high: high, steps: steps });
+    /* #689: the strip of 900 x 180 points: two track rows are whole (the rows lie inside the lanes area). The fault run old-strip puts the lane heights of the
+       small height back to the old 34 + 56 px, so one row only is whole. */
+    hostAsk("host-strip"); var strip = await until(function () { return innerHeight < 260; }, 30000);
+    if (T.fault === "old-strip") { STRIP_LANES.spike = 34; STRIP_LANES.wave = 56; setTrackHeight("small", false); }
+    await rec("window-strip");
+    var lanesBox = document.getElementById("lanesScroll").getBoundingClientRect(), stripRows = [].map.call(document.querySelectorAll(".track"), function (e) { var r = e.getBoundingClientRect(); return { t: r.top, b: r.bottom, shown: r.height > 0 }; })
+      .filter(function (r) { return r.shown; });
+    var stripWhole = stripRows.filter(function (r) { return r.t >= lanesBox.top - 1 && r.b <= lanesBox.bottom + 1; }).length;
+    post({ kind: "geometry", visibility: document.visibilityState, went_low: low, went_high: high, steps: steps,
+      strip: { went: strip, win: [innerWidth, innerHeight], whole: stripWhole, rows: stripRows.length, lanes: [Math.round(lanesBox.top), Math.round(lanesBox.bottom)], class: document.body.className } });
   }
   /* Mode menu: the menu button of the page in host mode: the commands, the settings, a view option, the keyboard and the low window. */
   async function menuRun() {

@@ -275,6 +275,22 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// The longest short text of a track error (#689): the strip of a row says this much, the rest is the tooltip.
+pub const SHORT_MAX: usize = 40;
+
+/// The short reason of a failure (at most `SHORT_MAX` characters; the Retry button is next to it).
+fn reason_short(fail: Option<Fail>) -> &'static str {
+    match fail {
+        Some(Fail::Read) => "the DAW did not hand over the audio",
+        Some(Fail::AccessOff) => "the DAW stopped giving audio",
+        Some(Fail::Round) => "the analysis did not finish",
+        Some(Fail::Stopped) => "the analysis stopped unexpectedly",
+        Some(Fail::TimedOut) => "reading or analysing took too long",
+        _ => "the audio did not arrive in time",
+    }
+}
+
+/// The long explanation of a failure: the tooltip of the strip.
 fn reason(fail: Option<Fail>) -> &'static str {
     match fail {
         Some(Fail::Read) => {
@@ -288,23 +304,40 @@ fn reason(fail: Option<Fail>) -> &'static str {
     }
 }
 
-/// The text of a row (the DAW name first, plain words).
+/// The short body of a row text: what the strip shows after the DAW name. A track error has at most `SHORT_MAX` characters.
 #[must_use]
-pub fn row_text(r: &Row, fault: Fault) -> String {
-    let n = &r.name;
-    let body = match r.state {
+pub fn row_body(r: &Row, fault: Fault) -> String {
+    match r.state {
         State::Waiting => "waiting for the audio from your DAW".to_string(),
         State::Asking => "asking the DAW for the audio".to_string(),
         State::Reading => "reading the audio".to_string(),
         State::Analysing => "analysing".to_string(),
         State::Done if r.hits == 0 => "no hits found: check the role and the threshold".to_string(),
         State::Done => plural(r.hits, "hit", "hits"),
+        State::Offline => "the DAW gives no audio".to_string(),
+        State::Failed if fault.no_reason => "failed".to_string(),
+        State::Failed => reason_short(r.fail).to_string(),
+    }
+}
+
+/// The text of a row (the DAW name first, plain words, short).
+#[must_use]
+pub fn row_text(r: &Row, fault: Fault) -> String {
+    format!("{}: {}", r.name, row_body(r, fault))
+}
+
+/// The tooltip of a row: the long explanation of a track error (what to do in the DAW), else the text.
+#[must_use]
+pub fn row_tip(r: &Row, fault: Fault) -> String {
+    let n = &r.name;
+    let body = match r.state {
         State::Offline => {
             "the DAW gives no audio for this track. In the DAW, make sure the clip is on a track and its audio file is present, then press Retry."
                 .to_string()
         }
         State::Failed if fault.no_reason => "failed. Press Retry.".to_string(),
         State::Failed => reason(r.fail).to_string(),
+        _ => return row_text(r, fault),
     };
     let tail = if r.old_hits && r.hits > 0 && r.retry() {
         format!(
@@ -451,7 +484,7 @@ impl States {
             "doc": {"state": d.state, "text": d.text, "n": d.n, "m": d.m, "hits": d.hits, "attention": d.attention},
             "rows": self.rows.iter().map(|r| json!({
                 "id": r.id, "name": r.name, "srcs": r.srcs, "state": r.state.name(),
-                "text": row_text(r, f), "hits": r.hits, "old_hits": r.old_hits, "retry": r.retry(),
+                "text": row_text(r, f), "tip": row_tip(r, f), "hits": r.hits, "old_hits": r.old_hits, "retry": r.retry(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -575,7 +608,7 @@ mod tests {
             s.rows[0].old_hits,
             "the hits from before stay and are said to be from before"
         );
-        assert!(row_text(&s.rows[0], Fault::default()).contains("The hits shown are from before."));
+        assert!(row_tip(&s.rows[0], Fault::default()).contains("The hits shown are from before."));
     }
 
     #[test]
@@ -632,6 +665,54 @@ mod tests {
             for w in ["source", "round", "sid", "relink", "/"] {
                 assert!(!t.contains(w), "{t}");
             }
+        }
+    }
+
+    /// #689: the strip of a row with a track error says at most 40 characters after the DAW name; the long explanation (what to do in the DAW) is the tooltip.
+    #[test]
+    fn a_track_error_text_has_at_most_40_characters_and_the_tooltip_holds_the_long_one() {
+        let base = Row {
+            id: "q1".into(),
+            name: "Snare Top".into(),
+            srcs: vec!["a".into()],
+            state: State::Failed,
+            fail: None,
+            hits: 4,
+            old_hits: true,
+            order: (0, 0),
+            dup: false,
+        };
+        let mut cases: Vec<Row> = [
+            Some(Fail::Read),
+            Some(Fail::AccessOff),
+            Some(Fail::Late),
+            Some(Fail::Round),
+            Some(Fail::Stopped),
+            Some(Fail::TimedOut),
+            None,
+        ]
+        .into_iter()
+        .map(|fail| Row { fail, ..base.clone() })
+        .collect();
+        cases.push(Row {
+            state: State::Offline,
+            ..base.clone()
+        });
+        for r in &cases {
+            let body = row_body(r, Fault::default());
+            assert!(
+                body.chars().count() <= SHORT_MAX,
+                "{} chars: {body}",
+                body.chars().count()
+            );
+            let text = row_text(r, Fault::default());
+            assert_eq!(text, format!("Snare Top: {body}"));
+            let tip = row_tip(r, Fault::default());
+            assert!(
+                tip.chars().count() > body.chars().count(),
+                "the tooltip explains more: {tip}"
+            );
+            assert!(tip.contains("Retry"), "{tip}");
         }
     }
 

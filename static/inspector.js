@@ -277,15 +277,21 @@ function toggleInspector() { setInspector(!S.inspector); setMsg(S.inspector ? "I
    step through the list; Small, Medium and Large are radio items. */
 const TRACK_HEIGHTS = { small: { spike: 34, wave: 56 }, medium: { spike: 34, wave: 120 }, large: { spike: 34, wave: 240 } };
 const HEIGHT_ORDER = ["small", "medium", "large"];
+/* #689: a DAW strip under HOST_STRIP_H (state.js) is so low that the small height (34 + 56 px) fits one row only; the strip gives the small height its own, lower lanes so two rows fit
+   at 900 x 180. Host mode only (HOST_FIT.strip is false with the mode off). */
+const STRIP_LANES = { spike: 16, wave: 34 };
+function baseHeights(name) {
+  return hostMode() && HOST_FIT.strip && name === "small" ? STRIP_LANES : TRACK_HEIGHTS[name] || TRACK_HEIGHTS.medium;
+}
 function laneHeights() {
-  const h = TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium;
+  const h = baseHeights(S.trackHeight);
   return HT.waveFill > h.wave ? { spike: h.spike, wave: HT.waveFill } : h;   // #652: in a DAW the rows may fill the panel (HT.fill; 0 with the mode off)
 }
 function setTrackHeight(name, save) {
   if (!TRACK_HEIGHTS[name]) return false;
   hostFitTouch("trackHeight");
   S.trackHeight = name;
-  const h = TRACK_HEIGHTS[name], st = document.documentElement.style;
+  const h = baseHeights(name), st = document.documentElement.style;
   st.setProperty("--spike-h", `${h.spike}px`); st.setProperty("--wave-h", `${h.wave}px`);
   st.setProperty("--tart-size", name === "large" ? "65px" : "54px");   // #9: the header drawing scales with the height
   HT.waveFill = 0;   // #652: the fill is measured again after the new height (the observer of the geometry)

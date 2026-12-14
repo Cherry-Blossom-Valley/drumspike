@@ -1367,6 +1367,11 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                             true,
                         );
                         resized = 2;
+                    } else if resized == 2 && count_rows("page_report", Some("host-strip")) > 0 {
+                        // #689: a strip of 900 x 180 points (the frame is 32 points higher: the title bar)
+                        window
+                            .setFrame_display(NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(900.0, 212.0)), true);
+                        resized = 3;
                     }
                     let asked = count_rows("page_report", Some("host-click"));
                     if asked > clicks_done {

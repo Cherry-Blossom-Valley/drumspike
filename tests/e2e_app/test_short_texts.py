@@ -59,6 +59,10 @@ def test_the_empty_status_line_says_no_hit_selected_and_the_key_hint_is_its_tool
     page = request.getfixturevalue(mode)
     page.evaluate("() => { S.sel = null; updateStatus(); }")
     empty = page.locator("#ilEmpty")
+    if mode == "host":   # #689: a DAW strip says nothing without a selection
+        assert empty.is_hidden()
+        assert page.evaluate("() => document.getElementById('infoLine').parentNode.id === 'statusbar'")
+        return
     assert empty.is_visible()
     assert empty.inner_text() == "No hit selected"
     assert empty.get_attribute("title") == KEY_HINT

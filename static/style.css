@@ -688,7 +688,6 @@ body.host .thead .tnote { cursor: pointer; }
 body.host .thead .tnote:hover { color: var(--text); text-decoration: underline; }
 /* #652 finding 6: the count of hits in the row header; the line "The track is ready: N hits" leaves the layout once the track is ready (it stays in the page for a screen reader and for the plugin check) */
 body.host .hostCount { margin-left: 8px; color: var(--dim); font-size: 10px; white-space: nowrap; }
-body.host .hstLine[data-state="done"] { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* #655: the lower edge of a row is also a grab zone below the row (the row border and 4 px under it): a drag from 1 px below the edge did nothing, 2 px above it worked.
    The zone is a child of the row (the lanes clip their own children); under the last row it lies in the padding of the list. */
@@ -705,3 +704,26 @@ body.host #statusbar #hostIntro:hover { background: var(--accent); color: #fff; 
 #hdMenu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 5px 10px; cursor: pointer; font: inherit; white-space: normal; }
 #hdMenu button:hover:not(:disabled), #hdMenu button:focus-visible { background: var(--accent); color: #fff; outline: none; }
 #hdMenu button:disabled { opacity: .45; cursor: default; }
+
+/* #689: a calm strip in a DAW (host mode only; the standalone page has none of these rules). The DAW owns the transport, the counters and the zoom, so the strip
+   does not repeat them: play, stop, follow, the counters, the nudge value, snap, the zoom list, the brand icon and the dirty dot. Each stays reachable: the
+   menu button (Transport, View, Edit, Hits) and the keys (Space, F, J, 1 to 6). Below the low-height limit the Inspector toggle goes too (the Inspector is off there). */
+body.host .transport, body.host #playBtn, body.host #stopBtn, body.host #followBtn, body.host #snapTgl, body.host #zoomSel, body.host .timebox,
+body.host #nudgeSel, body.host .logo, body.host #dirtyDot { display: none !important; }
+body.host.hostLow #inspectorBtn { display: none; }
+/* the document line sits in the status bar (hostLineInit in state.js moves it): one slim text, no row of its own; the zero-track state shows the text of the lanes instead */
+body.host #statusbar .hstLine { flex: 0 1 auto; min-width: 0; padding: 0; background: none; border: 0; font-size: inherit; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; gap: 8px; }
+body.host #statusbar .hstLine .hstText { overflow: hidden; text-overflow: ellipsis; }
+body.host #statusbar .hstLine[data-state="attention"], body.host #statusbar .hstLine[data-state="error"] { background: none; color: #e06050; }
+body.host #statusbar .hstLine[data-state="nocip"] { display: none; }
+body.host #statusbar .hstLine .hstRetryAll { flex: none; }
+/* no empty texts in a DAW: "no selection" and "No hit selected" say nothing; the hit info is Hit, Time and Velocity, the rest is its tooltip (HT.infoTip) */
+body.host #ilEmpty { display: none; }
+body.host #stSel { display: none; }   /* the Hit field of the info line says it; the track name is in its tooltip */
+body.host #ilFields > .ilf:not(.ilKeep) { display: none; }
+/* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
+body.host .hostCount { display: none; }
+/* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */
+body.host.hostStrip .hostState { margin-top: 0; padding: 1px 6px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.host.hostStrip #topbar { padding: 1px 6px; }
+body.host.hostStrip #topbar .btn.icon { height: 26px; }
