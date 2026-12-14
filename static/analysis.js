@@ -68,8 +68,8 @@ let pendingRASel = null;   // the range of a Re-analyze Selection waiting for th
 function reanalyzeSelected() {
   if (!needProject()) return;
   const s = LN.sel && LN.sel.t1 > LN.sel.t0 ? LN.sel : null;
-  if (!s) { setMsg("no range selected: drag a wave lane first"); return; }
-  if (analysisRunning) { setMsg("analysis already running — wait for it to finish"); return; }
+  if (!s) { setMsg("No range selected"); return; }
+  if (analysisRunning) { setMsg("Analysis is already running"); return; }
   if (followerLocked(s.track)) return;
   shSerial(async () => {
     if (hasPendingWrite(s.track)) await settleEvents(s.track);
@@ -79,8 +79,8 @@ function reanalyzeSelected() {
       const stored = Array.isArray(r) ? r : (r && r.events) || [];
       inside = stored.filter(e => e.t >= s.t0 - 1e-9 && e.t <= s.t1 + 1e-9).length;
       kept = stored.filter(e => e.t >= s.t0 - 1e-9 && e.t <= s.t1 + 1e-9 && isKept(e)).length;
-    } catch (e) { setMsg(`re-analyze: ${errText(e)}`, "error"); return; }
-    if (!inside) { setMsg(`no hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return; }
+    } catch (e) { setMsg(`Re-analyze: ${errText(e)}`, "error"); return; }
+    if (!inside) { setMsg(`No hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return; }
     if (kept) {   // rule 4: the Keep dialog opens only when edited hits are in the range, and names the range
       $("#reanalyzeMsg").innerHTML = "";
       const p = $("#reanalyzeMsg");
@@ -99,7 +99,7 @@ async function runReanalyzeSelection(s, keep) {
   const name = s.track;
   try {
     const before = (S.events[name] || []).map(e => ({ ...e }));   // the page's copy with ids: the undo step's before
-    setMsg("re-analyzing the range…");
+    setMsg("Re-analyzing the range…");
     const r = await B.reanalyzeSelection(S.sid, name, s.t0, s.t1, !!keep);
     const old = S.events[name] || [];
     S.events[name] = adoptHits(r.events, old, [], []);
@@ -113,7 +113,7 @@ async function runReanalyzeSelection(s, keep) {
     setMsg(r.info + late);   // rule 7: the track, the range and "N hits replaced by M"
     reloadFollowers(Array.isArray(r.followers) ? r.followers : followersOf(name));
     if (INS.name === name) syncInspector(true);
-  } catch (e) { setMsg(`re-analyze failed: ${errText(e)}`, "error"); }
+  } catch (e) { setMsg(`Re-analyze failed: ${errText(e)}`, "error"); }
 }
 function raApplyOp(op, reverse) {   // applyOp: the undo and redo of a Re-analyze Selection (before/after, like a re-pick)
   const st = reverse ? op.before : op.after;
@@ -128,17 +128,17 @@ let pollTimer = null;
 let analysisRunning = false;
 let pendingKeep = false;   // B4, P4-9: the analysis keeps the edited hits (the service merges them); only for the message
 function startAnalysisGo(tracks) {
-  if (!S.order.length) { setMsg("no tracks"); return; }
-  if (analysisRunning) { setMsg("analysis already running — wait for it to finish"); return; }
+  if (!S.order.length) { setMsg("No tracks"); return; }
+  if (analysisRunning) { setMsg("Analysis is already running"); return; }
   const list = tracks || S.order;
   const withEvents = list.filter(n => (S.events[n]||[]).length > 0);
   if (withEvents.length) {
     const keptTotal = withEvents.reduce((a,n) => a + (S.events[n]||[]).filter(isKept).length, 0);
     if (keptTotal === 0) {
       askConfirm({ title: "Re-analyze",
-        msg: `Re-analyzing ${withEvents.length} track(s) overwrites their events (a backup is kept). Continue?`,
-        buttons: [{ act: "go", label: "Re-analyze", cls: "primary" }, { act: "cancel", label: "Cancel" }] })
-        .then(a => { if (a === "go") runAnalysis(list, false); else setMsg("re-analyze cancelled"); });
+        msg: `Re-analyzing ${withEvents.length} track(s) overwrites their hits (a backup is kept). Continue?`,
+        buttons: [{ act: "cancel", label: "Cancel" }, { act: "go", label: "Re-analyze", cls: "primary" }] })
+        .then(a => { if (a === "go") runAnalysis(list, false); else setMsg("Re-analyze cancelled"); });
     } else {
       $("#reanalyzeMsg").innerHTML = "";
       const p = $("#reanalyzeMsg");
@@ -168,7 +168,7 @@ function runAnalysis(list, keepManual) {
   pendingKeep = !!keepManual && list.some(n => (S.events[n]||[]).some(isKept));
   const params = {};
   for (const n of list) params[n] = S.tracks[n].params || defaultParams(S.tracks[n].role);
-  setMsg("analysis queued…");
+  setMsg("Analysis queued…");
   analysisRunning = true; setAnalysisButtons(true);
   showProgress(0, "queued…");
   flushEvents().then(() => B.analyze(S.sid, list, params, !!keepManual))   // P4-9: the service holds the edits, keep_edited merges them
@@ -199,10 +199,10 @@ function pollJob() {
       showProgress(100, bad.length ? `analysis done: ${bad.length} of ${total} failed` : "analysis done");
       setTimeout(hideProgress, bad.length ? 8000 : 1500);
       loadEventsOnly().then(() => refreshTrackMeta()).then(() => {   // P3-18: the params the retry changed, the follows
-        if (kept) setMsgBg("analysis done — edited hits kept");
+        if (kept) setMsgBg("Analysis done — edited hits kept");
         markTrackErrors(st.tracks);
         const weak = weakSignals(st.tracks);   // P3-18: "weak signal: sensitivity raised to ..." or "no hits found"
-        if (bad.length) { setMsgBg(`analysis: ${bad.length} of ${total} tracks failed (${trackLabel(bad[0][0])}: ${bad[0][1]})`, "error"); setMsgDetail(bad[0][2]); }
+        if (bad.length) { setMsgBg(`Analysis: ${bad.length} of ${total} tracks failed (${trackLabel(bad[0][0])}: ${bad[0][1]})`, "error"); setMsgDetail(bad[0][2]); }
         else if (weak.length) { setMsgBg(weak.map(w => w[1]).join("; ")); setMsgDetail(weak.map(w => w[1]).join("\n")); }
       });
     } else hideProgress();   // idle: nothing to show

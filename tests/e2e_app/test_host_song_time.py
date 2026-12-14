@@ -524,7 +524,7 @@ def test_the_nudge_and_the_add_stay_inside_the_clip(host):
     n_b = host.evaluate("([b]) => S.events[b].length", [b])
     # #637: the last sample of the clip holds the nudged hit: an add that lands there adds nothing
     host.evaluate("([b]) => { addHitAt(b, 99, false, HT.clips(S.order[0]).find(c => c.src === b)); }", [b])
-    host.wait_for_function("() => document.getElementById('stMsg').textContent.includes('a hit is already on this sample')")
+    host.wait_for_function("() => document.getElementById('stMsg').textContent.includes('A hit is already on this sample')")
     assert host.evaluate("([b]) => S.events[b].length", [b]) == n_b
     host.evaluate("() => nudgeSelected(-100)")
     host.wait_for_function("([b]) => !S.events[b].some(e => Math.abs(e.t - (2.6 - 1 / 48000)) < 1e-6)", arg=[b])

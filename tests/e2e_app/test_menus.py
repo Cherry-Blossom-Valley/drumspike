@@ -257,9 +257,9 @@ def test_edit_items_delete_add_and_nudge_hits(app, make_project):
     app.evaluate("() => { S.sel = null; S.playhead = 2.25; }")
     select_track(app, None)
     menu(app, "delete_hit")
-    expect(app.locator("#stMsg")).to_have_text("no hit selected")
+    expect(app.locator("#stMsg")).to_have_text("No hit selected")
     menu(app, "nudge_later")
-    expect(app.locator("#stMsg")).to_have_text("no hit selected")
+    expect(app.locator("#stMsg")).to_have_text("No hit selected")
     assert app.evaluate("() => S.selTrack") == "Kick In"                   # P4-39c: a track is always selected, Add Hit has its track
     menu(app, "add_hit")                                                   # at the playhead, snapped to a sample
     assert app.evaluate("() => S.events['Kick In'].map(e => e.t)") == [0.5, 1.5, 2.25]

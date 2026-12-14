@@ -193,6 +193,7 @@ HT.paintCounts = function () {
     if (!el && !text) continue;
     if (!el) { el = document.createElement("span"); el.className = "hostCount"; el.title = "The hits of this DAW track that lie in its clips"; tn.appendChild(el); }
     if (el.textContent !== text) el.textContent = text;
+    if (S.tracks[n] && typeof hostNoteTip === "function") hostNoteTip(row, S.tracks[n]);   // #689: the count is shown in the tooltip of the role line
   }
 };
 /* The hits of the sources of the rows that no clip of THEIR row shows: they stay stored, and the page counts them. */
@@ -239,6 +240,20 @@ HT.drawInfo = function (src, e) {
   ilSet("ilTime", !HT.on() ? `${fmt(e.t, 6)} s` : song === null ? "not in the song" : `${fmt(song, 6)} s`);
   if (HT.on()) ilSet("ilFile", `${fmt(e.t, 6)} s`);
 };
+/* #689: the fields of the info line that the strip does not show (Track, Sample, Origin, Offset, Bar, In file, Learn, Doubt, Match) are its tooltip, one line each. */
+HT.infoTip = function () {
+  const box = document.getElementById("infoLine"), f = document.getElementById("ilFields");
+  if (!box || !f) return;
+  const lines = [];
+  for (const el of f.querySelectorAll(":scope > .ilf")) {
+    if (el.classList.contains("ilKeep") || el.classList.contains("hidden")) continue;
+    const lab = el.querySelector("i"), inp = el.querySelector("input"), b = el.querySelector("b");
+    const v = inp ? inp.value : b ? b.textContent : "";
+    if (lab && v) lines.push(`${lab.textContent}: ${v}`);
+  }
+  const tip = lines.join("\n");
+  if (box.title !== tip) box.title = tip;
+};
 /* #652 finding 4: in a DAW the rows share the free height of the panel. The wave lane of a row is as high as the Track Height says (the minimum), or higher
    when the rows are fewer than the panel holds, up to HT_FILL_MAX px (400). A row with its own height (S.rowH: the drag of its border, the Zoom Toggle) is a choice of
    the user: with any such row the fill is off. The part of a row that is not the wave lane (the spike lane, the velocity lane) is measured, not assumed.
@@ -249,7 +264,7 @@ HT.fill = function () {
   if (!hostMode()) return false;
   const sc = document.getElementById("lanesScroll");
   if (!sc) return false;
-  const nominal = (TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium).wave;
+  const nominal = baseHeights(S.trackHeight).wave;
   let want = 0;
   if (!Object.keys(S.rowH || {}).length) {
     const rows = [...sc.querySelectorAll(".track")].filter(r => !r.classList.contains("hostHidden") && !r.classList.contains("hostMerged"));
@@ -275,7 +290,7 @@ HT.fill = function () {
 HT.fillOff = function () {   // a row gets its own height: its factor is a factor of the Track Height, not of the fill
   if (!HT.waveFill) return;
   HT.waveFill = 0;
-  document.documentElement.style.setProperty("--wave-h", `${(TRACK_HEIGHTS[S.trackHeight] || TRACK_HEIGHTS.medium).wave}px`);
+  document.documentElement.style.setProperty("--wave-h", `${baseHeights(S.trackHeight).wave}px`);
 };
 /* The DOM: the rows of merged sources are hidden, the header of a row shows the name of the DAW track. Called after the rows changed and
    after the page built its rows again. */

@@ -80,9 +80,9 @@ function undoMeta(op) {
   return op;
 }
 async function noteApplyOp(op, reverse) {   // #577: the undo and the redo of a note that Load Preset set
-  if (op.sid !== S.sid) { setMsg("that project is not the open one"); return false; }
+  if (op.sid !== S.sid) { setMsg("That project is not the open one"); return false; }
   const n = reverse ? op.before : op.after;
-  try { await B.setNote(op.sid, op.track, n); } catch (e) { setMsg(`note failed: ${errText(e)}`, "error"); return false; }
+  try { await B.setNote(op.sid, op.track, n); } catch (e) { setMsg(`Note failed: ${errText(e)}`, "error"); return false; }
   if (S.tracks[op.track]) { S.tracks[op.track].note = n; refreshHeadNote(op.track); if (INS.name === op.track) syncInspector(true); }
   setDirtyState(true);
   return true;
@@ -94,6 +94,7 @@ function stepText(op, isUndo) {   // "Delete Hit (s top, 12.345 s)"
   if (w.t !== null && w.t !== undefined) parts.push(`${w.t.toFixed(3)} s`);
   return (op.label || "Edit") + (parts.length ? ` (${parts.join(", ")})` : "");
 }
+const UNDO_FEEDBACK_MS = 2000;   // #691: how long "Undid: ..." / "Redid: ..." stays in the status bar
 function undoTitles() {   // the texts of Edit > Undo and Edit > Redo: the step each one takes, or the plain word
   const u = S.undo[S.undo.length - 1], r = S.redo[S.redo.length - 1];
   return { undoTitle: u ? `Undo ${stepText(u, true)}` : "Undo", redoTitle: r ? `Redo ${stepText(r, false)}` : "Redo" };
@@ -144,8 +145,8 @@ async function groupApplyOp(op, reverse, apply) {   // all or nothing: a refused
     const gone = typeof lnGoneTake === "function" && lnGoneTake();   // #610: the service no longer holds the Learn copies of this step
     const stuck = [];   // #587: a step that cannot be taken back is reported, not dropped
     for (const d of done.reverse()) if (!(await run(d, !reverse))) stuck.push(d);
-    if (gone && !stuck.length) { setMsg(`${reverse ? "Undo" : "Redo"} is not possible for this step: the Learn data of the DAW track is no longer in memory`, "error"); return false; }   // one clear line, nothing lost, the step stays on its stack
-    setMsg(`${reverse ? "undo" : "redo"}: a step of ${nameOf(s)} was refused; ${stuck.length ? `${stuck.length === 1 ? "a step" : `${stuck.length} steps`} before it could not be taken back (${stuck.map(nameOf).join(", ")}): check the hits` : "the steps before it were taken back"}`, stuck.length ? "error" : undefined);
+    if (gone && !stuck.length) { setMsg(`${reverse ? "Undo" : "Redo"} is not possible: the Learn data is no longer in memory`, "error"); return false; }   // one clear line, nothing lost, the step stays on its stack
+    setMsg(`${reverse ? "Undo" : "Redo"}: a step of ${nameOf(s)} was refused; ${stuck.length ? `${stuck.length === 1 ? "a step" : `${stuck.length} steps`} before it could not be taken back (${stuck.map(nameOf).join(", ")}): check the hits` : "the steps before it were taken back"}`, stuck.length ? "error" : undefined);
     return false;
   }
   return true;
@@ -164,7 +165,7 @@ async function undoStep(isUndo) {
   if (i < 0) return;   // a new edit cleared the redo stack meanwhile
   from.splice(i, 1); to.push(op);
   undoReveal(op, isUndo);
-  setMsg(`${isUndo ? "undid" : "redid"} ${stepText(op, isUndo)}`);
+  setMsg(`${isUndo ? "Undid" : "Redid"}: ${stepText(op, isUndo)}`, "info", UNDO_FEEDBACK_MS);   // #691: the same label as Edit > Undo History, for 2 s
   undoShell(); cleanCheckSoon();
   return true;
 }
@@ -245,9 +246,9 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   const sid = S.sid;
   if (!sid || !S.tracks[name]) return false;
   if (analysisRunning) { jobNote("hit edits are refused while an analysis runs"); return false; }
-  if (hgRepickBusy()) { setMsg("a re-pick is being stored: try the edit again"); return false; }
-  if (LN.busy > 0) { setMsg("a Learn change is being applied: try the edit again"); return false; }   // P4-6c: its answer replaces the hit list; a Learn call that still waits for the edits on their way does not refuse them (they run first)
-  if (hasPendingWrite(name)) { if (before) before(); try { await settleEvents(name); } catch (e) { setMsg(`edit: ${errText(e)}`, "error"); return false; } }   // the 400 ms writes of other steps reach the service first; #249 R02: a refused one refuses the edit
+  if (hgRepickBusy()) { setMsg("Edit not applied: a re-pick is being stored"); return false; }
+  if (LN.busy > 0) { setMsg("Edit not applied: a Learn change is running"); return false; }   // P4-6c: its answer replaces the hit list; a Learn call that still waits for the edits on their way does not refuse them (they run first)
+  if (hasPendingWrite(name)) { if (before) before(); try { await settleEvents(name); } catch (e) { setMsg(`Edit: ${errText(e)}`, "error"); return false; } }   // the 400 ms writes of other steps reach the service first; #249 R02: a refused one refuses the edit
   if (sid !== S.sid || !S.tracks[name]) return false;
   const pl = mk(S.events[name] || []);
   if (!pl) return false;
@@ -256,14 +257,14 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   const view = training ? trainingView(name) : null;   // #353: the view rides with the training flag
   const by = training ? editBy() : null;   // #389: person or agent, read when the call runs
   try { r = await B.eventsEdit(sid, name, pl.ops, training, view, by); }
-  catch (e) { setMsg(`edit: ${errText(e)}`); await edReload(sid, name); return false; }
+  catch (e) { setMsg(`Edit: ${errText(e)}`); await edReload(sid, name); return false; }
   if (training) trainingNote(r);
   if (sid !== S.sid || !S.tracks[name]) return false;
   if (pl.done) pl.done(r);   // #144: the plan reads the answer (where a snapped hit landed)
   const old = S.events[name] || [], cur = S.sel && S.sel.track === name ? (old[S.sel.index] || {}).id : undefined;
   let fresh;
   try { fresh = adoptHits(await B.events(sid, name), old, pl.drop, pl.make); }
-  catch (e) { setMsg(`edit: ${errText(e)}`); return false; }
+  catch (e) { setMsg(`Edit: ${errText(e)}`); return false; }
   if (sid !== S.sid || !S.tracks[name]) return false;
   S.events[name] = fresh; EDGEN[name] = (EDGEN[name] || 0) + 1;
   const want = pl.sel !== undefined ? pl.sel : cur;
@@ -288,7 +289,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
       const ops = [];
       for (const s of op.list || []) {
         const j = edIndex(evs, s.id);
-        if (j < 0) { setMsg(`${reverse ? "undo" : "redo"}: the hit is not there any more`); return null; }
+        if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
         ops.push({ op: "velocity", index: j, v: reverse ? s.from : s.to, edited: true, ...(reverse && s.was ? { was: s.was } : {}) });   // R05: the undo restores the hit's field presence
       }
       return { ops };
@@ -300,7 +301,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
         const ops = [];
         for (const s of op.list || []) {
           const j = edIndex(evs, s.id);
-          if (j < 0) { setMsg("redo: the hit is not there any more"); return null; }
+          if (j < 0) { setMsg("Redo: the hit is not there any more"); return null; }
           ops.push({ op: "delete", index: j });
         }
         return { ops, drop: (op.list || []).map(s => s.id) };
@@ -314,7 +315,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
       const ops = [];
       for (const s of op.list || []) {
         const j = edIndex(evs, s.id);
-        if (j < 0) { setMsg(`${reverse ? "undo" : "redo"}: the hit is not there any more`); return null; }
+        if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
         ops.push({ op: "move", index: j, t: reverse ? s.from : s.to, ...(reverse && s.was ? { was: s.was } : {}) });   // R05
       }
       return { ops, drop: (op.list || []).map(s => s.id), make: (op.list || []).map(s => [reverse ? s.from : s.to, s.id]) };
@@ -323,12 +324,12 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
   if (op.type === "toggle") {   // #242: Toggle Hit Active: forward to the step's `to`, back to the flags `was` holds
     return edNow(op.track, evs => {
       const j = edIndex(evs, op.id);
-      if (j < 0) { setMsg(`${reverse ? "undo" : "redo"}: the hit is not there any more`); return null; }
+      if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
       if (reverse) return { ops: [{ op: "toggle", index: j, keep: op.was.keep, deactivated: op.was.deactivated, was: op.was }], sel: op.id };
       return { ops: [{ op: "toggle", index: j, keep: op.to.keep, deactivated: op.to.deactivated }], sel: op.id };
     });
   }
-  const id = op.id, label = reverse ? "undo" : "redo";
+  const id = op.id, label = reverse ? "Undo" : "Redo";
   const mk = evs => {
     const j = edIndex(evs, id);
     if (op.type === "add" && !reverse || op.type === "del" && reverse) {   // the hit comes back and is selected again
@@ -378,13 +379,13 @@ function edDelete(trk, id) {   // delete the hit with this id (the key, the righ
    and logs one record; the status line reads one record more (trainingNote). No undo step: there is nothing to undo. */
 function confirmHit() {
   if (hostAbsent("agent")) return;   // #539: Confirm Hit is a Training Mode command
-  if (!S.sel) { setMsg("no hit selected"); return; }
+  if (!S.sel) { setMsg("No hit selected"); return; }
   const trk = S.sel.track, id = ((S.events[trk] || [])[(S.sel || {}).index] || {}).id;
   if (followerLocked(trk)) return;   // P3-18
-  if (id === undefined) { setMsg("no hit selected"); return; }
+  if (id === undefined) { setMsg("No hit selected"); return; }
   return edCall(trk, evs => {
     const j = edIndex(evs, id);
-    if (j < 0) { setMsg("the hit is not there any more"); return null; }
+    if (j < 0) { setMsg("The hit is not there any more"); return null; }
     return { ops: [{ op: "confirm", index: j }], confirm: true, sel: id,
       msg: "hit confirmed: logged as reviewed, right where it is" };
   });

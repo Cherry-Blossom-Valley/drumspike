@@ -282,10 +282,10 @@ def test_the_hint_shows_before_the_drag_starts_and_after_it_says_what_to_do_when
     give(host, payload())
     host.evaluate("""() => { window.__order = []; B.dragFiles = async files => { window.__order.push(['drag', document.querySelector('#stMsg').textContent]); return true; }; }""")
     host.evaluate("() => DLV.drag([{ row: 'q1', kind: 'midi' }, { row: 'q2', kind: 'midi' }])")
-    host.wait_for_function("() => window.__order.length === 1 && /^dragged/.test(document.querySelector('#stMsg').textContent)")
+    host.wait_for_function("() => window.__order.length === 1 && /^Dragged/.test(document.querySelector('#stMsg').textContent)")
     during = host.evaluate("() => window.__order[0][1]")
     assert during == "Dragging 2 items: drop at the start of the session, not at the clip", during
-    assert host.locator("#stMsg").inner_text() == "dragged 2 items. If the notes are late, move the clip to the start of the session"
+    assert host.locator("#stMsg").inner_text() == "Dragged 2 items. If the notes are late, move the clip to the start of the session"
     assert host.locator("#dlvHint").count() == 0, "#673: the toolbar has no permanent hint; the dialog keeps its sentence"
     assert "Drop at the start of the session, not at the clip" in host.get_attribute("#dlvBar .dlvH", "title")
     open_dialog(host)
@@ -330,9 +330,9 @@ def test_a_cancel_during_the_wait_says_cancelled_and_a_partial_write_is_told_in_
     host.wait_for_function("() => EX.busy")
     host.locator("#exCancel").click()
     host.wait_for_function("() => !EX.busy", timeout=10000)
-    assert host.locator("#stMsg").inner_text() == "export cancelled: nothing was written"
+    assert host.locator("#stMsg").inner_text() == "Export cancelled: nothing was written"
     host.evaluate("""() => { EX.done = 0; B.deliverExport = async () => { const e = new Error('500: 2 of 5 files were written: a.mid, b.mid. Not written: C, D, E. Press Export again. (C: could not write the file: x)'); e.status = 500; throw e; }; }""")
     host.locator("#exGo").click()
     host.wait_for_function("() => EX.done > 0 && !EX.busy")
     msg = host.locator("#stMsg").inner_text()
-    assert msg.startswith("export failed: 2 of 5 files were written: a.mid, b.mid. Not written: C, D, E. Press Export again."), msg
+    assert msg.startswith("Export failed: 2 of 5 files were written: a.mid, b.mid. Not written: C, D, E. Press Export again."), msg

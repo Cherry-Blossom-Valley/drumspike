@@ -78,13 +78,13 @@ HST.schedule = function () {
 
 HST.ensureLine = function () {
   if (HST.line && HST.line.isConnected) return HST.line;
-  const lanes = document.getElementById("lanesScroll");
-  if (!lanes || !lanes.parentNode) return null;
+  const bar = document.getElementById("statusbar");   // #689: the document line is a text of the status bar, not a row of its own
+  if (!bar) return null;
   const el = document.createElement("div");
   el.id = "hstLine"; el.className = "hstLine";
   el.setAttribute("role", "status"); el.setAttribute("aria-live", "polite"); el.setAttribute("aria-atomic", "true");
   const text = document.createElement("span"); text.className = "hstText"; el.appendChild(text);
-  lanes.parentNode.insertBefore(el, lanes);
+  bar.insertBefore(el, bar.querySelector("#infoLine") || bar.querySelector(".spacer") || null);
   HST.line = el;
   return el;
 };
@@ -163,7 +163,7 @@ HST.fill = function (el, r) {
     b.remove();
     if (had) { el.tabIndex = -1; el.focus({ preventScroll: true }); }
   }
-  el.title = r.text;
+  el.title = r.tip || r.text;   // #689: the strip says it short; the long explanation is the tooltip
 };
 
 HST.paintRows = function () {

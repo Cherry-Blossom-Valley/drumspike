@@ -1893,10 +1893,25 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
             tempo: Arc::clone(&sh.backend.tempo),
         })));
     }
+    // #692 (path 3): an edit by index on a list the plugin changed after the page read it is refused, and the page reads again
+    if let Some(why) = stale_edit(&sh.backend.page, cmd, &args) {
+        session().log(json!({"event": "stale_edit_refused", "editor": sh.n, "command": cmd, "why": why}).to_string());
+        sh.backend
+            .page
+            .log
+            .push("plugin-reload", json!({"doc": sh.backend.doc_id, "audio": []}));
+        return Answer::err(409, why);
+    }
+    let read_at = sh.backend.page.list_count();
     match drumspike_app::call::run(&svc, &sh.run_channels, cmd, &args) {
         None => Answer::err(404, format!("unknown command {cmd}")),
         Some(Err(e)) => Answer::error(&e),
         Some(Ok(mut reply)) => {
+            if cmd == "events_get" {
+                if let Some(name) = args.get("name").and_then(Value::as_str) {
+                    sh.backend.page.note_list_read(name, read_at);
+                }
+            }
             changed_after(sh, &svc, cmd, &args, &reply);
             if matches!(cmd, "export_all" | "export_drag_take" | "export_existing") {
                 if let Reply::Json(v) = &reply {
@@ -1939,6 +1954,55 @@ fn add_display_names(answer: &mut Value, names: &std::collections::HashMap<Strin
 /// After a command that changes the project, or a job that ended: the events and notes of the
 /// document follow at once, on this thread, before the page gets its answer (F2); the worker
 /// saves the project later.
+/// #692 (path 3): the message that refuses an edit by index (`events_edit` with an op that names a hit by its index) when the
+/// plugin changed the hit list of the track after the page read it, `None` when the edit may run. An op that only adds a
+/// hit names no index and runs. (`DS_ARA_EDITOR_FAULT=no-stale-list`: the check is off.)
+fn stale_edit(page: &crate::service::PageHandle, cmd: &str, args: &Value) -> Option<String> {
+    if cmd != "events_edit" || fault() == "no-stale-list" {
+        return None;
+    }
+    let name = args.get("name").and_then(Value::as_str)?;
+    let by_index = args
+        .get("ops")
+        .and_then(Value::as_array)
+        .is_some_and(|ops| ops.iter().any(|o| o.get("index").is_some()));
+    (by_index && page.list_is_stale(name)).then(|| {
+        format!(
+            "the hits of {name} changed since the page read them: the page reads them again and nothing was changed"
+        )
+    })
+}
+
+/// #692: the jobs a start command of the page makes: `analyze_start` names its tracks (none named: all), `reanalyze_selection`
+/// names one track and a range.
+fn page_jobs(cmd: &str, args: &Value) -> Vec<crate::service::PageJob> {
+    use crate::service::PageJob;
+    if cmd == "reanalyze_selection" {
+        let range = args
+            .get("t0")
+            .and_then(Value::as_f64)
+            .zip(args.get("t1").and_then(Value::as_f64));
+        return vec![PageJob {
+            track: args.get("name").and_then(Value::as_str).map(str::to_string),
+            range,
+        }];
+    }
+    match args.get("tracks").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|t| PageJob {
+                track: Some(t.to_string()),
+                range: None,
+            })
+            .collect(),
+        _ => vec![PageJob {
+            track: None,
+            range: None,
+        }],
+    }
+}
+
 fn changed_after(sh: &Arc<Shared>, svc: &drumspike_app::Service, cmd: &str, args: &Value, reply: &Reply) {
     let writes = drumspike_app::api::find(cmd).is_some_and(|c| c.writes_project());
     let ended = matches!(cmd, "analyze_status" | "job_status")
@@ -1950,9 +2014,18 @@ fn changed_after(sh: &Arc<Shared>, svc: &drumspike_app::Service, cmd: &str, args
     // job is not the end of the job that set it.
     if matches!(cmd, "analyze_start" | "reanalyze_selection") {
         sh.backend.page.note_page_job(true);
+        // #692: what the job analyses, so the detected list follows its result when it ends
+        for job in page_jobs(cmd, args) {
+            sh.backend.page.note_page_job_start(job);
+        }
+        if cmd == "reanalyze_selection" {
+            // the answer of this command is the end of its work (it has no status to poll)
+            sh.backend.page.note_page_job_done();
+        }
     }
     if cmd == "analyze_status" && ended {
         sh.backend.page.note_page_job(false);
+        sh.backend.page.note_page_job_done();
     }
     if !(writes || ended) || fault() == "no-sync" {
         return;
@@ -2594,6 +2667,45 @@ mod tests {
         let n = host_tempo_json(&choose(None, "no-document", None), vec![], vec![]);
         assert_eq!(n["source"], "none");
         assert!(n["map"].is_null());
+    }
+
+    /// #692 (path 3): an edit by index on a list that a round changed after the page read it is refused, nothing runs; after
+    /// the page read the list again it runs; an add names no index and is never refused.
+    #[test]
+    fn an_edit_by_index_on_a_list_a_round_changed_is_refused_until_the_page_reads_again() {
+        let page = crate::service::PageHandle::default();
+        let del = json!({"name": "kick", "ops": [{"op": "delete", "index": 2}]});
+        let add = json!({"name": "kick", "ops": [{"op": "add", "t": 1.0}]});
+        assert!(stale_edit(&page, "events_edit", &del).is_none(), "no change yet");
+        page.mark_lists_changed(&["kick".to_string()]);
+        let why = stale_edit(&page, "events_edit", &del).expect("a round changed the list: the edit is refused");
+        assert!(why.contains("nothing was changed"), "{why}");
+        assert!(
+            stale_edit(&page, "events_edit", &add).is_none(),
+            "an add names no index"
+        );
+        assert!(
+            stale_edit(&page, "events_get", &del).is_none(),
+            "only the edit is refused"
+        );
+        let snare = json!({"name": "snare", "ops": [{"op": "delete", "index": 0}]});
+        assert!(
+            stale_edit(&page, "events_edit", &snare).is_none(),
+            "another track is not stale"
+        );
+        // a read that began before the change does not clear it
+        let early = page.list_count();
+        page.mark_lists_changed(&["kick".to_string()]);
+        page.note_list_read("kick", early);
+        assert!(
+            stale_edit(&page, "events_edit", &del).is_some(),
+            "the read began before the last change"
+        );
+        page.note_list_read("kick", page.list_count());
+        assert!(
+            stale_edit(&page, "events_edit", &del).is_none(),
+            "the page read the list after the change"
+        );
     }
 
     #[test]

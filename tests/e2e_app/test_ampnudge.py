@@ -74,10 +74,10 @@ def test_the_amplitude_zoom_steps_from_1x_to_64x_and_the_lane_follows(project):
         assert label(app) == [f"Amp {want}x", False]
         seen.append(lane(app)["n"])
     assert seen[1] > seen[0] and seen[2] > seen[1]                         # the wave grows with the zoom, then it clips
-    expect(app.locator("#stMsg")).to_have_text("amplitude zoom: 64x")
+    expect(app.locator("#stMsg")).to_have_text("Amplitude zoom: 64x")
     app.keyboard.press("Alt+Meta+]")                                      # the largest: nothing changes, the message says so
     assert amp(app) == 64
-    expect(app.locator("#stMsg")).to_have_text("amplitude zoom: 64x is the largest")
+    expect(app.locator("#stMsg")).to_have_text("Amplitude zoom: 64x is the largest")
     for want in (32, 16, 8, 4, 2, 1):
         assert menu(app, "amp_out") is True                               # the menu item does the same as the key
         assert amp(app) == want
@@ -85,7 +85,7 @@ def test_the_amplitude_zoom_steps_from_1x_to_64x_and_the_lane_follows(project):
     assert lane(app) == base                                              # 1x again: the same pixels as before
     app.keyboard.press("Alt+Meta+[")                                      # no zoom below 1x
     assert amp(app) == 1
-    expect(app.locator("#stMsg")).to_have_text("amplitude zoom: 1x is the smallest")
+    expect(app.locator("#stMsg")).to_have_text("Amplitude zoom: 1x is the smallest")
     assert menu(app, "amp_in") is True and amp(app) == 2
     wait_until(lambda: js(app, "() => window.__DS_MENU_STATE__.ampZoom") == 2, msg="the menu state")
     # a text field keeps the keys
@@ -179,13 +179,13 @@ def test_the_nudge_value_sets_the_step_of_the_nudge_keys(make_project, app):
     assert js(app, "() => S.nudgeValue") == "10ms"
     app.keyboard.press("Alt+Meta+NumpadAdd")
     assert js(app, "() => S.nudgeValue") == "10ms"
-    expect(app.locator("#stMsg")).to_have_text("nudge value: 10 ms is the largest")
+    expect(app.locator("#stMsg")).to_have_text("Nudge value: 10 ms is the largest")
     for want in ("1ms", "100smp", "10smp", "1smp"):
         app.keyboard.press("Alt+Meta+NumpadSubtract")
         assert js(app, "() => S.nudgeValue") == want
     app.keyboard.press("Alt+Meta+NumpadSubtract")
     assert js(app, "() => S.nudgeValue") == "1smp"
-    expect(app.locator("#stMsg")).to_have_text("nudge value: 1 smp is the smallest")
+    expect(app.locator("#stMsg")).to_have_text("Nudge value: 1 smp is the smallest")
     app.keyboard.press("Alt+Meta+NumpadAdd")
     assert js(app, "() => S.nudgeValue") == "10smp"
     app.keyboard.press("NumpadAdd")                                       # numpad plus is the nudge key, the modifiers are the step keys

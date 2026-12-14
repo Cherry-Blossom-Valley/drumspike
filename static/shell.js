@@ -40,7 +40,7 @@
       for (const s of dirty) {
         const a = await askConfirm({ title: "Unsaved changes",
           msg: `"${s.name}" has unsaved changes. Save before you quit? "Discard" drops the unsaved edits (the last autosave stays in Backups/).`,
-          buttons: [{ act: "save", label: "Save", cls: "primary" }, { act: "discard", label: "Discard" }, { act: "cancel", label: "Cancel" }] });
+          buttons: [{ act: "cancel", label: "Cancel" }, { act: "discard", label: "Discard" }, { act: "save", label: "Save", cls: "primary" }] });
         if (a === "save") {   // #127: a file changed on disk asks Save anyway / Reload from disk / Quit without saving
           let r;
           try { r = await saveOrChoose(s.sid, s.name, "Quit without saving"); }

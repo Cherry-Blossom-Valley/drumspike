@@ -69,12 +69,12 @@ def test_delete_hit_is_named_with_its_place_and_undo_reveals_it(app, make_projec
     app.wait_for_function("() => S.redo.length === 1")
     revealed(app, "A", 1.0)
     assert js(app, "() => [S.sel.track, S.events[S.sel.track][S.sel.index].t]") == ["A", 1.0]   # the hit is back and selected
-    expect(app.locator("#stMsg")).to_have_text(f"undid {txt('Delete Hit', 'A', 1.0)}")
+    expect(app.locator("#stMsg")).to_have_text(f"Undid: {txt('Delete Hit', 'A', 1.0)}")
     assert titles(app) == ["Undo", f"Redo {txt('Delete Hit', 'A', 1.0)}"]
     away(app)
     js(app, "() => redo()")
     app.wait_for_function("() => S.redo.length === 0")
-    expect(app.locator("#stMsg")).to_have_text(f"redid {txt('Delete Hit', 'A', 1.0)}")
+    expect(app.locator("#stMsg")).to_have_text(f"Redid: {txt('Delete Hit', 'A', 1.0)}")
     revealed(app, "A", 1.0)
 
 
@@ -89,7 +89,7 @@ def test_add_hit_and_set_velocity_are_named(app, make_project):
     js(app, "() => undo()")
     app.wait_for_function("() => S.events['B'].length === 4")
     revealed(app, "B", 2.5)                                                 # the hit is gone, its place is shown
-    expect(app.locator("#stMsg")).to_have_text(f"undid {txt('Add Hit', 'B', 2.5)}")
+    expect(app.locator("#stMsg")).to_have_text(f"Undid: {txt('Add Hit', 'B', 2.5)}")
     js(app, "() => { S.undo.length = 0; S.redo.length = 0; S.sel = { track: 'A', index: 2 }; }")
     js(app, "() => { $('#ilVel').value = '55'; infoFieldApply('vel'); }")   # the info line field (hidden here), as Return in it
     app.wait_for_function("() => S.events['A'][2].v === 55")
@@ -99,7 +99,7 @@ def test_add_hit_and_set_velocity_are_named(app, make_project):
     app.wait_for_function("() => S.events['A'][2].v === 90")
     revealed(app, "A", 1.5)
     assert js(app, "() => S.sel && S.events[S.sel.track][S.sel.index].t") == 1.5
-    expect(app.locator("#stMsg")).to_have_text(f"undid {txt('Set Velocity', 'A', 1.5)}")
+    expect(app.locator("#stMsg")).to_have_text(f"Undid: {txt('Set Velocity', 'A', 1.5)}")
 
 
 def test_a_nudge_shows_the_place_it_goes_back_to(app, make_project):
@@ -115,7 +115,7 @@ def test_a_nudge_shows_the_place_it_goes_back_to(app, make_project):
     app.wait_for_function("() => S.redo.length === 1")
     revealed(app, "A", o["from"])
     assert titles(app)[1] == f"Redo {txt('Nudge Hit', 'A', o['to'])}"
-    expect(app.locator("#stMsg")).to_have_text(f"undid {txt('Nudge Hit', 'A', o['from'])}")
+    expect(app.locator("#stMsg")).to_have_text(f"Undid: {txt('Nudge Hit', 'A', o['from'])}")
 
 
 def test_a_hand_move_by_the_info_line_is_a_move_hit(app, make_project):
@@ -151,7 +151,7 @@ def test_recompute_velocities_shift_and_remove_track_are_named(app, make_project
     js(app, "() => undo()")
     app.wait_for_function("() => !!S.tracks['B'] && S.redo.length === 1")
     assert js(app, "() => S.selTrack") == "B"
-    expect(app.locator("#stMsg")).to_have_text("undid Remove Track B (B)")
+    expect(app.locator("#stMsg")).to_have_text("Undid: Remove Track B (B)")
 
 
 def test_learn_this_and_the_bar_1_step_are_named(lrn):

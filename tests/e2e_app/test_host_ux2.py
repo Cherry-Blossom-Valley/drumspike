@@ -119,7 +119,7 @@ def test_the_row_header_text_opens_role_and_note_in_the_open_track_section(host)
     host.fill('#inspector .insSec[data-sec="track"] .pNoteNum', "40")
     host.press('#inspector .insSec[data-sec="track"] .pNoteNum', "Tab")
     host.wait_for_function("n => S.tracks[n].note === 40", arg=NAMES[0])
-    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .thead .tnote') == "kick · E1 (40)", "note 40 is E1"
+    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .thead .tnote') == "kick · E1", "note 40 is E1 (#689: no number in brackets)"
 
 
 def test_the_section_track_is_open_by_default_in_a_daw_and_a_saved_choice_wins(host_app):
@@ -278,14 +278,15 @@ def firstopen(host):
 def test_the_hit_count_is_in_the_row_header_and_the_ready_line_takes_no_room(firstopen):
     host = firstopen
     take(host, clips(0.0))   # one DAW track, one clip over the whole audio: both stored hits (1.0 s, 3.0 s) are in it
-    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .tname .hostCount') == "2 hits"
+    assert host.text_content(f'.track[data-name="{NAMES[0]}"] .tname .hostCount') == "2 hits"
     ready(host, 2)
     box = host.evaluate("""() => { const e = document.getElementById('hstLine'), r = e.getBoundingClientRect(); return { text: e.querySelector('.hstText').textContent, state: e.dataset.state, w: r.width, h: r.height, shown: getComputedStyle(e).display !== 'none' }; }""")
     assert box["text"] == "The track is ready: 2 hits." and box["state"] == "done", box   # the plugin check reads this text and this state
-    assert box["h"] <= 1 and box["w"] <= 1 and box["shown"], "the line stays in the page for a screen reader, but takes no row"
+    assert box["shown"] and box["h"] <= 24, "#689: the line of a ready document is a text of the status bar (it takes no row of its own)"
+    assert host.evaluate("() => document.getElementById('hstLine').parentNode.id") == "statusbar"
     # an edit changes the count at once: a hit leaves the clip (the clip now ends at 2.0 s: only the hit at 1.0 s is in it)
     take(host, dict(clips(0.0), gen=2, rows=[{"id": "q1", "name": "Drums", "srcs": [NAMES[0]], "clips": [{"src": NAMES[0], "a": 0.0, "b": 2.0, "s": 0.0, "k": 1.0}]}]))
-    assert host.inner_text(f'.track[data-name="{NAMES[0]}"] .tname .hostCount') == "1 hit"
+    assert host.text_content(f'.track[data-name="{NAMES[0]}"] .tname .hostCount') == "1 hit"
 
 
 def test_a_line_that_is_not_ready_keeps_its_row(firstopen):
@@ -431,7 +432,7 @@ def prepared(ids, state, gen):
             "merged": s, "used": {"spike": False, "audio": False}, "hint": "Drop at the start of the session, not at the clip"}
 
 
-BAR_BOX = """() => { const tb = document.getElementById('topbar'), r = document.getElementById('rulerRow'), t = document.querySelector('#topbar .transport, #topbar #transport');
+BAR_BOX = """() => { const tb = document.getElementById('topbar'), r = document.getElementById('rulerRow'), t = [...tb.children].filter(e => e.getBoundingClientRect().width > 0).pop();   /* #689: the transport is hidden in a DAW; the last visible child of the bar is the right end */
   return { bar: tb.offsetHeight, ruler: Math.round(r.getBoundingClientRect().top), right: Math.round(t.getBoundingClientRect().right), pad: parseFloat(getComputedStyle(tb).paddingRight) }; }"""
 
 
