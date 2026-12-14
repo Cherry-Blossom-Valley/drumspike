@@ -11245,9 +11245,9 @@ def stage_doc_archive_document_pending() -> bool:
     the page makes ONE write in the window: the scenario `apply-after-record` holds the apply of
     the worker until a record ran (the row `doc_record_pending` says it ran while pending), so
     the record is IN the window and not after the apply (the hold is released only by the record
-    that follows the page's own write). Since #693 (path 3) the live data win in a document with live tracks: the page's write
-    stays, one row `restore_kept_live_data` says the restore skipped the document data, and the next archive holds the
-    page's row heights."""
+    that follows the page's own write). The restore wins: the copies stay, the apply puts them over
+    the page's write, one row `restore_replaced_live_data` names the replaced field, and the next
+    archive holds the archive's values for markers, row heights and tempo."""
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("doc-archive-document-pending", False, "no host or no CLAP: run check.sh build first")
     ok_store, archive, why = pending_archive()
@@ -11262,9 +11262,8 @@ def stage_doc_archive_document_pending() -> bool:
         ["--restore-archive", str(archive), "--archive", str(out), "--arg", "pending"],
     )
     seen = event_rows("doc-archive-document-pending", "doc_record_pending")
-    # #693 (path 3) changes the rule R1 of #568 for a document with live tracks: the write of the page ({"Snare Top": 3}) is
-    # the live data and stays; the restore skips the document data of the archive and one row says so
-    replaced = event_rows("doc-archive-document-pending", "restore_kept_live_data")
+    # the rule (R1): while a restore is pending the restore wins; the write of the page ({"Snare Top": 3}) is replaced and one row names the field
+    replaced = event_rows("doc-archive-document-pending", "restore_replaced_live_data")
     stored = json.loads(out.read_text()) if out.exists() else {}
     back = doc_facts("doc-archive-document-pending-restore", out, {}) if out.exists() else {"rc": 1, "doc": {}}
     doc = back["doc"]
@@ -11272,16 +11271,19 @@ def stage_doc_archive_document_pending() -> bool:
         rc == 0
         and len(seen) >= 1
         and len(replaced) == 1
-        and stored.get("row_heights") == {"Snare Top": 3}
-        and not stored.get("markers")
+        and replaced[0].get("fields") == ["row_heights"]
+        and (stored.get("tempo_map") or {}).get("bpm") == 95.0
+        and stored.get("markers") == DOC_MARKERS_SORTED
+        and stored.get("row_heights") == DOC_ROW_HEIGHTS
         and back["rc"] == 0
-        and doc.get("row_heights") == {"Snare Top": 3}
+        and doc.get("markers") == DOC_MARKERS_SORTED
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
     )
     return pass_fail(
         "doc-archive-document-pending",
         ok,
         f"the record of the page's write ran in the window of the restore ({len(seen)} row(s) doc_record_pending), "
-        f"the live data won ({len(replaced)} row(s) restore_kept_live_data: {[r.get('fields') for r in replaced]}): the archive holds markers {len(stored.get('markers') or [])}, "
+        f"the restore won ({len(replaced)} row(s) restore_replaced_live_data: {[r.get('fields') for r in replaced]}): the archive holds markers {len(stored.get('markers') or [])}, "
         f"row heights {stored.get('row_heights')}; a new process restored markers "
         f"{len(doc.get('markers') or [])}, row heights {doc.get('row_heights')}",
     )
