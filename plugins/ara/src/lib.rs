@@ -9790,6 +9790,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(selection::PUSH_GAP_MS * 3));
     }
 
+    /// The most messages the gate may send for a burst that took this long: the first one at once, one for each whole gap of
+    /// the burst, and the waiting one after it. The rule is "at most one message in `PUSH_GAP_MS`", so the count follows the time
+    /// of the burst, not the speed of the host (a fixed count failed on a loaded Intel host, #683). The gate counts whole
+    /// milliseconds, so a gap is taken 1 ms shorter here.
+    fn burst_limit(burst: std::time::Duration) -> usize {
+        usize::try_from(burst.as_millis() / u128::from(selection::PUSH_GAP_MS - 1)).unwrap() + 2
+    }
+
     #[test]
     fn a_selection_of_the_host_reaches_the_page_once_per_change_and_a_region_ref_is_read_only_when_it_is_live() {
         let (doc, _k, _s) = two_track_doc();
@@ -9853,13 +9861,19 @@ mod tests {
     fn a_burst_of_region_changes_sends_few_rows_and_the_last_state_always_arrives() {
         let (doc, _k, s) = two_track_doc();
         // a host without an edit cycle changes a region 500 times in a tight loop: the rows are built once for each change, the page gets few messages
+        let t0 = std::time::Instant::now();
         for i in 0..500 {
             s.regions.lock().unwrap()[0].rec.start_play = 10.0 + f64::from(i);
             doc.rows_changed();
         }
+        let limit = burst_limit(t0.elapsed());
         wait_gate();
         let evs = region_events(&doc);
-        assert!(evs.len() <= 6, "{} messages for 500 changes", evs.len());
+        assert!(
+            evs.len() <= limit,
+            "{} messages for 500 changes, at most {limit} in the time of the burst",
+            evs.len()
+        );
         assert_eq!(
             doc.rows_pushes.load(Ordering::SeqCst),
             500,
@@ -9935,6 +9949,7 @@ mod tests {
     #[test]
     fn a_burst_of_ranges_sends_few_messages_and_the_newest_state_always_comes() {
         let (doc, _k, _s) = two_track_doc();
+        let start = std::time::Instant::now();
         for i in 0..200 {
             doc.selection_set(selection::RawSel {
                 sequences: vec![8],
@@ -9942,9 +9957,14 @@ mod tests {
                 ..selection::RawSel::default()
             });
         }
+        let limit = burst_limit(start.elapsed());
         wait_gate();
         let evs = selection_events(&doc);
-        assert!(evs.len() <= 6, "{} messages for 200 changes", evs.len());
+        assert!(
+            evs.len() <= limit,
+            "{} messages for 200 changes, at most {limit} in the time of the burst",
+            evs.len()
+        );
         let last = evs.last().unwrap();
         assert_eq!(
             last["payload"]["n"],

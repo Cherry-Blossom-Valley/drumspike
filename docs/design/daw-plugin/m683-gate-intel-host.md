@@ -82,6 +82,24 @@ both wrote the temporary file of the same set. Alone the test passes, in the who
 threads, slower passes) it failed in 5 of 5 runs. Fix: the test marks the worker as started and
 makes every pass itself, as the neighbour test of the export dialog does.
 
+## Found in the first whole run: the burst tests
+
+The first whole run of the gate with the changes (head 1f1b8fc, Intel host) gave 809 `ok`, 7
+`skip` and one FAIL: `crate-test`. The unit test
+`a_burst_of_region_changes_sends_few_rows_and_the_last_state_always_arrives` counted 7 messages
+for 500 changes and allowed 6. The same lib passed in `crate-test-delivery` of that run and in 5
+of 5 runs after it, and in the 5 baseline runs this test passed too: 1 miss in 12 runs.
+
+Cause: a defect of the test. The gate of the page messages sends at most one message in 50 ms.
+The test allowed a fixed count of 6, which holds only when the 500 changes take less than about
+250 ms. In the whole lib on this host (all tests at once, a debug build) the burst took longer,
+and the gate was right to send one message more. Fix: the test measures the time of its burst
+and allows the first message, one for each whole gap of that time, and the waiting one after it.
+Its neighbour `a_burst_of_ranges_sends_few_messages_and_the_newest_state_always_comes` had the
+same fixed count and got the same rule. On a fast host the new limit is lower than 6 (4 in a run
+alone here). The test still fails for a gate that holds nothing back: with a gap of 0 it says
+`500 messages for 500 changes, at most 4 in the time of the burst`.
+
 ## What this note does not show
 
 The 20 runs that a changed limit needs were not made: no limit changed. The result of the whole
