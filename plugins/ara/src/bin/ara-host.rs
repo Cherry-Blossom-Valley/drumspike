@@ -66,6 +66,12 @@
 //! `restore-readd --files ... --archive <file> --readd <k>` (#586): after the restore the host destroys source k
 //! before any audio was read and adds the same file again in the same document; the access of the others is turned on.
 //!
+//! `restore-live --files <wav>... --pids <id>... --archive <file> --live <n> --out-pre <file> --out-post <file>
+//! [--filter <archive id>... --doc-data]` (#686): the first n sources are added and analysed, the host waits for the
+//! hand edits of the plugin (`DS_ARA_SCENARIO=hand-edit`) and stores the archive (`--out-pre`); the other sources are
+//! added, the archive of `--archive` is restored with the filter (none: a NULL filter) and the archive is stored again
+//! (`--out-post`). `--pids` gives the persistent IDs of the sources by index.
+//!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
 //!
@@ -122,6 +128,8 @@ static REGIONS_ALL: Mutex<Option<(f64, f64, f64)>> = Mutex::new(None);
 /// (tracks with different offsets).
 static REGIONS_STEP: Mutex<f64> = Mutex::new(0.0);
 static NO_PERSISTENT_ID: AtomicBool = AtomicBool::new(false);
+/// `--pids <id>...` (#686): the persistent IDs of the sources by index (default `ara-host-source-<i>`).
+static PIDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// `--names <n>...`: the ARA names the host gives the sources, by creation index, instead of
 /// the file paths (hostile names for the check: `a/..`, an empty name).
@@ -1078,8 +1086,11 @@ unsafe fn add_sources(
             let shown = NAMES.lock().unwrap().get(i).cloned().unwrap_or_else(|| file.clone());
             (rate, channels, CString::new(shown).unwrap())
         };
+        let given = PIDS.lock().unwrap().get(i).cloned();
         let pid = if NO_PERSISTENT_ID.load(Ordering::SeqCst) {
             CString::default()
+        } else if let Some(g) = given {
+            CString::new(g).unwrap()
         } else {
             CString::new(format!("ara-host-source-{i}")).unwrap()
         };
@@ -1949,6 +1960,7 @@ fn main() {
     );
     NO_PERSISTENT_ID.store(rest.iter().any(|a| a == "--no-persistent-id"), Ordering::SeqCst);
     *NAMES.lock().unwrap() = args_list(&rest, "--names");
+    *PIDS.lock().unwrap() = args_list(&rest, "--pids");
     *SEQ_NAMES.lock().unwrap() = args_list(&rest, "--seq-names");
     *SEQ_OF.lock().unwrap() = args_list(&rest, "--seq-of")
         .iter()
@@ -2036,6 +2048,7 @@ fn main() {
         "close-busy" => run_close_busy(bundle, &files, &rest),
         "restore2" => run_restore2(bundle, &files, &rest),
         "restore-busy" => run_restore_busy(bundle, &files, &rest),
+        "restore-live" => run_restore_live(bundle, &files, &rest),
         "store-early" => run_store_early(bundle, &files, &rest),
         "editor" => match args_value(&rest, "--twin") {
             // M1b12: a second copy of the plugin in the same process (the first stays loaded)
@@ -2325,6 +2338,37 @@ impl HostDoc {
             dc_ref_of(self.inst),
             0 as ARAArchiveReaderHostRef,
             std::ptr::null(),
+        );
+        if ok == 0 {
+            return Err("restoreObjectsFromArchive refused".into());
+        }
+        Ok(())
+    }
+
+    /// #686: restore the archive the host holds with a filter that names these archived sources (`doc_data`: the
+    /// document data too).
+    unsafe fn restore_filtered(&self, archive_ids: &[String], doc_data: bool) -> Result<(), String> {
+        let dc = iface_of(self.inst);
+        let ids: Vec<CString> = archive_ids.iter().map(|i| CString::new(i.as_str()).unwrap()).collect();
+        let ptrs: Vec<*const c_char> = ids.iter().map(|c| c.as_ptr()).collect();
+        let filter = ARARestoreObjectsFilter {
+            structSize: std::mem::size_of::<ARARestoreObjectsFilter>(),
+            documentData: ARABool::from(doc_data),
+            audioSourceIDsCount: ptrs.len(),
+            audioSourceArchiveIDs: if ptrs.is_empty() {
+                std::ptr::null()
+            } else {
+                ptrs.as_ptr()
+            },
+            audioSourceCurrentIDs: std::ptr::null(),
+            audioModificationIDsCount: 0,
+            audioModificationArchiveIDs: std::ptr::null(),
+            audioModificationCurrentIDs: std::ptr::null(),
+        };
+        let ok = (dc.restoreObjectsFromArchive.expect("restoreObjectsFromArchive"))(
+            dc_ref_of(self.inst),
+            0 as ARAArchiveReaderHostRef,
+            &filter,
         );
         if ok == 0 {
             return Err("restoreObjectsFromArchive refused".into());
@@ -2693,6 +2737,68 @@ fn run_restore_readd(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 .collect();
             enable_access(d.inst, &others);
             pump_for(d.inst, 3000);
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore-live` (#686): a document that already has live sources with the hand edits of a user gets a restore of an
+/// older archive of other sources, with a filter (`--filter`) or without one. The archive of the document is stored
+/// before (`--out-pre`) and after (`--out-post`) the restore, and the check compares the two.
+fn run_restore_live(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(live), Some(pre), Some(post)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--live").and_then(|v| v.parse::<usize>().ok()),
+        args_value(rest, "--out-pre"),
+        args_value(rest, "--out-post"),
+    ) else {
+        eprintln!("restore-live: want --archive <readable> --live <n> --out-pre <file> --out-post <file>");
+        return 64;
+    };
+    let filter = rest
+        .iter()
+        .any(|a| a == "--filter")
+        .then(|| args_list(rest, "--filter"));
+    let doc_data = rest.iter().any(|a| a == "--doc-data");
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let live = live.min(files.len());
+            d.add_and_analyse(&files[..live], "live")?;
+            // the plugin edits the first track as the page does and saves the project
+            let t0 = Instant::now();
+            while (!report_has_row("hand_edit") || !report_has_row("page_sync"))
+                && t0.elapsed() < Duration::from_secs(30)
+            {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 300);
+            let before = d.store()?;
+            std::fs::write(&pre, &before).map_err(|e| format!("{pre}: {e}"))?;
+            (*d.state).writers.clear();
+            let rows = report_row_count("doc_restored");
+            let (pairs, _base) = d.add_only(&files[live..], "late")?;
+            match &filter {
+                Some(ids) => d.restore_filtered(ids, doc_data)?,
+                None => d.restore()?,
+            }
+            d.pairs.extend(pairs);
+            let t1 = Instant::now();
+            while report_row_count("doc_restored") <= rows && t1.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 500);
+            let after = d.store()?;
+            std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
             d.close();
         }
         Ok(())

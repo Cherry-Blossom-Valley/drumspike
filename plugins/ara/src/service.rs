@@ -876,6 +876,11 @@ impl DocService {
         self.detected = detected;
     }
 
+    /// #686: the detected lists of the sources a merge restore brought back; the lists of the live sources stay.
+    pub fn add_detected(&mut self, detected: HashMap<usize, Vec<f64>>) {
+        self.detected.extend(detected);
+    }
+
     /// #678: the sources whose stored hits are not the result of an analysis of their audio of now (other audio
     /// after a restore, a round that ended with an error): the next round ends their deletes.
     pub fn new_audio_sources(&mut self, seqs: Vec<usize>) {
@@ -1573,14 +1578,59 @@ impl DocService {
     ///
     /// A message when the document cannot be written or opened.
     pub fn restore(&mut self, tracks: &[RestoredTrack]) -> Result<RestoreResult, String> {
+        self.restore_with(tracks, false)
+    }
+
+    /// #686: a restore into a project that has live tracks. The tracks of `tracks` are written over the tracks
+    /// of the same name (or added); every other track of the project, its events, its hit lists and its sources
+    /// stay as they are. With no track in the project this is the full restore of `restore`.
+    ///
+    /// # Errors
+    ///
+    /// A message when the document cannot be written or opened.
+    pub fn restore_merge(&mut self, tracks: &[RestoredTrack]) -> Result<RestoreResult, String> {
+        if self.tracks.is_empty() {
+            return self.restore_with(tracks, false);
+        }
+        if tracks.is_empty() {
+            // nothing to write: the answer holds the events the open project has now (the page may have edited them)
+            let sid = self.ensure_open()?;
+            let svc = self.service()?;
+            let mut events = Map::new();
+            for (name, _) in &self.tracks {
+                let ev = svc.events_get(&sid, name).map_err(err)?;
+                events.insert(name.clone(), ev["events"].clone());
+            }
+            return Ok(RestoreResult {
+                events,
+                project_tracks: self.track_names(),
+                decode_counts: svc.decode_counts(),
+                dropped_copies: Vec::new(),
+            });
+        }
+        self.restore_with(tracks, true)
+    }
+
+    fn restore_with(&mut self, tracks: &[RestoredTrack], merge: bool) -> Result<RestoreResult, String> {
         self.close_project();
         let dir = self.project_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut doc = empty_document(&dir);
+        // #686: a merge starts from the project the close above saved (the live tracks with the edits of the user);
+        // a project that cannot be read gives the full restore, as before
+        let mut base = None;
+        if merge {
+            base = std::fs::read_to_string(document_path(&dir))
+                .ok()
+                .and_then(|t| Document::from_json(&t).ok());
+        }
+        let merge = base.is_some();
+        let mut doc = base.unwrap_or_else(|| empty_document(&dir));
         // #568 D2: the project on disk (the close above saved it) holds document data that the archive may not carry
         // (an older archive, or a second restore in a new process): they stay; the fields of the archive override them
         // after this call (`restore_document_data`, `restore_export`)
-        carry_document_data(&mut doc, &document_path(&dir));
+        if !merge {
+            carry_document_data(&mut doc, &document_path(&dir));
+        }
         let mut dropped_copies: Vec<String> = Vec::new();
         for t in tracks {
             // the archive holds the settings of the user for this track: they come back as they were and
@@ -1624,16 +1674,28 @@ impl DocService {
             track["n_samples"] = json!(t.snapshot.sample_count);
             track["duration"] = json!(t.snapshot.sample_count as f64 / t.snapshot.sample_rate.max(1.0));
             let track: Track = serde_json::from_value(track).map_err(err)?;
-            doc.order.get_or_insert_with(Vec::new).push(t.track.clone());
+            let order = doc.order.get_or_insert_with(Vec::new);
+            if !order.contains(&t.track) {
+                order.push(t.track.clone());
+            }
             doc.tracks_mut().insert(t.track.clone(), track);
         }
         let doc_path = document_path(&dir);
         write_document(&doc, &doc_path).map_err(|e| format!("{}: {e}", doc_path.display()))?;
         let sid = self.ensure_open()?;
         let svc = self.service()?;
-        self.tracks = tracks.iter().map(|t| (t.track.clone(), t.snapshot.seq)).collect();
-        self.snaps = tracks.iter().map(|t| (t.snapshot.seq, t.snapshot.clone())).collect();
-        self.detected.clear(); // #678: the caller gives the lists of the archive (`keep_detected`)
+        if merge {
+            // a restored track takes the place of the entry of its name or of its source
+            for t in tracks {
+                self.tracks.retain(|(n, s)| *n != t.track && *s != t.snapshot.seq);
+                self.tracks.push((t.track.clone(), t.snapshot.seq));
+                self.snaps.insert(t.snapshot.seq, t.snapshot.clone());
+            }
+        } else {
+            self.tracks = tracks.iter().map(|t| (t.track.clone(), t.snapshot.seq)).collect();
+            self.snaps = tracks.iter().map(|t| (t.snapshot.seq, t.snapshot.clone())).collect();
+            self.detected.clear(); // #678: the caller gives the lists of the archive (`keep_detected`)
+        }
         let mut events = Map::new();
         for (name, _) in &self.tracks {
             let ev = svc.events_get(&sid, name).map_err(err)?;
@@ -4201,6 +4263,92 @@ pub(crate) mod tests {
             back.iter().any(|t| (t - 0.2).abs() < 0.05) && after != edited,
             "the control must show the defect: {back:?}"
         );
+    }
+
+    /// #686: a restore of an older archive into a project that has live tracks. `merge`: the restore writes over the
+    /// tracks it names; `false` is the full restore of a session load (the control: it drops the live track).
+    fn restore_older_snare(tag: &str, merge: bool) -> (Value, Vec<String>, Value, Vec<String>) {
+        let (cache, id, mut doc, kick, edited, _) = edited_kick(tag);
+        let snare = snare_of(&cache, &id);
+        let mut as_stored = snare.clone();
+        as_stored.ready = false;
+        let older = RestoredTrack {
+            snapshot: as_stored,
+            track: "snare".into(),
+            events: json!([{"t": 0.45, "v": 90}, {"t": 1.05, "v": 80}]),
+            settings: Map::new(),
+        };
+        let result = if merge {
+            doc.restore_merge(std::slice::from_ref(&older))
+        } else {
+            doc.restore(std::slice::from_ref(&older))
+        }
+        .unwrap();
+        let tracks = result.project_tracks.clone();
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let kick_now = svc
+            .events_get(&sid, "kick")
+            .map(|e| e["events"].clone())
+            .unwrap_or(Value::Null);
+        let snare_now = svc.events_get(&sid, "snare").unwrap()["events"].clone();
+        let _ = kick;
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+        (edited, tracks, kick_now, vec![snare_now.to_string()])
+    }
+
+    /// #686: the restore of an archive that holds other tracks changes only those: the live track keeps its hand edits
+    /// (the deleted, the moved, the added hit and the velocity), the track of the archive is added.
+    #[test]
+    fn a_restore_into_a_project_with_live_tracks_keeps_the_live_track_and_its_edits() {
+        let (edited, tracks, kick_now, snare_now) = restore_older_snare("restore-live", true);
+        assert_eq!(
+            tracks,
+            ["kick", "snare"],
+            "the live track stays and the restored track joins it"
+        );
+        assert_eq!(kick_now, edited, "the live track has its edits");
+        assert!(
+            snare_now[0].contains("0.45"),
+            "the restored track has the stored events: {snare_now:?}"
+        );
+        // the control: the full restore of a session load starts from the archive and holds only its tracks
+        let (_, tracks, kick_now, _) = restore_older_snare("restore-live-control", false);
+        assert_eq!(
+            tracks,
+            ["snare"],
+            "the full restore holds the tracks of the archive only"
+        );
+        assert_eq!(
+            kick_now,
+            Value::Null,
+            "the control must show the defect: the live track is gone"
+        );
+    }
+
+    /// #686: a merge that names no track changes nothing, and a merge into an empty project is the full restore.
+    #[test]
+    fn a_restore_that_names_no_track_changes_nothing_and_an_empty_project_restores_in_full() {
+        let (cache, id, mut doc, _kick, edited, _) = edited_kick("restore-empty-merge");
+        let before = doc.track_names();
+        let result = doc.restore_merge(&[]).unwrap();
+        assert_eq!(result.project_tracks, before);
+        assert_eq!(result.events["kick"], edited);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+        let cache = scratch("restore-empty-project");
+        let mut fresh = DocService::new(cache.clone(), id);
+        let snare = snare_of(&cache, &new_doc_id());
+        let t = RestoredTrack {
+            snapshot: snare,
+            track: "snare".into(),
+            events: json!([{"t": 0.45, "v": 90}]),
+            settings: Map::new(),
+        };
+        let result = fresh.restore_merge(std::slice::from_ref(&t)).unwrap();
+        assert_eq!(result.project_tracks, ["snare"]);
+        fresh.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

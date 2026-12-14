@@ -2412,6 +2412,8 @@ enum Msg {
         /// #664: the temporary id the document had until the restore took the stored id (its folder is dealt with after the restore)
         old: Option<String>,
         tracks: Vec<service::RestoredTrack>,
+        /// #686: the project has live tracks: the restore writes over the tracks it names and keeps every other one
+        merge: bool,
     },
     /// #630: a restored track is online again: the candidates of the restored tracks are made again from the audio
     /// (the Sensitivity slider needs them); `tries` counts the waits for a job of the page.
@@ -3467,9 +3469,15 @@ impl Session {
                 self.page_sync(&doc);
             }
             Msg::Candidates { doc, tries } => self.make_candidates(&doc, tries),
-            Msg::Restore { doc, id, old, tracks } => {
+            Msg::Restore {
+                doc,
+                id,
+                old,
+                tracks,
+                merge,
+            } => {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
-                self.restore_project(&doc, id, old, tracks);
+                self.restore_project(&doc, id, old, tracks, merge);
                 // a source that was queued by its read before the restore and has its result now
                 // (S3: access, then restore) leaves the queue: it is not analysed
                 drop_done(st, &doc);
@@ -3956,10 +3964,65 @@ impl Session {
             *sr = Some(row);
         }
         self.write_out();
+        // #686 (scenario `hand-edit`): the first round that ends makes the hand edits of a user on its first track
+        self.hand_edit_scenario(doc, &result.project_tracks, &result.events);
         // the page reloads its project: it holds the tracks and events of this round (F1, F8)
         doc.names_changed(false);
         doc.announce_reload(&audio_changed);
         false
+    }
+
+    /// #686: the scenario `DS_ARA_SCENARIO=hand-edit` of the check. After the first round of the process the plugin edits
+    /// the first track of the project through the calls of the page (`events_edit`, then the record of the page edit and
+    /// the sync that saves the project): the first hit is deleted, the second hit moves by 37 ms, and a hit is added
+    /// between the third and the fourth. One `hand_edit` row names the three times, so a stage can look for them in the
+    /// events after a restore.
+    fn hand_edit_scenario(
+        &'static self,
+        doc: &Arc<DocShared>,
+        tracks: &[String],
+        events: &serde_json::Map<String, Value>,
+    ) {
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if crate::test_switch("DS_ARA_SCENARIO").as_deref() != Ok("hand-edit") || DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let fail = |why: String| {
+            self.log(json!({"event": "hand_edit", "ok": false, "why": why}).to_string());
+        };
+        let (Some(track), Some(svc), Some(sid)) = (tracks.first(), doc.page.service(), doc.page.sid()) else {
+            return fail("no track or no service".into());
+        };
+        let times = service::times_of(
+            events
+                .get(track)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        );
+        if times.len() < 4 {
+            return fail(format!("{track} has {} hits, want 4", times.len()));
+        }
+        let (deleted, moved_from, moved_to, added) =
+            (times[0], times[1], times[1] + 0.037, (times[2] + times[3]) / 2.0);
+        let steps = [
+            json!({"op": "delete", "index": 0}),
+            json!({"op": "move", "index": 0, "t": moved_to}),
+            json!({"op": "add", "t": added}),
+        ];
+        for op in &steps {
+            if let Err(e) = svc.events_edit(&sid, track, std::slice::from_ref(op)) {
+                return fail(format!("{op}: {e}"));
+            }
+        }
+        if let Err(e) = doc.record_page_edit(&svc, &sid) {
+            return fail(format!("record: {e}"));
+        }
+        send(self, Msg::PageSync(doc.clone()));
+        self.log(
+            json!({"event": "hand_edit", "ok": true, "track": track, "deleted": deleted, "moved_from": moved_from,
+                "moved_to": moved_to, "added": added})
+            .to_string(),
+        );
     }
 
     /// The page changed the project (an edit): the events of the tracks are read again, the
@@ -4068,6 +4131,7 @@ impl Session {
         id: Option<String>,
         old: Option<String>,
         tracks: Vec<service::RestoredTrack>,
+        merge: bool,
     ) {
         doc.region_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut rr) = doc.round_regions.lock() {
@@ -4081,23 +4145,31 @@ impl Session {
             if let Some(id) = &id {
                 svc.set_id(id);
             }
-            let result = svc.restore(&tracks)?;
+            // #686: with live tracks the restore writes over the tracks it names and keeps the others
+            let result = if merge {
+                svc.restore_merge(&tracks)?
+            } else {
+                svc.restore(&tracks)?
+            };
             // #678: the detected lists of the archive (the restore set them on the sources, on the calling thread)
             let members: Vec<Arc<SourceState>> = worker_doc
                 .members
                 .lock()
                 .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
                 .unwrap_or_default();
-            svc.keep_detected(
-                tracks
-                    .iter()
-                    .filter_map(|t| {
-                        let s = members.iter().find(|s| s.seq == t.snapshot.seq)?;
-                        let list = s.detected.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-                        Some((t.snapshot.seq, list))
-                    })
-                    .collect(),
-            );
+            let lists: HashMap<usize, Vec<f64>> = tracks
+                .iter()
+                .filter_map(|t| {
+                    let s = members.iter().find(|s| s.seq == t.snapshot.seq)?;
+                    let list = s.detected.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+                    Some((t.snapshot.seq, list))
+                })
+                .collect();
+            if merge {
+                svc.add_detected(lists);
+            } else {
+                svc.keep_detected(lists);
+            }
             let export = worker_doc.export.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !export.is_empty() && crate::test_switch("DS_ARA_DEFAULTS_FAULT").as_deref() != Ok("export-drop") {
                 let refused = svc.restore_export(&export);
@@ -4794,7 +4866,7 @@ unsafe extern "C" fn dc_endRestoringDocumentFromArchive(
     r: ARAArchiveReaderHostRef,
 ) -> ARABool {
     guard("endRestoringDocumentFromArchive", 0, move || {
-        restore_call("document", c, r)
+        restore_call("document", c, r, std::ptr::null())
     })
 }
 unsafe extern "C" fn dc_storeDocumentToArchive(c: ARADocumentControllerRef, w: ARAArchiveWriterHostRef) -> ARABool {
@@ -6570,9 +6642,99 @@ fn restore_set_doc_copies(doc: &DocShared, st: &state::ArchiveState, s: &Session
     copies_set
 }
 
+/// #686: what the host's `ARARestoreObjectsFilter` names. No filter (NULL, or a struct the plugin cannot read) names
+/// everything the archive holds; a filter names the document data (`documentData`) and the audio sources whose IDs it
+/// lists. `sources`: `(archive ID, current ID)` per named source; without a mapping both are the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RestoreScope {
+    /// A filter was given and read.
+    filtered: bool,
+    /// The archived document data (document ID, export settings, markers, row heights, tempo map) are restored.
+    document_data: bool,
+    sources: Vec<(String, String)>,
+}
+
+impl RestoreScope {
+    /// No filter: everything the archive holds.
+    fn all() -> RestoreScope {
+        RestoreScope {
+            filtered: false,
+            document_data: true,
+            sources: Vec::new(),
+        }
+    }
+
+    /// The archived source a live source with this persistent ID is restored from, when the filter names it.
+    fn archive_id_of(&self, current: &str) -> Option<&str> {
+        if current.is_empty() {
+            return None;
+        }
+        self.sources
+            .iter()
+            .find(|(_, now)| now == current)
+            .map(|(archived, _)| archived.as_str())
+    }
+}
+
+/// The most IDs of a filter the plugin reads (a hostile or broken host value must not become an unbounded read).
+const MAX_FILTER_IDS: usize = 100_000;
+
+/// Reads a filter of the host. A NULL filter and a struct too short to hold the list of source IDs name everything
+/// (the rule of ARA for NULL); the ID mapping is read only when the declared `structSize` covers it.
+unsafe fn restore_scope(f: *const ARARestoreObjectsFilter) -> RestoreScope {
+    if f.is_null() {
+        return RestoreScope::all();
+    }
+    let declared = std::ptr::addr_of!((*f).structSize).read_unaligned();
+    let covers = |offset: usize, size: usize| size_covers(declared, offset, size);
+    let ptr_size = std::mem::size_of::<usize>();
+    if !covers(
+        std::mem::offset_of!(ARARestoreObjectsFilter, documentData),
+        std::mem::size_of::<ARABool>(),
+    ) || !covers(
+        std::mem::offset_of!(ARARestoreObjectsFilter, audioSourceIDsCount),
+        std::mem::size_of::<usize>(),
+    ) || !covers(
+        std::mem::offset_of!(ARARestoreObjectsFilter, audioSourceArchiveIDs),
+        ptr_size,
+    ) {
+        return RestoreScope::all();
+    }
+    let document_data = std::ptr::addr_of!((*f).documentData).read_unaligned() != 0;
+    let count = std::ptr::addr_of!((*f).audioSourceIDsCount).read_unaligned();
+    let archive_ids = std::ptr::addr_of!((*f).audioSourceArchiveIDs).read_unaligned();
+    if count > MAX_FILTER_IDS || (count > 0 && archive_ids.is_null()) {
+        return RestoreScope::all();
+    }
+    let current_ids = if covers(
+        std::mem::offset_of!(ARARestoreObjectsFilter, audioSourceCurrentIDs),
+        ptr_size,
+    ) {
+        std::ptr::addr_of!((*f).audioSourceCurrentIDs).read_unaligned()
+    } else {
+        std::ptr::null()
+    };
+    let mut sources = Vec::with_capacity(count);
+    for i in 0..count {
+        let archived = text(archive_ids.add(i).read_unaligned());
+        let now = if current_ids.is_null() {
+            archived.clone()
+        } else {
+            text(current_ids.add(i).read_unaligned())
+        };
+        sources.push((archived, now));
+    }
+    RestoreScope {
+        filtered: true,
+        document_data,
+        sources,
+    }
+}
+
 unsafe fn restore_archive(
     c: ARADocumentControllerRef,
     reader: ARAArchiveReaderHostRef,
+    filter: *const ARARestoreObjectsFilter,
     bytes_read: &std::cell::Cell<usize>,
 ) -> ARABool {
     {
@@ -6602,6 +6764,20 @@ unsafe fn restore_archive(
         }
         let Ok(st) = state::decode(&bytes) else { return 0 };
         let fault = crate::test_switch("DS_ARA_RESTORE_FAULT").unwrap_or_default();
+        // #686: what the host asks for. A restore changes only the objects the filter names (no filter: all the
+        // archive holds); a source that is live in the project already (it has a track) keeps its state, and no
+        // live source leaves the project because the archive does not name it. (Fault `ignore-filter`: the way
+        // before, the filter is not read and the archive replaces the project.)
+        let scope = if fault == "ignore-filter" {
+            RestoreScope::all()
+        } else {
+            restore_scope(filter)
+        };
+        let live_any = fault != "ignore-filter"
+            && ctl.sources.lock().is_ok_and(|l| {
+                l.iter()
+                    .any(|x| !x.removed.load(Ordering::SeqCst) && x.track.lock().is_ok_and(|t| t.is_some()))
+            });
         // The stored document id names the project folder again. It comes from a file the
         // user may have damaged or edited: only the form the plugin makes (16 lowercase hex
         // digits) is taken, anything else gets the fresh id the document already has, and
@@ -6612,7 +6788,8 @@ unsafe fn restore_archive(
         // ignored.)
         let mut id: Option<String> = None;
         let mut old_id: Option<String> = None;
-        if !st.doc_id.is_empty() && fault != "newid" {
+        // (#686: a project with live tracks keeps its id and its folder, and so does a restore that does not name the document data)
+        if !st.doc_id.is_empty() && fault != "newid" && scope.document_data && !live_any {
             if !service::accept_doc_id(&st.doc_id) {
                 s.log(json!({"event": "doc_id_refused", "value": st.doc_id}).to_string());
             } else if !claim_id(&ctl.doc.id(), &st.doc_id) {
@@ -6626,7 +6803,9 @@ unsafe fn restore_archive(
                 }
             }
         }
-        *ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()) = st.export.clone();
+        if scope.document_data {
+            *ctl.doc.export.lock().unwrap_or_else(|e| e.into_inner()) = st.export.clone();
+        }
         // #568: the document data are taken value by value through an allow-list (the rule of the
         // service `markers_set` and `row_heights_set`), so the restore never takes a list that
         // the page could not set; on top of it the limits of a hostile archive apply (an entry
@@ -6636,7 +6815,9 @@ unsafe fn restore_archive(
         // wiped), and one `restore_refused` row says how many entries the field carried. The
         // pending count of B1 is raised around the copies (P1). (Fault `restore-drop`: nothing
         // is taken, the way of an earlier plugin.)
-        restore_set_doc_copies(&ctl.doc, &st, s, &|| {});
+        if scope.document_data {
+            restore_set_doc_copies(&ctl.doc, &st, s, &|| {});
+        }
         // the events of the archive that name a track the plugin can keep (a name that is
         // no path); the others are dropped and the report says how many
         let events_ok: Vec<(&String, &Value)> = st
@@ -6655,12 +6836,30 @@ unsafe fn restore_archive(
         let mut used: Vec<usize> = Vec::new();
         let mut no_result: Vec<(String, serde_json::Map<String, Value>)> = Vec::new();
         let mut kept_seq: HashMap<usize, serde_json::Map<String, Value>> = HashMap::new();
+        let mut kept_live: Vec<String> = Vec::new();
         if let Ok(list) = ctl.sources.lock() {
             for src in list.iter() {
                 let p = src.props();
                 // two sources of one name and no persistent ID match two different entries
-                let found = find_archived(&st.sources, &p.persistent_id, &p.name, &used);
+                let found = if scope.filtered {
+                    // a filter names the sources by ID: the archived entry of the ID it maps to this source
+                    scope.archive_id_of(&p.persistent_id).and_then(|archived| {
+                        st.sources
+                            .iter()
+                            .enumerate()
+                            .find(|(i, x)| !used.contains(i) && x.persistent_id == archived)
+                            .map(|(_, x)| x)
+                    })
+                } else {
+                    find_archived(&st.sources, &p.persistent_id, &p.name, &used)
+                };
                 if let Some(a) = found {
+                    if live_any && src.track.lock().is_ok_and(|t| t.is_some()) {
+                        // #686: a live source of the project (it has a track: its hits are the work of the user or
+                        // of a round) is never replaced by the older state of an archive, also when the filter names it
+                        kept_live.push(p.name.clone());
+                        continue;
+                    }
                     let at = st.sources.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0);
                     used.push(at);
                     // the track of the source: stored (M1b1), else derived from the stored
@@ -6740,6 +6939,14 @@ unsafe fn restore_archive(
                 }
             }
         }
+        s.log(
+            json!({"event": "restore_filter", "filtered": scope.filtered, "document_data": scope.document_data,
+                "filter_sources": scope.sources.len(), "mapped": scope.sources.iter().any(|(a, n)| a != n),
+                "live_project": live_any, "restored": restored.len(), "kept_live": kept_live})
+            .to_string(),
+        );
+        // #686: with live tracks the maps of the document keep their entries; the restored tracks are written over them
+        let merge = live_any;
         // the tracks in the order of the stored events
         let order: Vec<&String> = st.events.keys().collect();
         restored.sort_by_key(|t| order.iter().position(|k| **k == t.track).unwrap_or(usize::MAX));
@@ -6749,15 +6956,21 @@ unsafe fn restore_archive(
         // events, or the next restore would find none. (Fault `late-events`: the worker
         // sets them, as the first version did.)
         if fault != "late-events" {
-            let mut m = serde_json::Map::new();
+            let mut events = ctl.doc.events.lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = if merge { events.clone() } else { serde_json::Map::new() };
             for t in &restored {
                 m.insert(t.track.clone(), t.events.clone());
             }
-            *ctl.doc.events.lock().unwrap_or_else(|e| e.into_inner()) = m;
+            *events = m;
         }
         // the settings too: an archive stored right after the restore carries them
         {
-            let mut m = serde_json::Map::new();
+            let mut settings = ctl.doc.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = if merge {
+                settings.clone()
+            } else {
+                serde_json::Map::new()
+            };
             for t in &restored {
                 if !t.settings.is_empty() {
                     m.insert(t.track.clone(), Value::Object(t.settings.clone()));
@@ -6768,9 +6981,16 @@ unsafe fn restore_archive(
             for (track, settings) in &no_result {
                 m.insert(track.clone(), Value::Object(settings.clone()));
             }
-            *ctl.doc.settings.lock().unwrap_or_else(|e| e.into_inner()) = m;
+            *settings = m;
         }
-        *ctl.doc.kept_seq.lock().unwrap_or_else(|e| e.into_inner()) = kept_seq;
+        {
+            let mut kept = ctl.doc.kept_seq.lock().unwrap_or_else(|e| e.into_inner());
+            if merge {
+                kept.extend(kept_seq);
+            } else {
+                *kept = kept_seq;
+            }
+        }
         send(
             s,
             Msg::Restore {
@@ -6778,6 +6998,7 @@ unsafe fn restore_archive(
                 id,
                 old: old_id,
                 tracks: restored,
+                merge,
             },
         );
         // F6 (#582): a source whose audio was read before the restore has no read to come: its content is judged now,
@@ -6820,12 +7041,17 @@ unsafe fn restore_archive(
 
 /// One report row for every restore call (`kind`: `objects`, or `document` for the older end call of Reaper 7), also
 /// when the call returns early.
-unsafe fn restore_call(kind: &str, c: ARADocumentControllerRef, r: ARAArchiveReaderHostRef) -> ARABool {
+unsafe fn restore_call(
+    kind: &str,
+    c: ARADocumentControllerRef,
+    r: ARAArchiveReaderHostRef,
+    filter: *const ARARestoreObjectsFilter,
+) -> ARABool {
     let bytes = std::cell::Cell::new(0usize);
     let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
         0
     } else {
-        restore_archive(c, r, &bytes)
+        restore_archive(c, r, filter, &bytes)
     };
     session().log(json!({"event": "archive_restore", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
     ok
@@ -6834,10 +7060,10 @@ unsafe fn restore_call(kind: &str, c: ARADocumentControllerRef, r: ARAArchiveRea
 unsafe extern "C" fn dc_restoreObjectsFromArchive(
     c: ARADocumentControllerRef,
     reader: ARAArchiveReaderHostRef,
-    _filter: *const ARARestoreObjectsFilter,
+    filter: *const ARARestoreObjectsFilter,
 ) -> ARABool {
     guard("restoreObjectsFromArchive", 0, move || {
-        restore_call("objects", c, reader)
+        restore_call("objects", c, reader, filter)
     })
 }
 
@@ -8276,6 +8502,62 @@ mod tests {
             sample_count: 0,
             content_hash: String::new(),
             detected: None,
+        }
+    }
+
+    /// #686: what a host filter names, read from the struct the host built.
+    #[test]
+    fn a_restore_filter_names_its_sources_and_a_null_filter_names_all() {
+        unsafe {
+            assert_eq!(restore_scope(std::ptr::null()), RestoreScope::all());
+            let (a, b, x) = (c"id-a", c"id-b", c"now-b");
+            let archive = [a.as_ptr(), b.as_ptr()];
+            let current = [a.as_ptr(), x.as_ptr()];
+            let mut f: ARARestoreObjectsFilter = std::mem::zeroed();
+            f.structSize = std::mem::size_of::<ARARestoreObjectsFilter>();
+            f.documentData = 0;
+            f.audioSourceIDsCount = 2;
+            f.audioSourceArchiveIDs = archive.as_ptr();
+            let named = restore_scope(&f);
+            assert!(named.filtered && !named.document_data);
+            assert_eq!(
+                named.archive_id_of("id-b"),
+                Some("id-b"),
+                "no mapping: the IDs are the same"
+            );
+            assert_eq!(named.archive_id_of("id-c"), None, "a source the filter does not name");
+            assert_eq!(
+                named.archive_id_of(""),
+                None,
+                "a source with no ID is named by no filter"
+            );
+            // the mapping of the archive IDs to the IDs of the current graph
+            f.audioSourceCurrentIDs = current.as_ptr();
+            f.documentData = 1;
+            let mapped = restore_scope(&f);
+            assert!(mapped.document_data);
+            assert_eq!(mapped.archive_id_of("now-b"), Some("id-b"));
+            assert_eq!(
+                mapped.archive_id_of("id-b"),
+                None,
+                "the old ID of a mapped source names nothing"
+            );
+            // an older struct that ends before the list names everything; one that ends before the mapping has none
+            f.structSize = std::mem::offset_of!(ARARestoreObjectsFilter, audioSourceIDsCount);
+            assert_eq!(restore_scope(&f), RestoreScope::all());
+            f.structSize = std::mem::offset_of!(ARARestoreObjectsFilter, audioSourceCurrentIDs);
+            assert_eq!(restore_scope(&f).archive_id_of("now-b"), None);
+            // a filter that names no source names none
+            f.structSize = std::mem::size_of::<ARARestoreObjectsFilter>();
+            f.audioSourceIDsCount = 0;
+            f.audioSourceArchiveIDs = std::ptr::null();
+            assert!(restore_scope(&f).filtered);
+            // a count with no list, and a hostile count, read as no filter
+            f.audioSourceIDsCount = 3;
+            assert_eq!(restore_scope(&f), RestoreScope::all());
+            f.audioSourceArchiveIDs = archive.as_ptr();
+            f.audioSourceIDsCount = MAX_FILTER_IDS + 1;
+            assert_eq!(restore_scope(&f), RestoreScope::all());
         }
     }
 
