@@ -433,6 +433,12 @@ as without names.
   name of the audio source, then the audio (as the scan of the app does), then `other`. A new DAW name that
   gives another role changes the role of a track whose `role_source` is not `user`, with its default note,
   and starts one round. A role set by hand is never changed. Stages `editor-roles` and `editor-roles-fault`.
+- **One name table, a role left open (#690):** the role guess is `drumspike_app::roles` (the table of the app's track scan: English, German, the
+  owner's scheme `k in`, `s top`, `t1` to `t4`, `oh`); the plugin keeps no second list. A DAW name of a room, a bus or a mix (`Mix`, `Drum Bus`,
+  `Snare Room`: `is_excluded_name`) gives no role and asks no audio. A word counts only whole or as a table term, so `Bass` and `Kickstart Synth`
+  stay open. `tracks_get` and `project_get` carry `role_open` for each track: true when the role is `other` and no name, no audio and no hand set
+  it (the page shows the row state, not a sentence). Stages `editor-roles-table` (DAW tracks Snare Top, Kick In, Tom 2, Mix) and
+  `editor-roles-table-fault` (the table off: the check names `Snare Top`).
 - **The restore keeps the settings of the user (N10):** the archive has an optional field `settings` for each
   source (the track record without events), so role, `role_source`, note, colour, parameters, mix, Learn, layer
   and sampler settings come back after a restore; a track the archive holds no settings for is guessed as before.

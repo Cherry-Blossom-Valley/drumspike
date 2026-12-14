@@ -447,7 +447,7 @@
     var o = JSON.parse((await raw("tracks_get", { sid: S.sid })).text);
     var keys = Object.keys(o.tracks || {}), display = {}, rawEv = {};
     var roles = {};
-    keys.forEach(function (k) { display[k] = o.tracks[k].display_name; roles[k] = { role: o.tracks[k].role, note: o.tracks[k].note, role_source: o.tracks[k].role_source }; });
+    keys.forEach(function (k) { display[k] = o.tracks[k].display_name; roles[k] = { role: o.tracks[k].role, note: o.tracks[k].note, role_source: o.tracks[k].role_source, role_open: o.tracks[k].role_open }; });
     for (var i = 0; i < keys.length; i++) rawEv[keys[i]] = (await raw("events_get", { sid: S.sid, name: keys[i] })).text;
     var dom = Array.prototype.slice.call(document.querySelectorAll("#lanesScroll .tnm")).map(function (e) { return e.textContent; });
     return { order: o.order, display: display, roles: roles, raw_events: rawEv, dom_names: dom };
@@ -470,7 +470,7 @@
     first.roles_auto = auto;
     var base = reloads, t0 = performance.now();
     post(Object.assign({ kind: "names", reloads: reloads }, first));
-    var limit = (T.arg === "base" || T.arg === "settings") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
+    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
     while (reloads === base && performance.now() - t0 < limit) await sleepMs(100);
     var reloaded = reloads > base;
     if (mode.indexOf("roles") === 0) {   // a new role is a new round: its end is a second reload

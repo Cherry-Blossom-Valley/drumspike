@@ -8335,6 +8335,46 @@ def stage_editor_roles_fault() -> bool:
     return ok
 
 
+# ---- #690: the role comes from the DAW track name, one table (the app's), and a name that says nothing leaves the role open
+
+TABLE_SEQS = ["Snare Top", "Kick In", "Tom 2", "Mix"]
+TABLE_WANT = [("snare", 38, False), ("kick", 36, False), ("tom", 48, False), ("other", 36, True)]   # role, note, role_open
+
+
+def roles_table_run(label: str, env: dict | None = None) -> dict:
+    keys = [safe_name(stem_of(h)) for h in ROLE_HEX]
+    args = ["--names", *ROLE_HEX, "--seq-names", *TABLE_SEQS, "--arg", "table"]
+    rc, summary, rows = run_phase(label, "names", CLAP, env, args)
+    return {"rc": rc, "rows": rows, "keys": keys}
+
+
+def roles_table_parts(run: dict) -> dict:
+    keys = run["keys"]
+    first = (page_reports(run["rows"], "names") or [{}])[0]
+    got = got_roles(first, keys)
+    triple = lambda lst: [(r.get("role"), r.get("note"), bool(r.get("role_open"))) for r in lst]
+    wrong = [f"{TABLE_SEQS[i]!r} is {t} (want {TABLE_WANT[i]})" for i, t in enumerate(triple(got)) if t != TABLE_WANT[i]]
+    return {"editor-roles-table": (
+        run["rc"] == 0 and first.get("order") == keys and not wrong,
+        f"DAW tracks {TABLE_SEQS} gave (role, note, role_open) {triple(got)}; "
+        f"{'all as wanted' if not wrong else 'wrong: ' + '; '.join(wrong)}")}
+
+
+def stage_editor_roles_table() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-roles-table", False, "no host")
+    return print_parts("", roles_table_parts(roles_table_run("editor-roles-table")))
+
+
+def stage_editor_roles_table_fault() -> bool:
+    """The name table is off (the role guess reads the audio source name only): the DAW names give no role and the check names the track."""
+    run_ = roles_table_run("editor-roles-table-fault", {"DS_ARA_NAMES_FAULT": "role-source"})
+    parts = roles_table_parts(run_)
+    ok = fault_part("editor-roles-table-fault", parts, "editor-roles-table", "the name table is off: the DAW names give no role")
+    ev = parts["editor-roles-table"][1]
+    return pass_fail("editor-roles-table-fault-names", "'Snare Top' is" in ev, "the failure names the track 'Snare Top'") and ok
+
+
 # ---- M1b10 N10: a restore of the archive puts back what the user set
 
 def restore_settings_parts(first_run: dict, run: dict, archive: Path, keys: list) -> dict:
@@ -11669,6 +11709,8 @@ STAGES = {
     "editor-firstopen": stage_editor_firstopen,
     "editor-firstopen-fault": stage_editor_firstopen_fault,
     "editor-roles": stage_editor_roles,
+    "editor-roles-table": stage_editor_roles_table,
+    "editor-roles-table-fault": stage_editor_roles_table_fault,
     "restore-settings": stage_restore_settings,
     "restore-settings-fault": stage_restore_settings_fault,
     "editor-roles-fault": stage_editor_roles_fault,
@@ -11727,7 +11769,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
