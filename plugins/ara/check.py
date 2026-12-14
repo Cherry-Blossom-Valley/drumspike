@@ -86,6 +86,13 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-restore-live  #686: a document with live sources A and B and a hand delete, a hand move and a hand add on A gets a
                  restore of an older archive of A and C, with a filter and without one: A keeps its edits, B stays in
                  the project, C is restored (fault: the filter is ignored, the archive replaces the project)
+  doc-restore-round  #693: the DAW restores an older archive while the first round runs: the tracks of the round stay in the
+                 project, the sources the archive names have its state (fault: the restore ignores the round)
+  doc-restore-data  #693: a restore with no filter (or with the document data named) leaves the export settings, markers
+                 and row heights of a project with live tracks alone (fault: the archive replaces them)
+  doc-edit-notice  #693: an edit that changes no hit (mix, markers) reaches the host as a change notice (fault: it tells nobody)
+  doc-restore-guard  #693: a restored track never replaces a live track of another source, unsaved edits and a job of the
+                 page stop a restore (unit tests; fault runs: same-name, force-close)
   doc-panic      a panic in the reader thread, and one in the worker thread: reported, the
                  worker goes on, a new request gives the reference result (fault: threads
                  without the guard)
@@ -10492,6 +10499,218 @@ def stage_doc_restore_live_fault() -> bool:
     return ok
 
 
+def round_restore_facts(label: str, filtered: bool, extra: dict | None = None) -> tuple[bool, str]:
+    """#693 (path 1): the DAW calls the restore while the FIRST round of the document runs (scenario `slow-setup`: the round
+    holds 1.5 s, no source has a track yet). An older archive of A (with hand edits: the first hit deleted, the second moved,
+    a hit added), B and C is restored with a filter that names A and C, or with no filter. After the round and the restore
+    have ended the project holds all three tracks, A and C have the state of the archive, and (filter) B keeps the state of
+    the round. The report row `doc_restored` names the tracks of the project."""
+    a, b, c = track_names([FILES[0], FILES[1], FILES[2]])
+    older, post = OUT / f"{label}-older.araarchive", OUT / f"{label}-post.araarchive"
+    rc, _t, _l = host_run(
+        f"{label}-store", CLAP,
+        ["store", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--wait", HOST_WAIT],
+        f"cache-{label}-store", extra={"DS_ARA_SCENARIO": "hand-edit"},
+    )
+    edit = next((r for r in report_rows(f"{label}-store") if r.get("event") == "hand_edit"), {})
+    if rc != 0 or not older.exists() or not edit.get("ok"):
+        return False, f"the older archive was not made (rc={rc}, hand edit {edit or 'none'}, out/host-{label}-store.log)"
+    args = ["restore-during", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--out-post", str(post), "--wait", HOST_WAIT]
+    if filtered:
+        args += ["--filter", LIVE_PIDS[0], LIVE_PIDS[2]]
+    rc, _t, _l = host_run(label, CLAP, args, f"cache-{label}", extra={"DS_ARA_SCENARIO": "slow-setup", **(extra or {})})
+    rows = report_rows(label)
+    scope = next((r for r in rows if r.get("event") == "restore_filter"), {})
+    restored = [r for r in rows if r.get("event") == "doc_restored"]
+    if rc != 0 or not post.exists() or not restored:
+        return False, f"the run did not complete: rc={rc}, {len(restored)} doc_restored row(s) (out/host-{label}.log)"
+    ev_old = json.loads(older.read_text()).get("events") or {}
+    ev_post = json.loads(post.read_text()).get("events") or {}
+    in_project = restored[-1].get("project_tracks") or []
+    at = lambda lst, t: any(abs(e["t"] - t) < 0.002 for e in lst)  # noqa: E731
+    problems = []
+    for name in (a, b, c):
+        if name not in in_project:
+            problems.append(f"{name} left the project (the project holds {in_project})")
+    if at(ev_old.get(a, []), edit["deleted"]):
+        problems.append("the archive of the stage holds no hand edit (the stage is blind)")
+    if ev_post.get(a) != ev_old.get(a):
+        problems.append(f"{a} has not the state of the archive (the deleted hit at {edit['deleted']:.3f} s is {'back' if at(ev_post.get(a, []), edit['deleted']) else 'not back'}, {len(ev_post.get(a, []))} hits against {len(ev_old.get(a, []))})")
+    if ev_post.get(c) != ev_old.get(c):
+        problems.append(f"{c} has not the state of the archive")
+    if ev_post.get(b) != ev_old.get(b):
+        problems.append(f"{b} has other hits than its analysis ({len(ev_post.get(b, []))} against {len(ev_old.get(b, []))})")
+    shown = ", ".join(problems) if problems else "no difference"
+    return not problems, (
+        f"{'filter naming A and C' if filtered else 'no filter'}: restore_filter row: round_running {scope.get('round_running')}, restored "
+        f"{scope.get('restored')}; the project holds {in_project}; the archive after the end holds {a} {len(ev_post.get(a, []))}, {b} "
+        f"{len(ev_post.get(b, []))}, {c} {len(ev_post.get(c, []))} hits; {shown}"
+    )
+
+
+def stage_doc_restore_round() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-restore-round", False, "no host or no CLAP: run check.sh build first")
+    ok = True
+    for filtered in (True, False):
+        name = f"doc-restore-round-{'filter' if filtered else 'null'}"
+        good, ev = round_restore_facts(name, filtered)
+        ok = pass_fail(name, good, ev) and ok
+    return ok
+
+
+def stage_doc_restore_round_fault() -> bool:
+    """The fault run: the restore does not know of the running round (the way before). The check must fail and name the lost track."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-restore-round-fault", False, "no host or no CLAP: run check.sh build first")
+    good, ev = round_restore_facts("doc-restore-round-fault-filter", True, {"DS_ARA_RESTORE_FAULT": "ignore-round"})
+    return pass_fail("doc-restore-round-fault", not good and "left the project" in ev, f"the fault run (the restore ignores the running round) was seen by the check and named the lost track: {ev}")
+
+
+DATA_OLD = {
+    "export": {"formats": ["midi"], "midi_mode": "per_track", "compensate": True},
+    "markers": [{"t": 1.5, "note": "older marker"}],
+    "row_heights": {"Kick In": 1.5},
+}
+DATA_NEW = {
+    "export": {"formats": ["spikes"], "midi_mode": "single", "compensate": False},
+    "markers": [{"t": 2.5, "note": "live marker"}],
+    "row_heights": {"Kick In": 3},
+}
+
+
+def restore_data_facts(label: str, filtered: bool, extra: dict | None = None) -> tuple[bool, str]:
+    """#693 (path 3): a project with live tracks and newer document data (export settings, markers, row heights) gets the
+    restore of an OLDER archive that holds other values, with no filter or with a filter that names the document data.
+    The archive stored after the restore holds the live values."""
+    older, pre, post = OUT / f"{label}-older.araarchive", OUT / f"{label}-pre.araarchive", OUT / f"{label}-post.araarchive"
+    rc, _t, _l = host_run(
+        f"{label}-store", CLAP,
+        ["store", "--files", *fixture_args([FILES[0], FILES[2]]), "--pids", LIVE_PIDS[0], LIVE_PIDS[2], "--archive", str(older), "--wait", HOST_WAIT],
+        f"cache-{label}-store", extra={"DS_ARA_SCENARIO": "doc-data:" + json.dumps(DATA_OLD)},
+    )
+    if rc != 0 or not older.exists():
+        return False, f"the older archive was not made (rc={rc}, out/host-{label}-store.log)"
+    args = ["restore-live", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--live", "2", "--no-edit",
+            "--out-pre", str(pre), "--out-post", str(post), "--wait", HOST_WAIT]
+    if filtered:
+        args += ["--filter", LIVE_PIDS[0], LIVE_PIDS[2], "--doc-data"]
+    rc, _t, _l = host_run(label, CLAP, args, f"cache-{label}", extra={"DS_ARA_SCENARIO": "doc-data:" + json.dumps(DATA_NEW), **(extra or {})})
+    if rc != 0 or not pre.exists() or not post.exists():
+        return False, f"the run did not complete: rc={rc} (out/host-{label}.log)"
+    old, before, after = (json.loads(f.read_text()) for f in (older, pre, post))
+    problems = []
+    if before.get("markers") != DATA_NEW["markers"] or (before.get("export") or {}).get("formats") != ["spikes"]:
+        problems.append(f"the live data were not set before the restore (markers {before.get('markers')}, export {before.get('export')}): the stage is blind")
+    if old.get("markers") == before.get("markers"):
+        problems.append("the older archive holds the live markers: the stage is blind")
+    for key in ("markers", "row_heights", "export"):
+        if after.get(key) != before.get(key):
+            problems.append(f"{key} of the live document were replaced by the archive ({before.get(key)} became {after.get(key)})")
+    shown = ", ".join(problems) if problems else "no difference"
+    return not problems, (
+        f"{'filter with the document data' if filtered else 'no filter'}: markers before {before.get('markers')}, after {after.get('markers')}, "
+        f"archive {old.get('markers')}; export formats before {(before.get('export') or {}).get('formats')}, after {(after.get('export') or {}).get('formats')}; {shown}"
+    )
+
+
+def stage_doc_restore_data() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-restore-data", False, "no host or no CLAP: run check.sh build first")
+    ok = True
+    for filtered in (False, True):
+        name = f"doc-restore-data-{'filter' if filtered else 'null'}"
+        good, ev = restore_data_facts(name, filtered)
+        ok = pass_fail(name, good, ev) and ok
+    return ok
+
+
+def stage_doc_restore_data_fault() -> bool:
+    """The fault run: the restore replaces the document data of a live project (the way before)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-restore-data-fault", False, "no host or no CLAP: run check.sh build first")
+    good, ev = restore_data_facts("doc-restore-data-fault-null", False, {"DS_ARA_RESTORE_FAULT": "doc-data-replaces"})
+    return pass_fail("doc-restore-data-fault", not good and "were replaced by the archive" in ev, f"the fault run (the archive replaces the live document data) was seen by the check: {ev}")
+
+
+def edit_notice_facts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """#693 (path 2): the plugin makes two edits that change no hit as the page does (the mix of a track, the review markers).
+    The host must get a change notice for each: `notifyAudioSourceContentChanged` for the source, `notifyDocumentDataChanged`
+    for the markers."""
+    pre, post = OUT / f"{label}-pre.araarchive", OUT / f"{label}-post.araarchive"
+    rc, _t, lines = host_run(
+        label, CLAP, ["edit-notice", "--files", *fixture_args(FILES[:2]), "--out-pre", str(pre), "--out-post", str(post), "--wait", HOST_WAIT],
+        f"cache-{label}", extra={"DS_ARA_SCENARIO": "settings-edit", **(extra or {})},
+    )
+    edit = next((r for r in report_rows(label) if r.get("event") == "settings_edit"), {})
+    if rc != 0 or not edit.get("ok"):
+        return False, f"the run did not complete: rc={rc}, edit {edit or 'none'} (out/host-{label}.log)"
+    content = [r for r in lines if r.get("event") == "host_content_changed" and r.get("phase") == "edit"]
+    data = [r for r in lines if r.get("event") == "host_document_data_changed" and r.get("phase") == "edit"]
+    stored = json.loads(post.read_text()) if post.exists() else {}
+    problems = []
+    if not content:
+        problems.append("the host got no change notice for the source after the edit of its settings")
+    if not data:
+        problems.append("the host got no change notice for the document data after the edit of the markers")
+    if stored.get("markers") != [{"t": 1.0, "note": "m"}]:
+        problems.append(f"the archive does not hold the edit ({stored.get('markers')}): the stage is blind")
+    shown = ", ".join(problems) if problems else "no difference"
+    return not problems, f"after the edits the host got {len(content)} source notice(s) and {len(data)} document data notice(s); {shown}"
+
+
+def stage_doc_edit_notice() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-edit-notice", False, "no host or no CLAP: run check.sh build first")
+    good, ev = edit_notice_facts("doc-edit-notice")
+    return pass_fail("doc-edit-notice", good, ev)
+
+
+def stage_doc_edit_notice_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-edit-notice-fault", False, "no host or no CLAP: run check.sh build first")
+    good, ev = edit_notice_facts("doc-edit-notice-fault", {"DS_ARA_EDITOR_FAULT": "no-settings-notice"})
+    return pass_fail("doc-edit-notice-fault", not good and "got no change notice" in ev, f"the fault run (an edit that changes no hit tells nobody) was seen by the check: {ev}")
+
+
+GUARD_TESTS = [
+    "a_restored_track_with_the_name_of_a_live_track_of_another_source_never_replaces_it",
+    "two_restored_tracks_of_one_name_get_two_names",
+    "a_restore_after_a_round_made_tracks_keeps_them_and_adds_the_restored_one",
+    "a_restore_never_closes_a_project_with_edits_it_cannot_save",
+    "a_restore_waits_for_a_job_of_the_page_and_says_409",
+]
+
+
+def guard_units(label: str, fault: str | None) -> tuple[int, int, str]:
+    env = {**no_switch_env(), "ARA_API_DIR": str(DEPS / "ARA_SDK" / "ARA_API"), "LIBCLANG_PATH": f"{CLT}/usr/lib", "CARGO_TARGET_DIR": str(HERE / "target")}
+    if fault:
+        env["DS_ARA_RESTORE_FAULT"] = fault
+    rc, text = run(
+        ["cargo", "test", "--locked", "--features", "test-switches", "--lib", "--", *GUARD_TESTS],
+        env=env, log=f"{label}.log", cwd=HERE,
+    )
+    passed = sum(int(m) for m in re.findall(r"test result: ok\. (\d+) passed", text))
+    failed = re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
+    return rc, passed, ",".join(failed)
+
+
+def stage_doc_restore_guard() -> bool:
+    """#693 paths 1, 4 and 5 as unit tests of the service: the restore after a round keeps the tracks, a restored track never
+    replaces a live track of another source, unsaved edits and a job of the page stop the restore."""
+    rc, passed, failed = guard_units("doc-restore-guard-units", None)
+    return pass_fail("doc-restore-guard", rc == 0 and passed == len(GUARD_TESTS), f"cargo test of the restore guards: rc={rc}, {passed} passed (want {len(GUARD_TESTS)}), failed: {failed or 'none'}")
+
+
+def stage_doc_restore_guard_fault() -> bool:
+    """The fault runs: the switch `same-name` brings back the replacement of a live track, `force-close` the forced close."""
+    ok = True
+    for fault, must in (("same-name", "a_restored_track_with_the_name_of_a_live_track"), ("force-close", "a_restore_never_closes_a_project")):
+        rc, passed, failed = guard_units(f"doc-restore-guard-fault-{fault}", fault)
+        ok = pass_fail(f"doc-restore-guard-fault-{fault}", rc != 0 and must in failed, f"the fault {fault} was seen by the unit tests (rc={rc}): failed {failed or 'none'}") and ok
+    return ok
+
+
 def stage_defaults_units() -> bool:
     """The unit tests of the rules (kept session values, hostile files, the notes of a role, the stale sets after a note) pass."""
     ok = True
@@ -11143,6 +11362,14 @@ STAGES = {
     "doc-deletes-fault": stage_doc_deletes_fault,
     "doc-restore-live": stage_doc_restore_live,
     "doc-restore-live-fault": stage_doc_restore_live_fault,
+    "doc-restore-round": stage_doc_restore_round,
+    "doc-restore-round-fault": stage_doc_restore_round_fault,
+    "doc-restore-data": stage_doc_restore_data,
+    "doc-restore-data-fault": stage_doc_restore_data_fault,
+    "doc-edit-notice": stage_doc_edit_notice,
+    "doc-edit-notice-fault": stage_doc_edit_notice_fault,
+    "doc-restore-guard": stage_doc_restore_guard,
+    "doc-restore-guard-fault": stage_doc_restore_guard_fault,
     "defaults-units": stage_defaults_units,
     "defaults-units-fault": stage_defaults_units_fault,
     "doc-archive-fault": stage_doc_archive_fault,
@@ -11370,7 +11597,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",

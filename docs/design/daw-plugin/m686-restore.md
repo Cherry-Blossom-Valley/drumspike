@@ -53,9 +53,9 @@ sets the tracks of the new sources. The second call finds them live and keeps th
 
 ## Open point
 
-With no filter the document data of an older archive (markers, row heights, tempo map, export settings) still replace
-newer values of a live document. That is the rule "the restore wins" of #568 R1. It is not changed here. The ticket
-names the sources only.
+With no filter the document data of an older archive (markers, row heights, tempo map, export settings) replaced newer
+values of a live document (the rule "the restore wins" of #568 R1). #693 closes this: a project with live tracks keeps
+its document data (`m693-restore-safety.md`, path 3); the session-load restore is unchanged.
 
 ## Fault and tests
 

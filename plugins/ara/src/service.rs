@@ -551,6 +551,9 @@ pub struct RestoreResult {
     /// #610: the copies of Learn marks that the archive named without their vectors and the restore left out, as
     /// `<track>: <mark id> of <origin file>` (none for an archive of this build).
     pub dropped_copies: Vec<String>,
+    /// #693: restored tracks that took another name because a live track of another source has the name:
+    /// `(creation index of the source, name of the archive, name in the project)`.
+    pub renamed: Vec<(usize, String, String)>,
 }
 
 /// The service and the project of one document.
@@ -835,6 +838,20 @@ pub(crate) mod busy_test {
 /// does not have).
 fn is_missing_track(e: &drumspike_app::AppError) -> bool {
     e.code == 404 || (e.code == 400 && e.message.contains("unknown track"))
+}
+
+/// #693: a track name that no name of `taken` has (compared without case, as the project does): `base`, else `base_2`,
+/// `base_3` ...
+#[must_use]
+pub fn distinct_track_name(base: &str, taken: &[String]) -> String {
+    let used = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    let mut name = base.to_string();
+    let mut k = 1;
+    while used(&name) {
+        k += 1;
+        name = format!("{base}_{k}");
+    }
+    name
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -1606,13 +1623,93 @@ impl DocService {
                 project_tracks: self.track_names(),
                 decode_counts: svc.decode_counts(),
                 dropped_copies: Vec::new(),
+                renamed: Vec::new(),
             });
         }
         self.restore_with(tracks, true)
     }
 
+    /// #693 (path 1): the restore that the worker runs for a call of the host. `merge` is what the host's call decided
+    /// (the project had a live source then). A round may have made tracks between that call and now (or run while the
+    /// host called): a project that has tracks now takes the merge too, so a round and a restore never replace each
+    /// other's tracks. A source that had no track when the host called and has one from the round now is restored: the
+    /// archive wins for it, as it does at a session load. (`DS_ARA_RESTORE_FAULT=ignore-round`: the way before.)
+    ///
+    /// # Errors
+    ///
+    /// As [`DocService::restore`].
+    pub fn restore_after(&mut self, tracks: &[RestoredTrack], merge: bool) -> Result<RestoreResult, String> {
+        let ignore_round = switch("DS_ARA_RESTORE_FAULT").as_deref() == Some("ignore-round");
+        if merge || (!self.tracks.is_empty() && !ignore_round) {
+            self.restore_merge(tracks)
+        } else {
+            self.restore(tracks)
+        }
+    }
+
+    /// #693 (path 5): a restore closes the project to write the document again. It must never throw away the edits of
+    /// the user to do it: while a job of the page runs (the close would drop it, and its result) and when the project
+    /// has unsaved edits that cannot be saved (the forced close would drop them), the restore stops with a message and the
+    /// project stays open as it is. A message that starts with `409` is "try again later" (the worker puts the restore
+    /// back in the queue). (`DS_ARA_RESTORE_FAULT=force-close`: the way before, the save error is ignored.)
+    pub fn ready_to_close(&mut self) -> Result<(), String> {
+        if switch("DS_ARA_RESTORE_FAULT").as_deref() == Some("force-close") {
+            return Ok(());
+        }
+        let (Some(svc), Some(sid)) = (self.svc.clone(), self.sid.clone()) else {
+            return Ok(());
+        };
+        let running = call_busy(false, || {
+            if matches!(svc.analyze_status(&sid)["state"].as_str(), Some("queued" | "running")) {
+                Err(drumspike_app::AppError::conflict("a job of the page is running"))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = running {
+            return Err(format!(
+                "{e}: the restore waits, a job of the page would be dropped by closing the project"
+            ));
+        }
+        if svc.project_get(&sid).is_ok_and(|p| p["dirty"] == true) {
+            if let Err(e) = svc.project_save(&sid) {
+                return Err(format!(
+                    "the project has unsaved edits that cannot be saved ({e}): the restore keeps them and changes nothing"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn restore_with(&mut self, tracks: &[RestoredTrack], merge: bool) -> Result<RestoreResult, String> {
+        self.ready_to_close()?;
         self.close_project();
+        // #693 (path 4): a restored track whose name a live track of ANOTHER source has gets a distinct name; it never
+        // takes the place of the live track (the plugin keeps the source of a track: the name is only a label)
+        let mut renamed: Vec<(usize, String, String)> = Vec::new();
+        let renamed_tracks: Vec<RestoredTrack>;
+        let tracks = if merge && switch("DS_ARA_RESTORE_FAULT").as_deref() != Some("same-name") {
+            let mut taken: Vec<String> = self.tracks.iter().map(|(n, _)| n.clone()).collect();
+            let mut out = Vec::with_capacity(tracks.len());
+            for t in tracks {
+                let mut t = t.clone();
+                let own = self
+                    .tracks
+                    .iter()
+                    .any(|(n, s)| n.eq_ignore_ascii_case(&t.track) && *s == t.snapshot.seq);
+                if !own && taken.iter().any(|n| n.eq_ignore_ascii_case(&t.track)) {
+                    let name = distinct_track_name(&t.track, &taken);
+                    renamed.push((t.snapshot.seq, t.track.clone(), name.clone()));
+                    t.track = name;
+                }
+                taken.push(t.track.clone());
+                out.push(t);
+            }
+            renamed_tracks = out;
+            &renamed_tracks[..]
+        } else {
+            tracks
+        };
         let dir = self.project_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         // #686: a merge starts from the project the close above saved (the live tracks with the edits of the user);
@@ -1674,6 +1771,19 @@ impl DocService {
             track["n_samples"] = json!(t.snapshot.sample_count);
             track["duration"] = json!(t.snapshot.sample_count as f64 / t.snapshot.sample_rate.max(1.0));
             let track: Track = serde_json::from_value(track).map_err(err)?;
+            if merge {
+                // a track that a round made for this source under another name leaves the document: a source has one track
+                for (n, _) in self
+                    .tracks
+                    .iter()
+                    .filter(|(n, s)| *s == t.snapshot.seq && *n != t.track)
+                {
+                    doc.tracks_mut().shift_remove(n);
+                    if let Some(o) = doc.order.as_mut() {
+                        o.retain(|x| x != n);
+                    }
+                }
+            }
             let order = doc.order.get_or_insert_with(Vec::new);
             if !order.contains(&t.track) {
                 order.push(t.track.clone());
@@ -1708,6 +1818,7 @@ impl DocService {
             project_tracks: self.track_names(),
             decode_counts: svc.decode_counts(),
             dropped_copies,
+            renamed,
         })
     }
 
@@ -4388,6 +4499,171 @@ pub(crate) mod tests {
             "the new audio is analysed without the deletes of the old: {times:?}"
         );
         assert!(second.deletes_kept.is_empty(), "{:?}", second.deletes_kept);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A source as the archive of an older session holds it: its audio is not read yet.
+    fn stored_source(cache: &Path, id: &str, seq: usize, name: &str) -> SourceSnapshot {
+        let mut s = snare_of(cache, id);
+        s.seq = seq;
+        s.name = name.to_string();
+        s.ready = false;
+        s
+    }
+
+    /// #693 (path 4): the archive names a source whose track has the name of a live track of ANOTHER source. The live track
+    /// keeps its name, its source and its hits; the restored one gets a distinct name and keeps its stored hits.
+    #[test]
+    fn a_restored_track_with_the_name_of_a_live_track_of_another_source_never_replaces_it() {
+        let (cache, id, mut doc, _kick, edited, _) = edited_kick("restore-same-name");
+        let other = stored_source(&cache, &id, 5, "kick_other.wav");
+        let older = RestoredTrack {
+            snapshot: other,
+            track: "kick".into(),
+            events: json!([{"t": 0.3, "v": 90}, {"t": 0.8, "v": 80}]),
+            settings: Map::new(),
+        };
+        let result = doc.restore_merge(std::slice::from_ref(&older)).unwrap();
+        assert_eq!(
+            result.project_tracks.len(),
+            2,
+            "both tracks are in the project: {:?}",
+            result.project_tracks
+        );
+        assert_eq!(result.events["kick"], edited, "the live track keeps its hits");
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let live = svc.events_get(&sid, "kick").unwrap()["events"].clone();
+        assert_eq!(live, edited, "the open project holds the live hits under the live name");
+        assert_eq!(
+            doc.tracks.iter().find(|(n, _)| n == "kick").map(|(_, s)| *s),
+            Some(0),
+            "the name stays with its source"
+        );
+        assert_eq!(result.renamed, [(5, "kick".to_string(), "kick_2".to_string())]);
+        assert_eq!(
+            times_of(result.events["kick_2"].as_array().unwrap()),
+            [0.3, 0.8],
+            "the restored hits"
+        );
+        assert_eq!(doc.track_of(5).as_deref(), Some("kick_2"));
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #693 (path 4): two restored tracks of one call with one name get two names.
+    #[test]
+    fn two_restored_tracks_of_one_name_get_two_names() {
+        let taken = vec!["kick".to_string()];
+        assert_eq!(distinct_track_name("snare", &taken), "snare");
+        assert_eq!(
+            distinct_track_name("Kick", &taken),
+            "Kick_2",
+            "the project compares without case"
+        );
+        let taken = vec!["kick".to_string(), "kick_2".to_string()];
+        assert_eq!(distinct_track_name("kick", &taken), "kick_3");
+    }
+
+    /// #693 (path 1, the service half): the worker's restore into a project that has tracks now keeps them, whatever the
+    /// host's call decided before the round ended; the track of the archive joins them.
+    #[test]
+    fn a_restore_after_a_round_made_tracks_keeps_them_and_adds_the_restored_one() {
+        let (cache, id, mut doc, _kick, edited, _) = edited_kick("restore-after-round");
+        let older = RestoredTrack {
+            snapshot: stored_source(&cache, &id, 1, "snare.wav"),
+            track: "snare".into(),
+            events: json!([{"t": 0.45, "v": 90}]),
+            settings: Map::new(),
+        };
+        // the host's call saw no live track (merge false); the round has made `kick` since
+        let result = doc.restore_after(std::slice::from_ref(&older), false).unwrap();
+        assert_eq!(result.project_tracks, ["kick", "snare"], "the track of the round stays");
+        assert_eq!(result.events["kick"], edited);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+        // without tracks (a session load) the restore is the full one
+        let cache = scratch("restore-after-empty");
+        let mut fresh = DocService::new(cache.clone(), new_doc_id());
+        let snare = stored_source(&cache, "x", 1, "snare.wav");
+        let t = RestoredTrack {
+            snapshot: snare,
+            track: "snare".into(),
+            events: json!([{"t": 0.45, "v": 90}]),
+            settings: Map::new(),
+        };
+        let result = fresh.restore_after(std::slice::from_ref(&t), false).unwrap();
+        assert_eq!(result.project_tracks, ["snare"]);
+        fresh.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #693 (path 5): unsaved edits that cannot be saved. The restore used to ignore the save error and close the project
+    /// by force, so the edits were gone; now it stops with a message and the open project keeps them.
+    #[test]
+    fn a_restore_never_closes_a_project_with_edits_it_cannot_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let (cache, id, mut doc, _kick, edited, _) = edited_kick("restore-unsaved");
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        assert!(svc.project_get(&sid).unwrap()["dirty"] == true, "the edits are unsaved");
+        let dir = doc.project_dir();
+        let allowed = std::fs::metadata(&dir).unwrap().permissions();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let older = RestoredTrack {
+            snapshot: stored_source(&cache, &id, 1, "snare.wav"),
+            track: "snare".into(),
+            events: json!([{"t": 0.45, "v": 90}]),
+            settings: Map::new(),
+        };
+        let result = doc.restore_merge(std::slice::from_ref(&older));
+        std::fs::set_permissions(&dir, allowed).unwrap();
+        let message = result.as_ref().err().cloned().unwrap_or_default();
+        let sid = doc.ensure_open().unwrap();
+        let now = svc.events_get(&sid, "kick").unwrap()["events"].clone();
+        assert_eq!(
+            now, edited,
+            "the edits of the user are still there (the restore said: {result:?})"
+        );
+        assert!(
+            message.contains("unsaved edits"),
+            "the restore says why it stopped: {message:?}"
+        );
+        assert!(doc.track_of(1).is_none(), "the restore changed nothing");
+        // with the folder writable again the same restore goes through and saves the edits first
+        let result = doc.restore_merge(std::slice::from_ref(&older)).unwrap();
+        assert_eq!(result.events["kick"], edited);
+        assert_eq!(result.project_tracks, ["kick", "snare"]);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #693 (path 5): a restore that finds a job of the page running waits (a 409) and drops nothing.
+    #[test]
+    fn a_restore_waits_for_a_job_of_the_page_and_says_409() {
+        let (cache, id, mut doc, _kick, edited, _) = edited_kick("restore-job");
+        let older = RestoredTrack {
+            snapshot: stored_source(&cache, &id, 1, "snare.wav"),
+            track: "snare".into(),
+            events: json!([{"t": 0.45, "v": 90}]),
+            settings: Map::new(),
+        };
+        busy_test::reset(1);
+        let busy = doc.restore_merge(std::slice::from_ref(&older));
+        busy_test::reset(0);
+        let message = busy.err().unwrap_or_default();
+        assert!(
+            message.starts_with("409"),
+            "the worker puts it back in the queue on a 409: {message:?}"
+        );
+        let sid = doc.sid.clone().unwrap();
+        let svc = doc.svc.clone().unwrap();
+        assert_eq!(
+            svc.events_get(&sid, "kick").unwrap()["events"],
+            edited,
+            "the project stays open as it was"
+        );
+        let ok = doc.restore_merge(std::slice::from_ref(&older)).unwrap();
+        assert_eq!(ok.project_tracks, ["kick", "snare"]);
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
