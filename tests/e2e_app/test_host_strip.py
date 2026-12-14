@@ -12,10 +12,10 @@ from app_support import open_project, shot_dir
 from test_host_firstopen import payload, row
 from test_host_page import FOUR, analyzed, host_open
 
-HIDDEN = ["#playBtn", "#stopBtn", "#followBtn", "#snapTgl", "#zoomSel", "#timeDisplay", "#sampleDisplay", "#nudgeSel", "#brandIcon"]
+HIDDEN = ["#playBtn", "#stopBtn", "#followBtn", "#snapTgl", "#zoomSel", "#timeDisplay", "#sampleDisplay", "#brandIcon"]
 # the ids of the menu panel that make each hidden action reachable (the commands of static/keymap.js)
 REACHABLE = {"#playBtn": "play_stop", "#stopBtn": "stop_return", "#followBtn": "follow_smooth", "#snapTgl": "snap", "#zoomSel": "zoom_full",
-             "#timeDisplay": "counter_seconds", "#sampleDisplay": "counter_samples", "#nudgeSel": "nudge_val_1smp"}
+             "#timeDisplay": "counter_seconds", "#sampleDisplay": "counter_samples"}
 
 CONTROLS = """() => { const vis = e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
@@ -63,7 +63,7 @@ def test_the_top_bar_shows_at_most_8_controls_in_host_mode(strip):
     assert strip.locator("#dirtyDot").is_hidden()
     # the Inspector toggle goes below the low-height limit; Analyze, Export, Zoom - and + and the menu stay
     assert strip.locator("#inspectorBtn").is_hidden()
-    for sel in ("#hostMenuBtn", "#analyzeAllBtn", "#exportAllBtn", ".zBtn[data-z=out]", ".zBtn[data-z=in]"):
+    for sel in ("#hostMenuBtn", "#analyzeAllBtn", "#exportAllBtn"):
         assert strip.locator(sel).is_visible(), sel
 
 
@@ -90,7 +90,7 @@ def test_the_standalone_page_keeps_the_same_controls(app, make_project):
     for sel in HIDDEN:
         assert app.locator(sel).first.is_visible(), sel
     assert app.evaluate("() => document.body.classList.contains('host') || document.body.classList.contains('hostStrip')") is False
-    assert app.locator("#ilEmpty").is_visible() and app.locator("#stSel").inner_text() == "no selection"   # the texts of the standalone page are as before
+    assert app.locator("#ilEmpty").is_visible() and app.locator("#stSel").text_content() == "no selection" and app.locator("#stSel").is_hidden()   # the texts of the standalone page are as before
     assert "(36)" in app.locator('.track[data-name="Kick In"] .tnote').inner_text()
 
 
@@ -102,7 +102,7 @@ def test_with_no_track_exactly_one_text_is_visible(host_app, make_project):
     host_app.evaluate("p => HST.take(p)", payload([], "nocip", text))
     settle(host_app)
     got = host_app.evaluate(TEXTS)
-    assert len(got) == 1 and text in got[0], got
+    assert len(got) == 1 and got[0].endswith(": No audio yet."), got   # #688: the first sentence; the rest is the tooltip
     assert "no selection" not in " ".join(got) and "No hit selected" not in " ".join(got)
     shoot(host_app, "strip-900x180-empty.png")
     host_app.set_viewport_size({"width": 1600, "height": 800})

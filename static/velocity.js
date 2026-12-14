@@ -223,13 +223,14 @@ function vlBind(row, name) {
       invalidateHits(src);
       if (d.mode === "stalk") {   // the value while the stalk moves
         const n = [...d.set.values()].filter(s => s[1] !== s[0]).length;
+        $("#stSel").classList.add("live");   // #688: live text of the drag
         $("#stSel").textContent = d.base
           ? `${trackLabel(src)}: velocity ${d.set.get(d.anchor)[1]}, ${d.base.size} hits scaled by ${(d.set.get(d.anchor)[1] / d.v0).toFixed(2)}`
           : `${trackLabel(src)}: velocity ${d.set.get(d.anchor)[1]}`;
         return;
       }
       const n = [...d.set.values()].filter(s => s[1] !== s[0]).length;
-      $("#stSel").textContent = `${trackLabel(src)}: Set Velocity (${n} ${n === 1 ? "hit" : "hits"})`;
+      $("#stSel").classList.add("live"); $("#stSel").textContent = `${trackLabel(src)}: Set Velocity (${n} ${n === 1 ? "hit" : "hits"})`;
     };
     const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); commit(); };
     window.addEventListener("mousemove", move);

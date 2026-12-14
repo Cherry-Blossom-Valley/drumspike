@@ -55,6 +55,7 @@ body {
 #analyzeAllBtn.running { color: var(--accent); }   /* 0.9.3: the accent colour while an analysis runs */
 #analyzeAllBtn.running svg { filter: drop-shadow(0 0 3px var(--accent)); }
 .btn.mini { font-size: 10px; padding: 2px 6px; }
+.btn.stale::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--warn); vertical-align: middle; }   /* #688: a dot, for a state that needs a look (Re-analyze after a changed setting) */
 .btn.active { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
 .btn:disabled { opacity: .5; cursor: default; }
 .session-box select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
@@ -62,8 +63,6 @@ body {
 .timebox { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; }
 .time { font-variant-numeric: tabular-nums; color: var(--playhead); font-weight: 700; font-size: 15px; min-width: 112px; text-align: right; }
 .samplenote { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.nudgeSel { background: transparent; color: var(--dim); border: 0; border-radius: 4px; padding: 0; font-size: 10px; cursor: pointer; font-variant-numeric: tabular-nums; }   /* P3-20a */
-.nudgeSel:hover { color: var(--text); }
 .ampLbl { font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; padding: 0 4px; }   /* P3-20a: hidden at 1x */
 .followToggle { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); cursor: pointer; }
 
@@ -223,8 +222,6 @@ canvas.spike.onHit { cursor: ew-resize; }
 #inspector.hidden { display: none !important; }
 .insHead { display: flex; align-items: center; justify-content: space-between; font-size: 10px; font-weight: 600; letter-spacing: .08em;
   text-transform: uppercase; color: var(--dim); margin: 2px 0 8px; }
-.insClose { background: none; border: 0; color: var(--dim); cursor: pointer; font: inherit; font-size: 15px; line-height: 1; padding: 0 2px; }
-.insClose:hover { color: var(--text); }
 .insEmpty { color: var(--dim); font-size: 11px; padding: 10px 0; }
 .insName { display: flex; align-items: center; gap: 6px; }
 .insName .tdot { flex: none; }
@@ -292,6 +289,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 .pctl select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; font-size: 11px; max-width: 220px; }
 .pSensNote { color: var(--accent); }
 .tfollow { color: var(--accent); }
+body:not(.host) .thead .tnote { display: none; }   /* #688: the role is the icon; note and follow are in the tooltip of the header (headTip) */
 .ufollowWrap { font-size: 10px; color: var(--accent); display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .ufollowWrap input { accent-color: var(--accent); margin: 0; }
 .btn.on { background: var(--accent); color: var(--ink); border-color: var(--accent); }
@@ -334,8 +332,10 @@ canvas.spike.onHit { cursor: ew-resize; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; contain: layout paint;   /* P3-14d: one line, so a long text does not move the lanes */
 }
+body:not(.host) #statusbar { min-height: 26.4px; }   /* #688: #stSel is hidden; the bar keeps its height with an empty message, so the lanes never move */
 #statusbar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#stSel { color: var(--text); }
+#stSel { color: var(--text); display: none; }   /* #688: the info line says the selection; the status bar shows only the live text of a drag */
+#stSel.live { display: inline; }
 #stSpeed { color: var(--warn); font-weight: 600; }   /* P3-20b: shown while the transport plays at half speed */
 #stDet.warn { color: var(--warn); font-weight: 600; }
 #stDet.err { color: var(--danger); font-weight: 600; }
@@ -365,6 +365,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 .progress { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 4px; }
 .progress > div { height: 100%; background: var(--accent); width: 0%; transition: width .3s; }
 .empty-state { padding: 60px; text-align: center; color: var(--dim); }
+.empty-state .esIcon { font-size: 28px; line-height: 1.2; margin-bottom: 6px; }   /* #688 */
 
 /* ---------------- dirty dot, track badges (P0-8) ---------------- */
 #confirmModal, #importModal { z-index: 130; }   /* above the other dialogs (a prompt of a menu item) */
@@ -670,7 +671,6 @@ body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px
 body.host #topbar { padding: 2px 8px; gap: 4px; }
 @media (max-width: 1500px) {
   body.host .time { min-width: 0; font-size: 13px; }
-  body.host .nudgeSel { width: 56px; }
   body.host .btn.icon { width: 26px; }
   body.host #topbar { padding: 2px 6px; gap: 3px; }
   body.host #topbar > .sep { display: none; }   /* the gaps part the groups; the 1 px lines are room that the 1000 px row needs */
@@ -709,7 +709,7 @@ body.host .hostCount { margin-left: 8px; color: var(--dim); font-size: 10px; whi
    The step chip at the right end of the status line; the info icon with "N audio files" next to the role; the menu of the button Defaults. */
 body.host #statusbar #hostIntro { flex: none; font: inherit; font-size: 10px; line-height: 14px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 9px; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }
 body.host #statusbar #hostIntro:hover { background: var(--accent); color: var(--on-fill); }
-#insRowNote { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 10px; color: var(--dim); cursor: help; white-space: nowrap; vertical-align: middle; }
+#insRowNote { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--dim); cursor: help; white-space: nowrap; vertical-align: middle; }
 #hdInsBox { position: relative; }
 #hdMenu { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); font-size: 11px; }
 #hdMenu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 5px 10px; cursor: pointer; font: inherit; white-space: normal; }
@@ -720,7 +720,7 @@ body.host #statusbar #hostIntro:hover { background: var(--accent); color: var(--
    does not repeat them: play, stop, follow, the counters, the nudge value, snap, the zoom list, the brand icon and the dirty dot. Each stays reachable: the
    menu button (Transport, View, Edit, Hits) and the keys (Space, F, J, 1 to 6). Below the low-height limit the Inspector toggle goes too (the Inspector is off there). */
 body.host .transport, body.host #playBtn, body.host #stopBtn, body.host #followBtn, body.host #snapTgl, body.host #zoomSel, body.host .timebox,
-body.host #nudgeSel, body.host .logo, body.host #dirtyDot { display: none !important; }
+body.host .logo, body.host #dirtyDot { display: none !important; }
 body.host.hostLow #inspectorBtn { display: none; }
 /* the document line sits in the status bar (hostLineInit in state.js moves it): one slim text, no row of its own; the zero-track state shows the text of the lanes instead */
 body.host #statusbar .hstLine { flex: 0 1 auto; min-width: 0; padding: 0; background: none; border: 0; font-size: inherit; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; gap: 8px; }

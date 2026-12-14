@@ -42,7 +42,7 @@ def test_new_project_from_the_file_menu_uses_the_save_dialog(app, tmp_path):
     assert got["folder"] == os.path.realpath(target) or got["folder"] == str(target)
     assert got["dirty"] is False and got["order"] == []
     assert app.evaluate("() => S.order.length") == 0
-    expect(app.locator("#lanesScroll")).to_contain_text("No tracks yet")
+    expect(app.locator("#lanesScroll")).to_contain_text("Drop audio files here")   # #688: was "No tracks yet - drop audio files or a folder here ..."
     assert app.evaluate("() => document.querySelector('#dirtyDot').classList.contains('hidden')") is True
     assert "project_new" in app.invokes
     # the folder is in Open Recent now

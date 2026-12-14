@@ -593,8 +593,6 @@ function setupGlobal() {
   $("#setZoomTall").onchange = ev => setZoomTall(ev.target.checked);   // P4-27
   $("#setTabMode").value = SETTINGS().ui.tabMode === "all" ? "all" : "active";   // #175
   $("#setTabMode").onchange = ev => setTabMode(ev.target.value);
-  $("#setAuditionTab").checked = !!SETTINGS().ui.auditionTab;   // P4-40d
-  $("#setAuditionTab").onchange = ev => setAuditionTab(ev.target.checked);   // #240: one flip for button, checkbox, menu and settings
   setupMaster();   // P3-16
   $("#tempoDetectBtn").onclick = () => DSShell.menu({id: "detect_tempo"});   // owner 2026-10-14: the same as Track > Detect Tempo
   setupInspector();   // P3-14a
@@ -604,9 +602,7 @@ function setupGlobal() {
   $("#importCancel").onclick = () => $("#importModal").classList.add("hidden");
   // global settings bindings
   const st = SETTINGS();
-  $("#setClickOn").checked = st.click.enabled;
   $("#setClickVol").value = Math.round(st.click.volume*100);
-  $("#setClickOn").onchange = ev => setClick(ev.target.checked);
   $("#setClickVol").oninput = ev => { st.click.volume = ev.target.value/100; saveSettings(); };
   const pitchBox = $("#setPitches");
   for (const role of ["kick","snare","tom","hat","cymbal","other"]) {
@@ -629,7 +625,6 @@ function setupGlobal() {
   $("#raKeep").onclick = () => { if (pendingRA) { const l = pendingRA; pendingRA = null; runAnalysis(l, true); } if (pendingRASel) { const s = pendingRASel; pendingRASel = null; runReanalyzeSelection(s, true); } };
   $("#raDiscard").onclick = () => { if (pendingRA) { const l = pendingRA; pendingRA = null; runAnalysis(l, false); } if (pendingRASel) { const s = pendingRASel; pendingRASel = null; runReanalyzeSelection(s, false); } };
   $("#raCancel").onclick = () => { $("#reanalyzeModal").classList.add("hidden"); pendingRA = null; pendingRASel = null; setMsg("re-analyze cancelled"); };
-  document.querySelectorAll(".zBtn").forEach(b => b.onclick = () => zoomPlayhead(b.dataset.z === "in" ? 0.5 : 2));
   $("#zoomSel").onchange = ev => { const v = ev.target.value; ev.target.value = ""; if (v && needProject()) applyZoomSpan(v); };
   $("#ruler").addEventListener("mousedown", rulerDown);
   const ov = $("#overview");

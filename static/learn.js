@@ -759,7 +759,7 @@ function lnInspector() {
   const row = document.querySelector("#insParams .lnRow"); if (!row || !INS.name) return;
   const name = INS.name, tgt = lnTarget(name), learn = lnLearn(tgt), c = lnCounts(learn);
   const can = !!LN.sel || !!(S.sel && (S.events[S.sel.track] || [])[S.sel.index]);
-  const sig = JSON.stringify([name, tgt, learn, can, LN.mark, LN.pending]);
+  const sig = JSON.stringify([name, tgt, learn, can, !!LN.sel, LN.mark, LN.pending]);
   if (sig === LN.sig) return;
   LN.sig = sig; insSumRefresh();
   const follows = tgt !== name;
@@ -770,6 +770,7 @@ function lnInspector() {
   const hintEl = row.querySelector(".lnHintMsg"), hint = lnHint(learn);   // P4-6c: Forget This alone
   if (hintEl) { hintEl.textContent = hint; hintEl.classList.toggle("hidden", !hint); }
   row.querySelector(".lnThis").disabled = !can; row.querySelector(".lnNot").disabled = !can;
+  for (const b of [".lnThis", ".lnNot"]) row.querySelector(b).classList.toggle("hidden", !LN.sel);   // #688: Learn This and Forget This show with a selected range (K and Shift+K work on a hit too)
   row.querySelector(".lnForgetThis").disabled = !learn || !(can || LN.mark);
   row.querySelector(".lnForget").disabled = !learn;
   const box = row.querySelector(".lnFilterBox");   // P4-6c: the checkbox follows the stored state

@@ -83,10 +83,10 @@ def test_a_daw_track_with_no_project_track_gets_a_card_and_the_empty_page_never_
 
 def test_the_empty_state_says_what_to_do_in_the_daw_and_never_the_old_text(host):
     give(host, payload([], "nocip", "No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin."))
-    text = host.evaluate("() => { const d = document.createElement('div'); renderHostEmpty(d); return d.textContent; }")
-    assert text == "No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin."
+    text = host.evaluate("() => { const d = document.createElement('div'); renderHostEmpty(d); return [d.firstChild.textContent, d.firstChild.title]; }")
+    assert text == ["No audio yet.", "No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin."]   # #688: at most 8 words, the rest is the tooltip
     assert line(host)["state"] == "nocip"
-    before = host.evaluate("() => { HST.st = null; const d = document.createElement('div'); renderHostEmpty(d); return d.textContent; }")
+    before = host.evaluate("() => { HST.st = null; const d = document.createElement('div'); renderHostEmpty(d); return d.firstChild.title; }")
     assert before == "Checking the tracks of your DAW…", "before the first answer the page says that it checks, never an empty page"
 
 
@@ -210,7 +210,7 @@ def test_a_host_that_does_not_answer_the_command_keeps_the_old_texts_and_shows_n
     host_app.evaluate("""() => { B.hostStates = async () => { throw new Error('unknown command'); }; HST.ready = false; HST.st = null; HST.absent = false; HST.init(); }""")
     host_app.wait_for_function("() => HST.absent === true")
     assert host_app.evaluate("() => document.getElementById('hstLine').classList.contains('hstQuiet')") is True
-    assert "put the Drum Spike plugin on a drum track" in host_app.evaluate("() => { const d = document.createElement('div'); renderHostEmpty(d); return d.textContent; }")
+    assert "put the Drum Spike plugin on a drum track" in host_app.evaluate("() => { const d = document.createElement('div'); renderHostEmpty(d); return d.firstChild.title; }")   # #688: the sentence is the tooltip
     host_app.evaluate("() => { HST.take({ gen: 1, doc_id: 'd', doc: { state: 'nocip', text: 'No audio yet.', n: 0, m: 0, hits: 0, attention: 0 }, rows: [] }); }")
     assert host_app.evaluate("() => [HST.absent, document.getElementById('hstLine').classList.contains('hstQuiet')]") == [False, False], "a later answer brings the line back"
 

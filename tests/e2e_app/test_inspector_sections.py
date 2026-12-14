@@ -13,7 +13,7 @@ READY = "() => typeof S !== 'undefined' && S.loaded > 0"
 
 
 def select(app, name):
-    app.locator(f'.track[data-name="{name}"] .thead .tnote').click()
+    app.locator(f'.track[data-name="{name}"] .thead .tname').click()
     app.wait_for_function("n => S.selTrack === n && document.querySelector('#insName').value === n", arg=name)
 
 

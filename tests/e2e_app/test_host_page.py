@@ -409,7 +409,7 @@ def test_the_empty_state_names_what_to_do_in_the_daw_and_says_when_the_analysis_
     host_open(host_app, make_project(tracks=()))
     host_app.wait_for_function("() => S.order.length === 0 && document.querySelector('.empty-state')")
     es = host_app.locator("#lanesScroll .empty-state")
-    text = es.inner_text()
+    text = es.get_attribute("title")   # #688: the empty state shows its first sentence; the whole text is the tooltip
     assert "DAW" in text and "plugin" in text and "drum track" in text, text
     assert EMPTY_BAD.search(text) is None, text
     assert es.locator("button, a, input").count() == 0   # no control in it
@@ -418,13 +418,13 @@ def test_the_empty_state_names_what_to_do_in_the_daw_and_says_when_the_analysis_
     host_app.evaluate("""() => { window.__jobState = 'running';
       B.job = async () => ({ state: window.__jobState, tracks: {} }); return hostWatchAnalysis(); }""")
     host_app.wait_for_function("() => analysisRunning === true")
-    busy = es.inner_text()
-    assert "Analyzing" in busy and busy != text, busy
+    busy = es.get_attribute("title")   # #688: the tooltip holds the whole text
+    assert es.inner_text() == "Analyzing the drum tracks." and "Analyzing" in busy and busy != text, busy
     assert EMPTY_BAD.search(busy) is None, busy
     assert host_app.locator("#progressWrap").is_visible()   # the bar of the page shows the job too
     host_app.evaluate("() => { window.__jobState = 'idle'; }")
     host_app.wait_for_function("() => analysisRunning === false")
-    assert es.inner_text() == text   # the job ended: the text asks for a track again
+    assert es.get_attribute("title") == text and es.inner_text() == "No drum tracks yet."   # the job ended: the text asks for a track again
 
 
 def test_with_tracks_but_before_the_first_analysis_the_progress_shows_that_it_runs(host_app, make_project):

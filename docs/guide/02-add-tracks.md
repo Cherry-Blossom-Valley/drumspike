@@ -14,7 +14,7 @@ and keeps the BWF time stamps, so your DAW session and the project stay in sync.
    and tom files; the row is marked "from audio", and you can change the role before the add.
    Drum Spike never offers its own exports as drum tracks.
 5. The buttons **Drums only** and **All** above the list check only the files with a drum
-   role, or every file. The box **Copy the audio into the project** decides where the audio
+   role, or every file. The box **Copy audio** decides where the audio
    lives: with the box, the files are copied in and the project holds everything it needs and
    can be moved or sent; without it, the files stay where they are (referenced). The select
    picks a kit preset, and **Save as kit preset** stores the names, roles and notes of this

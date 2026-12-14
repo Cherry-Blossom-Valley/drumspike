@@ -16,11 +16,7 @@
   <button id="analyzeAllBtn" class="btn icon" title="Hits &gt; Analyze All: detect the hits of every track"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M1 8.5h2l1.5-4 2 7 2-5.5 1.5 2.5H15" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="1.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="1.5" r="1.2" fill="currentColor"/></svg></button>
   <button id="exportAllBtn" class="btn icon" title="File &gt; Export… (Cmd+E): choose what to export (MIDI, spike WAV) and where">⬇</button>
   <div class="sep"></div>
-  <div class="tgroup" title="Zoom around the playhead (View menu; Cmd+] and Cmd+[, also T and R, + and -)">
-    <button class="btn icon zBtn" data-z="out" title="Zoom out around playhead (-)">−</button>
-    <button class="btn icon zBtn" data-z="in" title="Zoom in around playhead (+)">＋</button>
-  </div>
-  <select id="zoomSel" class="zoomSel" title="View &gt; Zoom Presets (keys 1 to 6): the span of the view, centred on the playhead">
+  <select id="zoomSel" class="zoomSel" title="View &gt; Zoom Presets (keys 1 to 6): the span of the view, centred on the playhead. Zoom around the playhead: Cmd+] and Cmd+[, also + and -.">
     <option value="" selected>Zoom</option>
     <option value="full">Full</option>
     <option value="30">30 s</option>
@@ -43,9 +39,6 @@
     <div class="timebox">
       <span id="timeDisplay" class="time" title="Main counter. Click: exchange the counters (View &gt; Main Counter &gt; Exchange Counters)">0.000000 s</span>
       <span id="sampleDisplay" class="samplenote" title="Sub counter: samples at the rate of the selected track, else of the first track">0 smp</span>
-    </div>
-    <div class="timebox">
-      <select id="nudgeSel" class="nudgeSel" title="Edit &gt; Nudge Value (Option+Cmd+numpad + and -): the step of the arrow keys, comma and period. Shift+arrow: 10 times the value."></select>
     </div>
     <div class="master" title="Master volume and level (P3-16)">
       <span class="mlab">Master</span>
@@ -110,7 +103,7 @@
             <label for="setKeyPreset">Key preset</label>
             <div class="pctl pctlWide"><select id="setKeyPreset" title="Which key set the page and the menu use. Help > Keyboard Shortcuts lists the keys of the active preset."></select></div>
           </div>
-          <div class="phint">Pro Tools is the default set. Cubase changes the keys of the hits, the zoom, the nudge, mute, solo and the transport (Help > Keyboard Shortcuts lists them).</div>
+          <div class="phint" title="Pro Tools is the default set. Cubase changes the keys of the hits, the zoom, the nudge, mute, solo and the transport (Help > Keyboard Shortcuts lists them).">Pro Tools is the default set.</div>
         </div>
         <div class="setCat" id="setView" data-cat="view">
           <div class="ptitle">View</div>
@@ -118,31 +111,23 @@
             <label for="setZoomTall">Zoom Toggle expands track height</label>
             <div class="pctl"><input type="checkbox" id="setZoomTall"></div>
           </div>
-          <div class="phint">E zooms to the selected range (or hit). When this is on, E also doubles the height of the track that holds it; E again puts the zoom, the scroll position and the heights back.</div>
+          <div class="phint" title="E zooms to the selected range (or hit). When this is on, E also doubles the height of the track that holds it; E again puts the zoom, the scroll position and the heights back.">E zooms to the selected range or hit.</div>
           <div class="ptitle">Tab navigation</div>
           <div class="prow">
             <label for="setTabMode">Tab moves to</label>
             <div class="pctl pctlWide"><select id="setTabMode" title="Which hits the Tab and Option+Tab keys step to. Active hits only skips the deactivated (grey) hits; all found hits visits them too."><option value="active">active hits only</option><option value="all">all found hits</option></select></div>
           </div>
-          <div class="phint">A deactivated hit (cut, bleed, filtered) keeps its grey state when it is selected: a dashed grey line with the selection ring, and the counter and the info line say "deactivated".</div>
+          <div class="phint" title="A deactivated hit (cut, bleed, filtered) keeps its grey state when it is selected: a dashed grey line with the selection ring, and the counter and the info line say &quot;deactivated&quot;.">A deactivated hit stays grey when selected.</div>
         </div>
         <div class="setCat" id="setAudition" data-cat="audition">
           <div class="ptitle">Audition</div>
-          <div class="prow">
-            <label for="setAuditionTab">Audition on Tab</label>
-            <div class="pctl"><input type="checkbox" id="setAuditionTab"></div>
-          </div>
-          <div class="phint">A plays the selected hit on its track alone (30 ms before to 250 ms after); Shift+A loops until Escape or Space; a range selection loops the range. When this is on, Tab and the other keys that step to a hit also play it.</div>
+          <div class="phint" title="A plays the selected hit on its track alone (30 ms before to 250 ms after); Shift+A loops until Escape or Space; a range selection loops the range. When this is on, Tab and the other keys that step to a hit also play it.">A plays the selected hit alone. Shift+A loops it.</div>
           <div class="ptitle">Metronome click</div>
-          <div class="prow">
-            <label for="setClickOn">Click on every hit</label>
-            <div class="pctl"><input type="checkbox" id="setClickOn"></div>
-          </div>
           <div class="prow">
             <label for="setClickVol">Click volume</label>
             <div class="pctl pctlWide"><input type="range" id="setClickVol" min="0" max="100" value="22"></div>
           </div>
-          <div class="phint">Plays a short beep on every hit of audible tracks during playback. The pitch is set per role in the Pitches category, so you can hear which lane plays.</div>
+          <div class="phint" title="Plays a short beep on every hit of audible tracks during playback. The pitch is set per role in the Pitches category, so you can hear which lane plays.">A short beep on every hit of audible tracks.</div>
         </div>
         <div class="setCat" id="setPitchCat" data-cat="pitches">
           <div class="ptitle">Click pitches (Hz)</div>
@@ -151,8 +136,7 @@
         <div class="setCat" id="setPluginsCat" data-cat="plugins">
           <div class="ptitle">Detector plug-ins</div>
           <div id="setPlugins"><span class="phint">No detector plug-ins installed.</span></div>
-          <div class="phint">A plug-in is one folder per plug-in in
-          ~/Library/Application Support/Drum Spike/Detectors/. The licence text of every plug-in is shown here before its first use in a project.</div>
+          <div class="phint" title="A plug-in is one folder per plug-in in ~/Library/Application Support/Drum Spike/Detectors/. The licence text of every plug-in is shown here before its first use in a project.">One folder per plug-in in Application Support/Drum Spike/Detectors.</div>
         </div>
         <div class="setCat" id="setAgentSkill" data-cat="agent">
           <div class="ptitle">Agent fine-tune skill</div>
@@ -160,7 +144,7 @@
             <label id="setSkillStatus">Checking ...</label>
             <button type="button" id="setSkillInstall" class="btn mini">Install</button>
           </div>
-          <div class="phint">Lets an AI agent such as Claude Code fine-tune the hits of one song for you, hit by hit. Install copies the skill to ~/.claude/skills/drumspike-finetune. Then run this line once in a terminal. Keep the Drum Spike window open with the song in it: the agent works in that window and you watch it there. The line is per user: it registers the server for every folder.</div>
+          <div class="phint" title="Lets an AI agent such as Claude Code fine-tune the hits of one song for you, hit by hit. Install copies the skill to ~/.claude/skills/drumspike-finetune. Then run this line once in a terminal. Keep the Drum Spike window open with the song in it: the agent works in that window and you watch it there. The line is per user: it registers the server for every folder.">Install the skill, then run the line once in a terminal.</div>
           <div class="prow">
             <code id="setSkillCmd" class="skillCmd"></code>
             <button type="button" id="setSkillCopy" class="btn mini">Copy</button>
@@ -186,7 +170,7 @@
     <div class="urowBar">
       <select id="tracksPreset" title="Kit preset: a saved map of track names to roles and notes"></select>
       <button id="tracksPresetSave" class="btn mini" title="Save the names, roles and notes of this list as a kit preset">Save as kit preset</button>
-      <label class="tcopy" title="Without the box the audio files stay where they are (referenced)"><input type="checkbox" id="tracksCopy"> Copy the audio into the project</label>
+      <label class="tcopy" title="Copy the audio into the project. Without the box the audio files stay where they are (referenced)."><input type="checkbox" id="tracksCopy"> Copy audio</label>
     </div>
     <div class="modal-actions">
       <button id="tracksCancel" class="btn">Cancel</button>
@@ -227,7 +211,7 @@
       <label class="exRow" title="One blip WAV per track: a line per hit, drawn from the hit's data. Audio spikes cut the track's own audio instead (the body of the hit: about 1.5 cycles of its low tone per hit)."><input type="checkbox" id="exSpikes"> Spikes (.wav)</label>
       <div id="exSpikeOpts" class="exSub">
         <label class="exRow" title="The blip spike WAV of today: one line per hit."><input type="radio" name="exSpikeType" id="exSpikeSynth" value="synthetic"> Synthetic</label>
-        <label class="exRow" title="Audio spikes: one WAV per track that holds, at each hit, the body of the hit: about 1.5 cycles of the drum's low tone, ending on a zero crossing (2-60 ms, 10 ms without a tone, cut at the next hit); every sample outside the snippets is zero."><input type="radio" name="exSpikeType" id="exSpikeAudio" value="audio"> Audio (the body of each hit)</label>
+        <label class="exRow" title="Audio spikes: one WAV per track that holds, at each hit, the body of the hit: about 1.5 cycles of the drum's low tone, ending on a zero crossing (2-60 ms, 10 ms without a tone, cut at the next hit); every sample outside the snippets is zero."><input type="radio" name="exSpikeType" id="exSpikeAudio" value="audio"> Audio</label>
         <label class="exRow"><input type="radio" name="exSpikeType" id="exSpikeBoth" value="both"> Both</label>
       </div>
     </div>
@@ -236,7 +220,7 @@
       <button id="exDestToggle" type="button" class="btn mini hidden" aria-expanded="false" aria-controls="exDestRow">Write to a folder instead…</button>
       <div class="exDest" id="exDestRow">
         <input type="text" id="exDest" readonly spellcheck="false" aria-label="Destination folder" title="The folder the files are written to">
-        <button id="exChoose" class="btn mini" title="Choose a folder">Choose…</button>
+        <button id="exChoose" class="btn mini" title="Choose the folder for the files">Folder…</button>
         <button id="exReset" class="btn mini" title="Back to Exports/ in the project folder">Reset</button>
       </div>
     </div>
@@ -275,9 +259,7 @@
   <div class="modal-box">
     <h3>Re-analyze</h3>
     <p id="reanalyzeMsg"></p>
-    <p class="hint">Manually added or moved hits are shown in magenta. A backup of the current
-    events is always kept as <b>events.prev.json</b>. "Keep edited hits" re-inserts them after
-    the analysis and removes auto-detected duplicates within 20 ms.</p>
+    <p class="hint" title="Manually added or moved hits are shown in magenta. A backup of the current events is always kept as events.prev.json. Keep edited hits re-inserts them after the analysis and removes auto-detected duplicates within 20 ms.">Edited hits are magenta.</p>
     <div class="modal-actions">
       <button id="raCancel" class="btn">Cancel</button>
       <button id="raDiscard" class="btn">Discard edits</button>
@@ -291,8 +273,7 @@
     <h3>Detector plug-in licence</h3>
     <p id="plIntro"></p>
     <pre id="plText" class="plText"></pre>
-    <p class="hint">Before the first use, Drum Spike shows the executable path, the licence name and the full licence
-    text. Accepting records the licence and its hash in the project. The executable runs with your user rights.</p>
+    <p class="hint" title="Before the first use, Drum Spike shows the executable path, the licence name and the full licence text. Accepting records the licence and its hash in the project. The executable runs with your user rights.">The plug-in runs with your user rights.</p>
     <div class="modal-actions">
       <button id="plCancel" class="btn">Cancel</button>
       <button id="plAccept" class="btn primary">Accept and use</button>
@@ -304,8 +285,7 @@
   <div class="modal-box">
     <h3>Detector plug-in missing</h3>
     <p id="pmMsg"></p>
-    <p class="hint">The stored hits stay. You can install the plug-in again (put its folder in
-    Drum Spike/Detectors and reopen this project) or analyze this track with the built-in detector now.</p>
+    <p class="hint" title="The stored hits stay. You can install the plug-in again (put its folder in Drum Spike/Detectors and reopen this project) or analyze this track with the built-in detector now.">The stored hits stay.</p>
     <div class="modal-actions">
       <button id="pmCancel" class="btn">Cancel</button>
       <button id="pmBuiltin" class="btn primary">Analyze with the built-in detector</button>
@@ -354,8 +334,7 @@
 <div id="importModal" class="modal hidden">
   <div class="modal-box">
     <h3>Import old session</h3>
-    <p class="hint">Sessions of the old server store (sessions/&lt;id&gt;/) become project folders with copied audio;
-    the session itself is only read.</p>
+    <p class="hint" title="Sessions of the old server store (sessions/&lt;id&gt;/) become project folders with copied audio; the session itself is only read.">Each session becomes a project folder.</p>
     <div id="importList"></div>
     <div class="modal-actions">
       <button id="importCancel" class="btn">Cancel</button>
@@ -383,8 +362,7 @@
 <div id="undoHistModal" class="modal sheet hidden">   <!-- P4-40a: Edit > Undo History -->
   <div class="modal-box">
     <h3>Undo history</h3>
-    <p class="hint">The last steps, newest first. A click takes the steps back up to and with that row; a grey row is a step
-    that was undone: a click does it again.</p>
+    <p class="hint" title="The last steps, newest first. A click takes the steps back up to and with that row; a grey row is a step that was undone: a click does it again.">Newest first. Click a row to go back to it.</p>
     <div id="undoHistList"></div>
     <p class="hint hidden" id="undoHistEmpty">No steps yet.</p>
     <div class="modal-actions"><button id="undoHistDone" class="btn primary">Close</button></div>
@@ -393,7 +371,7 @@
 
 <div id="work">   <!-- P3-14a: the Inspector (left zone, Cubase model) and the editor side by side -->
 <aside id="inspector" title="Inspector: the selected track (View &gt; Show Inspector, Option+I)">
-  <div class="insHead">Inspector<button id="insClose" class="insClose" title="Hide Inspector (Option+I)" aria-label="Hide Inspector">×</button></div>
+  <div class="insHead">Inspector</div>
   <div id="insEmpty" class="insEmpty">No track selected. Click a track header.</div>
   <div id="insBody" class="hidden">
     <div class="insName">
@@ -406,7 +384,7 @@
       <div class="insSecBody">
         <div class="insRow" id="insFileRow"><span class="insLab">File</span><span class="insVal" id="insFile"></span></div>
         <div class="insRow" id="insStateRow"><span class="insLab">State</span><span class="insVal" id="insState"></span><button id="insRelink" class="btn mini tOffline hidden" title="Pick the audio file of this track again">Relink…</button></div>
-        <div class="insRow"><label class="insLab" for="insRoleSel">Role</label><span class="insVal"><select id="insRoleSel" aria-label="Track role" title="The role of this track: kick, snare, tom, hat, cymbal or other. A change re-analyzes the track (the hits are picked again); Undo brings the role, the note and the hits back."></select></span></div>
+        <div class="insRow"><label class="insLab" for="insRoleSel">Role</label><span class="insVal"><select id="insRoleSel" aria-label="Track role" title="The role of this track. A change re-analyzes the track; Undo brings role, note and hits back."></select></span></div>
         <div class="insRow hidden" id="insRoleSrcRow"><span class="phint insRoleHint" id="insRoleSrc"></span></div>
         <div class="insRow hidden" id="insNoteOfferRow"><span class="insLab">Note</span><span class="insVal"><span class="phint" id="insNoteOffer"></span> <button id="insNoteOfferBtn" class="btn mini" title="Set the MIDI note to the new role's default">Set note</button></span></div>
       </div>
