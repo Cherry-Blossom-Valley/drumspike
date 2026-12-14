@@ -61,7 +61,7 @@ async function clearRecentProjects() {
   try { await B.recentClear(); } catch (e) { return; }
   await renderRecentList();
   if (typeof DSShell !== "undefined" && DSShell.sync) DSShell.sync();
-  setMsg("recent projects cleared");
+  setMsg("Recent projects cleared");
 }
 async function useProject(summary) {   // a project the server returned (new/open/import): make it the current one
   await flushEvents();   // the project left behind stays open: its pending edits reach it first. #249 R02: a refused write rejects — the switch is aborted before S.sid moves
@@ -74,7 +74,7 @@ async function guardDirty(action) {
   if (!S.dirty) return true;
   const a = await askConfirm({ title: "Unsaved changes",
     msg: `"${S.name}" has unsaved changes. Save before you ${action}? (Unsaved edits stay in memory and in Backups/ autosaves while the project is open.)`,
-    buttons: [{act:"save", label:"Save", cls:"primary"}, {act:"skip", label:"Continue without saving"}, {act:"cancel", label:"Cancel"}] });
+    buttons: [{act:"cancel", label:"Cancel"}, {act:"skip", label:"Continue without saving"}, {act:"save", label:"Save", cls:"primary"}] });
   if (a === "cancel" || a === null) return false;
   if (a === "save") { try { await saveProjectNow(); } catch (e) { /* #249 R02: the refusal is on the status line */ } if (S.dirty) return false; }
   return true;
@@ -83,7 +83,7 @@ async function switchTo(sid) {
   if (sid === S.sid) { await loadProject(); return true; }
   if (!await guardDirty("switch projects")) return false;
   try { await flushEvents(); }   // "continue without saving" keeps the edits in the server's memory
-  catch (e) { setMsg(`switch failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the switch does not run on a refused write
+  catch (e) { setMsg(`Switch failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the switch does not run on a refused write
   S.sid = sid; localStorage.setItem("dsg_sid", sid);
   await loadProject(); await initSessions();
   return true;
@@ -92,8 +92,8 @@ async function openProjectPath(path) {
   if (!await guardDirty("open another project")) return false;
   try {
     const r = await B.openProject(path);
-    await useProject(r); setMsg(`opened ${r.name}`); return true;
-  } catch(e) { setMsg(`open failed: ${e.message}`, "error"); return false; }
+    await useProject(r); setMsg(`Opened ${r.name}`); return true;
+  } catch(e) { setMsg(`Open failed: ${e.message}`, "error"); return false; }
 }
 async function closeProject(sid, name) {
   const post = body => B.closeProject(sid, !!body.force);
@@ -102,7 +102,7 @@ async function closeProject(sid, name) {
   const askClose = async () => {
     let a = await askConfirm({ title: "Close project",
       msg: `"${name}" has unsaved changes. Save before closing? "Discard" closes it and drops the unsaved edits (the last autosave stays in Backups/).`,
-      buttons: [{act:"save", label:"Save and close", cls:"primary"}, {act:"discard", label:"Discard changes"}, {act:"cancel", label:"Cancel"}] });
+      buttons: [{act:"cancel", label:"Cancel"}, {act:"discard", label:"Discard changes"}, {act:"save", label:"Save and close", cls:"primary"}] });
     if (a === "save") {   // #127: a file changed on disk asks Save anyway / Reload from disk / Close without saving
       const s = await saveOrChoose(sid, name, "Close without saving");
       if (s === "saved") return post({});
@@ -121,9 +121,9 @@ async function closeProject(sid, name) {
       catch(e) { if (!/^409/.test(e.message)) throw e; r = await askClose(); }   // the server knows better
     }
     if (r === "reloaded") return false;   // the project stays open with the file from disk
-    if (!r) { setMsg("close cancelled"); return false; }
-  } catch(e) { setMsg(`close failed: ${e.message}`, "error"); return false; }
-  setMsg(`closed ${name}`); cancelEvents(sid);
+    if (!r) { setMsg("Close cancelled"); return false; }
+  } catch(e) { setMsg(`Close failed: ${e.message}`, "error"); return false; }
+  setMsg(`Closed ${name}`); cancelEvents(sid);
   if (sid === S.sid) { S.sid = null; localStorage.removeItem("dsg_sid"); setDirtyState(false); await initSessions(); await loadProject(); }
   else await initSessions();
   return true;
@@ -215,6 +215,6 @@ async function prepareLanes(sid) {
       showProgress(Math.round(100 * finished / Math.max(1, ts.length)),
         `building waveforms: ${Math.min(finished + 1, ts.length)} of ${ts.length}${cur ? ` (${cur[0]})` : ""}`);
     });
-  } catch (e) { setMsg(`waveform build failed: ${errText(e)}`, "error"); }   // the lanes below show the error of each track
+  } catch (e) { setMsg(`Waveform build failed: ${errText(e)}`, "error"); }   // the lanes below show the error of each track
   finally { live = false; if (shown) hideProgress(); }
 }

@@ -52,7 +52,7 @@ def test_a_refused_event_write_stops_the_save_and_keeps_the_edit_queued(app, mak
     assert js(app, '() => window._sv') == 0, "the save ran although the event write was refused"
     assert st["pending"] == 1, "the refused edit is not queued any more"
     assert st["dirty"] is True and st["dot"] is False, "the page shows the project as saved"
-    assert "save failed" in st["msg"] and st["msg"].endswith("the write was refused")
+    assert "Save failed" in st["msg"] and st["msg"].endswith("the write was refused")
     assert err and "the write was refused" in err, "the save did not refuse"
 
 
@@ -100,7 +100,7 @@ def test_a_refused_event_write_stops_the_export(app, make_project):
     st = state(app)
     assert js(app, "() => window._ex") == 0, "the export ran although the event write was refused"
     assert st["pending"] == 1 and st["dirty"] is True
-    assert "export failed" in st["msg"]
+    assert "Export failed" in st["msg"]
 
 
 def test_a_refused_event_write_stops_the_reanalyze(app, make_project):
@@ -133,7 +133,7 @@ def test_a_refused_event_write_stops_the_project_switch(app, make_project):
       return { ok: await sw, msg: document.querySelector("#stMsg").textContent };
     }""", sid_b)
     assert r["ok"] is False, "the switch went on although the event write was refused"
-    assert "switch failed" in r["msg"]
+    assert "Switch failed" in r["msg"]
     st = state(app)
     assert st["sid"] == sid_a, "the page switched projects"
     assert st["pending"] == 1 and st["dirty"] is True

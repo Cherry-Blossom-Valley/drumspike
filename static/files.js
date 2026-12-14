@@ -22,16 +22,16 @@ function pickFolder(o) { return DSShell.nativePick(o); }
 function joinPath(a, b) { return a.endsWith("/") ? a + b : a + "/" + b; }
 /* ---------------- File menu (native, shell.js) ---------------- */
 async function fileNew() {   // the current project stays open (and dirty) in the list: no prompt
-  if (hostMode()) { setMsg("the host owns the files"); return; }   // #509: the host creates and opens
+  if (hostMode()) { setMsg("The host owns the files"); return; }   // #509: the host creates and opens
   const pick = await B.pickSave("New project", "Untitled project");   // the native save dialog (P3-4a)
   if (!pick) return;
   try {
     const r = await B.newProject(pick.name, pick.dir);
-    await useProject(r); setMsg(`created ${r.name} in ${r.folder}`);
-  } catch(e) { setMsg(`new project failed: ${e.message}`, "error"); }
+    await useProject(r); setMsg(`Created ${r.name} in ${r.folder}`);
+  } catch(e) { setMsg(`New project failed: ${e.message}`, "error"); }
 }
 async function fileOpen() {
-  if (hostMode()) { setMsg("the host owns the files"); return; }   // #509: the host opens
+  if (hostMode()) { setMsg("The host owns the files"); return; }   // #509: the host opens
   const dir = await B.pickProject();   // the native open dialog (P3-3b)
   if (dir) await openProjectPath(dir);
 }
@@ -45,9 +45,9 @@ async function askSaveAsAudio() {
     msg: `Copy the audio files into the new project? A project with copied audio holds everything it needs and can be moved or sent. ` +
       `Now: ${ref} track${ref === 1 ? "" : "s"} referenced, ${copied} copied.` +
       (copied && !ref ? " If you keep the audio where it is, the new project points into the old project's Audio Files/." : ""),
-    buttons: [{act:"copy", label:"Copy audio into the project", cls: copyFirst ? "primary" : ""},
-              {act:"ref", label:"Keep the audio where it is", cls: copyFirst ? "" : "primary"},
-              {act:"cancel", label:"Cancel"}] });
+    buttons: [{act:"cancel", label:"Cancel"},
+              {act:"copy", label:"Copy audio into the project", cls: copyFirst ? "primary" : ""},
+              {act:"ref", label:"Keep the audio where it is", cls: copyFirst ? "" : "primary"}] });
   return a === "copy" ? true : a === "ref" ? false : null;
 }
 async function fileSaveAs() {
@@ -55,22 +55,22 @@ async function fileSaveAs() {
   const pick = await B.pickSave("Save As", S.name || "Untitled project");   // the native save dialog, then the audio question
   if (!pick) return;
   const copy = await askSaveAsAudio();
-  if (copy === null) { setMsg("save as cancelled"); return; }
+  if (copy === null) { setMsg("Save as cancelled"); return; }
   pick.copy = copy;
   try { await saveProjectNow(true); }   // flush pending event writes; the copy must carry every edit
-  catch (e) { setMsg(`save as failed: ${errText(e)}`, "error"); return; }   // #249 R02: a refused write stops the copy
+  catch (e) { setMsg(`Save as failed: ${errText(e)}`, "error"); return; }   // #249 R02: a refused write stops the copy
   const job = !!pick.copy;   // P3-4d: the copy runs in the background with progress and Cancel; the project stays usable
   try {
     if (job) showProgress(0, "copying the audio…", true);
     const r = await B.saveAs(S.sid, pick.dir, pick.name, pick.copy, job ? copyProgress("copying") : undefined);
     if (job) hideProgress();
-    if (r.cancelled) { setMsg("Save As cancelled: nothing was copied and the project is as it was"); return; }
+    if (r.cancelled) { setMsg("Save As cancelled: nothing was copied"); return; }
     await initSessions();
     // A newer load (for example Consolidate, clicked while this one still ran) has its own,
     // newer message: a superseded Save As must not overwrite it.
     if (await loadProject())
       setMsg(`saved as ${r.folder}` + (pick.copy ? " (audio copied)" : " (audio referenced)"));
-  } catch(e) { if (job) hideProgress(); setMsg(`save as failed: ${e.message}`, "error"); }
+  } catch(e) { if (job) hideProgress(); setMsg(`Save as failed: ${e.message}`, "error"); }
 }
 async function fileConsolidate() {
   if (!needProject()) return;
@@ -81,7 +81,7 @@ async function fileConsolidate() {
     if (r.cancelled) { setMsg("Consolidate cancelled: no record changed and the copied files are removed"); return; }
     if (r.consolidated.length) await loadProject();   // the link icons change
     setMsg(r.consolidated.length ? `consolidated: ${r.consolidated.join(", ")} copied into Audio Files/` : "nothing to consolidate: every track is copied already");
-  } catch(e) { hideProgress(); setMsg(`consolidate failed: ${e.message}`, "error"); }
+  } catch(e) { hideProgress(); setMsg(`Consolidate failed: ${e.message}`, "error"); }
 }
 async function fileImport() { return importOldApp(); }
 function showImportList(list, emptyText) {
@@ -96,12 +96,12 @@ function showImportList(list, emptyText) {
     const b = document.createElement("button"); b.className = "btn mini primary"; b.textContent = "Import";
     b.onclick = async () => {
       if (!importStart()) return;
-      b.disabled = true; setMsg(`importing ${s.name}: copying the audio into a new project folder…`);
+      b.disabled = true; setMsg(`Importing ${s.name}: copying the audio into a new project folder…`);
       try {
         const r = await B.importLegacy(s.session_id);
         $("#importModal").classList.add("hidden");
-        await useProject(r); setMsg(`imported ${r.name} into ${r.folder}`);
-      } catch(e) { setMsg(`import failed: ${errText(e)}`, "error"); b.disabled = false; }
+        await useProject(r); setMsg(`Imported ${r.name} into ${r.folder}`);
+      } catch(e) { setMsg(`Import failed: ${errText(e)}`, "error"); b.disabled = false; }
       finally { importBusy = false; }
     };
     row.append(main, b); box.appendChild(row);
@@ -115,23 +115,23 @@ function showImportList(list, emptyText) {
 let importBusy = false;
 const errText = e => String((e && e.message) || e).replace(/^\d+: /, "");   // the clear text without the status code
 function importStart() {
-  if (importBusy) { setMsg("an import runs already: wait for it to finish"); return false; }
+  if (importBusy) { setMsg("An import runs already: wait for it to finish"); return false; }
   importBusy = true; return true;
 }
 async function importOldApp() {   // File > Import Old Session: the folder of old sessions, then the list
   const folder = await B.pickImportFolder();
-  if (!folder) { setMsg("import cancelled"); return null; }
-  setMsg(`looking for old sessions in ${folder}…`);
+  if (!folder) { setMsg("Import cancelled"); return null; }
+  setMsg(`Looking for old sessions in ${folder}…`);
   let list;
   try { list = await B.legacyList(folder); }
-  catch(e) { setMsg(`import failed: ${errText(e)}`, "error"); return null; }
+  catch(e) { setMsg(`Import failed: ${errText(e)}`, "error"); return null; }
   showImportList(list, `no old Drum Spike sessions in ${folder} (an old session is a folder with a meta.json)`);
   setMsg(`${list.length} old session${list.length === 1 ? "" : "s"} in ${folder}`);
   return list;
 }
 /* ---------------- relink (offline tracks, P0-4) ---------------- */
 async function relinkTrack(name) {
-  if (hostMode()) { setMsg("the host owns the files"); return; }   // #509: the host relinks
+  if (hostMode()) { setMsg("The host owns the files"); return; }   // #509: the host relinks
   const t = S.tracks[name];
   let start = "";   // begin where the file was last seen
   try { const src = (await B.projectGet(S.sid)).tracks[name].source; if (src && src.path) start = src.path.replace(/\/[^/]*$/, ""); } catch(e) {}
@@ -146,13 +146,13 @@ async function relinkTrack(name) {
     catch(e) {
       if (!/^409/.test(e.message)) throw e;
       const a = await askConfirm({ title: "File does not match", msg: `${path} does not match the original source of ${trackLabel(name)} (size or head hash differ). Relink anyway? The track's sample rate and length are refreshed from this file; its hit times stay as they are.`,
-        buttons: [{act:"force", label:"Relink anyway", cls:"primary"}, {act:"cancel", label:"Cancel"}] });
-      if (a !== "force") { setMsg("relink cancelled"); return; }
+        buttons: [{act:"cancel", label:"Cancel"}, {act:"force", label:"Relink anyway", cls:"primary"}] });
+      if (a !== "force") { setMsg("Relink cancelled"); return; }
       r = await post(true);
     }
     setMsg(`relinked ${trackLabel(name)} -> ${path}` + (r.matched ? "" : " (different file)"));
     await loadProject();
-  } catch(e) { setMsg(`relink failed: ${e.message}`, "error"); }
+  } catch(e) { setMsg(`Relink failed: ${e.message}`, "error"); }
 }
 
 /* ---------------- find moved audio (P3-4d) ---------------- */
@@ -172,22 +172,22 @@ function refreshRelinkBar() {
   bar.classList.remove("hidden");
 }
 async function findMovedAudio() {
-  if (hostMode()) { setMsg("the host owns the files"); return; }   // #509: the host relinks
+  if (hostMode()) { setMsg("The host owns the files"); return; }   // #509: the host relinks
   if (!S.sid) return;
   const off = offlineNames();
-  if (!off.length) { setMsg("no track is offline"); return; }
+  if (!off.length) { setMsg("No track is offline"); return; }
   let start = "";   // begin where the first missing file was last seen
   try { const src = (await B.projectGet(S.sid)).tracks[off[0]].source; if (src && src.path) start = src.path.replace(/\/[^/]*$/, ""); } catch(e) {}
   const folder = await B.pickDir("Find moved audio: pick the folder that holds the audio now", start);
-  if (!folder) { setMsg("search cancelled"); return; }
+  if (!folder) { setMsg("Search cancelled"); return; }
   $("#relinkModal").classList.add("hidden");
-  setMsg(`searching ${folder} for ${off.length} offline track${off.length === 1 ? "" : "s"}…`);
+  setMsg(`Searching ${folder} for ${off.length} offline track${off.length === 1 ? "" : "s"}…`);
   showProgress(0, `searching ${folder}`, true);
   let r;
   try { r = await B.relinkSearch(S.sid, folder); }
-  catch(e) { hideProgress(); setMsg(`search failed: ${errText(e)}`, "error"); return; }
+  catch(e) { hideProgress(); setMsg(`Search failed: ${errText(e)}`, "error"); return; }
   hideProgress();
-  if (r.cancelled) { setMsg("search cancelled: nothing was changed"); return; }
+  if (r.cancelled) { setMsg("Search cancelled: nothing was changed"); return; }
   if (r.relinked) await loadProject();   // the lanes get their peaks; the bar and the badges update
   showRelinkResult(r, folder);
   setMsg(`found ${r.relinked} of ${r.offline} offline track${r.offline === 1 ? "" : "s"}` +
@@ -205,8 +205,8 @@ function showRelinkResult(r, folder) {
     for (const path of a.candidates) {
       const b = document.createElement("button"); b.className = "btn mini rlPick"; b.textContent = path; b.title = `Link ${trackLabel(a.track)} to this file`;   // textContent: paths are data
       b.onclick = async () => {
-        try { if (a.layer) await B.layerSet(S.sid, a.track, { path }); else await B.relink(S.sid, a.track, path, false); row.remove(); await loadProject(); setMsg(`relinked ${trackLabel(a.track)}${a.layer ? " (layer)" : ""} -> ${path}`); }
-        catch(e) { setMsg(`relink failed: ${errText(e)}`, "error"); }
+        try { if (a.layer) await B.layerSet(S.sid, a.track, { path }); else await B.relink(S.sid, a.track, path, false); row.remove(); await loadProject(); setMsg(`Relinked ${trackLabel(a.track)}${a.layer ? " (layer)" : ""} -> ${path}`); }
+        catch(e) { setMsg(`Relink failed: ${errText(e)}`, "error"); }
       };
       row.appendChild(b);
     }
@@ -226,17 +226,17 @@ function showRelinkResult(r, folder) {
 
 async function saveProjectNow(flushOnly, force) {   // Cmd/Ctrl+S: flush pending event writes, then write the document
   try { await flushEvents(); }
-  catch (e) { setMsg(`save failed: ${errText(e)}`, "error"); throw e; }   // #249 R02: a refused write stops the save (its message is already on the status line)
+  catch (e) { setMsg(`Save failed: ${errText(e)}`, "error"); throw e; }   // #249 R02: a refused write stops the save (its message is already on the status line)
   if (flushOnly || !needProject()) return;
   const sid = S.sid, seq = editSeq();   // #249 R03: the answer belongs to this project and to the edits up to now
   try { const r = await B.projectSave(sid, force); staleSet(null);
     if (S.sid === sid) setDirtyState(!!(r && r.dirty) || editSeq() !== seq);   // #249 R03: r.dirty is the truth (the project may have changed during the write); the mark only moves while this project is the open one
     setMsg(force ? "project saved over the file on disk" : "project saved");
     /* R12: the save is committed; a failed backup cleanup comes back as a warning on the status line */
-    if (r && r.warning) setMsgBg(`project saved, but the backup cleanup failed: ${r.warning}`, "error"); }
+    if (r && r.warning) setMsgBg(`Project saved, but the backup cleanup failed: ${r.warning}`, "error"); }
   catch(e) {
     if (isStale(e)) staleSet(S.sid);
-    setMsg(`save failed: ${e.message}`, "error");
+    setMsg(`Save failed: ${e.message}`, "error");
   }
 }
 /* #121: the stale-write check. A save of a document that changed on disk since Drum Spike read it is refused (409,
@@ -259,15 +259,15 @@ async function staleReload(sid) {   // #127: also a project that is not the open
     if (_staleSid === sid) staleSet(null);
     const r = await B.openProject(folder);
     if (cur) await useProject(r); else await initSessions();
-    setMsg(`reloaded ${r.name} from disk`);
-  } catch(e) { setMsg(`reload failed: ${e.message}`, "error"); }
+    setMsg(`Reloaded ${r.name} from disk`);
+  } catch(e) { setMsg(`Reload failed: ${e.message}`, "error"); }
 }
 /* #127: the save of the quit and close flows. When the file changed on disk, the engineer chooses: Save anyway, Reload
    from disk (the quit or close stops), leave without saving (`leave` is the label) or Cancel. Answers "saved",
    "leave", "reloaded" or null (cancel). Other save errors throw. */
 async function saveOrChoose(sid, name, leave) {
   const cur = sid === S.sid;
-  if (cur) { try { await flushEvents(); } catch (e) { setMsg(`save failed: ${errText(e)}`, "error"); return null; } }   // #249 R02: the close/quit save does not run on a refused write
+  if (cur) { try { await flushEvents(); } catch (e) { setMsg(`Save failed: ${errText(e)}`, "error"); return null; } }   // #249 R02: the close/quit save does not run on a refused write
   const seq = editSeq();   // #249 R03
   let r;
   try { r = await B.projectSave(sid); }
@@ -276,7 +276,7 @@ async function saveOrChoose(sid, name, leave) {
     if (cur) staleSet(sid);
     const a = await askConfirm({ title: "Project file changed on disk",
       msg: `"${name}": ${e.message.replace(/^409:\s*/, "")}. "Save anyway" writes the open project over it (the file on disk goes to Backups/). "Reload from disk" opens the file on disk and drops the unsaved edits. "${leave}" leaves the file on disk as it is.`,
-      buttons: [{act:"force", label:"Save anyway", cls:"primary"}, {act:"reload", label:"Reload from disk"}, {act:"leave", label:leave}, {act:"cancel", label:"Cancel"}] });
+      buttons: [{act:"cancel", label:"Cancel"}, {act:"reload", label:"Reload from disk"}, {act:"leave", label:leave}, {act:"force", label:"Save anyway", cls:"primary"}] });
     if (a === "reload") { await staleReload(sid); return "reloaded"; }
     if (a === "leave") return "leave";
     if (a !== "force") return null;
@@ -290,7 +290,7 @@ function staleSetup() {
   $("#stReload").onclick = () => staleReload();
   $("#stSaveAnyway").onclick = () => saveProjectNow(false, true).catch(() => {});   // #249 R02: the refusal is already on the status line
   $("#stEvRetry").onclick = () => { evFailSet(false); flushEvents().catch(() => {}); };   // #249 R02: the queued writes go out again; a new refusal re-arms the banner
-  $("#stEvDiscard").onclick = () => { evFailSet(false); cancelEvents(S.sid); setMsg("the queued hit edits are dropped"); };
+  $("#stEvDiscard").onclick = () => { evFailSet(false); cancelEvents(S.sid); setMsg("The queued hit edits are dropped"); };
   if (B.listen) B.listen("project-stale", p => {   // the autosave found the change before the user saved
     if (!p || p.sid !== S.sid) return;
     staleSet(p.sid); setMsgBg(p.message, "error");

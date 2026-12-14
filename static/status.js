@@ -12,7 +12,7 @@ var _msgSeq = 0;   // var, not let: setMsg may run before this line; counts stat
 var MSG_HOLD = 5000;   // ms an error keeps the status line
 var _msgLevel = "info";   // the level of the message now shown
 var _msgHoldUntil = 0;   // performance.now() until which a background info must wait
-function setMsgLvl(m, lvl, bg) {
+function setMsgLvl(m, lvl, bg, ms) {
   const now = performance.now();
   if (bg && _msgLevel === "error" && now < _msgHoldUntil) return;   // a held error stays readable
   _msgSeq++;
@@ -21,8 +21,9 @@ function setMsgLvl(m, lvl, bg) {
   $("#stMsg").title = text;   // #631: a long line is cut by the bar; the tooltip has all of it (setMsgDetail may replace it with the core's text)
   _msgLevel = lvl;
   _msgHoldUntil = lvl === "error" ? now + MSG_HOLD : 0;
+  if (ms > 0) { const seq = _msgSeq; setTimeout(() => { if (seq === _msgSeq) { $("#stMsg").textContent = ""; $("#stMsg").title = ""; } }, ms); }   // #691: a short feedback (Undid, Redid) leaves the line after ms, unless a newer message took it
 }
-function setMsg(m, lvl) { setMsgLvl(m, lvl || "info", false); }   // direct (user action): replaces everything
+function setMsg(m, lvl, ms) { setMsgLvl(m, lvl || "info", false, ms); }   // direct (user action): replaces everything; ms (optional): the line empties again after that time
 function setMsgBg(m, lvl) { setMsgLvl(m, lvl || "info", true); }   // background writer: yields to a held error
 /* A rejected promise or a thrown error that no handler caught would end in the console only: the user clicks and sees
    nothing. One message to the status line, the full error to the console. A failure inside the report is not reported
@@ -33,7 +34,7 @@ function reportPageError(err) {
   _reporting = true;
   try {
     console.error("drumspike: unhandled", err);
-    setMsg(`unexpected error: ${errText(err)}`, "error");
+    setMsg(`Unexpected error: ${errText(err)}`, "error");
   } catch (e) { /* the console line above is all that is left */ }
   finally { _reporting = false; }
 }
@@ -84,14 +85,14 @@ function trainingRefresh() {   // the service's count for the open project (it a
   const sid = S.sid;
   if (!sid || !trainingOn()) { drawTraining(); return Promise.resolve(); }
   return B.trainingStatus(sid, true).then(r => { if (sid === S.sid) { TRN.sid = sid; TRN.records = r.records; drawTraining(); } },
-    e => setMsg(`training: ${errText(e)}`, "error"));
+    e => setMsg(`Training: ${errText(e)}`, "error"));
 }
 function trainingSync() {   // after a project switch: ask for its count once
   drawTraining();
   if (trainingOn() && S.sid && TRN.sid !== S.sid) { TRN.sid = S.sid; trainingRefresh(); }
 }
 function trainingNote(r) {   // the answer of a call that asked for a log
-  if (r && r.training_error) setMsg(`training log failed: ${r.training_error}`, "error");
+  if (r && r.training_error) setMsg(`Training log failed: ${r.training_error}`, "error");
   trainingRefresh();
 }
 function setTraining(on) {
@@ -104,7 +105,7 @@ function setTraining(on) {
 function toggleTraining() {
   if (hostAbsent("agent")) return;
   setTraining(!trainingOn());
-  setMsg(`training mode: ${trainingOn() ? "on - every hit edit and Learn mark is logged with its audio" : "off"}`);
+  setMsg(`Training mode: ${trainingOn() ? "on - every hit edit and Learn mark is logged with its audio" : "off"}`);
 }
 
 /* ---------------- info line (P3-14b, Cubase model) ----------------
@@ -176,11 +177,11 @@ function infoFieldApply(which) {   // Return in a field: the value is applied as
   const n = parseInt(text, 10), trk = S.sel.track, t = S.tracks[trk];
   if (which === "sample") {
     const last = (t.n_samples || Infinity) - 1, smp = Math.min(n, last);
-    if (smp !== n) setMsg(`sample ${n} is after the end of ${trackLabel(trk)}: set to ${smp}`);
+    if (smp !== n) setMsg(`Sample ${n} is after the end of ${trackLabel(trk)}: set to ${smp}`);
     setHitTime(trk, S.sel.index, smp / t.sr);
   } else {
     const v = Math.max(1, Math.min(127, n));
-    if (v !== n) setMsg(`velocity ${n} is outside 1 to 127: set to ${v}`);
+    if (v !== n) setMsg(`Velocity ${n} is outside 1 to 127: set to ${v}`);
     if (followerLocked(trk)) { back(); updateStatus(); return true; }   // P3-18
     const id = e.id;
     edCall(trk, evs => {   // events_edit velocity, one undo step

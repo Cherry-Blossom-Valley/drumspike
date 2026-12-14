@@ -153,11 +153,11 @@ def test_a_range_without_hits_takes_no_step(project):
     undo_n = js(app, "() => S.undo.length")
     app.keyboard.press("Delete")
     edits_done(app)
-    wait_until(lambda: "no hits in the range" in js(app, "() => document.querySelector('#stMsg').textContent"), msg="the guard message")
+    wait_until(lambda: "No hits in the range" in js(app, "() => document.querySelector('#stMsg').textContent"), msg="the guard message")
     assert js(app, "() => S.undo.length") == undo_n                         # no step: the track confirm must not fire either
     assert samples(app, sid, "Kick In") == [int(t * SR) for t in sorted(INSIDE + OUTSIDE)]
     app.keyboard.press(".")
     edits_done(app)
-    wait_until(lambda: "no hits in the range" in js(app, "() => document.querySelector('#stMsg').textContent"), msg="the guard message")
+    wait_until(lambda: "No hits in the range" in js(app, "() => document.querySelector('#stMsg').textContent"), msg="the guard message")
     assert js(app, "() => S.undo.length") == undo_n
     assert samples(app, sid, "Kick In") == [int(t * SR) for t in sorted(INSIDE + OUTSIDE)]

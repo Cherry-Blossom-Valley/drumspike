@@ -182,7 +182,7 @@ def test_unsupported_sample_rate_gets_the_clear_message(app, make_project):
 def test_open_of_a_wrong_folder_shows_the_error(app, tmp_path):
     app.evaluate("f => { window.__DS_PICK__ = f; setDirtyState(false); }", str(tmp_path / "nothing here"))
     menu(app, "open", wait=False)
-    expect(app.locator("#stMsg")).to_contain_text("open failed: 404")
+    expect(app.locator("#stMsg")).to_contain_text("Open failed: 404")
 
 
 def test_add_tracks_dialog_and_consolidate_have_their_commands(app, make_project):

@@ -15,7 +15,7 @@ function addHitAt(name, t, snap, clip) {   // hand-added → manual (magenta): e
   if (clip) t = HT.clampInto(clip, t, S.tracks[name].sr);
   // #637: a sample holds one hit: a second add on the same sample (Add Hit at Playhead pressed twice) made two hits that the exports count once
   const sr0 = (S.tracks[name] && S.tracks[name].sr) || 48000, at = Math.round(t * sr0);
-  if ((S.events[name] || []).some(e => Math.round(e.t * sr0) === at)) { setMsg("a hit is already on this sample"); return; }
+  if ((S.events[name] || []).some(e => Math.round(e.t * sr0) === at)) { setMsg("A hit is already on this sample"); return; }
   const p = edCall(name, () => {
     const pl = { ops: [{ op: "add", t, ...(snap ? { snap: true } : {}) }], make: [[t, id]], sel: id, step: { type: "add", track: name, id, t, v: 100 } };
     if (snap) pl.done = r => {   // the step and the page id follow the hit to where it landed; the redo adds it there, without a new snap
@@ -45,7 +45,7 @@ function hitIntoClip(name, id, clip) {
 }
 function needTrack() {   // the selected track (header click), or a message
   if (!needProject()) return null;
-  if (!S.selTrack || !S.tracks[S.selTrack]) { setMsg("no track selected: click a track header first"); return null; }
+  if (!S.selTrack || !S.tracks[S.selTrack]) { setMsg("No track selected"); return null; }
   return S.selTrack;
 }
 function addHitAtPlayhead() {
@@ -54,7 +54,7 @@ function addHitAtPlayhead() {
   const clips = HT.clips(n);
   if (clips) {   // #555: the playhead is song time: the hit goes to the source of the clip under it, at the source time of that point
     const w = HT.toSource(clips, S.playhead);
-    if (!w) { setMsg("outside every region of this track: no hit is added"); return; }
+    if (!w) { setMsg("No hit added: outside every region"); return; }
     if (HT.fault === "store-song") { addHitAt(w.clip.src, snapSample(S.playhead, w.clip.src), false); return; }   // the fault run: the song time is stored
     addHitAt(w.clip.src, snapSample(w.t, w.clip.src), false, w.clip);
     return;
@@ -63,7 +63,7 @@ function addHitAtPlayhead() {
 }
 function deleteSelectedHit() {
   if (LN.sel) return rangeDelete();   // #151: a range selection takes the key: every hit of the range, one undo step
-  if (!S.sel) { setMsg("no hit selected"); return; }
+  if (!S.sel) { setMsg("No hit selected"); return; }
   const trk = S.sel.track, e = (S.events[trk] || [])[S.sel.index];
   if (followerLocked(trk)) return;   // P3-18
   if (e) return edDelete(trk, e.id);
@@ -78,10 +78,10 @@ function deleteSelectedHit() {
    change. One toggle is one undo step: the step records the flags the hit had, the undo sends
    them back as `was` (byte-identical, R05). */
 function toggleHitActive() {
-  if (!S.sel) { setMsg("no hit selected"); return; }
+  if (!S.sel) { setMsg("No hit selected"); return; }
   const trk = S.sel.track, id = ((S.events[trk] || [])[(S.sel || {}).index] || {}).id;
   if (followerLocked(trk)) return;   // P3-18
-  if (id === undefined) { setMsg("no hit selected"); return; }
+  if (id === undefined) { setMsg("No hit selected"); return; }
   return shSerial(async () => {
     let stored = [];   // the service's hits: the step keeps the flags of the hit as they are stored
     try {
@@ -89,7 +89,7 @@ function toggleHitActive() {
     } catch (e) { stored = []; }
     return edNow(trk, evs => {
       const j = edIndex(evs, id);
-      if (j < 0) { setMsg("the hit is not there any more"); return null; }
+      if (j < 0) { setMsg("The hit is not there any more"); return null; }
       const e = evs[j];
       const raw = stored.find(x => Math.abs(x.t - e.t) < 1e-9) || e;
       const to = hgIsCut(e) ? { keep: true, deactivated: false } : { keep: false, deactivated: true };
@@ -121,7 +121,7 @@ async function rangeDelete() {
       if (raw) pool.splice(pool.indexOf(raw), 1);
       list.push({ id: e.id, t: e.t, v: e.v, added: !!e.added, ...(e.orig !== undefined ? { orig: e.orig } : {}), keep: delKeep(raw) });
     }
-    if (!list.length) { setMsg(`no hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return null; }
+    if (!list.length) { setMsg(`No hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return null; }
     return { ops: list.map(x => ({ op: "delete", index: edIndex(evs, x.id) })), drop: list.map(x => x.id), sel: null,
       msg: `deleted ${list.length} ${list.length === 1 ? "hit" : "hits"} of the range`,
       step: { type: "del-many", track: trk, list } };
@@ -137,19 +137,19 @@ function setNudgeValue(key, save) {
   if (!NUDGE_VALUES[key]) return false;
   S.nudgeValue = key;
   const sel = $("#nudgeSel"); if (sel) sel.value = key;
-  if (save !== false && B.appSettingsSet) B.appSettingsSet("nudge_value", key).catch(e => setMsg(`settings: ${errText(e)}`));
+  if (save !== false && B.appSettingsSet) B.appSettingsSet("nudge_value", key).catch(e => setMsg(`Settings: ${errText(e)}`));
   DSShell.sync();
   return true;
 }
-function chooseNudgeValue(key) { if (setNudgeValue(key)) setMsg(`nudge value: ${NUDGE_VALUES[key].label}`); }   // Edit > Nudge Value
+function chooseNudgeValue(key) { if (setNudgeValue(key)) setMsg(`Nudge value: ${NUDGE_VALUES[key].label}`); }   // Edit > Nudge Value
 function stepNudgeValue(dir) {   // Option+Cmd+numpad plus (+1) and minus (-1)
   const i = NUDGE_ORDER.indexOf(S.nudgeValue) + dir;
-  if (i < 0 || i >= NUDGE_ORDER.length) { setMsg(`nudge value: ${NUDGE_VALUES[S.nudgeValue].label} is the ${dir > 0 ? "largest" : "smallest"}`); return; }
+  if (i < 0 || i >= NUDGE_ORDER.length) { setMsg(`Nudge value: ${NUDGE_VALUES[S.nudgeValue].label} is the ${dir > 0 ? "largest" : "smallest"}`); return; }
   chooseNudgeValue(NUDGE_ORDER[i]);
 }
 function nudgeUnits(units) {   // the selected hit by units x the nudge value (negative = earlier); a range selection moves all its hits (#151)
   if (LN.sel) return rangeNudge(units);
-  if (!S.sel) { setMsg("no hit selected"); return; }
+  if (!S.sel) { setMsg("No hit selected"); return; }
   nudgeSelected(units * nudgeSamples(S.tracks[S.sel.track].sr));
 }
 function rangeNudge(units) {   // #151: every hit of the range by units x the nudge value, one call, one undo step (move-many)
@@ -168,8 +168,8 @@ function rangeNudge(units) {   // #151: every hit of the range by units x the nu
       if (j < 0) continue;
       list.push({ id: e.id, from: e.t, to, was: hitWas(e) });
     }
-    if (!inRange) { setMsg(`no hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return null; }
-    if (!list.length) { setMsg("the hits of the range did not move"); return null; }
+    if (!inRange) { setMsg(`No hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return null; }
+    if (!list.length) { setMsg("The hits of the range did not move"); return null; }
     return { ops: list.map(x => ({ op: "move", index: edIndex(evs, x.id), t: x.to })), drop: list.map(x => x.id), make: list.map(x => [x.to, x.id]),
       msg: `nudged ${list.length} ${list.length === 1 ? "hit" : "hits"} of the range by ${NUDGE_VALUES[S.nudgeValue].label}`,
       step: { type: "move-many", track: trk, list } };
@@ -184,17 +184,17 @@ function setAmpZoom(v, save) {
   S.ampZoom = v;
   const el = $("#ampLbl"); if (el) { el.textContent = `Amp ${v}x`; el.classList.toggle("hidden", v === 1); }
   if (changed) { GLQ.box = ""; invalidate(F.VIEW | F.GL); }
-  if (changed && save !== false && B.appSettingsSet) B.appSettingsSet("amp_zoom", v).catch(e => setMsg(`settings: ${errText(e)}`));
+  if (changed && save !== false && B.appSettingsSet) B.appSettingsSet("amp_zoom", v).catch(e => setMsg(`Settings: ${errText(e)}`));
   DSShell.sync();
   return true;
 }
 function stepAmpZoom(dir) {   // In (+1) doubles, Out (-1) halves
   const i = AMP_STEPS.indexOf(S.ampZoom) + dir;
-  if (i < 0 || i >= AMP_STEPS.length) { setMsg(`amplitude zoom: ${S.ampZoom}x is the ${dir > 0 ? "largest" : "smallest"}`); return; }
-  setAmpZoom(AMP_STEPS[i]); setMsg(`amplitude zoom: ${S.ampZoom}x`);
+  if (i < 0 || i >= AMP_STEPS.length) { setMsg(`Amplitude zoom: ${S.ampZoom}x is the ${dir > 0 ? "largest" : "smallest"}`); return; }
+  setAmpZoom(AMP_STEPS[i]); setMsg(`Amplitude zoom: ${S.ampZoom}x`);
 }
 function nudgeSelected(step) {   // step in samples, negative = earlier; the time is read when the call runs (two quick nudges add up)
-  if (!S.sel) { setMsg("no hit selected"); return; }
+  if (!S.sel) { setMsg("No hit selected"); return; }
   const trk = S.sel.track, i = S.sel.index, sr = S.tracks[trk].sr;
   return setHitTime(trk, i, from => from + step/sr, "Nudge Hit");
 }
@@ -234,8 +234,8 @@ function setOverview(on, save) {
   $("#overviewWrap").classList.toggle("hidden", !S.overviewOn);
   invalidate(F.SIZE | F.VIEW);
   if (save !== false) {
-    if (B.appSettingsSet) B.appSettingsSet("overview", S.overviewOn).catch(e => setMsg(`settings: ${errText(e)}`));
-    setMsg(`overview ${S.overviewOn ? "shown" : "hidden"}`);
+    if (B.appSettingsSet) B.appSettingsSet("overview", S.overviewOn).catch(e => setMsg(`Settings: ${errText(e)}`));
+    setMsg(`Overview ${S.overviewOn ? "shown" : "hidden"}`);
   }
   if (window.DSShell && DSShell.sync) DSShell.sync();
 }
@@ -253,7 +253,7 @@ function renderZoomOwn() {   // the dropdown entries of the own presets
 }
 function saveZoomOwn() {   // the list, the dropdown and the menu follow
   renderZoomOwn();
-  if (B.appSettingsSet) B.appSettingsSet("zoom_presets", S.zoomOwn).catch(e => setMsg(`settings: ${errText(e)}`));
+  if (B.appSettingsSet) B.appSettingsSet("zoom_presets", S.zoomOwn).catch(e => setMsg(`Settings: ${errText(e)}`));
   if (window.DSShell && DSShell.sync) DSShell.sync();
 }
 function applyOwnZoom(n) {   // an own preset: the menu item (Option+1 to Option+5 for the first five) or the dropdown
@@ -289,7 +289,7 @@ function zoomPresetAdd() {   // File: View > Zoom Presets > Add Current: the spa
     const name = $("#presetName").value.trim().slice(0, OWN_ZOOM_NAME_MAX);
     if (!name) { $("#presetName").focus(); return false; }
     S.zoomOwn = [...S.zoomOwn, { name, span }];
-    saveZoomOwn(); setMsg(`zoom preset "${name}" saved`);
+    saveZoomOwn(); setMsg(`Zoom preset "${name}" saved`);
     return true;
   }, true);
 }
@@ -353,7 +353,7 @@ function setHeadTartFit(row) {
 }
 function rowHeightsSave() {   // #167: the factor map into the project document (the drag and the double-click land here)
   if (!S.sid || !B.rowHeightsSet) return;
-  B.rowHeightsSet(S.sid, S.rowH).catch(e => setMsg(`row heights: ${errText(e)}`, "error"));
+  B.rowHeightsSet(S.sid, S.rowH).catch(e => setMsg(`Row heights: ${errText(e)}`, "error"));
 }
 function rowHeightOf(name) { return S.rowH[name] || 1; }   // the factor of a row (1 = as the Track height says)
 function rowHeightPx(name) { return Math.round(laneHeights().wave * rowHeightOf(name)); }
@@ -397,24 +397,24 @@ function bindRowResize(row, name, hd) {   // hd: the handle; the row's lower bor
     delete map[name];
     setRowHeights(map);
     rowHeightsSave();
-    setMsg(`track height of ${trackLabel(name)}: ${S.trackHeight}`);
+    setMsg(`Track height of ${trackLabel(name)}: ${S.trackHeight}`);
   });
 }
 function setZoomTall(on, save) {
   S.zoomTall = !!on;
   const c = $("#setZoomTall"); if (c) c.checked = S.zoomTall;
-  if (save !== false && B.appSettingsSet) B.appSettingsSet("zoom_toggle_tall", S.zoomTall).catch(e => setMsg(`settings: ${errText(e)}`));
+  if (save !== false && B.appSettingsSet) B.appSettingsSet("zoom_toggle_tall", S.zoomTall).catch(e => setMsg(`Settings: ${errText(e)}`));
 }
 function setTabMode(mode) {   // #175: View > Tab Moves To (radio: active hits only | all found hits)
   SETTINGS().ui.tabMode = mode === "all" ? "all" : "active";
   saveSettings();
   const c = $("#setTabMode"); if (c) c.value = SETTINGS().ui.tabMode;
-  setMsg(`Tab moves to: ${SETTINGS().ui.tabMode === "all" ? "all found hits" : "active hits only"}`);
+  setMsg(`Tab mode: ${SETTINGS().ui.tabMode === "all" ? "all found hits" : "active hits only"}`);
   DSShell.sync();
 }
 function zoomToggle(keep) {
   if (!needProject()) return;
-  if (keep) { S.zoomBack = null; setMsg("zoom kept: E zooms in again"); return; }
+  if (keep) { S.zoomBack = null; setMsg("Zoom kept"); return; }
   S.followHold = true;
   const sc = $("#lanesScroll");
   if (S.zoomBack) {
@@ -482,7 +482,7 @@ function setFollow(mode) {
   fb.classList.toggle("on", mode !== "off"); fb.setAttribute("aria-label", `follow playhead: ${mode}`);
   DSShell.sync();
 }
-function toggleFollow() { setFollow(S.followMode === "off" ? lastFollow : "off"); setMsg(`follow playhead: ${S.followMode}`); }
+function toggleFollow() { setFollow(S.followMode === "off" ? lastFollow : "off"); setMsg(`Follow playhead: ${S.followMode}`); }
 /* P4-wf10: Transport > Suspend Follow when Editing (a user setting: it persists across a restart).
    While it is checked and the transport plays, an add, move or delete of a hit suspends the follow: the
    view start does not change for 2 s of playback, then followResume turns the view to the page of the playhead. */
@@ -490,7 +490,7 @@ function toggleSuspendFollow() {
   const st = SETTINGS();
   st.ui.suspendFollowOnEdit = !st.ui.suspendFollowOnEdit; saveSettings();
   if (!st.ui.suspendFollowOnEdit) S.followResumeAt = null;   // unchecked while suspended: follow again at once
-  setMsg(`suspend follow when editing: ${st.ui.suspendFollowOnEdit ? "on" : "off"}`);
+  setMsg(`Suspend follow when editing: ${st.ui.suspendFollowOnEdit ? "on" : "off"}`);
   DSShell.sync();
 }
 /* #436: Transport > Stop Returns to Start (a user setting: it persists across a restart). While it is
@@ -499,7 +499,7 @@ function toggleSuspendFollow() {
 function toggleStopReturnMode() {
   const st = SETTINGS();
   st.ui.stopReturnToStart = !st.ui.stopReturnToStart; saveSettings();
-  setMsg(`stop returns to start: ${st.ui.stopReturnToStart ? "on" : "off"}`);
+  setMsg(`Stop returns to start: ${st.ui.stopReturnToStart ? "on" : "off"}`);
   DSShell.sync();
 }
 /* #240: Audition on Tab as a toolbar button and a shortcut: a step to a hit (Tab) plays it, unless
@@ -517,7 +517,7 @@ function setAuditionTab(on) {
 function toggleAuditionTab() {
   if (hostAbsent("audio")) return;
   setAuditionTab(!SETTINGS().ui.auditionTab);
-  setMsg(`audition on tab: ${SETTINGS().ui.auditionTab ? "on" : "off"}`);
+  setMsg(`Audition on tab: ${SETTINGS().ui.auditionTab ? "on" : "off"}`);
 }
 function suspendFollowForEdit() {   // an edit during playback: hold the view, resume 2 s of playback later
   if (!SETTINGS().ui.suspendFollowOnEdit || !S.playing || S.followMode === "off") return;

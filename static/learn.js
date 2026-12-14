@@ -156,7 +156,7 @@ function lnRangeGesture(ev, name) {
     window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
     if (moved) {
       if (S.selTrack !== name) setSelTrack(name);
-      setMsg(`${trackLabel(src)}: ${lnSelText()} (K: Learn This, Shift+K: Forget This)`);
+      setMsg(`${trackLabel(src)}: ${lnSelText()}`);
       return;
     }
     S.playhead = snapPlayhead(xToT(startX, W));
@@ -168,7 +168,7 @@ function lnRangeGesture(ev, name) {
 function lnQueue(fn) {   // the calls run one after the other; an undo waits while one is on its way
   LN.pending++;
   // P4-6c: the hit edits on their way first: a Learn change with the filter on re-picks in the service, keeping them
-  const p = LN.chain.then(async () => { await flushEvents(); LN.busy++; try { return await fn(); } finally { LN.busy--; } }).catch(e => setMsg(`learn failed: ${errText(e)}`, "error")).finally(() => { LN.pending--; lnInspector(); });
+  const p = LN.chain.then(async () => { await flushEvents(); LN.busy++; try { return await fn(); } finally { LN.busy--; } }).catch(e => setMsg(`Learn failed: ${errText(e)}`, "error")).finally(() => { LN.pending--; lnInspector(); });
   LN.chain = p;
   return p;
 }
@@ -439,7 +439,7 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
   let name, a, hit = null, hitId = null;
   if (LN.sel) { name = LN.sel.track; a = { t0: LN.sel.t0, t1: LN.sel.t1 }; }
   else if (S.sel && (S.events[S.sel.track] || [])[S.sel.index]) { name = S.sel.track; hitId = S.events[name][S.sel.index].id; hit = S.events[name][S.sel.index].t; a = { hit }; }
-  else { setMsg("select a range or a hit first (drag in a wave lane, or click a hit)"); return false; }
+  else { setMsg("Select a range or a hit first"); return false; }
   const track = S.tracks[name], routed = track && track.follows && S.tracks[track.follows] ? track.follows : null;
   return lnQueue(async () => {
     await flushEvents();   // the hit edits on their way first (P4-9 stage 2)
@@ -486,12 +486,12 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     const w = lnWhat(r), off = !r.learn || r.learn.on !== true;
     const matchHint = kind === "not" && r.learn && r.learn.on && !lnHint(r.learn) ?   // P4-37b: how strict the current Match is (not next to the "Forget This alone" hint)
       `. The current Match takes ${lnOutCounts(r.track).learnOut} similar ${lnOutCounts(r.track).learnOut === 1 ? "hit" : "hits"} out - drag the Match line in the histogram for more or fewer` : "";
-    const pre = routed ? `learned on ${trackLabel(r.track)} (${trackLabel(name)} follows it): ` : `${trackLabel(name)}: `;
+    const pre = routed ? `Learned on ${trackLabel(r.track)} (${trackLabel(name)} follows it): ` : `${trackLabel(name)}: `;
     const rowTail = (answers.length > 1 ? `. ${lnRowText(answers)}` : "") + (peerErr ? `. ${peerErr}` : "");   // #587: a refused file stays in the message
     const lvl = peerErr ? "error" : undefined;
     if (r.added_hit != null && r.learn) {   // P4-38b: K on a missed hit added it: the status says what the Add rule does from here (P4-38d: with the filter off too, which a K-add never turns on)
-      const tail = `. Learn adds ${lnAddCount(r.track, lnAddOf(r.track))} similar hits (Add ${lnAddOf(r.track).toFixed(2)}) - drag the Add line for more or fewer`;
-      setMsg(`${pre}added 1 hit at ${r.added_hit.toFixed(3)} s and learned it (${w.c.this} learn, ${w.c.not} forget)${r.filter_error ? ` (the filter applies on the next Re-analyze: ${r.filter_error})` : ""}${tail}${rowTail}`, lvl);
+      const tail = `. Learn adds ${lnAddCount(r.track, lnAddOf(r.track))} similar hits (Add ${lnAddOf(r.track).toFixed(2)})`;
+      setMsg(`${pre}Added 1 hit at ${r.added_hit.toFixed(3)} s and learned it${r.filter_error ? ` (the filter applies on the next Re-analyze: ${r.filter_error})` : ""}${tail}${rowTail}`, lvl);
       return;
     }
     setMsg(`${pre}${kind === "this" ? "learned" : "Forget This on"} ${w.n} ${w.n === 1 ? "hit" : "hits"}${r.flipped ? `, ${r.flipped} changed kind` : ""} (${w.c.this} learn, ${w.c.not} forget)${r.filter_on ? ", Learn filter on" : ""}${lnResult(r)}${off && kind === "this" ? `. ${LN_HINT_OFF}` : ""}${matchHint}${rowTail}`, lvl);
@@ -501,7 +501,7 @@ function lnTrackFor() { return S.selTrack || (LN.sel && LN.sel.track) || (LN.mar
 function learnForget() {   // Hits > Forget Examples of Track
   if (!needProject()) return false;
   const name = lnTrackFor();
-  if (!name) { setMsg("no track selected: click a track header first"); return false; }
+  if (!name) { setMsg("No track selected: click a track header first"); return false; }
   const target = lnTarget(name);
   if (!lnLearn(target)) { setMsg(`${target}: no Learn examples to forget`); return false; }
   return lnQueue(async () => {
@@ -722,19 +722,19 @@ function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn s
     try { r = await B.learnSet(S.sid, op.track, learn, events); }
     catch (e) {
       if (!/no longer in memory/.test(errText(e))) throw e;
-      LN.gone = true; setMsg(`${reverse ? "Undo" : "Redo"} is not possible for this step: the Learn data of the DAW track is no longer in memory`, "error");   // #610: nothing was stored; the step stays on its stack
+      LN.gone = true; setMsg(`${reverse ? "Undo" : "Redo"} is not possible: the Learn data is no longer in memory`, "error");   // #610: nothing was stored; the step stays on its stack
       return false;
     }
     lnApply(r.track, r.learn, r);
     if (LN.mark && !lnLearn(op.track)) lnSetMark(null);
-    setMsg(`${reverse ? "undo" : "redo"}: Learn marks of ${trackLabel(op.track)}`);
+    setMsg(`${reverse ? "Undo" : "Redo"}: Learn marks of ${trackLabel(op.track)}`);
     return true;
   });
   if (wait || light) return p;
 }
 function learnFilter() {   // Hits > Learn Filter (a check item; the shell syncs it): the check box of the Learn row
   const name = lnTrackFor(), learn = name && lnLearn(lnTarget(name));
-  if (!learn || !(learn.marks || []).length) { setMsg("no Learn examples: mark hits with K or Shift+K first"); return false; }
+  if (!learn || !(learn.marks || []).length) { setMsg("No Learn examples yet"); return false; }
   return lnSetLearn(name, { on: learn.on !== true }, `Learn filter ${learn.on !== true ? "on" : "off"}`);
 }
 /* the context menus: right-click inside the selection (Learn This, Forget This, Clear Selection) or on a mark bar */

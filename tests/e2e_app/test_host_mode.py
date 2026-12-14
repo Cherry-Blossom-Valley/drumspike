@@ -118,11 +118,11 @@ def test_the_file_flows_say_the_host_owns_the_files(app, make_project):
     open_project(app, make_project())
     set_host_mode(app)
     app.evaluate("() => { setMsg(''); fileNew(); }")
-    assert app.locator("#stMsg").inner_text() == "the host owns the files"
+    assert app.locator("#stMsg").inner_text() == "The host owns the files"
     app.evaluate("() => { setMsg(''); fileOpen(); }")
-    assert app.locator("#stMsg").inner_text() == "the host owns the files"
+    assert app.locator("#stMsg").inner_text() == "The host owns the files"
     app.evaluate("() => { setMsg(''); addTracksFlow(['/x/a.wav']); }")
-    assert app.locator("#stMsg").inner_text() == "the host owns the files"
+    assert app.locator("#stMsg").inner_text() == "the host owns the files"   # addtracks.js is not in the #691 scope
     app.evaluate("() => { setMsg(''); detectTempo(); }")
     assert app.locator("#stMsg").inner_text() == "the host owns the tempo"
 

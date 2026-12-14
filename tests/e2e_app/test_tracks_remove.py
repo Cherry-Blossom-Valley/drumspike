@@ -139,7 +139,7 @@ def test_undo_brings_the_track_back_with_hits_params_and_mix_and_redo_removes_it
     assert not app.evaluate("() => 'B' in S.muted")
     menu(app, "undo")
     app.wait_for_function("() => S.order.length === 3 && S.order[1] === 'B' && !!S.events['B'] && !!S.peaks['B']")
-    expect(app.locator("#stMsg")).to_have_text("undid Remove Track B (B)")
+    expect(app.locator("#stMsg")).to_have_text("Undid: Remove Track B (B)")
     assert order(app) == ["A", "B", "C"] and app.evaluate("() => S.selTrack") == "B"
     got = invoke(app, "tracks_get", sid=sid)
     assert got["order"] == ["A", "B", "C"] and got["tracks"]["B"] == before     # every field: params, mix, source
@@ -149,7 +149,7 @@ def test_undo_brings_the_track_back_with_hits_params_and_mix_and_redo_removes_it
     assert app.evaluate("() => S.muted['B']") is True                           # the page's mute comes back
     assert app.evaluate("() => [S.undo.length, S.redo.length]") == [0, 1]
     menu(app, "redo")                                                           # no question on a redo
-    expect(app.locator("#stMsg")).to_have_text("redid Remove Track B (B)")
+    expect(app.locator("#stMsg")).to_have_text("Redid: Remove Track B (B)")
     assert order(app) == ["A", "C"] and list(doc_tracks(app, sid)["tracks"]) == ["A", "C"]
     assert app.evaluate("() => [S.undo.length, S.redo.length]") == [1, 0]
     menu(app, "undo")

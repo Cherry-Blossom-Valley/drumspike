@@ -22,7 +22,7 @@ own mic, and the overhead mics deny hi-hat and cymbal bleed.
    (`Shift+R`, also in the range context menu). The hits of the range are replaced, the hits
    outside keep their times, ids and velocities, and a new hit that would sit closer than the
    minimum gap to an outside hit is dropped. Edited hits in the range ask with the Keep dialog
-   (it names the range); the run is one undo step and writes the backup of the previous events.
+   (it names the range); the run is one undo step and writes the backup of the previous hits.
    The Inspector's Re-analyze button and Analyze Selected Track stay whole-track.
 4. The Sensitivity setting re-picks the hits from the kept candidate list. It does not run a new
    analysis, so it is fast and undoable. Analyze itself picks the hits at the track's stored
