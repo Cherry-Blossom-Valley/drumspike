@@ -190,7 +190,7 @@ def test_close_asks_save_discard_or_cancel_for_a_dirty_project(app, make_project
     app.evaluate("async () => { await initSessions(); }")
     menu(app, "close", wait=False)
     expect(app.locator("#confirmModal")).to_be_visible()
-    assert app.locator("#confirmActions button").all_text_contents() == ["Save and close", "Discard changes", "Cancel"]
+    assert app.locator("#confirmActions button").all_text_contents() == ["Cancel", "Discard changes", "Save and close"]
     app.click("#confirmModal button[data-act='cancel']")
     assert sid in [s["sid"] for s in invoke(app, "project_list")]
 
@@ -304,7 +304,7 @@ def test_quit_asks_once_for_each_dirty_project_and_cancel_keeps_the_app(app, mak
     expect(app.locator("#confirmModal")).to_be_visible()
     first = app.locator("#confirmMsg").text_content()
     assert "has unsaved changes" in first and "Save before you quit" in first
-    assert app.locator("#confirmActions button").all_text_contents() == ["Save", "Discard", "Cancel"]
+    assert app.locator("#confirmActions button").all_text_contents() == ["Cancel", "Discard", "Save"]
     app.click("#confirmModal button[data-act='discard']")                  # first: Discard, ask again
     wait_until(lambda: app.locator("#confirmMsg").text_content() != first or app.locator("#confirmModal").is_visible(),
                msg="the second prompt")

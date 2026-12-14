@@ -330,9 +330,9 @@ def test_a_cancel_during_the_wait_says_cancelled_and_a_partial_write_is_told_in_
     host.wait_for_function("() => EX.busy")
     host.locator("#exCancel").click()
     host.wait_for_function("() => !EX.busy", timeout=10000)
-    assert host.locator("#stMsg").inner_text() == "export cancelled: nothing was written"
+    assert host.locator("#stMsg").inner_text() == "Export cancelled: nothing was written"
     host.evaluate("""() => { EX.done = 0; B.deliverExport = async () => { const e = new Error('500: 2 of 5 files were written: a.mid, b.mid. Not written: C, D, E. Press Export again. (C: could not write the file: x)'); e.status = 500; throw e; }; }""")
     host.locator("#exGo").click()
     host.wait_for_function("() => EX.done > 0 && !EX.busy")
     msg = host.locator("#stMsg").inner_text()
-    assert msg.startswith("export failed: 2 of 5 files were written: a.mid, b.mid. Not written: C, D, E. Press Export again."), msg
+    assert msg.startswith("Export failed: 2 of 5 files were written: a.mid, b.mid. Not written: C, D, E. Press Export again."), msg

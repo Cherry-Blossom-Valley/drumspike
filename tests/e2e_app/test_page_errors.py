@@ -27,11 +27,11 @@ def test_a_menu_handler_that_rejects_puts_a_message_on_the_status_line(app, make
       setMsg(""); window.__seq = _msgSeq; }""")
     expect(app.locator("#stMsg")).to_have_text("")
     menu(app, "boom")
-    expect(app.locator("#stMsg")).to_have_text("unexpected error: menu boom")
+    expect(app.locator("#stMsg")).to_have_text("Unexpected error: menu boom")
     assert app.evaluate("() => _msgSeq - window.__seq") == 1, "one message per error"
     # an error thrown in a timer reaches the same line
     app.evaluate("() => { setTimeout(() => { throw new Error('timer boom'); }, 0); }")
-    expect(app.locator("#stMsg")).to_have_text("unexpected error: timer boom")
+    expect(app.locator("#stMsg")).to_have_text("Unexpected error: timer boom")
     assert any("menu boom" in e for e in app.errors), "the full error is in the console"
     app.errors.clear()   # the fixture fails a test on a console error; these two are the point of this one
 
@@ -64,7 +64,7 @@ def test_a_status_call_that_always_fails_rejects_the_build_and_shows_an_error(ap
     assert len(calls) == 3, "a small fixed number of tries"
     # the page: the lane build reports the error, not the done state
     app.evaluate("() => { setMsg(''); prepareLanes(S.sid); }")
-    expect(app.locator("#stMsg")).to_contain_text("waveform build failed: status lost")
+    expect(app.locator("#stMsg")).to_contain_text("Waveform build failed: status lost")
     assert app.evaluate("() => document.querySelector('#progressWrap').classList.contains('hidden')") is True
 
 
@@ -84,10 +84,10 @@ def test_reanalyze_asks_in_the_page_and_cancel_keeps_the_events(app, make_projec
     assert before > 0
     app.click("#analyzeAllBtn")
     expect(app.locator("#confirmModal")).to_be_visible()
-    expect(app.locator("#confirmMsg")).to_contain_text("overwrites their events")
+    expect(app.locator("#confirmMsg")).to_contain_text("overwrites their hits")
     app.click("#confirmActions button[data-act=cancel]")
     expect(app.locator("#confirmModal")).to_be_hidden()
-    expect(app.locator("#stMsg")).to_have_text("re-analyze cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Re-analyze cancelled")
     assert app.evaluate("() => S.events['Kick In'].length") == before
     assert "analyze_start" not in app.invokes
     # OK starts the analysis

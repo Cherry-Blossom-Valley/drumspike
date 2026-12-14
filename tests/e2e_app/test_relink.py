@@ -171,7 +171,7 @@ def test_not_now_hides_the_bar_and_the_search_can_be_cancelled_in_the_dialog(app
     expect(app.locator("#relinkBar")).to_be_hidden()
     app.evaluate("() => { window.__DS_PICK__ = null; }")
     app.evaluate("() => findMovedAudio()")      # the dialog is cancelled: nothing changes
-    expect(app.locator("#stMsg")).to_have_text("search cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Search cancelled")
     assert app.evaluate("() => S.order.filter(n => S.tracks[n].offline).length") == 2
     app.evaluate("async () => { await loadProject(); }")
     expect(app.locator("#relinkBar")).to_be_hidden()      # hidden for this project
@@ -185,7 +185,7 @@ def test_relink_search_errors_are_shown_in_the_status_line(app, make_project, tm
     sid, folder, new = moved_project(app, make_project, tmp_path, n=2)
     app.evaluate("f => { window.__DS_PICK__ = f; }", str(tmp_path / "no such folder"))
     app.click("#relinkFind")
-    expect(app.locator("#stMsg")).to_contain_text("search failed: no such folder")
+    expect(app.locator("#stMsg")).to_contain_text("Search failed: no such folder")
     expect(app.locator("#relinkModal")).to_be_hidden()
 
 
@@ -206,7 +206,7 @@ def test_relink_of_one_track_through_the_command_keeps_the_force_rule(app, make_
     expect(app.locator("#confirmModal")).to_be_visible()
     expect(app.locator("#confirmTitle")).to_have_text("File does not match")
     app.click("#confirmModal button[data-act='cancel']")
-    expect(app.locator("#stMsg")).to_have_text("relink cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Relink cancelled")
     assert app.evaluate("() => S.tracks.T02.status") != "ok"
 
 
@@ -224,7 +224,7 @@ def test_save_as_with_copied_audio_shows_progress_and_the_copy_is_self_contained
     menu(app, "save_as", wait=False)
     expect(app.locator("#confirmModal")).to_be_visible()
     assert app.locator("#confirmActions button").all_text_contents() == [
-        "Copy audio into the project", "Keep the audio where it is", "Cancel"]
+        "Cancel", "Copy audio into the project", "Keep the audio where it is"]
     app.click("#confirmModal button[data-act='copy']")
     expect(app.locator("#stMsg")).to_contain_text("(audio copied)", timeout=30000)
     prog = app.evaluate("() => window.__prog")
@@ -253,7 +253,7 @@ def test_save_as_keeps_the_audio_referenced_when_asked_and_cancel_in_the_questio
     app.evaluate("p => { window.__DS_SAVE__ = p; }", str(target))
     menu(app, "save_as", wait=False)
     app.click("#confirmModal button[data-act='cancel']")
-    expect(app.locator("#stMsg")).to_have_text("save as cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Save as cancelled")
     assert not target.exists() and app.evaluate("() => S.name") != "Song Ref"
     menu(app, "save_as", wait=False)
     app.click("#confirmModal button[data-act='ref']")
@@ -346,7 +346,7 @@ def test_consolidate_can_be_cancelled_and_changes_no_record(app, make_project, s
 def test_consolidate_refuses_an_offline_source_with_the_reason(app, make_project, tmp_path):
     sid, folder, new = moved_project(app, make_project, tmp_path, n=2)
     menu(app, "consolidate", wait=False)
-    expect(app.locator("#stMsg")).to_contain_text("consolidate failed: 409: cannot copy source (missing)")
+    expect(app.locator("#stMsg")).to_contain_text("Consolidate failed: 409: cannot copy source (missing)")
     expect(app.locator("#progressWrap")).to_be_hidden()
 
 

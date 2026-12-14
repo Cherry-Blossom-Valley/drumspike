@@ -57,7 +57,7 @@ def test_the_item_is_greyed_without_a_range_and_enabled_with_one(song):
     app, _sid = song
     assert js(app, "() => window.__DS_MENU_STATE__.selRange") is False
     menu(app, "reanalyze_selection")
-    wait_until(lambda: "no range selected" in msg(app), msg="the refusal without a range")
+    wait_until(lambda: "No range selected" in msg(app), msg="the refusal without a range")
     set_range(app)
     assert js(app, "() => window.__DS_MENU_STATE__.selRange") is True
     app.keyboard.press("Escape")   # a click or Escape clears the range again

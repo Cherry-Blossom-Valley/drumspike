@@ -351,7 +351,7 @@ def test_an_edit_is_refused_while_a_learn_change_is_on_its_way(lrf):
     js(app, "() => { LN.busy++; }")                               # a Learn change being applied (one that still waits for the edits on their way does not refuse them)
     ok = js(app, "([n, i]) => edDelete(n, S.events[n][i].id)", [NAME, hit_near(app, 0.5)])
     js(app, "() => { LN.busy--; }")
-    assert ok is False and "a Learn change is being applied" in app.locator("#stMsg").inner_text()
+    assert ok is False and "a Learn change is running" in app.locator("#stMsg").inner_text()
     assert events(app) == before == stored(app, sid)
     # planted fault: with nothing on its way the same delete runs
     assert js(app, "([n, i]) => edDelete(n, S.events[n][i].id)", [NAME, hit_near(app, 0.5)]) is True

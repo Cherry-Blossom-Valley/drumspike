@@ -112,7 +112,7 @@ def test_a_second_add_on_the_same_sample_adds_no_hit(app, make_project, tmp_path
     wait_until(lambda: len(service_events(app, sid)) == 4, msg="the add reaches the service")
     edits_done(app)
     app.evaluate("t => addHitAt('Kick In', t)", t)
-    expect(app.locator("#stMsg")).to_contain_text("a hit is already on this sample")
+    expect(app.locator("#stMsg")).to_contain_text("A hit is already on this sample")
     edits_done(app)
     assert len(service_events(app, sid)) == 4
     expect_counts(app, "4 events · 1 edited")
@@ -566,7 +566,7 @@ def test_close_prompt_while_dirty_cancel_continue_save_and_discard(app, make_pro
     expect(app.locator("#confirmMsg")).to_contain_text('"Dirty" has unsaved changes')
     app.click("#confirmModal button[data-act='cancel']")
     expect(app.locator("#confirmModal")).to_be_hidden()
-    expect(app.locator("#stMsg")).to_have_text("close cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Close cancelled")
     assert js(app, "() => S.sid") == sid
     wait_until(lambda: invoke(app, "project_get", sid=sid)["dirty"] is True, msg="the event write")
     # switching to another project (Window menu) asks too; "continue" keeps the edits in memory

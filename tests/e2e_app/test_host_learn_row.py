@@ -243,7 +243,7 @@ def test_the_standalone_group_undo_message_is_the_one_of_before(plain):
       const ok = await groupApplyOp({ steps: [{ type: "x", track: "Kick In" }, { type: "x", track: "Kick Sub" }] }, true, () => (++n === 2 ? false : true));
       return [ok, document.querySelector("#stMsg").textContent];
     }""")
-    assert msg[0] is False and msg[1] == "undo: a step of Kick In was refused; the steps before it were taken back", msg[1]
+    assert msg[0] is False and msg[1] == "Undo: a step of Kick In was refused; the steps before it were taken back", msg[1]
 
 
 def refine(page, lo):
@@ -854,9 +854,9 @@ def test_an_undo_after_the_service_forgot_the_copies_says_so_and_keeps_the_step(
     # the first undo needs the copies of the first mark: its light entry names a store entry the service does not hold
     host.evaluate("""() => { const st = S.undo[S.undo.length - 1].steps.find(x => x.track === 'Kick Sub'); st.before.row.forEach(x => { x.ref = '0'.repeat(32); }); }""")
     host.evaluate("() => undo()")
-    host.wait_for_function("() => /Undo is not possible for this step/.test(document.getElementById('stMsg').textContent)")
+    host.wait_for_function("() => /Undo is not possible/.test(document.getElementById('stMsg').textContent)")
     idle(host)
-    assert "the Learn data of the DAW track is no longer in memory" in host.locator("#stMsg").inner_text()
+    assert "the Learn data is no longer in memory" in host.locator("#stMsg").inner_text()
     assert host.evaluate("() => [S.undo.length, S.redo.length]") == [n, 0], "the step stays on its stack"
     assert learn_of(host, sid, B) == before, "nothing was stored"
 

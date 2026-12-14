@@ -209,7 +209,7 @@ function exInfo() {
 }
 function exInfoRun() {   // #599: in a DAW the running call is kept, so a press of Export after the 150 ms timer fired waits for it too (the timer clears infoFlush, not the call)
   if (!hostMode()) return exInfoRun1();
-  const run = exInfoRun1().catch(e => { if (EX.open) setMsg(`replace count failed: ${errText(e)}`, "error"); });   // a failure of the call is shown and never an unhandled rejection
+  const run = exInfoRun1().catch(e => { if (EX.open) setMsg(`Replace count failed: ${errText(e)}`, "error"); });   // a failure of the call is shown and never an unhandled rejection
   EX.infoRun = run;
   run.then(() => { if (EX.infoRun === run) EX.infoRun = null; });
   return run;
@@ -280,9 +280,9 @@ async function exTempoDefault() {
 async function openExport(scope, track) {
   if (!needProject()) return;   // #560: in a DAW the dialog works (files in song time, a folder sheet, the drag tiles)
   if (EX.open) { $("#exGo").focus(); return; }
-  if (EX.busy) { setMsg("the export is still running"); return; }   // P4-31: Export again owns the export; the dialog does not race it
+  if (EX.busy) { setMsg("The export is still running"); return; }   // P4-31: Export again owns the export; the dialog does not race it
   try { await flushEvents(); }
-  catch (e) { setMsg(`export failed: ${errText(e)}`, "error"); return; }   // #249 R02: the dialog reads the service's hits; a refused write stops it
+  catch (e) { setMsg(`Export failed: ${errText(e)}`, "error"); return; }   // #249 R02: the dialog reads the service's hits; a refused write stops it
   EX.selected = track || (S.selTrack && S.tracks[S.selTrack] ? S.selTrack : null);
   EX.scope = scope === "selected" && EX.selected ? "selected" : "all";
   EX.busy = false; EX.destNote = ""; EX.destOk = true; EX.replace = 0; EX.lastFile = null; EX.ran = false;
@@ -291,7 +291,7 @@ async function openExport(scope, track) {
   EX.comp = S.order.some(n => smOf(n));   // the default: on when any track has a calibration
   EX.midi = true; EX.spikes = true; EX.mode = "per_track";   // P4-31: the defaults, until the project's export shape seeds them
   let info = null;
-  try { info = await B.exportExisting(S.sid, {}); } catch (e) { setMsg(`export failed: ${errText(e)}`, "error"); return; }
+  try { info = await B.exportExisting(S.sid, {}); } catch (e) { setMsg(`Export failed: ${errText(e)}`, "error"); return; }
   EX.def = info.default_dest; EX.remembered = info.remembered;
   EX.markers = !!info.export_markers;   // P4-40g: the remembered "Markers in MIDI" checkbox
   if (typeof info.export_compensate === "boolean") EX.comp = info.export_compensate;   // #232: a kept "Compensate" choice seeds the dialog; null: the calibration default above
@@ -332,7 +332,7 @@ function exClose() {
 }
 function exCancel() {
   if (hostMode() && EX.busy) { EX.cancel = true; B.deliverProgress(true).catch(() => {}); return; }   // #589: a running export stops before its first rename
-  exClose(); $("#exCancel").textContent = "Cancel"; if (!EX.ran) setMsg("export cancelled"); }   // after an export (even a failed one) the message keeps its result
+  exClose(); $("#exCancel").textContent = "Cancel"; if (!EX.ran) setMsg("Export cancelled"); }   // after an export (even a failed one) the message keeps its result
 function exKey(ev) {   // the dialog owns every key: no page key (Space plays, J snaps) runs while it is open
   if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); exCancel(); return; }
   if (ev.key === "Enter" && ev.target.tagName !== "BUTTON") { ev.preventDefault(); ev.stopPropagation(); exRun(); return; }
@@ -404,7 +404,7 @@ async function exRun() {
   /* #151: a MIDI export with no tempo set uses the default 120 BPM: ask before the first export writes */
   if (EX.midi && !EX.tempoAck) {
     const a = await askDefaultTempo();
-    if (a !== "anyway") { EX.busy = false; setMsg("export cancelled"); if (a === "set_tempo") detectTempo(); if (EX.open) exRender(); return; }   // no file is written; #478: the render takes the Export button back — a render that landed while the notice held busy disabled it (line 79) and only a render takes that back
+    if (a !== "anyway") { EX.busy = false; setMsg("Export cancelled"); if (a === "set_tempo") detectTempo(); if (EX.open) exRender(); return; }   // no file is written; #478: the render takes the Export button back — a render that landed while the notice held busy disabled it (line 79) and only a render takes that back
     EX.tempoAck = true;   // the answer holds for this project: the next export does not ask again
   }
   const o = exOpts(true), n = hostMode() ? exHostItems("all").length : o.tracks.length;
@@ -435,8 +435,8 @@ async function exRun() {
     exInfo();
   } catch (e) {
     hideProgress();
-    if (hostMode() && /cancelled: nothing was written/.test(String(e.message))) setMsg("export cancelled: nothing was written");   // N8
-    else { setMsg(`export failed: ${hostMode() ? String(e.message).replace(/^(409|500): /, "") : e.message}`, "error"); setMsgDetail(e.detail); EX.destNote = errText(e); }
+    if (hostMode() && /cancelled: nothing was written/.test(String(e.message))) setMsg("Export cancelled: nothing was written");   // N8
+    else { setMsg(`Export failed: ${hostMode() ? String(e.message).replace(/^(409|500): /, "") : e.message}`, "error"); setMsgDetail(e.detail); EX.destNote = errText(e); }
   }
   finally { EX.busy = false; EX.done++; if (EX.open) exRender(); }   // #172: done is the export-finished event
 }
@@ -470,11 +470,11 @@ async function exDragStart(kind) {
   if (hostMode()) {   // #589: the files of the tile are the prepared sets, taken like the handles take them
     let files;
     try { files = (await B.deliverTake(exHostItems(kind === "midi" ? "midi" : "spikes"))).files; }
-    catch (e) { setMsg(`drag refused: ${errText(e)}`, "error"); DLV.pull(); return; }
+    catch (e) { setMsg(`Drag refused: ${errText(e)}`, "error"); DLV.pull(); return; }
     const n = exPlural(files.length, "file", "files");
     setMsg(`Dragging ${n}: ${DLV_HINT.charAt(0).toLowerCase() + DLV_HINT.slice(1)}`);   // R12: the hint shows at the START of the drag
-    B.dragFiles(files).then(() => setMsg(`dragged ${n}. ${DLV_LATE}`))
-      .catch(e => setMsg(`drag failed: ${errText(e)}`, "error"));
+    B.dragFiles(files).then(() => setMsg(`Dragged ${n}. ${DLV_LATE}`))
+      .catch(e => setMsg(`Drag failed: ${errText(e)}`, "error"));
     return;
   }
   const files = EX.drag[kind];
@@ -490,10 +490,10 @@ async function exDragStart(kind) {
   }
   let out;
   try { out = (await B.exportDragTake(S.sid, files)).files; }   // #433: the dragged files move into Exports/ (the export names): they stay after the drag and the close
-  catch (e) { setMsg(`drag failed: ${errText(e)}`, "error"); return; }
+  catch (e) { setMsg(`Drag failed: ${errText(e)}`, "error"); return; }
   exDragSchedule(true);   // the tiles render again into the hidden folder: the next drag of a tile finds its files
-  B.dragFiles(out).then(() => setMsg(`dragged ${exPlural(out.length, "file", "files")}: drop ${out.length === 1 ? "it" : "them"} into your DAW`))
-    .catch(e => setMsg(`drag failed: ${errText(e)}`, "error"));
+  B.dragFiles(out).then(() => setMsg(`Dragged ${exPlural(out.length, "file", "files")}`))
+    .catch(e => setMsg(`Drag failed: ${errText(e)}`, "error"));
 }
 /* P4-31: the project keeps its export shape: the Export dialog records every choice at once (like the folder and
    the markers checkbox), and an export records what it ran with. The dialog shows the same choices after a reload,
@@ -514,8 +514,8 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
   if (hostAbsent("files")) return;
   if (!needProject() || exAgainBusy || EX.busy) return;
   let last = null;
-  try { last = (await B.exportLastGet(S.sid)).export_last; } catch (e) { setMsg(`export again failed: ${errText(e)}`, "error"); return; }
-  if (!last) { setMsg("nothing exported yet: Export again repeats the last export of the project"); return; }
+  try { last = (await B.exportLastGet(S.sid)).export_last; } catch (e) { setMsg(`Export again failed: ${errText(e)}`, "error"); return; }
+  if (!last) { setMsg("Nothing exported yet"); return; }
   const o = { formats: last.formats, midi_mode: last.midi_mode === "single" ? "single" : "per_track", compensate: last.compensate !== false };
   if (last.scope === "selected" && last.track) o.tracks = [last.track];   // the track of the last export, not the selection of now
   if (last.dest) o.dest = last.dest;
@@ -523,7 +523,7 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
   /* #151: Export Again asks the same notice before it writes (the dialog path sets EX.tempoAck the same way) */
   if ((o.formats || []).includes("midi") && !EX.tempoAck) {
     const a = await askDefaultTempo();
-    if (a !== "anyway") { setMsg("export cancelled"); if (a === "set_tempo") detectTempo(); return; }
+    if (a !== "anyway") { setMsg("Export cancelled"); if (a === "set_tempo") detectTempo(); return; }
     EX.tempoAck = true;
   }
   exAgainBusy = true;
@@ -538,7 +538,7 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
     setTimeout(hideProgress, bad.length ? 8000 : 1500);
     setMsg(exSummary(r));
     exportedFollowers(r);
-  } catch (e) { hideProgress(); setMsg(`export failed: ${e.message}`, "error"); }
+  } catch (e) { hideProgress(); setMsg(`Export failed: ${e.message}`, "error"); }
   finally { exAgainBusy = false; EX.done++; }   // #172: done is the export-finished event
 }
 function setupExport() {
@@ -551,7 +551,7 @@ function setupExport() {
     const on = ev.target.checked;
     EX.comp = on;
     try { await B.exportCompensateSet(S.sid, on); setDirtyState(true); }
-    catch (e) { setMsg(`the Compensate choice failed: ${errText(e)}`, "error"); }
+    catch (e) { setMsg(`The Compensate choice failed: ${errText(e)}`, "error"); }
     exChanged(); exRecord();
   };
   $("#exMarkers").onchange = async ev => {   // P4-40g: the checkbox is remembered per project
@@ -559,7 +559,7 @@ function setupExport() {
     const on = ev.target.checked;
     EX.markers = on;
     try { await B.exportMarkersSet(S.sid, on); setDirtyState(true); }
-    catch (e) { EX.markers = !on; setMsg(`the Markers in MIDI choice failed: ${errText(e)}`, "error"); }
+    catch (e) { EX.markers = !on; setMsg(`The Markers in MIDI choice failed: ${errText(e)}`, "error"); }
     exChanged();
   };
   $("#exModeTrack").onchange = () => { EX.mode = "per_track"; exChanged(); exRecord(); };
@@ -572,7 +572,7 @@ function setupExport() {
   $("#exReset").onclick = () => exReset();
   $("#exGo").onclick = () => exRun();
   $("#exCancel").onclick = () => exCancel();
-  $("#exReveal").onclick = () => { if (EX.lastFile) B.revealPath(EX.lastFile).catch(e => setMsg(`show in Finder failed: ${errText(e)}`, "error")); };
+  $("#exReveal").onclick = () => { if (EX.lastFile) B.revealPath(EX.lastFile).catch(e => setMsg(`Show in Finder failed: ${errText(e)}`, "error")); };
   for (const t of document.querySelectorAll("#exportModal .exDrag")) {
     t.addEventListener("mousedown", ev => {   // a press and a move of 4 px starts the native drag; the files are there already
       if (ev.button !== 0 || t.dataset.state !== "ready") return;

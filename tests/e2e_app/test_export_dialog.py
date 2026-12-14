@@ -213,7 +213,7 @@ def test_the_dialog_says_how_many_files_it_replaces_and_enter_and_escape_work(ap
     expect(app.locator("#exReplace")).to_have_text("No file will be replaced.")
     app.keyboard.press("Escape")                                             # Escape = Cancel: nothing is written
     expect(app.locator("#exportModal")).to_be_hidden()
-    expect(app.locator("#stMsg")).to_have_text("export cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Export cancelled")
     assert exports(folder) == []
     menu(app, "export")
     app.evaluate("() => document.activeElement.blur()")
@@ -545,7 +545,7 @@ def test_the_default_tempo_notice_asks_and_cancel_writes_no_file(app, make_proje
     expect(app.locator("#confirmMsg")).to_contain_text("120 BPM")
     app.locator('#confirmActions [data-act="cancel"]').click()
     expect(app.locator("#confirmModal")).to_be_hidden()
-    expect(app.locator("#stMsg")).to_contain_text("export cancelled")
+    expect(app.locator("#stMsg")).to_contain_text("Export cancelled")
     assert exports(folder) == []                                             # Cancel writes no file
     # the dialog stays open and exports after the answer; the session answers only once
     app.click("#exGo")
@@ -658,7 +658,7 @@ def test_export_again_on_the_default_map_asks_and_cancel_writes_no_file(app, mak
     expect(app.locator("#confirmModal")).to_be_visible()
     expect(app.locator("#confirmTitle")).to_have_text("No tempo set")
     app.locator('#confirmActions [data-act="cancel"]').click()
-    expect(app.locator("#stMsg")).to_contain_text("export cancelled")
+    expect(app.locator("#stMsg")).to_contain_text("Export cancelled")
     assert exports(folder) == []                                             # Cancel writes no file
     expect(app.locator("#exportModal")).to_be_hidden()
 
@@ -773,6 +773,6 @@ def test_a_failed_export_takes_the_busy_flag_back_and_the_button_alive(app, make
     menu(app, "export")
     app.click("#exGo")
     ex_confirm_tempo(app)                                                    # the notice: Export anyway
-    expect(app.locator("#stMsg")).to_contain_text("export failed")
+    expect(app.locator("#stMsg")).to_contain_text("Export failed")
     expect(app.locator("#exGo")).to_be_enabled()                             # busy taken back, the button alive
     assert exports(folder) == []
