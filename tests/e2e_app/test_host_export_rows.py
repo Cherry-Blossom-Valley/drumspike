@@ -282,10 +282,10 @@ def test_the_hint_shows_before_the_drag_starts_and_after_it_says_what_to_do_when
     give(host, payload())
     host.evaluate("""() => { window.__order = []; B.dragFiles = async files => { window.__order.push(['drag', document.querySelector('#stMsg').textContent]); return true; }; }""")
     host.evaluate("() => DLV.drag([{ row: 'q1', kind: 'midi' }, { row: 'q2', kind: 'midi' }])")
-    host.wait_for_function("() => window.__order.length === 1 && /^dragged/.test(document.querySelector('#stMsg').textContent)")
+    host.wait_for_function("() => window.__order.length === 1 && /^Dragged/.test(document.querySelector('#stMsg').textContent)")
     during = host.evaluate("() => window.__order[0][1]")
     assert during == "Dragging 2 items: drop at the start of the session, not at the clip", during
-    assert host.locator("#stMsg").inner_text() == "dragged 2 items. If the notes are late, move the clip to the start of the session"
+    assert host.locator("#stMsg").inner_text() == "Dragged 2 items. If the notes are late, move the clip to the start of the session"
     assert host.locator("#dlvHint").count() == 0, "#673: the toolbar has no permanent hint; the dialog keeps its sentence"
     assert "Drop at the start of the session, not at the clip" in host.get_attribute("#dlvBar .dlvH", "title")
     open_dialog(host)

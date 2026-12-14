@@ -58,7 +58,7 @@ def press_move(page, selector, move=12):
 
 def pointer_back(page):
     """#679: after a drag the banner waits for the pointer (two listeners on the document); a move with no button down ends the wait."""
-    page.wait_for_function("() => document.getElementById('stMsg').textContent.startsWith('dragged')")
+    page.wait_for_function("() => document.getElementById('stMsg').textContent.startsWith('Dragged')")
     page.mouse.move(5, 300)
     page.wait_for_function("() => !document.getElementById('dlvDrop') && !DLV.bannerOff")
 
@@ -350,7 +350,7 @@ def test_the_drop_hint_is_not_in_the_page_at_rest_shows_on_a_press_on_a_ready_ha
     choose_kind(host, "midi")
     # #679: the drag call answers when the system drag STARTS; the banner stays until the pointer is back in the page with no button down
     press_move(host, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='midi']" % FOUR[0][0])
-    host.wait_for_function("() => (window.__DS_DRAG__ || []).length > 0 && document.getElementById('stMsg').textContent.startsWith('dragged')")
+    host.wait_for_function("() => (window.__DS_DRAG__ || []).length > 0 && document.getElementById('stMsg').textContent.startsWith('Dragged')")
     assert host.locator("#dlvDrop").count() == 1, "the banner outlives the answer of the drag call"
     host.evaluate("() => document.dispatchEvent(new MouseEvent('mousemove', {buttons: 1, bubbles: true}))")
     assert host.locator("#dlvDrop").count() == 1, "a move with the button down (the drag itself) keeps it"

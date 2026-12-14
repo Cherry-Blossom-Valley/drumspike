@@ -2530,6 +2530,15 @@ fn session() -> &'static Session {
 /// The rows kept when no report file is set.
 const RING_ROWS: usize = 512;
 
+/// One row into the row list. With `ring` (no report file) the list keeps the last
+/// `RING_ROWS` rows only.
+fn ring_push(rows: &mut Vec<String>, line: String, ring: bool) {
+    if ring && rows.len() >= RING_ROWS {
+        rows.remove(0);
+    }
+    rows.push(line);
+}
+
 /// A row is waiting for the worker to write the report file.
 static ROWS_DIRTY: AtomicBool = AtomicBool::new(false);
 
@@ -2815,10 +2824,7 @@ impl Session {
         if let Ok(mut rows) = self.rows.lock() {
             // without a report file nobody reads the rows: keep a small ring, not all of them
             // for the life of the process (the unit tests read it)
-            if self.out.is_none() && rows.len() >= RING_ROWS {
-                rows.remove(0);
-            }
-            rows.push(line);
+            ring_push(&mut rows, line, self.out.is_none());
         }
     }
 
@@ -10140,14 +10146,22 @@ mod tests {
 
     #[test]
     fn without_a_report_file_the_rows_are_a_small_ring() {
-        let s = session();
-        if s.out.is_some() {
-            return; // a run with a report file keeps every row on purpose
-        }
+        // on a list of its own: a flood of the shared list of the process would push out the
+        // rows that other tests of this run are about to read
+        let mut rows = Vec::new();
         for i in 0..(RING_ROWS * 2) {
-            s.log(format!("{{\"event\":\"ring_test\",\"i\":{i}}}"));
+            ring_push(&mut rows, format!("{{\"event\":\"ring_test\",\"i\":{i}}}"), true);
         }
-        assert!(s.rows.lock().unwrap().len() <= RING_ROWS);
+        assert_eq!(rows.len(), RING_ROWS);
+        assert!(
+            rows[0].contains(&format!("\"i\":{RING_ROWS}}}")),
+            "the oldest rows went"
+        );
+        let mut all = Vec::new();
+        for i in 0..(RING_ROWS * 2) {
+            ring_push(&mut all, i.to_string(), false);
+        }
+        assert_eq!(all.len(), RING_ROWS * 2, "with a report file every row stays");
     }
 
     #[test]
