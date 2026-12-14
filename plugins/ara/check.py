@@ -9480,7 +9480,7 @@ def export_dialog_parts(d: dict) -> dict:
     drag = step(r1, "drag")
     started = [x for x in rows if x.get("event") == "drag_started"]
     pb = {str(Path(p).resolve()) for x in started for p in x.get("pasteboard", [])}
-    parts["export-dialog-drag"] = (str(drag.get("msg", "")).startswith("dragged 4 files") and bool(started) and all(x.get("session") == "test" for x in started)
+    parts["export-dialog-drag"] = (str(drag.get("msg", "")).startswith("Dragged 4 files") and bool(started) and all(x.get("session") == "test" for x in started)
                                    and pb and all(Path(p).parent.resolve() in (default.resolve(), (default / "Dragged").resolve()) for p in pb) and len(pb) == 4,   # #589: a take links the prepared files into Exports/Dragged/
                                    f"a press and a move on the Drag MIDI tile ran the drag command up to the items (no system session): message {drag.get('msg')!r}, "
                                    f"{len(started)} test sessions, private pasteboard {len(pb)} files, all in Exports/ or Exports/Dragged/")

@@ -166,7 +166,7 @@ DLV.drag = async function (items) {
 DLV.dragFiles = function (files) {
   const n = `${files.length} item${files.length === 1 ? "" : "s"}`;
   setMsg(`Dragging ${n}: ${DLV_HINT.charAt(0).toLowerCase() + DLV_HINT.slice(1)}`);   // R12: the hint shows at the START of the drag, before the system drag runs
-  return B.dragFiles(files).then(() => { DLV.bannerEnd(); setMsg(`dragged ${n}. ${DLV_LATE}`); return "ok"; })
+  return B.dragFiles(files).then(() => { DLV.bannerEnd(); setMsg(`Dragged ${n}. ${DLV_LATE}`); return "ok"; })
     .catch(e => { DLV.banner(false); setMsg(`drag failed: ${errText(e)}`, "error"); return String(e && e.message || e); });
 };
 
