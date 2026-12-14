@@ -172,6 +172,9 @@ struct SourceState {
     regions: Mutex<Vec<RegionSlot>>,
     /// The notes of the source: `(sample, volume)` per event.
     notes: Mutex<Vec<[f64; 2]>>,
+    /// #678: the detected list of the track of the source as of its last round or the restore (the archive stores
+    /// it, see `DocService::keep_detected`); `None`: no round gave one.
+    detected: Mutex<Option<Vec<f64>>>,
     /// A job covered this source (its content is available).
     has_events: AtomicBool,
     /// The source takes part in the rounds once its audio is here: the host asked for its
@@ -3562,10 +3565,18 @@ impl Session {
         let only: Option<Vec<usize>> = (!targets.is_empty()
             && targets.iter().all(|t| t.life.retry_only.load(Ordering::SeqCst)))
         .then(|| targets.iter().map(|t| t.seq).collect());
+        // #678: a source whose hits are not those of an analysis of its audio of now (other audio after a restore, a round
+        // that ended with an error) has no deletes to keep: this round is its new analysis
+        let new_audio: Vec<usize> = members
+            .iter()
+            .filter(|s| s.stale.load(Ordering::SeqCst))
+            .map(|s| s.seq)
+            .collect();
         let outcome = guard("service job", Err("the service job panicked".to_string()), move || {
             let mut svc = worker_doc.lock_svc();
             svc.keep_settings(kept);
             svc.only_sources(only);
+            svc.new_audio_sources(new_audio);
             let result = svc.analyse(&snaps, force)?;
             Ok((result, svc.id().to_string(), svc.folder(), svc.home()))
         });
@@ -3731,6 +3742,8 @@ impl Session {
             if let Ok(mut n) = s.notes.lock() {
                 *n = notes;
             }
+            // #678: the detected list follows the round inside the publication, like the notes (a store sees both or neither)
+            *s.detected.lock().unwrap_or_else(|e| e.into_inner()) = result.detected.get(seq).cloned();
             if let (Ok(mut t), Some(name)) = (s.track.lock(), result.tracks.iter().find(|(_, q)| q == seq)) {
                 *t = Some(name.0.clone());
             }
@@ -3911,6 +3924,8 @@ impl Session {
                 "audio_changed": audio_changed,
                 "project_tracks": result.project_tracks,
                 "earlier_changed": result.earlier_changed,
+                // #678: per track, the detected hits the round removed again because the user had deleted them
+                "deletes_kept": result.deletes_kept.iter().map(|(t, n)| (t.clone(), json!(n))).collect::<serde_json::Map<String, Value>>(),
                 "decodes": result.decode_counts.values().sum::<usize>(),
                 "service_home": home.display().to_string(),
                 "events_json": service::events_line(&result.events),
@@ -4067,6 +4082,22 @@ impl Session {
                 svc.set_id(id);
             }
             let result = svc.restore(&tracks)?;
+            // #678: the detected lists of the archive (the restore set them on the sources, on the calling thread)
+            let members: Vec<Arc<SourceState>> = worker_doc
+                .members
+                .lock()
+                .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+                .unwrap_or_default();
+            svc.keep_detected(
+                tracks
+                    .iter()
+                    .filter_map(|t| {
+                        let s = members.iter().find(|s| s.seq == t.snapshot.seq)?;
+                        let list = s.detected.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+                        Some((t.snapshot.seq, list))
+                    })
+                    .collect(),
+            );
             let export = worker_doc.export.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !export.is_empty() && crate::test_switch("DS_ARA_DEFAULTS_FAULT").as_deref() != Ok("export-drop") {
                 let refused = svc.restore_export(&export);
@@ -5246,6 +5277,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 failed: AtomicBool::new(false),
                 regions: Mutex::new(Vec::new()),
                 notes: Mutex::new(Vec::new()),
+                detected: Mutex::new(None),
                 has_events: AtomicBool::new(false),
                 requested: AtomicBool::new(false),
                 asked: AtomicBool::new(false),
@@ -6380,6 +6412,7 @@ unsafe fn store_archive(
                         },
                         sample_count: p.sample_count,
                         content_hash: archive_marks(src).1,
+                        detected: src.detected.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                     }
                 })
                 .collect()
@@ -6684,6 +6717,14 @@ unsafe fn restore_archive(
                         if let Ok(mut t) = src.track.lock() {
                             *t = Some(track.clone());
                         }
+                        // #678: the detected list of the archive, so a hit the user deleted before the save stays deleted in the
+                        // rounds after the restore. An archive of an earlier plugin has none: the times of the stored hits stand
+                        // in (a delete made from now on is known). A stale track has none: its next round is a new analysis.
+                        *src.detected.lock().unwrap_or_else(|e| e.into_inner()) = (!stale).then(|| {
+                            a.detected
+                                .clone()
+                                .unwrap_or_else(|| service::times_of(events.as_array().map_or(&[][..], Vec::as_slice)))
+                        });
                         let mut snapshot = src.snapshot();
                         if snapshot.wav.as_os_str().is_empty() {
                             // where the reader would write it: nothing is decoded now
@@ -8234,6 +8275,7 @@ mod tests {
             settings: serde_json::Map::new(),
             sample_count: 0,
             content_hash: String::new(),
+            detected: None,
         }
     }
 
@@ -8378,6 +8420,7 @@ mod tests {
             failed: AtomicBool::new(false),
             regions: Mutex::new(Vec::new()),
             notes: Mutex::new(Vec::new()),
+            detected: Mutex::new(None),
             has_events: AtomicBool::new(false),
             requested: AtomicBool::new(true),
             asked: AtomicBool::new(false),

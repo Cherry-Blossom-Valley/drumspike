@@ -80,6 +80,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  the round is marked partial (fault: the error is not read)
   doc-regions-change  analyse, then change the second region: the events and the notes are
                  those of the reference for the new regions (fault: the change is not seen)
+  doc-deletes    #678: a track with a deleted, an added and a moved hit and a hand velocity; a
+                 second source joins: the events of the track are those of before the round,
+                 also after a save and a restore (fault: a plain analysis, the hit is back)
   doc-panic      a panic in the reader thread, and one in the worker thread: reported, the
                  worker goes on, a new request gives the reference result (fault: threads
                  without the guard)
@@ -10383,6 +10386,23 @@ def unit_with_fault(name: str, filt: str, fault_env: dict) -> tuple[int, str]:
     return run(["cargo", "test", "--locked", "--features", "test-switches", "--lib", filt], env=env, log=f"{name}.log", cwd=HERE)
 
 
+DELETES_TESTS = "a_hit_the_user_deleted_stays_deleted"
+
+
+def stage_doc_deletes() -> bool:
+    """#678: a hit the user deleted stays deleted when another source joins, also after a save and a restore (the unit tests of the round)."""
+    rc, text = unit_with_fault("doc-deletes", DELETES_TESTS, {})
+    passed = sum(int(m) for m in re.findall(r"test result: ok\. (\d+) passed", text))
+    return pass_fail("doc-deletes", rc == 0 and passed == 2, f"cargo test {DELETES_TESTS}: rc={rc}, {passed} passed (want 2: a second source joins; the same after a restore)")
+
+
+def stage_doc_deletes_fault() -> bool:
+    fault = {"DS_ARA_EDITOR_FAULT": "drop-edits"}
+    rc, text = unit_with_fault("doc-deletes-fault", DELETES_TESTS, fault)
+    failed = sorted(set(re.findall(r"test service::tests::(\w+) \.\.\. FAILED", text)))
+    return pass_fail("doc-deletes-fault", rc != 0 and len(failed) == 2, f"the fault {fault} (a plain analysis: the deleted hit is back) made both tests fail (rc={rc}): {failed}")
+
+
 def stage_defaults_units() -> bool:
     """The unit tests of the rules (kept session values, hostile files, the notes of a role, the stale sets after a note) pass."""
     ok = True
@@ -11030,6 +11050,8 @@ STAGES = {
     "doc-tempo-delivery-fault": stage_doc_tempo_delivery_fault,
     "editor-late-job": stage_editor_late_job,
     "editor-late-job-fault": stage_editor_late_job_fault,
+    "doc-deletes": stage_doc_deletes,
+    "doc-deletes-fault": stage_doc_deletes_fault,
     "defaults-units": stage_defaults_units,
     "defaults-units-fault": stage_defaults_units_fault,
     "doc-archive-fault": stage_doc_archive_fault,
@@ -11257,7 +11279,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
