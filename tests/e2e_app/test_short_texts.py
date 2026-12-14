@@ -245,8 +245,8 @@ def test_the_role_source_hint_has_three_words_or_fewer_and_the_matched_words_in_
     assert warn == ["none"], "only a role that the name did not give warns"
     colours = {c for _, w, c in seen if not w}
     assert len(colours) == 1 and seen[-1][2] not in colours, f"the warning colour differs from the plain hint: {seen}"
-    orange = page.evaluate("() => { const p = document.createElement('span'); p.style.color = 'var(--orange)'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; }")
-    assert seen[-1][2] == orange
+    warn = page.evaluate("() => { const p = document.createElement('span'); p.style.color = 'var(--warn)'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; }")
+    assert seen[-1][2] == warn   # #687: the warning token (it was --orange, the colour of the playhead and of solo too)
 
 
 def test_a_track_with_an_unknown_name_warns_in_three_words(app, make_project):

@@ -242,3 +242,30 @@ def test_key_notation_of_the_page(app):
     assert js(app, "() => runKey('no_such_command')") is False
     assert js(app, "() => { runKey('shortcuts'); return !document.querySelector('#helpModal').classList.contains('hidden'); }") is True
     app.click("#helpDone")
+
+
+def test_every_tab_stop_of_the_top_bar_shows_the_focus_ring(app, make_project):
+    """#687: one :focus-visible rule gives every button, select and check box a ring in the focus token. Tab walks the
+    top bar in the Cubase preset (there Tab is no command; in the default preset Tab is Next Hit and the page keeps the key)."""
+    open_project(app, make_project())
+    assert js(app, "() => DSKeys.setPreset('cubase')") is True
+    want = js(app, """() => { const p = document.createElement('span'); p.style.color = 'var(--focus)'; document.body.appendChild(p);
+        const c = getComputedStyle(p).color; p.remove(); return c; }""")
+    stops = []
+    for _ in range(40):
+        app.keyboard.press("Tab")
+        stop = js(app, """() => { const e = document.activeElement;
+            if (!e || !e.closest('#topbar')) return null;
+            // the check box of an icon toggle is invisible (opacity 0): its label shows the ring
+            const shown = getComputedStyle(e).opacity === '0' ? e.closest('.btn') : e, cs = getComputedStyle(shown);
+            return { id: e.id || e.dataset.z || e.className, tag: e.tagName, style: cs.outlineStyle, width: cs.outlineWidth, colour: cs.outlineColor }; }""")
+        if stop is None:
+            break
+        stops.append(stop)
+    js(app, "() => { document.activeElement.blur(); DSKeys.setPreset('default'); }")
+    ids = [s["id"] for s in stops]
+    assert ids == ["inspectorBtn", "addTracksBtn", "analyzeAllBtn", "exportAllBtn", "out", "in", "zoomSel", "snapChk", "followBtn", "clickBtn",
+                   "auditionTabBtn", "playBtn", "stopBtn", "nudgeSel", "feedbackBtn"], ids
+    assert {s["tag"] for s in stops} == {"BUTTON", "SELECT", "INPUT"}
+    for s in stops:
+        assert s["style"] == "solid" and s["width"] == "2px" and s["colour"] == want, f"the stop {s['id']} has no ring of the focus token: {s}"
