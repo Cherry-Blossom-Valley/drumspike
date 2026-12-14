@@ -72,6 +72,8 @@
 //! added, the archive of `--archive` is restored with the filter (none: a NULL filter) and the archive is stored again
 //! (`--out-post`). `--pids` gives the persistent IDs of the sources by index.
 //!
+//! `restore-order --files <wav>... --pids <id>... --archive <file> --out-post <file> --filter <archive id>...` (#697): the order of a
+//! session load: one filtered restore per source with no document data, then one restore of the document data alone.
 //! `restore-during --files <wav>... --pids <id>... --archive <file> --out-post <file> [--filter <archive id>...]` (#693): all
 //! sources are added and their analysis is requested; while the first round runs (`DS_ARA_SCENARIO=slow-setup`) the archive
 //! is restored with the filter (none: a NULL filter); the host waits for the end of the round and of the restore and
@@ -2064,6 +2066,7 @@ fn main() {
         "restore-busy" => run_restore_busy(bundle, &files, &rest),
         "restore-live" => run_restore_live(bundle, &files, &rest),
         "restore-during" => run_restore_during(bundle, &files, &rest),
+        "restore-order" => run_restore_order(bundle, &files, &rest),
         "edit-notice" => run_edit_notice(bundle, &files, &rest),
         "store-early" => run_store_early(bundle, &files, &rest),
         "editor" => match args_value(&rest, "--twin") {
@@ -2868,6 +2871,54 @@ fn run_restore_during(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             wait_for(d.inst, &pairs)?;
             d.pairs.extend(pairs);
             pump_for(d.inst, 500);
+            let after = d.store()?;
+            std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore-order` (#697): the order of a session load in LUNA, on a fresh document: the sources are created, then ONE restore
+/// per archived source (a filter that names that source, no document data), then ONE restore of the document data alone
+/// (a filter with the flag and no source).
+fn run_restore_order(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(post)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--out-post"),
+    ) else {
+        eprintln!("restore-order: want --archive <readable> --out-post <file> --filter <archive id>...");
+        return 64;
+    };
+    let ids = args_list(rest, "--filter");
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let (pairs, _base) = d.add_only(files, "order")?;
+            d.pairs.extend(pairs);
+            for id in &ids {
+                let rows = report_row_count("doc_restored");
+                d.restore_filtered(std::slice::from_ref(id), false)?;
+                let t = Instant::now();
+                while report_row_count("doc_restored") <= rows && t.elapsed() < Duration::from_secs(30) {
+                    pump_for(d.inst, 50);
+                }
+            }
+            let rows = report_row_count("doc_restored");
+            d.restore_filtered(&[], true)?;
+            let t = Instant::now();
+            while report_row_count("doc_restored") <= rows && t.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 700);
             let after = d.store()?;
             std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
             d.close();
