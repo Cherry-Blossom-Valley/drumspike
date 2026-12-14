@@ -632,12 +632,13 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut k = 0i64;
                     while !stop.load(Ordering::Relaxed) {
-                        k += 1;
+                        // k stays in 1..=WRITER_K_MAX: the fixed-point position of a larger k does not fit in 64 bits
+                        k = k % WRITER_K_MAX + 1;
                         // the value 1000 k seconds goes with k + 1000 frames: a torn read breaks this
                         store_at(
                             1,
                             1,
-                            (k * 1000) << 31,
+                            writer_pos_fixed(k),
                             FLAG_SECONDS,
                             (k + 1000) as u32,
                             48000.0,
@@ -648,21 +649,47 @@ mod tests {
             })
             .collect();
         let mut seen = 0;
+        // the first read that does not agree: (k of the position, frames, time)
+        let mut torn = None;
         for _ in 0..200_000 {
             if let Some(s) = read() {
                 let k = (s.pos_s / 1000.0).round() as i64;
                 if k > 0 {
-                    assert_eq!(s.frames as i64, k + 1000, "a torn read");
-                    assert_eq!(s.seen_us as i64, k, "a torn read");
+                    if s.frames as i64 != k + 1000 || s.seen_us as i64 != k {
+                        torn = Some((k, s.frames, s.seen_us));
+                        break;
+                    }
                     seen += 1;
                 }
             }
         }
+        // the writers end before any assertion: a writer that outlives a failed test stores into the
+        // slot of the tests that follow
         stop.store(true, Ordering::Relaxed);
         for w in writers {
             w.join().unwrap();
         }
+        assert_eq!(torn, None, "a torn read");
         assert!(seen > 1000, "{seen} reads");
+    }
+
+    /// The largest k of the writers of the torn-read test. 1000 k seconds as CLAP fixed point is
+    /// `(1000 k) << 31`: from k = 4 294 968 on it wraps in 64 bits, and the position then names another k.
+    const WRITER_K_MAX: i64 = 4_000_000;
+
+    fn writer_pos_fixed(k: i64) -> i64 {
+        (k * 1000) << 31
+    }
+
+    #[test]
+    fn the_values_of_the_torn_read_writers_name_their_k_over_the_whole_range() {
+        for k in [1, 2, 6_420, WRITER_K_MAX - 1, WRITER_K_MAX] {
+            let pos_s = writer_pos_fixed(k) as f64 / SEC_FIXED;
+            assert_eq!((pos_s / 1000.0).round() as i64, k);
+        }
+        // the value that looked like a torn read on a host with fast writers: k = 8 596 355 reads back as 6420
+        let wrapped = writer_pos_fixed(8_596_355) as f64 / SEC_FIXED;
+        assert_eq!((wrapped / 1000.0).round() as i64, 6_420);
     }
 
     thread_local! {
