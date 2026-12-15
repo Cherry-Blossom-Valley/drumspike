@@ -165,6 +165,15 @@ def test_a_select_narrower_than_its_chosen_option_is_a_cut(lab):
     plant(lab, '<select><option>Zoom presets</option></select>')
     assert kinds(lab)[0]["findings"] == []
 
+def test_an_ellipsis_with_a_title_inside_a_clipping_parent_is_quiet_and_without_the_title_is_not(lab):
+    """The recent list of the start screen: a long folder path ends in an ellipsis in its own box, the row's tooltip holds the path. The text behind
+    the element's own clip is not a cut by the parent (the full suite fills the list with long temp paths; a single file run does not)."""
+    row = '<div style="width:300px;overflow:hidden"><div style="width:120px" %s><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">/a/very/long/folder/path/that/does/not/fit/in/the/row/Song 1</div></div></div>'
+    plant(lab, row % 'title="/a/very/long/folder/path/that/does/not/fit/in/the/row/Song 1"')
+    assert kinds(lab)[0]["findings"] == [], describe(kinds(lab)[0])
+    plant(lab, row % "")
+    assert kinds(lab)[1] == ["ellipsis"]
+
 def test_two_texts_that_cut_each_other_are_an_overlap(lab):
     plant(lab, '<div style="position:absolute;left:10px;top:10px">First label here</div><div style="position:absolute;left:50px;top:12px">Second label</div>')
     res, k = kinds(lab)
@@ -471,6 +480,7 @@ def test_the_audit_finds_a_defect_planted_in_the_real_page_and_not_before(plain)
     the audit reports both. The page is the page of the app, not a planted block."""
     assert audit(plain)["findings"] == []
     plain.add_style_tag(content=".track .tname { max-width: 30px !important; overflow: hidden !important; text-overflow: clip !important; white-space: nowrap !important; }"
+                                ".track .tname * { text-overflow: clip !important; }"   # no ellipsis in the name either: an ellipsis with its tooltip is no cut
                                 "#topbar button:nth-of-type(2) { position: relative; left: -12px; }")
     plain.wait_for_timeout(100)
     res = audit(plain)

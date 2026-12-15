@@ -229,7 +229,9 @@ AUDIT_JS = r"""
     const edge = [];
     for (const h of hardRects) {
       if (h.n === e || h.n === document.body || h.n === document.documentElement) continue;   // the element's own clip is the scrollWidth test above; the window is the viewport test
-      const r = rect, k = h.r;
+      // an element that clips its own text (the ellipsis of a long path) ends at its box: the part behind its own clip is the scrollWidth test above, not a cut by a parent
+      const own = hardRects.find(o => o.n === e);
+      const r = own ? (inter(rect, { l: own.x ? own.r.l : -1e9, r: own.x ? own.r.r : 1e9, t: own.y ? own.r.t : -1e9, b: own.y ? own.r.b : 1e9 }) || rect) : rect, k = h.r;
       if ((h.x && (r.l < k.l - 1 || r.r > k.r + 1)) || (h.y && (r.t < k.t - 1 || r.b > k.b + 1))) {
         const ell = cs(h.n).textOverflow === 'ellipsis';
         if (!ell || !tipOf(e).includes(text.slice(0, 40))) edge.push({ clip: path(h.n), rect: r, box: k });
