@@ -11,6 +11,10 @@ and every control (button, input, select, textarea), and reports:
   overlap   the rect of one text or control cuts the rect of another one by more than 1 px, and the two are neither
             ancestor and descendant nor in different layers (a popover on top of one of them is a different layer).
 
+  canvas-cut / canvas-overlap / canvas-line   (canvas text, recorded by CANVAS_HOOK_JS) the text leaves its canvas; it overlaps
+            other text of the same canvas or a DOM text or control; a drawn line crosses it (unless a filled plate covers the line).
+  wrap      a row that must stay on one line (ONE_LINE, by selector) has children on a second line.
+
 "Visible" means: it has a box, it is not hidden or transparent, and the browser's hit test finds it (or a part of it) at
 one of five points of its rect. So a page behind an open dialog is not audited, and a canvas drawing is not text.
 
@@ -21,6 +25,58 @@ ALLOW = [
     # (selector, kinds, reason)
     # The list is empty on purpose. Each entry is shown to work by test_layout_no_cut.py.
 ]
+
+# Rows that must stay on one line: a child on a second line is a finding (kind wrap). Selector, reason.
+ONE_LINE = [
+    ("#topbar", "the toolbar is one row down to 900 px"),
+    ("#statusbar", "the status line is one row"),
+    ("#inspector .insRow", "an Inspector row is a label and its control"),
+    (".hostBar, #hostBar", "the strip of the host window"),
+]
+
+CANVAS_HOOK_JS = r"""
+() => {
+  if (window.__DSCV) return;
+  const M = window.__DSCV = new Map();   // canvas -> { texts, lines, plates, seq }
+  const rec = c => { let r = M.get(c); if (!r) { r = { texts: [], lines: [], plates: [], seq: 0 }; M.set(c, r); } return r; };
+  const P = CanvasRenderingContext2D.prototype, paths = new WeakMap();
+  const path = ctx => { let p = paths.get(ctx); if (!p) { p = { segs: [], cur: null, start: null }; paths.set(ctx, p); } return p; };
+  const pt = (ctx, x, y) => { const m = ctx.getTransform(); return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]; };
+  const reset = c => { const r = M.get(c); if (r) { r.texts = []; r.lines = []; r.plates = []; } };
+  const wrap = (name, fn) => { const o = P[name]; P[name] = function (...a) { try { fn(this, a); } catch (e) { /* the hook never breaks the page */ } return o.apply(this, a); }; };
+  const full = (ctx, x0, y0, x1, y1) => { const c = ctx.canvas; return x0 <= 1 && y0 <= 1 && x1 >= c.width - 1 && y1 >= c.height - 1; };
+  const box = (ctx, x, y, w, h) => { const a = pt(ctx, x, y), b = pt(ctx, x + w, y + h); return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]; };
+  const text = (ctx, a) => {
+    const r = rec(ctx.canvas); if (r.texts.length > 3000) return;
+    const t = String(a[0]), m = ctx.measureText(t), x = a[1], y = a[2];
+    const q = [pt(ctx, x - m.actualBoundingBoxLeft, y - m.actualBoundingBoxAscent), pt(ctx, x + m.actualBoundingBoxRight, y + m.actualBoundingBoxDescent)];
+    const l = Math.min(q[0][0], q[1][0]), tp = Math.min(q[0][1], q[1][1]), rr = Math.max(q[0][0], q[1][0]), b = Math.max(q[0][1], q[1][1]);
+    if (!t.trim() || rr - l < 0.5) return;
+    r.texts.push({ text: t, l, t: tp, r: rr, b, seq: r.seq++ });
+  };
+  wrap('fillText', text); wrap('strokeText', text);
+  wrap('clearRect', (ctx, a) => { const b = box(ctx, a[0], a[1], a[2], a[3]); if (full(ctx, ...b)) reset(ctx.canvas); });
+  wrap('fillRect', (ctx, a) => {
+    const b = box(ctx, a[0], a[1], a[2], a[3]), r = rec(ctx.canvas);
+    if (full(ctx, ...b)) { reset(ctx.canvas); return; }
+    const am = /rgba?\([^)]*,\s*([\d.]+)\)\s*$/.exec(String(ctx.fillStyle)), alpha = (am && /rgba/.test(String(ctx.fillStyle)) ? parseFloat(am[1]) : 1) * ctx.globalAlpha;
+    const opaque = alpha >= 0.9;
+    if (opaque && !(b[2] - b[0] <= 3 || b[3] - b[1] <= 3)) r.plates.push({ l: b[0], t: b[1], r: b[2], b: b[3], seq: r.seq++ });
+    else if (b[2] - b[0] <= 3 || b[3] - b[1] <= 3) r.lines.push({ rect: true, l: b[0], t: b[1], r: b[2], b: b[3], w: 1, seq: r.seq++ });
+  });
+  wrap('beginPath', ctx => { const p = path(ctx); p.segs = []; p.cur = null; p.start = null; });
+  wrap('moveTo', (ctx, a) => { const p = path(ctx); p.cur = pt(ctx, a[0], a[1]); p.start = p.cur; });
+  wrap('lineTo', (ctx, a) => { const p = path(ctx), n = pt(ctx, a[0], a[1]); if (p.cur) p.segs.push([p.cur[0], p.cur[1], n[0], n[1]]); p.cur = n; if (!p.start) p.start = n; });
+  wrap('rect', (ctx, a) => { const p = path(ctx), b = box(ctx, a[0], a[1], a[2], a[3]); p.segs.push([b[0], b[1], b[2], b[1]], [b[2], b[1], b[2], b[3]], [b[2], b[3], b[0], b[3]], [b[0], b[3], b[0], b[1]]); });
+  wrap('stroke', ctx => { const p = path(ctx), r = rec(ctx.canvas); for (const s of p.segs) r.lines.push({ x0: s[0], y0: s[1], x1: s[2], y1: s[3], w: ctx.lineWidth, seq: r.seq++ }); });
+  wrap('strokeRect', (ctx, a) => { const b = box(ctx, a[0], a[1], a[2], a[3]), r = rec(ctx.canvas), w = ctx.lineWidth;
+    for (const s of [[b[0], b[1], b[2], b[1]], [b[2], b[1], b[2], b[3]], [b[2], b[3], b[0], b[3]], [b[0], b[3], b[0], b[1]]]) r.lines.push({ x0: s[0], y0: s[1], x1: s[2], y1: s[3], w, seq: r.seq++ }); });
+  for (const dim of ['width', 'height']) {
+    const d = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, dim);
+    Object.defineProperty(HTMLCanvasElement.prototype, dim, { get: d.get, set(v) { reset(this); d.set.call(this, v); }, configurable: true });
+  }
+}
+"""
 
 AUDIT_JS = r"""
 (opts) => {
@@ -194,18 +250,115 @@ AUDIT_JS = r"""
       out.push({ kind: 'overlap', path: path(a.e) + '  X  ' + path(b.e), text: a.text.slice(0, 40) + '  X  ' + b.text.slice(0, 40), rects: { a: a.rect, b: b.rect, shared: x } });
     }
   }
+  // ---- WRAP: a row that must stay on one line has no child on a second line
+  for (const sel of (opts.oneLine || [])) {
+    for (const row of root.querySelectorAll(sel)) {
+      if (row.getClientRects().length === 0 || hiddenByStyle(row) || !hit(row, rectOf(row.getBoundingClientRect()))) continue;
+      const kids = [...row.children].filter(k => { const c = cs(k); const r = k.getBoundingClientRect();
+        return c.display !== 'none' && c.position !== 'absolute' && c.position !== 'fixed' && r.width > 1 && r.height > 1 && c.visibility !== 'hidden'; });
+      if (kids.length < 2) continue;
+      const tops = kids.map(k => k.getBoundingClientRect()), minH = Math.min(...tops.map(r => r.height));
+      const first = tops[0].top;
+      const low = kids.filter((k, i) => tops[i].top > first + Math.max(2, minH / 2) && tops[i].top >= tops[0].bottom - 1);
+      if (low.length && !allowed(row, 'wrap')) out.push({ kind: 'wrap', path: path(row), text: norm(low[0].textContent).slice(0, 40) || low[0].tagName.toLowerCase(), rects: { row: rectOf(row.getBoundingClientRect()), wrapped: low.map(k => path(k)).slice(0, 3) } });
+    }
+  }
+
+  // ---- CANVAS text (recorded by CANVAS_HOOK_JS)
+  const canvasInfo = { canvases: 0, texts: 0 };
+  if (window.__DSCV) {
+    for (const [cv, r] of window.__DSCV) {
+      if (!cv.isConnected || !root.contains(cv) || cv.getClientRects().length === 0 || hiddenByStyle(cv) || !r.texts.length || cv.width < 2) continue;
+      const cr = cv.getBoundingClientRect(), sx = cr.width / cv.width, sy = cr.height / cv.height;
+      const cl = q => ({ l: cr.left + q.l * sx, t: cr.top + q.t * sy, r: cr.left + q.r * sx, b: cr.top + q.b * sy });
+      let clip = { l: 0, t: 0, r: vw, b: vh };   // what a scroller or a clipping parent of the canvas shows
+      for (let n = cv.parentElement; n && n !== document.body && clip; n = n.parentElement) {
+        const c = cs(n);
+        if (c.overflowX !== 'visible' || c.overflowY !== 'visible') clip = inter(clip, clientBox(n));
+      }
+      if (!clip) continue;
+      const texts = [];
+      for (const t of r.texts) {
+        const T = cl(t), mid = [(Math.max(T.l, cr.left) + Math.min(T.r, cr.right)) / 2, (Math.max(T.t, cr.top) + Math.min(T.b, cr.bottom)) / 2];
+        if (T.r <= cr.left || T.l >= cr.right || T.b <= cr.top || T.t >= cr.bottom) continue;   // wholly outside: not shown
+        if (mid[0] < 0 || mid[1] < 0 || mid[0] >= vw || mid[1] >= vh) continue;
+        const top = document.elementFromPoint(mid[0], mid[1]);
+        if (!top || !(related(top, cv) || items.some(it => related(top, it.e)))) continue;   // covered by a layer on top (not a text of the page: that is the overlap check), or scrolled out of its scroller
+        const V = inter(T, clip);
+        if (!V) continue;   // scrolled out or clipped away
+        texts.push({ ...t, T: V, TT: T, str: t.text });
+      }
+      if (!texts.length) continue;
+      canvasInfo.canvases++; canvasInfo.texts += texts.length;
+      const cp = path(cv);
+      for (let i = 0; i < texts.length; i++) {
+        const a = texts[i], T = a.T, TT = a.TT, rect = { l: +T.l.toFixed(1), t: +T.t.toFixed(1), r: +T.r.toFixed(1), b: +T.b.toFixed(1) };
+        if (!allowed(cv, 'canvas-cut') && (TT.l < cr.left - 0.5 || TT.r > cr.right + 0.5 || TT.t < cr.top - 0.5 || TT.b > cr.bottom + 0.5))
+          out.push({ kind: 'canvas-cut', path: cp, text: a.str, rects: { text: rect, canvas: rectOf(cr) } });
+        for (let j = i + 1; j < texts.length; j++) {
+          const b = texts[j], x = inter(T, b.T);
+          if (x && x.r - x.l > 1 && x.b - x.t > 1 && !allowed(cv, 'canvas-overlap'))
+            out.push({ kind: 'canvas-overlap', path: cp, text: a.str + '  X  ' + b.str, rects: { a: rect, b: { l: +b.T.l.toFixed(1), t: +b.T.t.toFixed(1), r: +b.T.r.toFixed(1), b: +b.T.b.toFixed(1) } } });
+        }
+        for (const it of items) {
+          if (it.e.contains(cv) || cv.contains(it.e)) continue;
+          const x = inter(T, it.rect);
+          if (!x || x.r - x.l <= 1 || x.b - x.t <= 1) continue;
+          const tp = document.elementFromPoint((x.l + x.r) / 2, (x.t + x.b) / 2);
+          if (!tp || !(related(tp, cv) || related(tp, it.e)) || allowed(cv, 'canvas-overlap') || allowed(it.e, 'canvas-overlap')) continue;
+          out.push({ kind: 'canvas-overlap', path: cp + '  X  ' + path(it.e), text: a.str + '  X  ' + it.text.slice(0, 40), rects: { text: rect, dom: it.rect } });
+        }
+        // a drawn line through the text (the lines are in canvas pixels), unless a later plate under the text covers it
+        const tl = { l: a.l, t: a.t, r: a.r, b: a.b };
+        for (const ln of r.lines) {
+          if (ln.w < 0.5) continue;
+          const g = ln.w / 2 - 0.5, shrink = { l: tl.l - g, t: tl.t - g, r: tl.r + g, b: tl.b + g };   // the ink box, met by the stroke's own width
+          if (ln.rect) { const x = inter(shrink, ln); if (!x || x.r - x.l <= 0.5 || x.b - x.t <= 0.5) continue; }   // a thin filled rect (a stalk, a bar, a tick)
+          else if (!segHits(ln, shrink)) continue;
+          const covered = r.plates.some(p => p.seq > ln.seq && p.seq < a.seq && p.l <= tl.l && p.r >= tl.r && p.t <= tl.t && p.b >= tl.b);
+          if (covered || allowed(cv, 'canvas-line')) continue;
+          out.push({ kind: 'canvas-line', path: cp, text: a.str, rects: { text: rect, line: (ln.rect ? [ln.l, ln.t, ln.r, ln.b] : [ln.x0, ln.y0, ln.x1, ln.y1]).map(v => +(v).toFixed(1)), width: ln.w } });
+          break;
+        }
+      }
+    }
+  }
+  function segHits(s, R) {   // a segment (or thin rect) meets the rect R: Liang-Barsky
+    let t0 = 0, t1 = 1; const dx = s.x1 - s.x0, dy = s.y1 - s.y0;
+    for (const [p, q] of [[-dx, s.x0 - R.l], [dx, R.r - s.x0], [-dy, s.y0 - R.t], [dy, R.b - s.y0]]) {
+      if (p === 0) { if (q < 0) return false; }
+      else { const u = q / p; if (p < 0) { if (u > t1) return false; if (u > t0) t0 = u; } else { if (u < t0) return false; if (u < t1) t1 = u; } }
+    }
+    return true;
+  }
   const seenCut = new Set();
   const findings = out.filter(f => { const k = f.kind + f.path + f.text; if (seenCut.has(k)) return false; seenCut.add(k); return true; });
-  return { checked, findings, viewport: [vw, vh] };
+  return { checked, findings, viewport: [vw, vh], canvas: canvasInfo };
 }
 """
 
 
-def audit(page, root=None, allow=None):
+def audit(page, root=None, allow=None, one_line=None):
     """Run the audit in the page: {checked, findings, viewport}. `root`: a selector to audit one subtree (the dialog).
     `allow`: [{sel, kinds, reason}], default the module's ALLOW."""
     entries = [{"sel": s, "kinds": k, "reason": r} for s, k, r in (ALLOW if allow is None else allow)]
-    return page.evaluate(AUDIT_JS, {"root": root, "allow": entries})
+    return page.evaluate(AUDIT_JS, {"root": root, "allow": entries, "oneLine": [s for s, _ in (ONE_LINE if one_line is None else one_line)]})
+
+
+def arm(page):
+    """Install the canvas hook and repaint every canvas (a resize of one pixel and back), so the canvas texts of the state are recorded."""
+    page.evaluate(CANVAS_HOOK_JS)
+    vp = page.viewport_size
+    page.set_viewport_size({"width": vp["width"] + 1, "height": vp["height"]})
+    page.wait_for_timeout(120)
+    page.set_viewport_size(vp)
+    page.wait_for_timeout(200)
+    page.wait_for_function("() => !FR.raf && FR.flags === 0")
+
+
+def hook(page):
+    """Install the canvas hook without a repaint: a canvas text drawn from now on is recorded (a test that calls a draw function itself)."""
+    page.evaluate(CANVAS_HOOK_JS)
 
 
 def describe(res):

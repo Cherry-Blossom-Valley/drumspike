@@ -240,6 +240,10 @@ canvas.spike.onHit { cursor: ew-resize; }
 #inspector .pctl input[type=number], #inspector .pctl input[type=text] { width: 70px; }
 #inspector .pactions { flex-wrap: wrap; }
 #inspector .insMix { margin-top: 4px; }
+#inspector .insMixRow { display: flex; align-items: center; gap: 5px; }   /* #689: Level and Pan have a label */
+#inspector .insMixRow .mlab { font-size: 10px; color: var(--dim); }
+#inspector .insMixRow .mslider.vol { width: 80px; }
+#inspector .insMixRow .mval { width: 34px; }
 /* P4-25: collapsible sections, the width handle */
 .insSec { border-top: 1px solid var(--line); margin: 0 -10px; padding: 0 10px; }
 .insSec:first-of-type { margin-top: 8px; }
@@ -468,11 +472,11 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 .lyFile { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .lyZone:not(.set) .lyFile { color: var(--dim); }
 .lyBtns { display: flex; gap: 4px; flex: none; }
-.smZone { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 8px; border: 1px dashed var(--line); border-radius: 6px; }
+.smZone { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; padding: 8px; border: 1px dashed var(--line); border-radius: 6px; }
 .smZone.set { border-style: solid; }
 .smFile { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.smZone:not(.set) .smFile { color: var(--dim); white-space: normal; }   /* #243: the placeholder wraps instead of clipping at the default Inspector width */
-.smBtns { display: flex; gap: 4px; flex: none; }
+.smZone:not(.set) .smFile { color: var(--dim); }   /* #243: the placeholder wraps instead of clipping at the default Inspector width */
+.smBtns { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }   /* #689: the text above, the buttons below (the text wrapped into two lines next to two buttons) */
 .lnBtns .btn:disabled { opacity: .4; cursor: default; }
 .lnFilter { font-size: 10px; color: var(--dim); display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; }
 .lnList summary { font-size: 10px; color: var(--dim); cursor: pointer; }
@@ -667,6 +671,22 @@ body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px
 .dlvKind { padding: 5px 10px 5px 26px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; border-radius: 3px; white-space: nowrap; position: relative; }
 .dlvKind:hover, .dlvKind:focus-visible { background: var(--panel2); outline: none; }
 .dlvKind[aria-checked="true"]::before { content: "\2713"; position: absolute; left: 9px; color: var(--accent); }
+/* #689 round 2: the standalone toolbar is one row down to 900 px (Feedback wrapped alone to a second row at 1024). The gaps, the padding and the Master group shrink in two steps;
+   no control is hidden. The host mode has its own rules below. */
+@media (max-width: 1100px) {
+  body:not(.host) #topbar { gap: 4px; padding: 6px 8px; }
+  body:not(.host) .master { margin-left: 2px; gap: 4px; }
+  body:not(.host) .mslider.vol { width: 56px; }
+  body:not(.host) #feedbackBtn { padding: 5px 7px; }
+}
+@media (max-width: 960px) {
+  body:not(.host) #topbar { gap: 3px; padding: 4px 6px; }
+  body:not(.host) #topbar > .sep { display: none; }   /* the gaps part the groups; the 1 px lines are room that the 900 px row needs */
+  body:not(.host) .brandIcon { width: 24px; height: 24px; margin: 0; }
+  body:not(.host) .transport { gap: 3px; }
+  body:not(.host) .mslider.vol { width: 44px; }
+  body:not(.host) .zoomSel { width: 56px; }
+}
 /* #644 finding 4: the top bar of a DAW panel is one row down to 1000 px. Under 1500 px the handle shows its label over its state text (two lines of 12 px = 28 px, the target
    stays above 24 px) and the drop hint (owner rule: hard to miss, never hidden) breaks into two lines of the same height. The sizes are for body.host only. */
 body.host #topbar { padding: 2px 8px; gap: 4px; }

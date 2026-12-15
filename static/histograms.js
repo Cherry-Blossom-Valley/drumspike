@@ -444,6 +444,20 @@ function hgLoudState() {
   });
   return { range: r, bins, cutBins, n: HG.d.loudness.levels.length, nCut, floor: HG.p.vel_lo_db, ceiling: HG.p.vel_hi_db, cut };
 }
+function hgHandleLabels(ctx, W, hs) {   // #689: each handle label beside its handle, inside the canvas, clear of every handle line, of the other labels and of the ramp (one row above them)
+  ctx.font = "9px sans-serif"; ctx.fillStyle = "#7d8593"; ctx.textAlign = "left";
+  const placed = [];
+  for (const [x, lab] of hs) {
+    if (!lab) continue;
+    const w = Math.ceil(ctx.measureText(lab).width);
+    const free = ([l, y]) => l >= 2 && l + w <= W - 2 && !hs.some(([hx]) => l - 2 < hx + 2 && l + w + 2 > hx - 2) && !placed.some(q => q.y === y && l < q.r + 3 && l + w > q.l - 3);
+    const cands = [[x + 7, 9], [x - 7 - w, 9]];   // one row above the bars and the ramp
+    const at = cands.find(free);
+    if (!at) continue;   // handles closer than a label: no room that no line crosses; the line under the histogram names the three values
+    placed.push({ l: at[0], r: at[0] + w, y: at[1] });
+    ctx.fillText(lab, at[0], at[1]);
+  }
+}
 function hgDrawLoud() {
   const c = HG.el.loud, st = hgLoudState(), t = S.tracks[HG.name];
   const [ctx, W, H] = hgCanvas(c);
@@ -457,19 +471,18 @@ function hgDrawLoud() {
     ctx.fillStyle = color; ctx.fillRect(x, H - h, bw, h - hc);
     if (hc) { ctx.fillStyle = HG_GREY; ctx.fillRect(x, H - hc, bw, hc); }
   }
-  const yv = v => H - 2 - (v / 127) * (H - 12);
+  const yv = v => H - 2 - (v / 127) * (H - 24);   // #689: the ramp stays under the label band (one row of 9 px text at the top)
   const xf = hgLoudX(st.floor, W, r), xc = hgLoudX(st.ceiling, W, r);
   ctx.strokeStyle = "#cdd3de"; ctx.lineWidth = 1.5; ctx.beginPath();   // the velocity ramp 20 .. 127
   ctx.moveTo(6, yv(20)); ctx.lineTo(xf, yv(20)); ctx.lineTo(xc, yv(127)); ctx.lineTo(W - 6, yv(127)); ctx.stroke();
-  const handle = (x, lab, col) => {
-    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = "#7d8593"; ctx.font = "9px sans-serif"; ctx.fillText(lab, Math.min(W - 18, x + 4), 9);
-  };
-  handle(xf, "20", "#4da3ff"); handle(xc, "127", "#4da3ff");
   const xcut = hgLoudX(st.cut === null ? r.lo : st.cut, W, r);
   if (st.cut !== null) { ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(6, 0, xcut - 6, H); }   // the cut region
-  handle(xcut, st.cut === null ? "cut" : "", "#ff9f43");
+  const hs = [[xf, "20", "#4da3ff"], [xc, "127", "#4da3ff"], [xcut, st.cut === null ? "cut" : "", "#ff9f43"]];
+  for (const [x, , col] of hs) {
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
+  }
+  hgHandleLabels(ctx, W, hs);
   HG.el.loudInfo.textContent = `${st.n} hits · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
     (st.cut === null ? "no cut" : `${st.nCut} cut below ${st.cut} dB`) + ` · axis ${r.lo} to 0 dBFS`;
 }

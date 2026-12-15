@@ -444,6 +444,7 @@ function drawEventLines(canvas, name) {
         ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 1.5;   // the selection ring around the grey marker
         ctx.beginPath(); ctx.arc(sel.x, 3.5, 7, 0, 2 * Math.PI); ctx.stroke();
         ctx.font = "9px sans-serif";
+        hitLabelPlate(ctx, `${selNo(sel)} · deactivated`, sel.x + 5, 9);
         ctx.fillStyle = "#cdd3de";
         ctx.fillText(`${selNo(sel)} · deactivated`, sel.x+5, 9);
       }
@@ -456,7 +457,9 @@ function drawEventLines(canvas, name) {
       if (isSpike) {
         ctx.fillStyle = "#ffe066";
         ctx.beginPath(); ctx.moveTo(sel.x-4, 0); ctx.lineTo(sel.x+4, 0); ctx.lineTo(sel.x, 7); ctx.closePath(); ctx.fill();
-        ctx.font = "9px sans-serif"; ctx.fillStyle = "#ffe066";
+        ctx.font = "9px sans-serif";
+        hitLabelPlate(ctx, selNo(sel), sel.x + 5, 9);
+        ctx.fillStyle = "#ffe066";
         ctx.fillText(selNo(sel), sel.x+5, 9);
       }
     }
@@ -513,4 +516,8 @@ async function fetchWindow(name, start, end) {
   }
 }
 /* #655: the flag of the selected hit in the lane says the number of the status line (in a DAW: the rule of the DAW track, hitNo), a hit that is in no clip says "-". */
+function hitLabelPlate(ctx, text, x, y) {   // #689: the number of the selected hit sits on a plate in the lane colour, so the line of the next hit does not strike it through
+  const w = Math.ceil(ctx.measureText(text).width);
+  ctx.globalAlpha = 1; ctx.fillStyle = "#11141a"; ctx.fillRect(x - 2, y - 9, w + 4, 12);   // the --well colour, a literal: a draw reads no computed style (test_inspector: no layout read in a frame)
+}
 function selNo(sel) { return sel.no === undefined ? `${sel.i + 1}/${sel.n}` : sel.no === "not in the song" ? "-" : sel.no; }

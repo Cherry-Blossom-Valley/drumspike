@@ -21,7 +21,7 @@ import pytest
 from app_support import ROOT, invoke, menu, open_export, open_project
 from helpers import synth_track, write_wav
 import layout_audit
-from layout_audit import audit, describe
+from layout_audit import arm, audit, describe
 from test_box_selection import BOX, box_over, drag_box
 from test_host_deliver import S_OFF, S_PREP, S_READY, err
 from test_host_firstopen import payload as states, row, give as give_states
@@ -71,6 +71,8 @@ def size(page, wh):
 def check(page, state, wh, root=None, extra=""):
     """Audit, keep the screenshot, and fail with every finding. `checked` must be above a floor: an audit that sees nothing proves nothing."""
     SHOTS.mkdir(parents=True, exist_ok=True)
+    if root is None:
+        arm(page)   # the canvas texts of this state are recorded and audited with the DOM
     res = audit(page, root=root)
     page.screenshot(path=str(SHOTS / f"{state}{extra}-{wh[0]}x{wh[1]}.png"))
     assert res["checked"] >= 8, f"{state}: the audit saw only {res['checked']} items"
@@ -468,3 +470,172 @@ def test_the_audit_finds_a_defect_planted_in_the_real_page_and_not_before(plain)
     got = {f["kind"] for f in res["findings"]}
     assert "cut" in got and any("tname" in f["path"] for f in res["findings"]), describe(res)
     assert "overlap" in got, describe(res)
+
+
+# ======================================================================================= round 2: canvas text, wrapped rows
+
+CV = "__cv"
+
+
+def plant_canvas(page, draw_js, css="left:0;top:0;width:300px;height:80px"):
+    """A canvas on top of the page with the planted drawing (the hook is installed before it draws); the audit runs on #__plant."""
+    layout_audit.hook(page)
+    page.evaluate("""([d, css]) => { document.getElementById('__plant')?.remove(); const w = document.createElement('div'); w.id = '__plant';
+      w.style.cssText = 'position:fixed;left:0;top:0;width:500px;height:300px;z-index:99999;background:#fff;color:#000;font:14px sans-serif';
+      w.innerHTML = '<canvas id="__cv" width="300" height="80" style="position:absolute;' + css + '"></canvas><div id="__dom" style="position:absolute;left:400px;top:10px">DOM text</div>';
+      document.body.appendChild(w); const ctx = document.getElementById('__cv').getContext('2d'); ctx.font = '12px sans-serif'; eval(d); }""", [draw_js, css])
+
+
+def cv_kinds(page):
+    res = audit(page, root="#__plant")
+    return res, sorted({f["kind"] for f in res["findings"]})
+
+
+def test_canvas_text_crossed_by_a_line_is_reported_and_a_plate_or_a_clear_place_is_not(lab):
+    plant_canvas(lab, "ctx.fillText('127', 20, 40); ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(28, 80); ctx.stroke();")
+    res, k = cv_kinds(lab)
+    assert k == ["canvas-line"] and res["canvas"]["texts"] == 1, describe(res)
+    plant_canvas(lab, "ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(28, 80); ctx.stroke(); ctx.fillStyle = '#eee'; ctx.fillRect(10, 25, 60, 22); ctx.fillStyle = '#000'; ctx.fillText('127', 20, 40);")
+    assert cv_kinds(lab)[0]["findings"] == [], "a plate under the text, over the line: the line does not strike the text"
+    plant_canvas(lab, "ctx.fillText('127', 60, 40); ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(28, 80); ctx.stroke();")
+    res = cv_kinds(lab)[0]
+    assert res["findings"] == [] and res["canvas"]["texts"] == 1, "a line beside the text: no finding, and the text was seen"
+    plant_canvas(lab, "ctx.fillText('127', 20, 40); ctx.fillRect(0, 0, 300, 80); ctx.fillStyle = '#fff'; ctx.fillText('64', 100, 40);")
+    assert cv_kinds(lab)[0]["canvas"]["texts"] == 1, "a full-canvas fill starts a new picture: the old text is gone"
+
+
+def test_canvas_text_that_leaves_its_canvas_is_reported(lab):
+    plant_canvas(lab, "ctx.fillText('Right edge label', 250, 40);")
+    res, k = cv_kinds(lab)
+    assert k == ["canvas-cut"], describe(res)
+    plant_canvas(lab, "ctx.textBaseline = 'top'; ctx.fillText('Top', 20, -4);")
+    assert cv_kinds(lab)[1] == ["canvas-cut"]
+    plant_canvas(lab, "ctx.fillText('Inside', 20, 40);")
+    assert cv_kinds(lab)[0]["findings"] == []
+
+
+def test_canvas_text_over_canvas_text_or_dom_text_is_reported(lab):
+    plant_canvas(lab, "ctx.fillText('First label', 20, 40); ctx.fillText('Second one', 50, 42);")
+    res, k = cv_kinds(lab)
+    assert k == ["canvas-overlap"] and "First label" in res["findings"][0]["text"], describe(res)
+    plant_canvas(lab, "ctx.fillText('First label', 20, 40); ctx.fillText('Second one', 20, 70);")
+    assert cv_kinds(lab)[0]["findings"] == []
+    plant_canvas(lab, "ctx.fillText('Over the DOM', 20, 22);", css="left:380px;top:0;width:300px;height:80px")
+    res, k = cv_kinds(lab)
+    assert k == ["canvas-overlap"] and "DOM text" in res["findings"][0]["text"], describe(res)
+
+
+def test_a_row_that_wraps_to_a_second_line_is_reported(lab):
+    row = '<div class="oneline" style="display:flex;flex-wrap:wrap;width:%dpx"><button>First button</button><button>Second button</button><button>Third button</button></div>'
+    one = [(".oneline", "planted")]
+    plant(lab, row % 600)
+    assert audit(lab, root="#__plant", one_line=one)["findings"] == [], "three buttons fit in one line"
+    plant(lab, row % 200)
+    res = audit(lab, root="#__plant", one_line=one)
+    assert [f["kind"] for f in res["findings"]] == ["wrap"], describe(res)
+    assert audit(lab, root="#__plant", one_line=one, allow=[(".oneline", ["wrap"], "test")])["findings"] == []
+
+
+# ---------------------------------------------------------------------------------------- the round 2 findings
+
+def loud(page, lo, hi, cut):
+    """The loudness histogram of the selected track drawn with these handles (the state a drag leaves)."""
+    page.evaluate("""([lo, hi, cut]) => { const p = HG.p; p.vel_lo_db = lo; p.vel_hi_db = hi; if (cut === null) delete p.vel_cut_db; else p.vel_cut_db = cut; hgDrawLoud(); }""", [lo, hi, cut])
+
+
+@standalone([(1280, 800)])
+def test_the_loudness_handle_labels_stay_inside_the_canvas_clear_of_each_other_the_handles_and_the_curve(plain):
+    """Finding 1: the label 127 sat on the curve at the canvas edge and read as struck through. Handles at the ends of their range and close together."""
+    plain.evaluate("""n => { setInspector(true, false); for (const k of INS_SEC_ORDER) INSSEC.open[k] = true; setSelTrack(n); syncInspector(true); insSecApply(); }""", LONG_TRACK)
+    settle(plain)
+    layout_audit.hook(plain)
+    lo0, hi0 = plain.evaluate("() => [HG.p.vel_lo_db, HG.p.vel_hi_db]")
+    seen = 0
+    for lo, hi, cut in [(lo0, hi0, None), (-90, -89, None), (-2, -1, None), (-90, -2, None), (-60, -59, -61), (-40, -6, -45), (-40, -6, -8), (-3, -2, -50), (-12, -11, -13), (-90, 0, -90)]:
+        loud(plain, lo, hi, cut)
+        res = audit(plain, root="#inspector .hgLoudRow")
+        seen += res["canvas"]["texts"]
+        bad = [f for f in res["findings"] if f["kind"].startswith("canvas")]
+        assert bad == [], f"handles {lo} {hi} cut {cut}:\n{describe(res)}"
+    assert seen >= 12, f"the audit saw {seen} canvas texts of the handle labels"
+    loud(plain, lo0, hi0, None)
+
+
+@standalone([(1280, 800)])
+def test_the_loudness_label_check_fires_on_the_old_layout(plain):
+    """The check of the test above is shown to fire: the old drawing (the label at x + 4 of the handle on a ramp that ends at y 10) is crossed by the line."""
+    plain.evaluate("""n => { setInspector(true, false); for (const k of INS_SEC_ORDER) INSSEC.open[k] = true; setSelTrack(n); syncInspector(true); insSecApply(); }""", LONG_TRACK)
+    settle(plain)
+    layout_audit.hook(plain)
+    plain.evaluate("""() => { const c = HG.el.loud, [ctx, W, H] = hgCanvas(c), xc = W - 10;
+      ctx.strokeStyle = '#cdd3de'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(6, H - 2); ctx.lineTo(xc, 10); ctx.lineTo(W - 6, 10); ctx.stroke();   // the old ramp and handle
+      ctx.strokeStyle = '#4da3ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(xc, 8); ctx.lineTo(xc, H); ctx.stroke();
+      ctx.fillStyle = '#7d8593'; ctx.font = '9px sans-serif'; ctx.fillText('127', Math.min(W - 18, xc + 4), 9); }""")
+    res = audit(plain, root="#inspector .hgLoudRow")
+    assert {f["kind"] for f in res["findings"]} & {"canvas-line", "canvas-cut"}, describe(res)
+
+
+@standalone([(1280, 800), (1024, 640), (900, 500)])
+def test_the_toolbar_stays_one_row_and_loses_no_control(plain):
+    """Finding 2: at 1024 px the Feedback button wrapped alone to a second row of the toolbar. One row down to 900 px, every control still shown."""
+    wrap = [f for f in audit(plain)["findings"] if f["kind"] == "wrap"]
+    assert wrap == [], wrap
+    tops = plain.evaluate("() => [...document.querySelectorAll('#topbar > *')].filter(e => e.getClientRects().length && getComputedStyle(e).position !== 'absolute').map(e => Math.round(e.getBoundingClientRect().top))")
+    assert max(tops) - min(tops) < 20, tops   # the centred items differ by a few px; a second row is 30 px lower
+    for sel in ["#inspectorBtn", "#addTracksBtn", "#analyzeAllBtn", "#exportAllBtn", "#zoomSel", "#snapTgl", "#followBtn", "#clickBtn", "#playBtn", "#stopBtn", "#timeDisplay", "#masterVol", "#feedbackBtn"]:
+        assert plain.locator(sel).is_visible(), f"{sel} is hidden at {plain.wh}"
+    right = plain.evaluate("() => document.getElementById('feedbackBtn').getBoundingClientRect().right")
+    assert right <= plain.wh[0] + 0.5, f"Feedback ends at {right}"
+    check(plain, "standalone-toolbar", plain.wh)
+
+
+@standalone([(1280, 800)])
+def test_the_advanced_fold_reads_cleanly_at_its_end(plain):
+    """Finding 3: 'no sampler calibration' broke into two lines next to two buttons, and the Mix block had two sliders with no label."""
+    plain.evaluate("""n => { setInspector(true, false); for (const k of INS_SEC_ORDER) INSSEC.open[k] = true; setSelTrack(n); syncInspector(true); insSecApply(); }""", LONG_TRACK)
+    settle(plain)
+    zone = plain.evaluate("""() => { const f = document.querySelector('#inspector .smFile'), b = document.querySelector('#inspector .smBtns'), fr = f.getBoundingClientRect(), br = b.getBoundingClientRect();
+      const lines = Math.round(fr.height / parseFloat(getComputedStyle(f).lineHeight || 14)); return { fileBottom: fr.bottom, btnTop: br.top, h: fr.height, text: f.textContent }; }""")
+    assert zone["text"] == "no sampler calibration" and zone["h"] < 20, zone   # one line
+    assert zone["btnTop"] >= zone["fileBottom"] - 1, "the buttons are below the text"
+    labs = plain.evaluate("() => [...document.querySelectorAll('#insMixBox .mlab')].map(e => e.textContent)")
+    assert labs == ["Level", "Pan"], labs
+    plain.evaluate("() => { const i = document.getElementById('inspector'); i.scrollTop = i.scrollHeight; }")
+    settle(plain)
+    check(plain, "standalone-advanced-end", plain.wh)
+
+
+@standalone([(1280, 800), (1024, 640)])
+def test_the_number_of_the_selected_hit_is_not_struck_through_by_the_next_hit(plain):
+    """Finding 1b: the label 1/4 of the selected hit was crossed by the line of a close hit. Two hits 12 px apart, the first selected."""
+    sid = plain.evaluate("() => S.sid")
+    invoke(plain, "events_set", sid=sid, name="Kick In", events=[{"t": t, "v": 90, "id": f"k{i}"} for i, t in enumerate([1.0, 1.004, 1.5, 1.504, 2.0, 2.003, 3.0, 3.2])])
+    plain.evaluate("async () => { await loadProject(); setView(0, 8); }")
+    plain.wait_for_function(IDLE)
+    plain.keyboard.press("Tab")
+    plain.wait_for_function("() => !!S.sel && S.sel.track === 'Kick In' && S.sel.index === 0")
+    settle(plain)
+    arm(plain)
+    res = audit(plain, root="#lanesScroll")
+    assert [f for f in res["findings"] if f["kind"] == "canvas-line"] == [], describe(res)
+    assert res["canvas"]["texts"] >= 1, "the label of the selected hit was recorded"
+
+
+@standalone([(1280, 800), (1024, 640)])
+def test_dense_hits_in_every_zoom_and_the_velocity_lane(plain):
+    sid = plain.evaluate("() => S.sid")
+    for name, step in (("Kick In", 0.05), (LONG_TRACK, 0.07)):
+        invoke(plain, "events_set", sid=sid, name=name, events=[{"t": 0.2 + i * step, "v": 20 + (i * 7) % 100, "id": f"{name[0]}{i}"} for i in range(int(7.5 / step))])
+    plain.evaluate("async () => { await loadProject(); }")
+    plain.wait_for_function(IDLE)
+    for n, (t0, t1) in enumerate([(0, 8), (0, 1), (2.0, 2.3), (2.0, 2.02), (0, 0.005)]):
+        plain.evaluate("([a, b]) => setView(a, b)", [t0, t1])
+        plain.wait_for_function(IDLE)
+        plain.keyboard.press("Tab")
+        settle(plain)
+        check(plain, f"standalone-dense-zoom{n}", plain.wh)
+    plain.evaluate("() => { setView(0, 8); if (!VL.on) vlToggle(); }")
+    plain.wait_for_function(IDLE)
+    plain.keyboard.press("Tab")
+    settle(plain)
+    check(plain, "standalone-velocity-lane", plain.wh)

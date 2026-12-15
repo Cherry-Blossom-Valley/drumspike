@@ -382,7 +382,9 @@ function smShow(name) {
   const div = $("#insParams"); if (!div || INS.name !== name || !div.querySelector(".smZone")) return;
   const s = smOf(name), zone = div.querySelector(".smZone");
   zone.classList.toggle("set", !!s);
-  div.querySelector(".smFile").textContent = s ? String(s.file || "").split("/").pop() || "bounce" : "no sampler calibration";
+  const smFile = div.querySelector(".smFile");
+  smFile.textContent = s ? String(s.file || "").split("/").pop() || "bounce" : "no sampler calibration";
+  if (s) smFile.title = smFile.textContent; else smFile.removeAttribute("title");   // #689: an ellipsis keeps its full text in the tooltip; the placeholder shows the zone's tooltip
   const cal = SM.last[name];
   div.querySelector(".smInfo").textContent = s ? smText(s) + (s.polarity === "inverted" ? " (the bounce is upside down against the close mic)" : "") :
     cal ? cal.text : "Calibration MIDI…: import it at the session start, bounce the sampler's kit piece for that note, then load the bounce here.";

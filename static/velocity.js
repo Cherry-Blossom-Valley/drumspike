@@ -81,7 +81,7 @@ function drawVelLane(canvas, name) {
   const color = trackColor(name);
   // the floor and the ceiling of the loudness settings (P4-3): the ramp maps them to the velocities 20 and 127
   ctx.strokeStyle = "rgba(138,147,163,0.4)"; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
-  for (const v of [20, 127]) { const y = vlYOf(v, H) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  for (const v of [20, 127]) { const y = vlYOf(v, H) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(Math.max(0, W - 26), y); ctx.stroke(); }   // #689: the guides stop before the scale at the right edge, so the line does not touch the 127
   ctx.setLineDash([]);
   // #208: the scale at the right edge (127 top, 64 middle, 0 bottom) and the name at the left
   ctx.fillStyle = "rgba(138,147,163,0.9)"; ctx.font = "10px sans-serif"; ctx.textBaseline = "middle";

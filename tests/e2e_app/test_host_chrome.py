@@ -69,7 +69,8 @@ def test_standalone_fixed_rows_are_as_before(app, make_project, width):
 
 
 # measured on main before the change (top bar, info line, status bar), in CSS px
-STANDALONE = {1000: (83, 26, 26.390625), 1100: (49, 26, 26.390625), 1500: (49, 26, 26.390625), 1890: (49, 26, 26.390625)}
+# #689 round 2: the standalone toolbar is one row down to 900 px (1000 px was two rows, 83; Feedback wrapped alone at 1024) and tighter under 1100 px (45)
+STANDALONE = {1000: (45, 26, 26.390625), 1100: (45, 26, 26.390625), 1500: (49, 26, 26.390625), 1890: (49, 26, 26.390625)}
 
 
 
