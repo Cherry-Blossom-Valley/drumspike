@@ -42,20 +42,15 @@ function buildParamsPanel(div, name, p) {
   const sec = insSecHTML;
   div.innerHTML = `
     <div class="pbody">
+      <div class="prow pNoteRow">
+        <label>MIDI note ${info("General MIDI note of every hit: kick C1 (36), snare D1 (38), toms C2–G2, closed hat D#1, crash C#2.")}</label>
+        <div class="pctl"><input type="text" class="pNote" value="${nameFromNote(t.note)}" style="width:70px"><input type="number" class="pNoteNum" min="0" max="127" value="${t.note}" style="width:70px"></div>
+      </div>
       ${sec("detection", "Detection", `
       <div class="prow">
-        <label>Hits ${info("Own: the detector finds the hits. Follow: take the hits of another track. Velocities stay from this signal.")}</label>
-        <div class="pctl"><select class="pFollow"></select></div>
-      </div>
-      <div class="prow">
-        <label>Detector ${info("The built-in DSP detector or an installed plug-in for this role and rate. Applies on the next re-analyze.")}</label>
-        <div class="pctl"><select class="pDetector" title="The detector of this track"><option value="">Built-in</option></select></div>
-      </div>
-      <div class="prow pDetectorNoteRow hidden"><label></label><div class="pctl"><span class="phint pDetectorNote"></span></div></div>
-      <div class="prow">
-        <label class="hgHead">Sensitivity ${info("Higher: quieter hits are found, with more bleed. Lower: only clear attacks. Applies on the next re-analyze.")}<span class="phint hgSensCount"></span></label>
+        <label class="hgHead">Sensitivity ${info("Higher: quieter hits are found, with more crosstalk. Lower: only clear attacks. The hits follow at once.")}<span class="phint hgSensCount"></span></label>
         <div class="pctl pctlWide hgCol">
-          <div class="hgWrap hgSensWrap" title="Every candidate hit of this track by its strength.">
+          <div class="hgWrap hgSensWrap" title="Every possible hit of this track by its strength.">
             <canvas class="hgCanvas hgSensCanvas"></canvas>
           </div>
           <div class="hgMarkRow"><button type="button" class="hgGapBtn hidden" aria-label="Snap into the gap"></button></div>
@@ -64,26 +59,6 @@ function buildParamsPanel(div, name, p) {
         </div>
       </div>
       <div class="prow pSensNoteRow hidden"><label></label><div class="pctl"><span class="phint pSensNote"></span></div></div>
-      <div class="prow">
-        <label>Minimum gap ${info("Closer detections merge into one (the earlier wins). Raise it for doubles, lower it for rolls. Default 20 ms.")}</label>
-        <div class="pctl"><input type="number" class="pGap" min="1" max="500" value="${p.min_gap_ms}"><span class="punit">ms</span></div>
-      </div>
-      <div class="prow">
-        <label>Refine to attack ${info("Moves each hit to the first sample over 25% of the local peak: the stick impact. Leave it on.")}</label>
-        <div class="pctl"><input type="checkbox" class="pRefine" ${p.refine?"checked":""}></div>
-      </div>
-      ${p.refine !== false ? `<div class="prow">
-        <label>Refine window low ${info("Search window before the coarse hit, in ms. Default -2. The next re-analyze uses it.")}</label>
-        <div class="pctl"><input type="number" class="pRefineLo" step="1" value="${Number.isFinite(p.refine_lo_ms) ? p.refine_lo_ms : -2}"><span class="punit">ms</span></div>
-      </div>
-      <div class="prow">
-        <label>Refine window high ${info("Search window after the coarse hit, in ms. Default 12. The next re-analyze uses it.")}</label>
-        <div class="pctl"><input type="number" class="pRefineHi" step="1" value="${Number.isFinite(p.refine_hi_ms) ? p.refine_hi_ms : 12}"><span class="punit">ms</span></div>
-      </div>` : ""}
-      ${t.role === "snare" ? `<div class="prow">
-        <label>Split flams ${info("On: the second stroke of a flam is its own hit, unless another mic explains it as bleed.")}</label>
-        <div class="pctl"><input type="checkbox" class="pFlam" ${p.flam_split !== false ? "checked" : ""}></div>
-      </div>` : ""}
       <div class="pactions">
         <button class="btn primary bReanalyze" title="Re-run detection on this track. Edited hits (magenta) are offered to be kept.">↻ Re-analyze</button>
       </div>
@@ -97,23 +72,9 @@ function buildParamsPanel(div, name, p) {
           <span class="phint hgLoudInfo"></span>
         </div>
       </div>
-      <div class="prow">
-        <label>Velocity floor ${info("Hits at or below this dBFS level get velocity 20. The ramp to the ceiling follows dB. Default -40.")}</label>
-        <div class="pctl"><input type="number" class="pVLo" value="${p.vel_lo_db}" step="1"><span class="punit">dBFS → vel 20</span></div>
-      </div>
-      <div class="prow">
-        <label>Velocity ceiling ${info("Hits at or above this dBFS level get velocity 127. Default -6.")}</label>
-        <div class="pctl"><input type="number" class="pVHi" value="${p.vel_hi_db}" step="1"><span class="punit">dBFS → vel 127</span></div>
-      </div>
-      <div class="prow">
-        <label>Loudness cut ${info("Hits below this dBFS level go grey and leave MIDI, spikes and exports. Empty: no cut.")}</label>
-        <div class="pctl"><input type="number" class="pVCut" value="${Number.isFinite(p.vel_cut_db) ? p.vel_cut_db : ""}" step="1" max="0" placeholder="off"><span class="punit">dBFS</span></div>
-      </div>
-      `)}
-      ${sec("timing", "Timing", `
-      <div class="prow">
-        <label>Hitpoint shift ${info("Shifts every hit of this track by a fixed number of samples: positive is later. Compensates a latency offset.")}</label>
-        <div class="pctl"><input type="number" class="pShift" value="${Math.round(p.shift_samples||0)}" step="1" min="-100000" max="100000"><span class="punit">samples</span></div>
+      <div class="prow pVelRow">
+        <label>Velocity range ${info("Velocity 20 at the first level, 127 at the second, in between by dB. Default -40 to -6.")}</label>
+        <div class="pctl"><input type="number" class="pVLo" value="${p.vel_lo_db}" step="1" title="Level in dBFS at and below which a hit gets velocity 20"><span class="punit">to</span><input type="number" class="pVHi" value="${p.vel_hi_db}" step="1" title="Level in dBFS at and above which a hit gets velocity 127"><span class="punit">dBFS</span></div>
       </div>
       `)}
       ${sec("learn", "Learn", `
@@ -122,20 +83,64 @@ function buildParamsPanel(div, name, p) {
         <div class="pctl pctlWide lnCol">
           <span class="phint lnCount"></span>
           <span class="phint lnHintMsg hidden"></span>
-          <div class="lnBtns"><button class="btn mini lnThis" title="Learn This (K): the selected range or hit is a good example">Learn This</button><button class="btn mini lnNot" title="Forget This (Shift+K): bleed, or a ghost note to drop">Forget This</button><button class="btn mini lnForgetThis" title="Remove Example (Option+K): removes the Learn example at the selected hit or range, or the selected mark">Remove Example</button><button class="btn mini lnForget" title="Forget Examples of Track: removes every example of the track (Undo brings them back)">Forget All</button><label class="lnFilter" title="Hits unlike the examples go grey: Tab skips them and they leave MIDI, spikes and the click. Forget This (Shift+K) turns it on."><input type="checkbox" class="lnFilterBox"> Filter</label></div>
-          <canvas class="lnHist" height="60" title="Scores of the detection candidates. Solid: pass the Sensitivity. Outlined: under it. Drag the red line: the threshold."></canvas>
-          <div class="lnHistRow"><span class="lnHistInfo"></span><a href="#" class="lnAuto" title="The automatic threshold from the scores (the stage A rule)">Auto</a></div>
+          <div class="lnBtns"><button class="btn mini lnThis" title="Learn This (K): the selected range or hit is a good example">Learn This</button><button class="btn mini lnNot" title="Forget This (Shift+K): an unwanted hit or a ghost note to drop">Forget This</button><button class="btn mini lnForgetThis" title="Remove Example (Option+K): removes the Learn example at the selected hit or range, or the selected mark">Remove Example</button><button class="btn mini lnForget" title="Forget Examples of Track: removes every example of the track (Undo brings them back)">Forget All</button><label class="lnFilter" title="Hits unlike the examples go grey: Tab skips them and they leave MIDI, spikes and the click. Forget This (Shift+K) turns it on."><input type="checkbox" class="lnFilterBox"> Filter</label></div>
           <details class="lnList"><summary>Marks</summary><div class="lnRows"></div></details>
         </div>
       </div>
       `)}
-      ${sec("output", "Output", `
+      ${sec("advanced", "Advanced", `
+      <div class="insAdvSlot insAdvTop"></div>
       <div class="prow">
-        <label>MIDI note ${info("General MIDI note of every hit: kick C1 (36), snare D1 (38), toms C2–G2, closed hat D#1, crash C#2.")}</label>
-        <div class="pctl"><input type="text" class="pNote" value="${nameFromNote(t.note)}" style="width:70px"><input type="number" class="pNoteNum" min="0" max="127" value="${t.note}" style="width:70px"></div>
+        <label>Hits from ${info("Own: this track finds its hits. Follow: take the hits of another track. Velocities stay from this signal.")}</label>
+        <div class="pctl"><select class="pFollow"></select></div>
       </div>
-      <div class="insMixSlot"></div>`)}
-      ${sec("layer", "Layer", lyHTML())}
+      <div class="prow">
+        <label>Detection method ${info("The built-in detection or an installed plug-in for this role and rate. Applies on the next re-analyze.")}</label>
+        <div class="pctl"><select class="pDetector" title="The detection method of this track"><option value="">Built-in</option></select></div>
+      </div>
+      <div class="prow pDetectorNoteRow hidden"><label></label><div class="pctl"><span class="phint pDetectorNote"></span></div></div>
+      <div class="prow">
+        <label>Minimum gap ${info("Closer detections merge into one (the earlier wins). Raise it for doubles, lower it for rolls. Default 20 ms.")}</label>
+        <div class="pctl"><input type="number" class="pGap" min="1" max="500" value="${p.min_gap_ms}"><span class="punit">ms</span></div>
+      </div>
+      <div class="prow">
+        <label>Snap to attack ${info("Moves each hit to the first sample over 25% of the local peak: the stick impact. Leave it on.")}</label>
+        <div class="pctl"><input type="checkbox" class="pRefine" ${p.refine?"checked":""}></div>
+      </div>
+      ${p.refine !== false ? `<div class="prow">
+        <label>Snap range before ${info("Search start before the first estimate, in ms. Default -2. Applies on the next re-analyze.")}</label>
+        <div class="pctl"><input type="number" class="pRefineLo" step="1" value="${Number.isFinite(p.refine_lo_ms) ? p.refine_lo_ms : -2}"><span class="punit">ms</span></div>
+      </div>
+      <div class="prow">
+        <label>Snap range after ${info("Search end after the first estimate, in ms. Default 12. Applies on the next re-analyze.")}</label>
+        <div class="pctl"><input type="number" class="pRefineHi" step="1" value="${Number.isFinite(p.refine_hi_ms) ? p.refine_hi_ms : 12}"><span class="punit">ms</span></div>
+      </div>` : ""}
+      ${t.role === "snare" ? `<div class="prow">
+        <label>Split flams ${info("On: the second stroke of a flam is its own hit, unless another mic explains it as crosstalk.")}</label>
+        <div class="pctl"><input type="checkbox" class="pFlam" ${p.flam_split !== false ? "checked" : ""}></div>
+      </div>` : ""}
+      <div class="prow">
+        <label>Loudness cut ${info("Hits below this dBFS level go grey and leave MIDI, spikes and exports. Empty: no cut.")}</label>
+        <div class="pctl"><input type="number" class="pVCut" value="${Number.isFinite(p.vel_cut_db) ? p.vel_cut_db : ""}" step="1" max="0" placeholder="off"><span class="punit">dBFS</span></div>
+      </div>
+      <div class="prow">
+        <label>Shift all hits ${info("Shifts every hit of this track by a fixed number of samples: positive is later. Compensates a latency offset.")}</label>
+        <div class="pctl"><input type="number" class="pShift" value="${Math.round(p.shift_samples||0)}" step="1" min="-100000" max="100000"><span class="punit">samples</span></div>
+      </div>
+      <div class="prow lnScoreRow hidden">
+        <label>Scores ${info("Scores of the possible hits. Solid: pass the Sensitivity. Outlined: under it. Drag the red line: the threshold.")}</label>
+        <div class="pctl pctlWide lnCol">
+          <canvas class="lnHist" height="60" title="Scores of the possible hits. Solid: pass the Sensitivity. Outlined: under it. Drag the red line: the threshold."></canvas>
+          <div class="lnHistRow"><span class="lnHistInfo"></span><a href="#" class="lnAuto" title="The automatic threshold from the scores">Auto</a></div>
+        </div>
+      </div>
+      <div class="insAdvTitle">Mix</div>
+      <div class="insMixSlot"></div>
+      <div class="insAdvTitle">Layer</div>
+      ${lyHTML()}
+      <div class="insAdvTitle">Track file</div>
+      <div class="insAdvSlot insAdvFile"></div>
+      `)}
     </div>`;
   const sens = div.querySelector(".pSens");
   const cur = Array.isArray(p.thresholds) && p.thresholds.length === 5 ? p.thresholds : SENS.BASE;
@@ -186,7 +191,7 @@ function buildParamsPanel(div, name, p) {
     noteRow.classList.remove("hidden"); note.textContent = `follows ${trackLabel(t.follows)}: the hits are derived from it, the detection settings are not used`;
   }
   // #674: the page keeps no state "a detection change waits for a re-analyze", so the sentence is the tooltip of the Detection group, not a line that always shows
-  div.querySelector('.insSec[data-sec="detection"] .insSecHead').title = t.follows ? "Re-analyze derives the hits from the followed track again" : "Detection changes apply on the next re-analyze";
+  div.querySelector('.insSec[data-sec="detection"] .insSecHead').title = t.follows ? "Re-analyze derives the hits from the followed track again" : "Sensitivity applies at once; the settings in Advanced apply on the next re-analyze";
   div.querySelector(".pGap").onchange = ev => p.min_gap_ms = +ev.target.value;
   div.querySelector(".pRefine").onchange = ev => p.refine = ev.target.checked;
   // #232: the refine window is stored at once (track_params_set, one undo step), so an agent and
@@ -234,8 +239,8 @@ function buildParamsPanel(div, name, p) {
   const reBtn = div.querySelector(".bReanalyze");
   const reTip = reBtn.title;
   // #688: a detection setting that changed since the last run puts a dot on Re-analyze (the sentence about it is the tooltip; the panel keeps no longer-lived state)
-  div.querySelector('.insSec[data-sec="detection"]').addEventListener("change", ev => {
-    if (ev.target.closest(".pFollow")) return;
+  div.addEventListener("change", ev => {   // #699: the detection settings sit in the section Detection and in the fold Advanced
+    if (!ev.target.closest(".pSens, .pGap, .pRefine, .pRefineLo, .pRefineHi, .pFlam, .pDetector")) return;
     reBtn.classList.add("stale"); reBtn.title = `${reTip} A setting changed: it applies on the next run.`;
   });
   reBtn.onclick = () => { reBtn.classList.remove("stale"); reBtn.title = reTip; startAnalysis([name]); };
@@ -329,18 +334,19 @@ function syncInspector(force) {   // after a change of the selected track (updat
   insRoleLine(); insCounts(); insSource(); insRoleControls();
   t.params = t.params || {};
   for (const [k, v] of Object.entries(defaultParams(t.role))) if (t.params[k] === undefined) t.params[k] = v;   // a track that holds only a shift (track_shift_set) has no floor or ceiling
-  insMixHome();   // the mix box leaves the panel before the panel is rebuilt
+  insMixHome();   // the mix box and the file rows leave the panel before the panel is rebuilt
   buildParamsPanel($("#insParams"), name, t.params);
   $("#insParams .insMixSlot").appendChild($("#insMixBox"));
-  if (hostMode()) insHostNote();   // #652: the MIDI note next to the role
+  insAdvFill();   // #699: the hit counts, the file and its state sit in the fold Advanced
+  insHostNote();   // #652, #699: the MIDI note next to the role (in a DAW and in the app)
   $("#insParams .bReanalyze").disabled = analysisRunning;
   insFlags();
   if (hostMode()) hdInspectorSync();   // #577: Save as default and Reset to default for the role of the row (host mode only)
   insSecApply();   // P4-25: open state per section, summaries
   for (const el of document.querySelectorAll("#inspector .mslider")) el._show();
 }
-/* #652 finding 3: in a DAW the role and the note of a track are set in one place, the section Track (open, first). The controls of the note are the
-   ones of the section Output (their handlers stay): they move into a row of the section Track after the panel is built. */
+/* #652 finding 3: the role and the note of a track are set in one place, the section Track (open, first). The controls of the note are built
+   with the panel (their handlers stay): they move into a row of the section Track after the panel is built. #699: in the app too. */
 function insHostNote() {
   const ctl = document.querySelector("#insParams .pNote");
   if (!ctl) return;
@@ -353,6 +359,18 @@ function insHostNote() {
   }
   const val = row.querySelector(".insVal"), pctl = ctl.closest(".pctl"), old = pctl.closest(".prow");
   val.textContent = ""; val.appendChild(pctl); old.classList.add("hidden");
+}
+/* #699: the rows that are built once in index.html (the hit counts, the file and its state) sit in the fold Advanced while a track is shown and in #insAdvHome
+   otherwise, so the panel rebuild does not destroy them (the same as the mix box). */
+function insAdvFill() {
+  const top = document.querySelector("#insParams .insAdvTop"), file = document.querySelector("#insParams .insAdvFile"), home = $("#insAdvHome");
+  if (!top || !file || !home) return;
+  for (const id of ["insHitsRow", "insFlagRow"]) top.appendChild($("#" + id));
+  for (const id of ["insFileRow", "insStateRow"]) file.appendChild($("#" + id));
+}
+function insAdvHome() {
+  const home = $("#insAdvHome"); if (!home) return;
+  for (const id of ["insHitsRow", "insFlagRow", "insFileRow", "insStateRow"]) { const el = $("#" + id); if (el && el.parentNode !== home) home.appendChild(el); }
 }
 /* The header text of a row ("other · C1 (36)") opens role and note: the track is selected, the Inspector shows, the section Track is open, the role has the focus. */
 function hostOpenRole(name) {
@@ -381,12 +399,12 @@ function insFlags(evs) {
     kicks = evs.filter(e => e.rescue && !e.cut && !e.filtered).length,   // only rescue hits in the output
     quietRole = S.tracks[INS.name] && S.tracks[INS.name].role === "snare" ? "Snare" : "Kick";   // P4-10 stage 7
   const parts = [];
-  if (out) parts.push(`Bleed rules: ${out} ${out === 1 ? "hit" : "hits"} out of the output`);
+  if (out) parts.push(`Crosstalk rules: ${out} ${out === 1 ? "hit" : "hits"} out of the output`);
   if (flams) parts.push(`Flams: ${flams} ${flams === 1 ? "hit" : "hits"} added`);
   if (kicks) parts.push(`${quietRole}: ${kicks} quiet ${kicks === 1 ? "hit" : "hits"} added`);
   const el = row.querySelector(".insFlags");
   el.textContent = parts.join(" · ");
-  el.title = "Bleed hits are grey and leave MIDI and exports. Flam hits: second strokes of flams on a snare. Quiet hits: hits the onset detector found.";
+  el.title = "Crosstalk hits are grey and leave MIDI and exports. Flam hits: second strokes of flams on a snare. Quiet hits: hits the onset detector found.";
   row.classList.toggle("hidden", !parts.length);
 }
 function insSource() {   // the state now; the file after one round trip (the public track record carries no path)
@@ -403,35 +421,31 @@ function insSource() {   // the state now; the file after one round trip (the pu
 /* ---------------- P4-25: collapsible sections and the width of the Inspector ----------------
    The open state is kept per section (not per track) and the width in localStorage (keys dsg_ins_sec, dsg_ins_w), each read
    and written inside try/catch: without storage the defaults stand. A closed header shows a short muted summary. */
-const INS_SEC_ORDER = ["track", "hits", "detection", "velocity", "timing", "learn", "output", "layer"];
-const INS_SEC_DEFAULT = { track: false, hits: true, detection: true, velocity: true, timing: false, learn: false, output: false, layer: false };
+/* #699: the sections of a normal session are open (Track: role and note; Detection: Sensitivity; Velocity; Learn); everything rare is in the one fold Advanced (closed). */
+const INS_SEC_ORDER = ["track", "detection", "velocity", "learn", "advanced"];
+const INS_SEC_DEFAULT = { track: true, detection: true, velocity: true, learn: true, advanced: false };
 const INS_W = { def: 320, min: 260, max: 480 };
 const INSSEC = { open: { ...INS_SEC_DEFAULT } };
 function insStoreGet(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }
 function insStoreSet(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* no storage: the state lasts until the next start */ } }
 function insSecLoad() {
   const o = insStoreGet("dsg_ins_sec");
-  if (hostMode()) INSSEC.open.track = true;   // #652: in a DAW the section Track (role and note) is open until the user closes it; a saved choice wins below
   if (o && typeof o === "object") for (const k of INS_SEC_ORDER) if (typeof o[k] === "boolean") INSSEC.open[k] = o[k];
 }
-function insMixHome() { const m = $("#insMixBox"); if (m && m.parentNode !== $("#insBody")) $("#insBody").appendChild(m); }
+function insMixHome() { const m = $("#insMixBox"); if (m && m.parentNode !== $("#insBody")) $("#insBody").appendChild(m); insAdvHome(); }
 function insSums() {
   const n = INS.name, t = S.tracks[n]; if (!t) return {};
-  const p = t.params || {}, evs = S.events[n] || [], el = $("#insFile");
-  const out = evs.filter(e => hgIsCut(e)).length, st = $("#insState");
-  const c = lnCounts(lnLearn(lnTarget(n))), sh = Math.round(p.shift_samples || 0);
+  const p = t.params || {};
+  const sh = Math.round(p.shift_samples || 0), c = lnCounts(lnLearn(lnTarget(n)));
   const num = v => Number.isFinite(+v) ? String(Math.round(+v * 10) / 10) : "?";
   const sens = Number.isFinite(p.sensitivity) ? Math.round(p.sensitivity) : Math.round(sensOf(Array.isArray(p.thresholds) && p.thresholds.length === 5 ? p.thresholds : SENS.BASE));
-  const f = el && el.textContent && el.textContent !== "…" ? el.textContent : "";
   return {
-    track: hostMode() ? String(t.role || "") : [f, st ? st.textContent : ""].filter(Boolean).join(" · "),   // #539: the file and its state are the host's
-    hits: `${hostMode() && HT.on() && HT.rowHits(n) ? HT.rowHits(n).length : evs.length}${out ? ` · ${out} out` : ""}`,   // #652: the hits of the DAW track
-    detection: t.follows ? `follows ${trackLabel(t.follows)}` : `sens ${sens} · gap ${num(p.min_gap_ms)} ms`,
-    velocity: `${num(p.vel_lo_db)} to ${num(p.vel_hi_db)} dB${Number.isFinite(p.vel_cut_db) ? ` · cut ${num(p.vel_cut_db)}` : ""}`,
-    timing: sh ? `shift ${sh > 0 ? "+" : ""}${sh} samples` : "no shift",
+    track: `${nameFromNote(t.note)} (${t.note})`,   // #699: the role is the control of the row; the note is the short summary
+    detection: t.follows ? `follows ${trackLabel(t.follows)}` : `sens ${sens}`,
+    velocity: `${num(p.vel_lo_db)} to ${num(p.vel_hi_db)} dB`,
     learn: c.this || c.not ? `${c.this} this · ${c.not} not` : "no marks",
-    output: `note ${nameFromNote(t.note)} (${t.note})`,
-    layer: t.layer ? `${String((t.layer.source && (t.layer.source.path || t.layer.source.relative)) || "").split("/").pop()}${t.layer.on === false ? " · off" : ""}${t.layer.level_db ? ` · ${num(t.layer.level_db)} dB` : ""}` : "none",   // P4-7a
+    advanced: [sh ? `shift ${sh > 0 ? "+" : ""}${sh} samples` : "",
+      t.layer ? `${String((t.layer.source && (t.layer.source.path || t.layer.source.relative)) || "").split("/").pop()}${t.layer.on === false ? " · off" : ""}${t.layer.level_db ? ` · ${num(t.layer.level_db)} dB` : ""}` : ""].filter(Boolean).join(" · "),   // P4-7a: the layer file
   };
 }
 function insSumRefresh() {
@@ -454,7 +468,7 @@ function insSecToggle(id, all) {
   if (all) for (const k of INS_SEC_ORDER) INSSEC.open[k] = on; else INSSEC.open[id] = on;
   insStoreSet("dsg_ins_sec", INSSEC.open);
   insSecApply();
-  if (on) { hgDraw(); if (INS.name && INSSEC.open.learn) lnHistDraw(INS.name); for (const el of document.querySelectorAll("#inspector .mslider")) el._show(); }   // a canvas or slider in a closed section had no size
+  if (on) { hgDraw(); if (INS.name && INSSEC.open.advanced) { lnHistDraw(INS.name); lyViewDraw(INS.name); } for (const el of document.querySelectorAll("#inspector .mslider")) el._show(); }   // a canvas or slider in a closed section had no size
 }
 function insWidthSet(w, save) {
   w = Math.max(INS_W.min, Math.min(INS_W.max, Math.round(+w) || INS_W.def));

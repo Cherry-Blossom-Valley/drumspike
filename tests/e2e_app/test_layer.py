@@ -53,7 +53,7 @@ def layered(tmp_path, make_project):
 def show(app, pdir):
     open_project(app, pdir)
     inspect_track(app, "Kick In")
-    return app.locator("#inspector .insSec[data-sec='layer']")
+    return app.locator("#inspector .insSec[data-sec='advanced']")
 
 
 def choose(app, path):
@@ -82,7 +82,7 @@ def status(app):
 def test_the_layer_is_set_by_choose_and_by_a_drop_on_the_zone(app, layered):
     pdir, shots = layered
     sec = show(app, pdir)
-    expect(sec.locator(".lyFile")).to_have_text("no one-shot")
+    expect(sec.locator(".lyFile")).to_have_text("no sample")
     expect(sec.locator(".lyOn")).to_be_hidden()                       # no settings without a one-shot
     a = shot_file(shots, "kick a.wav")
     choose(app, a)
@@ -112,12 +112,12 @@ def test_the_layer_is_set_by_choose_and_by_a_drop_on_the_zone(app, layered):
     # the shell passes the drop position to the hook
     assert app.evaluate("() => DSShell.hooks.otherPaths.length") == 2
     # closed: the summary names the file; Remove takes the layer away
-    app.evaluate("() => { INSSEC.open.layer = false; insSecApply(); }")
+    app.evaluate("() => { INSSEC.open.advanced = false; insSecApply(); }")
     expect(sec.locator(".insSum")).to_have_text("kick b.wav")
-    app.evaluate("() => { INSSEC.open.layer = true; insSecApply(); }")
+    app.evaluate("() => { INSSEC.open.advanced = true; insSecApply(); }")
     sec.locator(".lyRemove").click()
     app.wait_for_function("() => !S.tracks['Kick In'].layer")
-    expect(sec.locator(".lyFile")).to_have_text("no one-shot")
+    expect(sec.locator(".lyFile")).to_have_text("no sample")
 
 
 def test_the_layer_plays_silent_with_each_voice_on_its_hit_frame(app, layered):
@@ -342,7 +342,7 @@ def test_a_layer_changed_through_the_agent_route_shows_in_the_open_page_without_
     sec = show(app, pdir)
     sid = app.evaluate("() => S.sid")
     a = shot_file(shots, "agent a.wav")
-    app.evaluate("() => { INSSEC.open.layer = false; insSecApply(); }")    # closed: the old poll ran only while it was open
+    app.evaluate("() => { INSSEC.open.advanced = false; insSecApply(); }")    # closed: the old poll ran only while it was open
     try:
         app.evaluate("() => { S.playhead = 0; return appPlay(); }")
         wait_until(lambda: status(app).get("open"), 15, "the transport open")
@@ -365,17 +365,17 @@ def test_a_layer_changed_through_the_agent_route_shows_in_the_open_page_without_
         app.wait_for_function("() => S.tracks['Kick In'].layer.align === true && S.tracks['Kick In'].layer.curve.kind === 'linear'", timeout=5000)
         wait_until(lambda: layers_of_transport(app) == {"Kick In": 3}, 5, "the voices back")
         # open: the Inspector shows the file and the level
-        app.evaluate("() => { INSSEC.open.layer = true; insSecApply(); }")
+        app.evaluate("() => { INSSEC.open.advanced = true; insSecApply(); }")
         expect(sec.locator(".lyFile")).to_have_text("agent a.wav")
         expect(sec.locator(".lyLevel")).to_have_value("-6")
         # a change while it is open shows too, and Remove by the agent clears page and transport
         agent(level_db=-9.0)
         expect(sec.locator(".lyLevel")).to_have_value("-9", timeout=5000)
         agent(path="")
-        expect(sec.locator(".lyFile")).to_have_text("no one-shot", timeout=5000)
+        expect(sec.locator(".lyFile")).to_have_text("no sample", timeout=5000)
         wait_until(lambda: layers_of_transport(app) == {}, 5, "no voices after Remove")
         # planted fault: without the page's refresh the summary stays on the old state
-        app.evaluate("() => { INSSEC.open.layer = false; insSecApply(); window.__lyRefresh = lyRefresh; lyRefresh = async () => false; }")
+        app.evaluate("() => { INSSEC.open.advanced = false; insSecApply(); window.__lyRefresh = lyRefresh; lyRefresh = async () => false; }")
         agent(path=a)
         app.wait_for_timeout(1500)
         with pytest.raises(AssertionError):

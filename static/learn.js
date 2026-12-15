@@ -217,8 +217,8 @@ function lnSweepLocal(track, learn) {   // P4-38b: the learned+added hits the se
   invalidateHits(track); refreshCounts(track); updateStatus();
   return true;
 }
-const LN_HINT_NOT = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar bleed goes too.";
-const LN_HINT_OFF = "Learn filter off: Shift+K on bleed or tick Filter to use it";
+const LN_HINT_NOT = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar hits go too.";
+const LN_HINT_OFF = "Learn filter off: Shift+K on an unwanted hit or tick Filter to use it";
 function lnHint(learn) {   // P4-6c: the hint of the Learn section: Forget This alone, with the threshold following the examples
   const c = lnCounts(learn);
   return learn && learn.on === true && learn.auto === true && c.this === 0 && c.not > 0 ? LN_HINT_NOT : "";
@@ -775,8 +775,8 @@ function lnInspector() {
   row.querySelector(".lnForget").disabled = !learn;
   const box = row.querySelector(".lnFilterBox");   // P4-6c: the checkbox follows the stored state
   if (box) { box.disabled = !learn || !Array.isArray(learn.marks) || !learn.marks.length; box.checked = !!(learn && learn.on === true); }
-  const hist = row.querySelector(".lnHist"), on = lnFilterOn(tgt);   // concept 2.4: filter off, the histogram is hidden
-  if (hist) { hist.classList.toggle("hidden", !on); row.querySelector(".lnHistRow").classList.toggle("hidden", !on); }
+  const hist = document.querySelector("#insParams .lnHist"), on = lnFilterOn(tgt);   // concept 2.4: filter off, the histogram is hidden; #699: it sits in the fold Advanced (the row Scores)
+  if (hist) { hist.classList.toggle("hidden", !on); document.querySelector("#insParams .lnHistRow").classList.toggle("hidden", !on); document.querySelector("#insParams .lnScoreRow").classList.toggle("hidden", !on); }
   if (hist && on && !hist.dataset.dragging) lnHistDraw(name);
   const rows = row.querySelector(".lnRows"); rows.textContent = "";
   for (const m of (learn && learn.marks) || []) {
@@ -807,13 +807,13 @@ function lnBuildRow(div, name) {   // buildParamsPanel: the button handlers of t
   box.disabled = !learn || !Array.isArray(learn.marks) || !learn.marks.length;
   box.checked = !!(learn && learn.on === true);
   box.onchange = () => lnSetLearn(name, { on: box.checked }, `Learn filter ${box.checked ? "on" : "off"}`);   // P4-6c: one undo step (the examples stay)
-  const auto = row.querySelector(".lnAuto");
+  const auto = div.querySelector(".lnAuto");   // #699: the Scores row is in the fold Advanced, not in the Learn row
   auto.onclick = ev => {   // the threshold follows the examples again (one undo step)
     ev.preventDefault();
     if (!lnAutoOn(lnTarget(name))) lnSetLearn(name, { auto: true }, "similarity threshold: automatic");
     return false;
   };
-  const hist = row.querySelector(".lnHist");
+  const hist = div.querySelector(".lnHist");
   hist.onmousemove = ev => {   // P4-40b: the resize cursor within 6 px of the Match line or the Add line
     const e = LN_SC[lnTarget(name)], r = hist.getBoundingClientRect(), x = ev.clientX - r.left;
     const ready = !!(e && e.data && e.data.state === "ok");

@@ -49,7 +49,7 @@ function setDetectorNote(name, id) {   // the sensitivity slider only judges the
   const on = !!id;
   sens.disabled = on;
   row.classList.toggle("hidden", !on);
-  if (on) note.textContent = `${id}: the hits come from the plug-in; the Sensitivity slider applies to the built-in detector`;
+  if (on) note.textContent = `${id}: the hits come from the plug-in; the Sensitivity slider applies to the built-in method`;
 }
 let plPending = null;   // the plugin waiting for its licence answer: {name, id, sel}
 async function plAskLicence(name, id, sel) {   // the licence dialog before the first use

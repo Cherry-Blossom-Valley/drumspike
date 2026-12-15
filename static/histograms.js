@@ -105,7 +105,7 @@ function hgSensState() {   // the counts the bars show, per slider value and per
     ...hgBarHeights(sb, HG.el.sensCanvas.clientHeight) };
 }
 function hgStrX(f, W, nb) { return (f * (nb - 1) + 0.5) * (W / nb); }   // the x of a fraction of the strength axis (the bin centres)
-const HG_SENS_TIP = "Every candidate hit of this track by its strength (log scale): the strongest at the left, weak ones and bleed at the right. Coloured = detected at this setting, grey = filtered out. The line is the Sensitivity threshold: drag the slider below. The triangle marks the largest gap between two clusters (Massey DRT: mind the gap); click it to snap the slider into the gap.";
+const HG_SENS_TIP = "Every possible hit of this track by its strength: the strongest at the left, weak ones and crosstalk at the right. Coloured: found at this setting. Grey: filtered out. The line is the Sensitivity threshold: drag the slider. The triangle marks the largest gap: click it to snap the slider into the gap.";
 function hgSensTitle(bar) {   // the tooltip of the canvas: the explanation, the counts and the thresholds; over a bar that bar's count
   const w = HG.el && HG.el.sensWrap; if (!w) return;
   w.title = (bar || "") + (bar ? "\n" : "") + HG_SENS_TIP + (HG.tip ? `\n${HG.tip}` : "");
@@ -115,7 +115,7 @@ function hgSensHover(ev) {
   const r = HG.el.sensCanvas.getBoundingClientRect();
   const b = Math.max(0, Math.min(s.nb - 1, Math.floor((ev.clientX - r.left) / Math.max(1, r.width) * s.nb)));
   const n = s.sb[b], on = s.son[b];
-  hgSensTitle(n ? `${n} ${n === 1 ? "candidate" : "candidates"} here: ${on} on, ${n - on} off` : "no candidate here");
+  hgSensTitle(n ? `${n} ${n === 1 ? "possible hit" : "possible hits"} here: ${on} on, ${n - on} off` : "no possible hit here");
 }
 function hgDrawSens() {
   const el = HG.el, d = hgDetection(), t = S.tracks[HG.name];
@@ -125,9 +125,9 @@ function hgDrawSens() {
   const [ctx, W, H] = hgCanvas(el.sensCanvas);
   if (!d) {
     el.count.textContent = st === "follows" ? "" : st === "no_model" ? "the slider applies on the next re-analyze"
-      : st === "missing" ? "no candidates yet" : "";
+      : st === "missing" ? "no hits listed yet" : "";
     // #630: the short text fits the line; the whole reason is the tooltip (a long text was cut off at the edge of the panel)
-    el.count.title = st === "missing" ? "The candidates of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
+    el.count.title = st === "missing" ? "The possible hits of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
     return;
   }
   const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || "#4da3ff";

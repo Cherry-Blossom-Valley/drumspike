@@ -133,9 +133,9 @@ def test_the_standalone_row_header_and_inspector_are_as_before(app, make_project
     app.evaluate("() => { localStorage.removeItem('dsg_ins_sec'); INSSEC.open = { ...INS_SEC_DEFAULT }; insSecLoad(); setInspector(false, false); }")
     app.click(f'.track[data-name="{NAMES[1]}"] .thead .tname')
     got = sections(app)
-    assert got["inspector"] is False and got["focus"] != "insRoleSel" and got["trackOpen"] is False, got
+    assert got["inspector"] is False and got["focus"] != "insRoleSel" and got["trackOpen"] is True, got   # #699: Track (role and note) is open in the app too
     app.evaluate("() => setInspector(true, false)")
-    assert app.evaluate("() => [INSSEC.open.track, document.getElementById('insHostNoteRow'), document.querySelector('#inspector .pNoteNum').closest('.insSec').dataset.sec, document.getElementById('hdInsBox')]") == [False, None, "output", None]
+    assert app.evaluate("() => [INSSEC.open.track, !!document.getElementById('insHostNoteRow'), document.querySelector('#inspector .pNoteNum').closest('.insSec').dataset.sec, document.getElementById('hdInsBox')]") == [True, True, "track", None]   # #699: the note sits next to the role in the app too
 
 
 # ---------------------------------------------------------------- finding 4: the rows fill the panel
@@ -344,7 +344,7 @@ def test_the_standalone_page_has_no_drag_handles(app, make_project):
 def counts(page):
     return page.evaluate("""() => ({ sel: document.getElementById('stSel').textContent, index: document.getElementById('ilIndex').textContent,
       det: document.getElementById('insDetected').textContent, edited: document.getElementById('insEdited').textContent,
-      head: (document.querySelector('.track:not(.hostMerged) .tname .hostCount') || {}).textContent, sum: document.querySelector('#inspector .insSec[data-sec="hits"] .insSum').textContent })""")
+      head: (document.querySelector('.track:not(.hostMerged) .tname .hostCount') || {}).textContent, sum: document.getElementById('insHitsRow').textContent })""")
 
 
 def two_files(page):
@@ -361,7 +361,7 @@ def test_the_hit_numbers_and_counts_of_a_daw_track_with_two_audio_files_follow_o
     select(host, a, 0)   # the first hit of the first file is the third hit of the DAW track in song order
     got = counts(host)
     assert got["sel"] == "Drums: hit 3/4" and got["index"] == "3/4", got
-    assert got["head"] == "4 hits" and got["det"] == "4" and got["edited"] == "0" and got["sum"].startswith("4"), got
+    assert got["head"] == "4 hits" and got["det"] == "4" and got["edited"] == "0" and got["sum"] == "Hits4 detected · 0 edited", got
     select(host, b, 1)
     assert counts(host)["index"] == "2/4"
     # a hit that is moved by hand counts as edited, in the same four

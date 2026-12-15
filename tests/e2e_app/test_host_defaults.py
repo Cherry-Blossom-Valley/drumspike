@@ -225,7 +225,7 @@ def test_standalone_has_no_element_no_menu_entry_and_asks_the_plugin_nothing(app
     assert not [i for i in app.invokes if "plugin_defaults" in i or "plugin_preset" in i], app.invokes
     # the standalone undo list: an Inspector note change has no undo step, and nothing of this ticket adds one
     n0 = app.evaluate("() => S.undo.length")
-    app.evaluate("() => { const t = S.tracks[S.selTrack]; document.querySelector('#insParams .pNoteNum').value = 60; document.querySelector('#insParams .pNoteNum').dispatchEvent(new Event('change')); }")
+    app.evaluate("() => { const t = S.tracks[S.selTrack]; document.querySelector('#inspector .pNoteNum').value = 60; document.querySelector('#inspector .pNoteNum').dispatchEvent(new Event('change')); }")
     app.wait_for_timeout(300)
     assert app.evaluate("() => S.undo.length") == n0
     assert app.evaluate("() => S.undo.filter(o => o.type === 'note').length") == 0

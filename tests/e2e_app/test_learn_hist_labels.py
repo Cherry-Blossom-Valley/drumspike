@@ -69,8 +69,8 @@ def lrd(appdpr, make_project, tmp_path):
     page.locator("#insParams .pSens").dispatch_event("change")
     page.wait_for_function("() => !hgRepickBusy()")
     js(page, "() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
-    head = page.locator('#inspector .insSec[data-sec="learn"] .insSecHead')
-    if not js(page, "() => !!INSSEC.open.learn"):
+    head = page.locator('#inspector .insSec[data-sec="advanced"] .insSecHead')
+    if not js(page, "() => !!INSSEC.open.advanced"):
         head.click()
     mark_hit(page, 0.5, "K")            # a This example: the Add line and its label are drawn
     mark_hit(page, 1.0, "Shift+K")      # a Not example: the filter (and the histogram) is on

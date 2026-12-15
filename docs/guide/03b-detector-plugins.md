@@ -36,12 +36,12 @@ Settings.
 
 ## Choose the detector
 
-Select a track and open the Inspector, section Detection (chapter 3). The Detector select
+Select a track and open the Inspector and unfold Advanced (chapter 3). The Detection method select
 lists Built-in first, then one entry per installed plug-in that supports the track's role
 and sample rate. The choice applies on the next analyze, like the other detection
 settings. A plug-in's hits do not come from the Sensitivity slider; the slider judges the
-built-in detector's candidates only, and the app says so under the select. A follower
-track has no Detector select, because it has no detection of its own.
+built-in detection's possible hits only, and the app says so under the select. A follower
+track has no Detection method select, because it has no detection of its own.
 
 If the sample rate of the track is not in the plug-in's list, Drum Spike resamples the
 track for the plug-in when it can: the file's own rate is passed when the plug-in lists

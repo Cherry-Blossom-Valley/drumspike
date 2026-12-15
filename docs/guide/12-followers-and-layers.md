@@ -21,10 +21,10 @@ the kick in, sample-exact, with velocities from its own signal.
 4. The track row and the Inspector show `· follows <name>`, so you always see which track
    leads. A track follows one other track, a source cannot follow another track, and if the
    source is removed the follower detects on its own again.
-5. For a layer, select the track and open the Inspector. The Layer section takes one WAV or
-   AIFF one-shot: drop it on the zone or press **Choose…**. Drum Spike plays the one-shot
+5. For a layer, select the track and open the Inspector and unfold Advanced. The Layer group takes one WAV or
+   AIFF sample: drop it on the zone or press **Choose…**. Drum Spike plays the sample
    at every hit of the track, with its onset on the hit.
-6. Shape the layer with the controls of the section: **Play** on or off during playback, the
+6. Shape the layer with the controls of the group: **Play** on or off during playback, the
    **Level** in dB, the **Polarity** (normal, inverted, or auto), and the **Velocity curve**
    (dB, linear, or fixed). The dB curve takes a range: the field beside it sets how far the
    quieter velocities fall, up to 96 dB. **Align** places each hit's one-shot where its attack matches the
@@ -33,11 +33,11 @@ the kick in, sample-exact, with velocities from its own signal.
    the one-shot sounds on each hit; **Reset onset** goes back to the measured one.
 8. Press **Render Layer** to save the one-shot at every hit as `Exports/<track>_layer.wav`,
    with the rate, length and session position of the track.
-9. If your sampler is late, use the sampler calibration at the bottom of the section: save
+9. If your sampler is late, use the sampler calibration at the bottom of the group: save
    the **Calibration MIDI…**, import it in your DAW at the session start, bounce the kit
    piece, and load the bounce with **Load bounce...**. The MIDI exports then put each note
-   on the aligned attack minus the offset of your sampler. **Use as one-shot** sets the
-   loaded bounce as the track's one-shot, with its polarity.
+   on the aligned attack minus the offset of your sampler. **Use as sample** sets the
+   loaded bounce as the track's sample, with its polarity.
 
 The layer and the sampler calibration also work from the agent API (chapter 14).
 

@@ -28,8 +28,8 @@ own mic, and the overhead mics deny hi-hat and cymbal bleed.
    analysis, so it is fast and undoable. Analyze itself picks the hits at the track's stored
    sensitivity.
 5. Two detections closer together than the minimum gap merge into one, the earlier one wins.
-   The gap is in milliseconds, 20 by default; the field is in the Inspector, section
-   Detection.
+   The gap is in milliseconds, 20 by default; the field is in the Inspector, in the fold
+   Advanced.
 
 The demo session holds 309 hits. That number counts the strokes of the demo kit: a drum with
 more than one close-mic track has its hits on each of its tracks, so the counts of the tracks
