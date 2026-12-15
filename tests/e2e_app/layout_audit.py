@@ -209,7 +209,15 @@ AUDIT_JS = r"""
       const wider = e.scrollWidth > e.clientWidth + 1, higher = e.scrollHeight > e.clientHeight + 1;
       if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {
         if (wider && e.type !== 'number') { if (!tipOf(e).includes(text) && !allowed(e, 'cut')) out.push({ kind: 'cut', path: path(e), text, rects: { box: rectOf(box), scroll: [e.scrollWidth, e.clientWidth] } }); }
-      } else if (e.tagName !== 'SELECT') {
+      } else if (e.tagName === 'SELECT') {
+        // a select never scrolls: compare its width with the natural width of a copy that shows only the chosen option
+        const cp = document.createElement('select'); cp.className = e.className;
+        cp.style.cssText = 'position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none;font:' + c.font + ';padding:' + c.padding + ';border:' + c.border + ';';
+        cp.appendChild(new Option(text)); e.parentNode.appendChild(cp);
+        const need = cp.getBoundingClientRect().width; cp.remove();
+        if (need > box.width + 1 && !allowed(e, 'cut'))   // no tooltip excuse: a cut value in a list looks broken (and the Zoom tooltip holds the word 'Zoom' by chance)
+          out.push({ kind: 'cut', path: path(e), text, rects: { box: rectOf(box), need: Math.round(need), has: Math.round(box.width) } });
+      } else {
         if (clipX && wider) {
           if (ell) { if (!tipOf(e).includes(text.slice(0, 40)) && !allowed(e, 'ellipsis')) out.push({ kind: 'ellipsis', path: path(e), text, rects: { box: rectOf(box), scroll: [e.scrollWidth, e.clientWidth] } }); }
           else if (!allowed(e, 'cut')) out.push({ kind: 'cut', path: path(e), text, rects: { box: rectOf(box), scroll: [e.scrollWidth, e.clientWidth] } });

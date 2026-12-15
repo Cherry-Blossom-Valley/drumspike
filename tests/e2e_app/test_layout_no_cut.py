@@ -158,6 +158,13 @@ def test_an_input_value_wider_than_the_field_is_a_cut_unless_a_title_holds_it(la
     assert kinds(lab)[0]["findings"] == []
 
 
+def test_a_select_narrower_than_its_chosen_option_is_a_cut(lab):
+    """The Zoom list of the 900 px toolbar showed 'Zoor': the arrow cut the word. A select never scrolls, so its natural width is the measure."""
+    plant(lab, '<select style="width:44px"><option>Zoom presets</option></select>')
+    assert kinds(lab)[1] == ["cut"]
+    plant(lab, '<select><option>Zoom presets</option></select>')
+    assert kinds(lab)[0]["findings"] == []
+
 def test_two_texts_that_cut_each_other_are_an_overlap(lab):
     plant(lab, '<div style="position:absolute;left:10px;top:10px">First label here</div><div style="position:absolute;left:50px;top:12px">Second label</div>')
     res, k = kinds(lab)

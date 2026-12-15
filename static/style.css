@@ -685,7 +685,7 @@ body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px
   body:not(.host) .brandIcon { width: 24px; height: 24px; margin: 0; }
   body:not(.host) .transport { gap: 3px; }
   body:not(.host) .mslider.vol { width: 44px; }
-  body:not(.host) .zoomSel { width: 56px; }
+  body:not(.host) .zoomSel { width: 66px; }   /* 'Zoom' and the arrow: 56 px cut the word */
 }
 /* #644 finding 4: the top bar of a DAW panel is one row down to 1000 px. Under 1500 px the handle shows its label over its state text (two lines of 12 px = 28 px, the target
    stays above 24 px) and the drop hint (owner rule: hard to miss, never hidden) breaks into two lines of the same height. The sizes are for body.host only. */
