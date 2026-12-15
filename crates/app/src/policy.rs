@@ -36,11 +36,14 @@ pub enum Mark {
     Rescue,
     /// A stage 8 tom stroke.
     Stage8,
+    /// #706: the engineer confirmed the doubtful hit (key Y). Carried with the hit, read by no gate: no export
+    /// byte depends on it. A move, a velocity edit or a restore of the hit takes it off.
+    Reviewed,
 }
 
 impl Mark {
     /// Every mark, in the order of the enum.
-    pub const ALL: [Mark; 10] = [
+    pub const ALL: [Mark; 11] = [
         Mark::Cut,
         Mark::Bleed,
         Mark::Filtered,
@@ -51,6 +54,7 @@ impl Mark {
         Mark::Roll,
         Mark::Rescue,
         Mark::Stage8,
+        Mark::Reviewed,
     ];
 
     /// The event key of the mark.
@@ -67,6 +71,7 @@ impl Mark {
             Mark::Roll => "roll",
             Mark::Rescue => "rescue",
             Mark::Stage8 => "stage8",
+            Mark::Reviewed => "reviewed",
         }
     }
 }
@@ -258,7 +263,8 @@ mod tests {
                 "learned",
                 "roll",
                 "rescue",
-                "stage8"
+                "stage8",
+                "reviewed"
             ]
         );
         let states = [
@@ -312,7 +318,7 @@ mod tests {
                 rows += 1;
             }
         }
-        assert_eq!(rows, 70, "10 marks x 7 states");
+        assert_eq!(rows, 77, "11 marks x 7 states");
         // the order is part of the bytes: a present key keeps its place, a new one goes last,
         // a cleared one leaves the others in order
         let mut e = json!({"t": 1.0, "cut": false, "z": 2});

@@ -23,6 +23,7 @@ function normEvents(d){
     if (e.filtered) o.filtered = true;   // P4-6c: the Learn filter took it out of the output (a grey hit)
     if (e.edited) o.edited = true;   // P4-14 fix round: restored from the bleed mark, kept by a re-pick or Re-analyze
     if (e.keep) o.keep = true;   // #242: the user keeps the hit in the output (Toggle Hit Active)
+    if (e.reviewed) o.reviewed = true;   // #706: the engineer confirmed the doubtful hit (Y); stored with the hit
     if (e.deactivated) o.deactivated = true;   // #242: the user took the hit out of the output (Toggle Hit Active)
     return o; }).sort((a, b) => a.t - b.t);   // P3-14d: hitsIn searches them by time (the service sends them sorted)
 }
