@@ -212,7 +212,7 @@ HT.noteOutside = function () {
   const n = HT.on() ? HT.outsideCount() : 0, d = HT.on() ? HT.dropped : 0;
   if (!n && !d) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement("span"); el.id = "hostOutsideNote"; el.style.color = "#8a93a3"; el.title = "Hits that lie outside every clip of their DAW track are kept but not shown, and they are not in the files of the export. A DAW track that has no row of its own (its source is the first source of an earlier track) is counted too"; const st = document.getElementById("stSel"); st.parentNode.insertBefore(el, st.nextSibling); }
-  el.textContent = (n ? ` · ${n} ${n === 1 ? "hit" : "hits"} outside every clip` : "") + (d ? ` · ${d} DAW ${d === 1 ? "track" : "tracks"} not shown` : "");
+  el.textContent = [n ? `${n} ${n === 1 ? "hit" : "hits"} outside every clip` : "", d ? `${d} DAW ${d === 1 ? "track" : "tracks"} not shown` : ""].filter(Boolean).join(" · ");   // #704: a separator only between two visible parts; the one before the first is the CSS of the note, and only after a visible #stSel
 };
 /* #652 finding 1: the info line of a selected hit in a DAW. The first values are the song position: the bar (when the host gave a tempo map: the
    bars and beats of the DAW) and the song seconds; the position in the audio file follows with the label "In file", and the sample field is the

@@ -423,6 +423,54 @@ def test_host_the_drop_hint_and_the_delivery_handles(host):
     host.evaluate("() => { DLV.st = null; DLV.paint(); }")
 
 
+HIDES_JS = """() => {
+  const h = document.getElementById('dlvFirst'); if (!h) return ['no hint'];
+  const r = h.getBoundingClientRect(), out = [];
+  const hit = (el, what) => { const b = el.getBoundingClientRect(); if (b.width && b.height && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) out.push(what); };
+  for (const sel of ['#overview', '#ruler', '#rulerRow .thead']) { const e = document.querySelector(sel); if (e) hit(e, sel); }
+  for (const e of document.querySelectorAll('#topbar button, #topbar input, #topbar select, #topbar .dlvBar, #statusbar span, #statusbar a, #statusbar button, .track .thead, .track .tname, .track button')) {
+    if (e.getClientRects().length) hit(e, (e.id ? '#' + e.id : e.tagName.toLowerCase() + '.' + e.className));
+  }
+  return out;
+}"""
+
+
+@hosted
+def test_host_the_first_use_hint_hides_no_ruler_label_and_no_control(host):
+    """#704 finding 2: the hint lay under the handle on the overview and the ruler (bar numbers). It must touch no ruler, no overview, no control."""
+    host.evaluate("p => { HT.take(p); }", rows_payload())
+    host.evaluate("""() => { DLV.fault = ''; DLV.hintGone = false;
+      B.deliverTake = async items => ({ files: items.map((it, i) => '/x/' + it.row + '_' + it.kind + i) }); B.deliverWant = async kind => null; DLV.init(); }""")
+    host.evaluate("p => DLV.take(p)", deliver_payload())
+    host.wait_for_selector("#dlvFirst", state="visible")
+    settle(host)
+    # the planted case: the old place (under the handle) must be found, so the check can fire
+    host.evaluate("""() => { const h = document.getElementById('dlvFirst'), b = document.querySelector('#dlvBar .dlvTop').getBoundingClientRect();
+      h.style.top = Math.round(b.bottom + 6) + 'px'; h.style.left = Math.round(b.left) + 'px'; }""")
+    assert host.evaluate(HIDES_JS), "the old place (under the handle) hides the overview or the ruler: the check must find it"
+    host.evaluate("() => { DLV.hintFirst(); }")
+    assert host.evaluate(HIDES_JS) == [], "the hint hides a ruler label, the overview or a control"
+    assert host.evaluate("() => { const r = document.getElementById('dlvFirst').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; }")
+    check(host, "host-drop-hint-place", host.wh)
+    host.evaluate("() => DLV.hintDone()")
+
+
+@hosted
+def test_host_the_status_line_note_has_no_leading_separator(host):
+    """#704 finding 1: the note of the status line began with a dot although no text stood before it (#stSel is empty in a DAW)."""
+    host.evaluate("p => { HT.take(p); }", rows_payload())
+    host.wait_for_selector("#hostOutsideNote")
+    settle(host)
+    note = host.evaluate("""() => { const e = document.getElementById('hostOutsideNote'); return { text: e.textContent, before: getComputedStyle(e, '::before').content }; }""")
+    assert not note["text"].strip().startswith("·"), note
+    assert note["before"] in ("none", "normal", '""'), note   # nothing visible stands before it: no separator
+    check(host, "host-status-note", host.wh)
+    # the planted case: a visible text before the note makes the separator show (the rule can fire)
+    host.evaluate("() => { const s = document.getElementById('stSel'); s.textContent = 'Kick In'; s.classList.add('live'); }")
+    assert "·" in host.evaluate("() => getComputedStyle(document.getElementById('hostOutsideNote'), '::before').content")
+    host.evaluate("() => { const s = document.getElementById('stSel'); s.classList.remove('live'); }")
+
+
 @hosted
 def test_host_the_inspector_with_every_fold_open(host):
     host.evaluate("""n => { setInspector(true, false); for (const k of INS_SEC_ORDER) INSSEC.open[k] = true; setSelTrack(n); syncInspector(true); insSecApply(); }""", LONG_TRACK)

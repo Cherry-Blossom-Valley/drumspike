@@ -371,16 +371,16 @@ function lnRowNote() {   // the status line: a file that joined the DAW track la
     const st = document.getElementById("hostOutsideNote") || document.getElementById("stSel"); st.parentNode.insertBefore(el, st.nextSibling);
   }
   const link = (cls, text, fn) => Object.assign(document.createElement("a"), { href: "#", className: cls, textContent: text, onclick: ev => { ev.preventDefault(); fn(); } });
-  const parts = [];
+  const parts = [], sep = () => parts.length ? " · " : "";   // #704: a separator only between two parts; the one before the first is the CSS of the note
   const files = new Set(plain.map(g => g.to)).size;
   if (plain.length) {
     const text = files === 1 ? lnGapText(plain[0]) : `${files} audio files of this DAW track do not follow its Learn marks yet`;
-    parts.push(document.createTextNode(` · ${text} `), link("hostLearnApply", "Apply", () => lnApplyRow()));
+    parts.push(document.createTextNode(`${sep()}${text} `), link("hostLearnApply", "Apply", () => lnApplyRow()));
   }
   if (refused.length) {
-    parts.push(document.createTextNode(` · ${refused.map(lnGapText).join("; ")} `), link("hostLearnForce", "Apply anyway", () => lnApplyRow(true)));
+    parts.push(document.createTextNode(`${sep()}${refused.map(lnGapText).join("; ")} `), link("hostLearnForce", "Apply anyway", () => lnApplyRow(true)));
   }
-  for (const n of unused) parts.push(document.createTextNode(` · ${lnFileText(n)} holds copies that its recipe cannot use`));
+  for (const n of unused) parts.push(document.createTextNode(`${sep()}${lnFileText(n)} holds copies that its recipe cannot use`));
   el.replaceChildren(...parts);
   el.title = "A Learn mark is copied to the other audio files of its DAW track when it is made. A file that came to the track later has no copy. Apply copies the marks to it (one undo step). A copy that would take out or add many hits is not applied until you say Apply anyway"
     + (files > 1 ? ". " + plain.map(lnGapText).join("; ") : "");
