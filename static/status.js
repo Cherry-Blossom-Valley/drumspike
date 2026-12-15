@@ -55,6 +55,7 @@ function hitNo(track, index) {
   return `${index + 1}/${S.events[track].length}`;
 }
 function updateStatus() {   // P3-14b: the status bar is short; the info line has the details
+  rqCountSoon();   // #697: the review counter follows the hits
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
   $("#stSel").classList.remove("live");   // #688: the selection text is the info line's; #stSel shows only the live text of a drag (class live)

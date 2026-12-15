@@ -752,3 +752,7 @@ body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { col
 #insParams .pVelRow .pctl { flex-wrap: wrap; }
 #insParams .pVelRow .stepper input[type=number] { width: 56px; }
 #insParams .insMixSlot .insMix { margin: 0; }
+
+/* #697 */
+#stReview { flex: none; font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--warn); border-radius: 9px; color: var(--warn); font-variant-numeric: tabular-nums; }
+#stReview.done { border-color: var(--learn-this); color: var(--learn-this); }

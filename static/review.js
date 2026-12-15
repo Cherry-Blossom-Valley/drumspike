@@ -80,7 +80,7 @@ async function rqQueue() {   // [{track, e, c}], lowest confidence first; ties b
   for (const n of S.order) {
     if (!S.tracks[n] || S.tracks[n].follows || !(S.events[n] || []).length || hostDawHidden(n)) continue;   // #562: not a hidden track; a follower's hits are its source's; #555: a merged source is walked with its DAW track
     const rs = await rqRatings(n);
-    S.events[n].forEach((e, i) => { if (rs[i] && rs[i].doubt && (!HT.on() || HT.songTime(n, e.t) !== null)) q.push({ track: n, e, c: rs[i].c }); });   // #555: a hit in no clip is not in the song
+    S.events[n].forEach((e, i) => { if (rs[i] && rs[i].doubt && !rqIsOk(n, e) && (!HT.on() || HT.songTime(n, e.t) !== null)) q.push({ track: n, e, c: rs[i].c }); });   // #555: a hit in no clip is not in the song
   }
   return q.sort((a, b) => a.c - b.c || a.e.t - b.e.t || S.order.indexOf(a.track) - S.order.indexOf(b.track));
 }
@@ -94,12 +94,77 @@ async function reviewStep(dir) {   // Hits > Next Doubtful Hit (dir 1), Previous
   const i = at < 0 ? (dir > 0 ? 0 : q.length - 1) : at + dir;
   if (i >= q.length) { setMsg("no more doubtful hits"); return; }
   if (i < 0) { setMsg("no earlier doubtful hits"); return; }
-  const p = q[i];
+  rqSelect(q[i]);
+  setMsg(`doubtful hit ${i + 1} of ${q.length}`);
+}
+function rqSelect(p) {   // select a queue item, put the playhead on it and scroll to it
   S.sel = { track: p.track, index: S.events[p.track].indexOf(p.e) };
   S.playhead = HT.on() ? HT.songTime(p.track, p.e.t) : snapSample(p.e.t, p.track);   // #555: the playhead is song time, not snapped
   centerOn(S.playhead);
   updateStatus();
-  setMsg(`doubtful hit ${i + 1} of ${q.length}`);
+}
+/* #697: the look and the counter. A doubtful hit that no one confirmed draws dashed with a hollow diamond (wave.js, rqState);
+   Y (reviewOk) confirms the selected one and selects the next. A confirmation lives in the page for the open project, keyed by
+   track and rqKey, so an edit of the hit (a new key) makes it doubtful again. It changes no hit and no detection result.
+   The ratings come from the same service answer as the queue; a track with unrated hits is asked once from the draw. */
+RQ.ok = { sid: null, set: new Set() }; RQ.busy = {}; RQ.cool = {}; RQ.timer = 0;
+function rqIsOk(n, e) { return RQ.ok.sid === S.sid && RQ.ok.set.has(`${n}|${rqKey(e)}`); }
+function rqState(n, e) {   // "doubt" (to review), "ok" (confirmed), "" (sure), null (not rated yet: the draw asks the service)
+  const a = RQ.at.get(e);
+  if (!a || a.key !== rqKey(e)) return null;
+  return a.r && a.r.doubt ? (rqIsOk(n, e) ? "ok" : "doubt") : "";
+}
+function rqPrime(n) {   // rate the hits of a track once, then draw them and count again
+  if (RQ.busy[n] || (RQ.cool[n] || 0) > performance.now() || !S.sid || !B.confidence) return;
+  RQ.busy[n] = true;
+  const sid = S.sid;
+  rqRatings(n).then(() => {
+    if (sid !== S.sid) return;
+    drawHits(HT.on() ? HT.homeFor(n) : n);
+    rqCountSoon();
+  }, () => { RQ.cool[n] = performance.now() + 5000; }).finally(() => { RQ.busy[n] = false; });
+}
+function rqCount() {   // {done, total} of the doubtful hits of the rated tracks (the queue's rules)
+  let done = 0, total = 0;
+  for (const n of S.order) {
+    if (!S.tracks[n] || S.tracks[n].follows || hostDawHidden(n)) continue;
+    for (const e of S.events[n] || []) {
+      if (rqState(n, e) === null) { rqPrime(n); break; }
+      const st = rqState(n, e);
+      if (st && (!HT.on() || HT.songTime(n, e.t) !== null)) { total++; if (st === "ok") done++; }
+    }
+  }
+  return { done, total };
+}
+function rqCountSoon() {   // debounced: the counter in the status bar, "3 / 12"
+  if (RQ.timer) return;
+  RQ.timer = setTimeout(() => {
+    RQ.timer = 0;
+    const el = document.getElementById("stReview"); if (!el) return;
+    const c = S.sid ? rqCount() : { done: 0, total: 0 };
+    el.classList.toggle("hidden", !c.total);
+    el.classList.toggle("done", c.total > 0 && c.done === c.total);
+    el.textContent = c.total ? `${c.done} / ${c.total}` : "";
+  }, 120);
+}
+async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the next doubtful hit is selected (without a doubtful selection: the first)
+  if (!S.sid) return;
+  let q;
+  try { q = await rqQueue(); } catch (err) { setMsg(`review queue: ${errText(err)}`, "error"); return; }
+  const cur = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
+  const at = cur ? q.findIndex(p => p.e === cur) : -1;
+  if (at >= 0) {
+    if (trainingOn()) await confirmHit();   // #354: Training Mode also logs the review
+    if (RQ.ok.sid !== S.sid) RQ.ok.set = new Set();
+    RQ.ok.set.add(`${q[at].track}|${rqKey(cur)}`);
+    RQ.ok.sid = S.sid;
+    drawHits(HT.on() ? HT.homeFor(q[at].track) : q[at].track);
+    q = await rqQueue();
+  }
+  rqCountSoon();
+  const nx = at >= 0 ? (q[at] || q[0]) : q[0];   // the one after the confirmed hit, else the first left
+  if (!nx) { setMsg(at >= 0 ? "all doubtful hits reviewed" : "no doubtful hits"); return; }
+  rqSelect(nx);
 }
 function rqWhy(e) {   // the info line text of a doubtful hit whose rating is current, else ""
   const a = e && RQ.at.get(e);

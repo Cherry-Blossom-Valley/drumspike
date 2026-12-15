@@ -366,6 +366,7 @@ function hitsIn(evs, t0, t1, skip) {
 }
 function dragSkip(name) { return hitDrag && hitDrag.track === name ? hitDrag.index : -1; }
 /* Event lines drawn through BOTH lanes: handle in spike lane, continuation in wave lane. */
+let DOUBT_COLOR = null;   // #697: read from --warn at the first draw (app.js defines CSS_TOKEN after this file)
 function drawEventLines(canvas, name) {
   const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
   const isSpike = canvas.classList.contains("spike");
@@ -381,6 +382,8 @@ function drawEventLines(canvas, name) {
   // soft dark halo, so the position reads on any colour without glare (white at 85 % was too bright for the owner).
   // Manual hits stay magenta, the selected hit yellow. Three passes: the halos in one path, then the lines per colour.
   const groups = new Map();   // colour -> [x, ...]
+  const doubts = [];   // #697: x of the doubtful hits that no one confirmed yet
+  let unrated = null;
   let sel = null;
   const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad, S.view.t1 + pad, hitDrag)
     : hitsIn(events, S.view.t0 - pad, S.view.t1 + pad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
@@ -391,8 +394,11 @@ function drawEventLines(canvas, name) {
     const t0 = ev.t;
     const pv = lnPreview(src, ev);   // P4-6c: a threshold drag shows the grey of the live threshold
     const evGrey = pv === null ? hgIsCut(ev) : pv || hgCutOnly(ev);
-    if (S.sel && S.sel.track===src && S.sel.index===i) { sel = { x, i, n: evs.length, no: hitNo(src, i), grey: evGrey }; continue; }   // #175: a selected deactivated hit keeps its state visible
+    const rq = evGrey || (S.tracks[src] || {}).follows ? "" : rqState(src, ev);   // #697
+    if (rq === null) unrated = src;
+    if (S.sel && S.sel.track===src && S.sel.index===i) { sel = { x, i, n: evs.length, no: hitNo(src, i), grey: evGrey, doubt: rq === "doubt" }; continue; }   // #175: a selected deactivated hit keeps its state visible
     const lnNot = lnNotOf(src);
+    if (rq === "doubt") { doubts.push(x); continue; }
     const notTint = !evGrey && lnNot && lnNot.length && lnNear(lnNot, t0);   // marked "not", still in the output (filter off, or an edited hit)
     const c = evGrey ? HG_GREY : notTint ? LN_NOT_TINT : (isManual(ev) || ev.edited) ? MANUAL_COLOR : (isSpike ? color : "#cdd3de");   // P4-3: a cut hit is grey; P4-6c: so is a hit the Learn filter took out; a "not" example still in the output is tinted; P4-40f: a hand velocity keeps the manual colour
     (groups.get(c) || groups.set(c, []).get(c)).push(x);
@@ -406,6 +412,7 @@ function drawEventLines(canvas, name) {
   ctx.lineWidth = 3; ctx.strokeStyle = "#000"; ctx.globalAlpha = isSpike ? 0.5 : 0.4;
   ctx.beginPath();
   for (const xs of groups.values()) for (const x of xs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+  for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   if (sel) { ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x, H); }
   ctx.stroke();
   ctx.lineWidth = 1; ctx.globalAlpha = isSpike ? 1 : 0.6;
@@ -415,6 +422,13 @@ function drawEventLines(canvas, name) {
     ctx.stroke();
     if (isSpike) { ctx.fillStyle = c; for (const x of xs) { ctx.beginPath(); ctx.moveTo(x-4, 0); ctx.lineTo(x+4, 0); ctx.lineTo(x, 7); ctx.closePath(); ctx.fill(); } }
   }
+  if (doubts.length) {   // #697: a doubtful hit is a dashed line in the warning colour and, in the spike lane, a hollow diamond: it reads at a glance, with no text
+    ctx.strokeStyle = DOUBT_COLOR || (DOUBT_COLOR = CSS_TOKEN("--warn", "#e8c547")); ctx.lineWidth = 1.5; ctx.globalAlpha = 1; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x, H); } ctx.stroke();
+    ctx.setLineDash([]); ctx.lineWidth = 1.5;
+    if (isSpike) { ctx.beginPath(); for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x + 5, 6); ctx.lineTo(x, 12); ctx.lineTo(x - 5, 6); ctx.closePath(); } ctx.stroke(); }
+  }
+  if (unrated) rqPrime(unrated);   // #697: hits that the review queue has not rated yet: ask once, then draw again
   if (sel) {
     ctx.globalAlpha = 1;
     if (sel.grey) {   // #175: a selected deactivated hit stays visibly deactivated: the line dashed and grey, the marker in the deactivated colour, the selection ring yellow
@@ -432,7 +446,10 @@ function drawEventLines(canvas, name) {
       }
     } else {
       ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 2;
+      if (sel.doubt) ctx.setLineDash([3, 3]);   // #697: a selected doubtful hit keeps the doubtful shape (dashed line, diamond)
       ctx.beginPath(); ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x, H); ctx.stroke();
+      ctx.setLineDash([]);
+      if (sel.doubt && isSpike) { ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x + 5, 6); ctx.lineTo(sel.x, 12); ctx.lineTo(sel.x - 5, 6); ctx.closePath(); ctx.stroke(); }
       if (isSpike) {
         ctx.fillStyle = "#ffe066";
         ctx.beginPath(); ctx.moveTo(sel.x-4, 0); ctx.lineTo(sel.x+4, 0); ctx.lineTo(sel.x, 7); ctx.closePath(); ctx.fill();
