@@ -739,3 +739,10 @@ body.host .hostCount { display: none; }
 body.host.hostStrip .hostState { margin-top: 0; padding: 1px 6px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.host.hostStrip #topbar { padding: 1px 6px; }
 body.host.hostStrip #topbar .btn.icon { height: 26px; }
+
+/* #700 */
+body.host .thead .roleOpen { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 0; margin: 0 4px 0 0; vertical-align: -2px; border: 0; background: none; color: var(--warn, #e0a030); cursor: pointer; }
+body.host .thead .roleOpen svg { width: 12px; height: 12px; display: block; }
+body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { color: var(--text); }
+.dlvFirst { position: fixed; z-index: 55; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; background: var(--accent); color: var(--ink); font-size: 12px; font-weight: 700; line-height: 16px; white-space: nowrap; pointer-events: none; box-shadow: 0 3px 10px rgba(0, 0, 0, .4); }
+.dlvFirst .dlvDropI { width: 14px; height: 14px; }

@@ -99,7 +99,7 @@ function buildTrackDOM() {
     const tn = row.querySelector(".tname");   // C1: name as text node — no HTML injection
     const nm = document.createElement("span"); nm.className = "tnm"; nm.textContent = trackLabel(name); nm.title = trackLabel(name);   // #558: a host shows the name of its track; the key stays the name
     tn.appendChild(nm);
-    if (hostMode()) hostNoteTip(row, t);   // #652, #689
+    if (hostMode()) { hostNoteTip(row, t); hostRoleOpenPaint(row, name); }   // #652, #689, #700
     else row.querySelector(".thead").addEventListener("mouseenter", ev => { ev.currentTarget.title = headTip(name); });   // #688: role, note and follow are in the tooltip, not in a line
     setHeadIcon(row, t.role);   // 0.9.3: the role icon left of the name
     // P3-14c: the header is compact; the 🔗 badge and the hit counts are in the Inspector (source state, Detected, Edited)
@@ -307,6 +307,21 @@ function hostNoteTip(row, t) {
   const el = row.querySelector(".tnote");
   if (el && el.title !== tip) el.title = tip;
 }
+/* #700: a DAW track whose role is still open (tracks_get: role_open) shows a state in the row header: a ring before the role line, no sentence. One click opens
+   the role choice of the Inspector (hostOpenRole). The ring goes when a role is set. The tooltip says what it is. */
+function hostRoleOpenPaint(row, name) {
+  const t = S.tracks[name], note = row.querySelector(".tnote");
+  if (!t || !note) return;
+  let b = note.querySelector(".roleOpen");
+  row.classList.toggle("roleIsOpen", !!t.role_open);
+  if (!t.role_open) { if (b) b.remove(); return; }
+  if (b) return;
+  b = document.createElement("button"); b.type = "button"; b.className = "roleOpen";
+  b.title = "Role open: the name gave no role. Click to choose it."; b.setAttribute("aria-label", `Choose the role of ${trackLabel(name)}`);
+  b.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6" cy="6" r="4"/><path d="M6 4v2.4M6 8v.1" stroke-linecap="round"/></svg>';
+  b.onclick = ev => { ev.stopPropagation(); hostOpenRole(name); };
+  note.prepend(b);
+}
 function roleLineText(t) { return `${t.role} · ${nameFromNote(t.note)} (${t.note})` + (t.follows ? ` · follows ${trackLabel(t.follows)}` : ""); }
 function followerLocked(name) {   // true (with the message) when the track's hits are derived from another track
   const t = S.tracks[name];
@@ -319,7 +334,7 @@ function refreshHeadRole(name) {   // the role line of the header, and the Inspe
   if (row && t) {
     setHeadIcon(row, t.role);   // 0.9.3: a role change swaps the icon at once
     row.querySelector(".nnote").textContent = nameFromNote(t.note);
-    if (hostMode()) hostNoteTip(row, t);   // #689: no number in brackets in the header (role and note name); the number is in the tooltip with the count
+    if (hostMode()) { hostNoteTip(row, t); hostRoleOpenPaint(row, name); }   // #700; #689: no number in brackets in the header (role and note name); the number is in the tooltip with the count
     row.querySelector(".tfollow").textContent = t.follows ? ` · follows ${trackLabel(t.follows)}` : "";   // textContent: a track name is data
     row.classList.toggle("follower", !!t.follows);
   }
@@ -342,7 +357,7 @@ async function refreshTrackMeta() {   // after an analysis: the params the retry
     for (const [n, t] of Object.entries(r.tracks || {})) {
       if (!S.tracks[n]) continue;
       if (t.params) S.tracks[n].params = t.params;
-      S.tracks[n].follows = t.follows || null; S.tracks[n].n_events = t.n_events;
+      S.tracks[n].follows = t.follows || null; S.tracks[n].n_events = t.n_events; S.tracks[n].role_open = !!t.role_open;   // #700
       if (t.layer) { S.tracks[n].layer = t.layer; S.tracks[n].layer_status = t.layer_status; } else { delete S.tracks[n].layer; delete S.tracks[n].layer_status; }   // P4-7c: agent commands change them too
       if (t.sampler) S.tracks[n].sampler = t.sampler; else delete S.tracks[n].sampler;
       refreshHeadRole(n);
@@ -643,6 +658,7 @@ async function setTrackRole(name, role, apply = {}) {   // apply: {note?, source
   trackColors(S.tracks);
   S.tracks[name].note = r.note;
   S.tracks[name].role_source = r.role_source;
+  S.tracks[name].role_open = (role === "other" || !role) && !r.role_source;   // #700: the rule of the service (editor.rs add_display_names): a set source closes it
   S.tracks[name].role_match = apply.source === "user" || apply.source === "audio" ? null : (apply.role_match ?? S.tracks[name].role_match ?? null);
   const steps = [{ type: "role", sid, track: name, before: r.previous, after: { role, note: r.note, role_source: r.role_source, role_match: S.tracks[name].role_match } }];
   let refused = null;
