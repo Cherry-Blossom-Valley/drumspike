@@ -207,7 +207,6 @@
     {"id":"prev_hit_all","menu":"prev_hit_all","title":"Previous Hit on All Tracks","menu_key":"Control+Option+Tab","page_keys":["Shift+N","Control+Cmd+L"],"cubase":["B"]},
     {"id":"review_next","menu":"review_next","title":"Next Doubtful Hit","menu_key":null,"page_keys":["D"],"cubase":null},
     {"id":"review_prev","menu":"review_prev","title":"Previous Doubtful Hit","menu_key":null,"page_keys":["Shift+D"],"cubase":null},
-    {"id":"review_ok","menu":null,"title":"Confirm Doubtful Hit and Go to the Next","menu_key":null,"page_keys":["Y"],"cubase":null},
     {"id":"audition","menu":"audition","title":"Audition Hit","menu_key":null,"page_keys":["A","Shift+A"],"cubase":["Option+A","Option+Shift+A"]},
     {"id":"toggle_hit_active","menu":"toggle_hit_active","title":"Toggle Hit Active","menu_key":null,"page_keys":["X"],"cubase":null},
     {"id":"confirm_hit","menu":"confirm_hit","title":"Confirm Hit","menu_key":null,"page_keys":[],"cubase":null},
@@ -238,7 +237,8 @@
     {"id":"nudge_value_up","menu":null,"title":"Nudge Value Up","menu_key":null,"page_keys":["Option+Cmd+NumpadPlus"],"cubase":[]},
     {"id":"nudge_value_down","menu":null,"title":"Nudge Value Down","menu_key":null,"page_keys":["Option+Cmd+NumpadMinus"],"cubase":[]},
     {"id":"zoom_keep","menu":null,"title":"Keep the Zoom","menu_key":null,"page_keys":["Option+Shift+E"],"cubase":[]},
-    {"id":"deselect","menu":null,"title":"Deselect the Hit","menu_key":null,"page_keys":["Escape"],"cubase":null}
+    {"id":"deselect","menu":null,"title":"Deselect the Hit","menu_key":null,"page_keys":["Escape"],"cubase":null},
+    {"id":"review_ok","menu":null,"title":"Confirm Doubtful Hit and Go to the Next","menu_key":null,"page_keys":["Y"],"cubase":null}
   ],
   "modes": [
     {"modes":"follow","items":[["smooth","follow_smooth"],["page","follow_page"],["off","follow_off"]]},

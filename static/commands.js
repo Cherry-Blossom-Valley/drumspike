@@ -224,7 +224,7 @@ function setNudge(units) {   // #698: every hit of the set by units x the nudge 
         step: { type: "move-many", track: src, list } };
     });
   });
-  return edMany(`Nudge ${hsetCount()} Hits`, jobs).then(ok => { if (ok) setMsg(`nudged ${hsetCount()} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
+  return edMany(`Nudge ${hsetCount()} Hits`, jobs).then(ok => { if (ok) setMsg(`Nudged ${hsetCount()} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
 }
 /* P3-20a (A1 p. 28 "Change Nudge value"): the nudge value of the arrow, comma and period keys. 1, 10, 100 samples, 1 ms, 10 ms
    (ms at the rate of the hit's track, rounded to a sample, at least one). A view setting (app setting "nudge_value"). */
