@@ -405,7 +405,7 @@ def test_hits_outside_every_clip_are_counted_in_the_status_line(host):
     take(host, rows_payload())
     note = lambda: host.evaluate("() => { const e = document.getElementById('hostOutsideNote'); return e ? e.textContent.trim() : null; }")
     # the second source has a clip from 1.0 s: its hit at 0.5 s is in no clip of the row
-    assert note() == "· 1 hit outside every clip"
+    assert note() == "1 hit outside every clip"
     full = rows_payload(2)
     full["rows"][0]["clips"][1]["a"] = 0.0
     take(host, full)

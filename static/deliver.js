@@ -106,7 +106,7 @@ DLV.banner = function (on) {
   b.style.top = (tb ? Math.round(tb.getBoundingClientRect().bottom) + 6 : 40) + "px";
   document.body.appendChild(b);
 };
-/* #700: the first-use hint: shown under the toolbar handle while it is ready and no drag has started; DLV.hintGone ends it for this page. */
+/* #700: the first-use hint: shown while it is ready and no drag has started; DLV.hintGone ends it for this page. */
 DLV.hintGone = false;
 DLV.hintDone = function () { DLV.hintGone = true; const e = document.getElementById("dlvFirst"); if (e) e.remove(); };
 DLV.hintFirst = function () {
@@ -119,8 +119,9 @@ DLV.hintFirst = function () {
     const t = document.createElement("span"); t.textContent = DLV_FIRST; el.appendChild(t);
     document.body.appendChild(el);
   }
-  const b = h.getBoundingClientRect();
-  el.style.top = Math.round(b.bottom + 6) + "px"; el.style.left = Math.max(4, Math.min(Math.round(b.left), innerWidth - el.offsetWidth - 4)) + "px";   // under the handle, kept inside the window
+  // #704: the hint lies on the lower right of the lanes, above the status line: under the handle it hid the overview and the bar numbers of the ruler
+  const sb = document.getElementById("statusbar"), top = sb ? sb.getBoundingClientRect().top : innerHeight;
+  el.style.top = Math.max(4, Math.round(top - el.offsetHeight - 10)) + "px"; el.style.left = Math.max(4, innerWidth - el.offsetWidth - 14) + "px";
 };
 /* #679: the end of the banner after a drag. The drag call answers when the system drag STARTS (the plugin) or when it ends (the app): the page
    cannot see the drop. The banner stays until the pointer is back in the page with no button down, Escape, or 30 s. */

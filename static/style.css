@@ -778,3 +778,5 @@ body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { col
 #stReview.done { border-color: var(--learn-this); color: var(--learn-this); }
 /* #698 */
 #hitBox { position: fixed; z-index: 30; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(255, 224, 102, 0.9); background: rgba(255, 224, 102, 0.1); }
+/* #704: the notes of the status line in a DAW start with no separator; a dot before a note shows only when a visible text precedes it (the live text of #stSel, or the note before) */
+#stSel.live ~ #hostOutsideNote::before, #stSel.live ~ #hostLearnNote::before, #hostOutsideNote ~ #hostLearnNote::before { content: " · "; }
