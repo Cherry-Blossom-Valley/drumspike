@@ -20,8 +20,8 @@ function lyHTML() {
   return `
       <div class="prow">
         <div class="pctl pctlWide lyCol">
-          <div class="lyZone" title="Drop a WAV or AIFF one-shot here. It plays at every hit of this track, onset on the hit.">
-            <span class="lyFile">no one-shot</span>
+          <div class="lyZone" title="Drop a WAV or AIFF sample (one short sound) here. It plays at every hit of this track, onset on the hit.">
+            <span class="lyFile">no sample</span>
             <span class="lyBtns"><button type="button" class="btn mini lyChoose">Choose…</button><button type="button" class="btn mini lyRemove" title="Remove the layer of this track">Remove</button></span>
           </div>
           <span class="phint lyInfo"></span>
@@ -31,21 +31,21 @@ function lyHTML() {
         <div class="pctl pctlWide lyCol">
           <div class="lyViewHead">
             <span class="lyViewTitle">Onset</span>
-            <span class="lyBtns"><button type="button" class="btn mini lyPlay" title="Hear the one-shot once from its first sample">Play one-shot</button><button type="button" class="btn mini lyReset" title="Put the onset line back on the measured onset">Reset onset</button></span>
+            <span class="lyBtns"><button type="button" class="btn mini lyPlay" title="Hear the sample once from its first sample">Play sample</button><button type="button" class="btn mini lyReset" title="Put the onset line back on the measured onset">Reset onset</button></span>
           </div>
-          <span class="phint lyViewHint">Drag the line (the handle at its top) to set the moment the one-shot sounds on each hit.</span>
+          <span class="phint lyViewHint">Drag the line (the handle at its top) to set the moment the sample sounds on each hit.</span>
           <span class="phint lyViewInfo"></span>
-          <div class="lyViewWrap" title="First 200 ms of the one-shot. Drag the line to set the onset; drag the wave to pan, wheel to zoom.">
+          <div class="lyViewWrap" title="First 200 ms of the sample. Drag the line to set the onset; drag the wave to pan, wheel to zoom.">
             <canvas class="lyView"></canvas>
           </div>
         </div>
       </div>
       <div class="prow lyRow">
-        <label>Play ${info("Hear the one-shot at every hit while the session plays. The render does not depend on it.")}</label>
+        <label>Play ${info("Hear the sample at every hit while the session plays. The render does not depend on it.")}</label>
         <div class="pctl"><input type="checkbox" class="lyOn"></div>
       </div>
       <div class="prow lyRow">
-        <label>Level ${info("The level of the one-shot in dB (-60 to +12), before the velocity curve.")}</label>
+        <label>Level ${info("The level of the sample in dB (-60 to +12), before the velocity curve.")}</label>
         <div class="pctl"><input type="number" class="lyLevel" min="-60" max="12" step="0.5" value="0"><span class="punit">dB</span></div>
       </div>
       <div class="prow lyRow">
@@ -57,11 +57,11 @@ function lyHTML() {
         <div class="pctl"><select class="lyCurve"><option value="db">dB</option><option value="linear">linear</option><option value="fixed">fixed</option></select><input type="number" class="lyRange" min="0" max="96" step="1" value="24"><span class="punit lyRangeUnit">dB range</span></div>
       </div>
       <div class="prow lyRow">
-        <label>Align ${info("Place each one-shot where its attack best matches the close mic (within 3 ms). Match 0 to 1: info line.")}</label>
+        <label>Align ${info("Place each sample where its attack best matches the close mic (within 3 ms). Match 0 to 1: info line.")}</label>
         <div class="pctl"><input type="checkbox" class="lyAlign"><button type="button" class="btn mini lyMeasure" title="Measure the alignment of every hit now">Measure</button></div>
       </div>
       <div class="prow lyRow"><label></label><div class="pctl"><span class="phint lyAlignInfo"></span></div></div>
-      <div class="pactions lyRow"><button type="button" class="btn lyRender" title="Save the one-shot at every hit as one WAV file, in the rate, length and session position of the track">Render Layer</button></div>
+      <div class="pactions lyRow"><button type="button" class="btn lyRender" title="Save the sample at every hit as one WAV file, in the rate, length and session position of the track">Render Layer</button></div>
       <div class="prow">
         <div class="pctl pctlWide lyCol">
           <div class="smZone" title="Sampler calibration: save the calibration MIDI, bounce the sampler for its note, then load the bounce here or drop it on this zone.">
@@ -69,7 +69,7 @@ function lyHTML() {
             <span class="smBtns"><button type="button" class="btn mini smCal" title="Save the calibration MIDI: one note of this track on a bar line">Calibration MIDI…</button><button type="button" class="btn mini smLoad" title="Load the bounce of the calibration note (WAV or AIFF, from the session start)">Load bounce…</button></span>
           </div>
           <span class="phint smInfo"></span>
-          <span class="smBtns smRow2"><button type="button" class="btn mini smShot" title="Use the loaded bounce as this track's one-shot (with its polarity)">Use as one-shot</button><button type="button" class="btn mini smClear" title="Remove the sampler calibration of this track">Clear</button></span>
+          <span class="smBtns smRow2"><button type="button" class="btn mini smShot" title="Use the loaded bounce as this track's sample (with its polarity)">Use as sample</button><button type="button" class="btn mini smClear" title="Remove the sampler calibration of this track">Clear</button></span>
         </div>
       </div>`;
 }
@@ -88,7 +88,7 @@ function lyShow(name, got) {   // the fields from the track's layer; `got` (an a
   const file = l ? (g && g.file) || String((l.source && (l.source.path || l.source.relative)) || "").split("/").pop() : "";
   // P4-40e: another one-shot resets the view's window and its data
   if (LYV.file[name] !== file) { delete LYV.win[name]; delete LYV.cache[name]; LYV.file[name] = file; }
-  div.querySelector(".lyFile").textContent = l ? file : "no one-shot";
+  div.querySelector(".lyFile").textContent = l ? file : "no sample";
   zone.classList.toggle("set", !!l);
   const st = g && g.status && g.status !== "ok" ? ` · file ${g.status}` : "";
   const eff = l ? (l.onset_set != null ? l.onset_set : l.onset) : 0;
@@ -382,7 +382,9 @@ function smShow(name) {
   const div = $("#insParams"); if (!div || INS.name !== name || !div.querySelector(".smZone")) return;
   const s = smOf(name), zone = div.querySelector(".smZone");
   zone.classList.toggle("set", !!s);
-  div.querySelector(".smFile").textContent = s ? String(s.file || "").split("/").pop() || "bounce" : "no sampler calibration";
+  const smFile = div.querySelector(".smFile");
+  smFile.textContent = s ? String(s.file || "").split("/").pop() || "bounce" : "no sampler calibration";
+  if (s) smFile.title = smFile.textContent; else smFile.removeAttribute("title");   // #689: an ellipsis keeps its full text in the tooltip; the placeholder shows the zone's tooltip
   const cal = SM.last[name];
   div.querySelector(".smInfo").textContent = s ? smText(s) + (s.polarity === "inverted" ? " (the bounce is upside down against the close mic)" : "") :
     cal ? cal.text : "Calibration MIDI…: import it at the session start, bounce the sampler's kit piece for that note, then load the bounce here.";

@@ -210,7 +210,7 @@ def test_the_onset_section_names_its_parts_and_the_cursor_shows_the_drag(app, la
     choose(app, shot_file(shots, "kick.wav"))
     expect(sec.locator(".lyViewTitle")).to_have_text("Onset")
     expect(sec.locator(".lyViewHint")).to_be_visible()
-    expect(sec.locator(".lyPlay")).to_have_text("Play one-shot")
+    expect(sec.locator(".lyPlay")).to_have_text("Play sample")
     expect(sec.locator(".lyReset")).to_have_text("Reset onset")
     expect(sec.locator(".lyInfo")).to_contain_text("measured")
     view(app).scroll_into_view_if_needed()

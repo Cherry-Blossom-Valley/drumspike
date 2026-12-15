@@ -65,7 +65,7 @@ These crates are used exactly as published on crates.io. Their source code is av
 | cfb | 0.14.0 | MIT | MIT | https://github.com/mdsteele/rust-cfb | both |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | MIT | https://github.com/rust-lang/cfg-if | both |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | MIT | https://github.com/chronotope/chrono | both |
-| cookie | 0.18.2 | MIT OR Apache-2.0 | MIT | https://github.com/SergioBenitez/cookie-rs | both |
+| cookie | 0.18.4 | MIT OR Apache-2.0 | MIT | https://github.com/SergioBenitez/cookie-rs | both |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | MIT | https://github.com/servo/core-foundation-rs | both |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | MIT | https://github.com/servo/core-foundation-rs | both |
 | core-graphics | 0.24.0 | MIT OR Apache-2.0 | MIT | https://github.com/servo/core-foundation-rs | both |
@@ -2302,7 +2302,7 @@ limitations under the License.
 
 ### Text 28
 
-Used by: cookie 0.18.2
+Used by: cookie 0.18.4
 
 ~~~~text
 Copyright (c) 2017 Sergio Benitez
@@ -2335,7 +2335,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 29
 
-Used by: cookie 0.18.2
+Used by: cookie 0.18.4
 
 ~~~~text
 Apache License

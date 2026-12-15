@@ -88,8 +88,9 @@ def test_the_delete_key_and_the_other_clicks_keep_their_bindings(app, make_proje
     u0 = js(app, "() => S.undo.length")
     x, y = spike_xy(app, "Kick In", 3.0)
     xe, _ = spike_xy(app, "Kick In", 6.5)
-    app.keyboard.down("Shift"); app.mouse.click(x, y); app.keyboard.up("Shift")       # Shift-click: the playhead
-    assert abs(js(app, "() => S.playhead") - 3.0) < 0.05 and js(app, "() => S.events['Kick In'].length") == 3
+    xs, _ = spike_xy(app, "Kick In", 4.0)                                             # #698: Shift-click on a hit adds it to the selection, so the playhead check is off a hit
+    app.keyboard.down("Shift"); app.mouse.click(xs, y); app.keyboard.up("Shift")      # Shift-click: the playhead
+    assert abs(js(app, "() => S.playhead") - 4.0) < 0.05 and js(app, "() => S.events['Kick In'].length") == 3
     app.keyboard.down("Alt"); app.mouse.click(xe, y); app.keyboard.up("Alt")          # Option-click: adds
     wait_until(lambda: js(app, "() => S.events['Kick In'].length") == 4, msg="Option-click adds")
     app.keyboard.down("Alt"); app.keyboard.down("Shift"); app.mouse.click(xe + 60, y); app.keyboard.up("Shift"); app.keyboard.up("Alt")

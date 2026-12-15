@@ -35,3 +35,6 @@ dist/
 /project/
 app_preview.png
 .DS_Store
+
+# layout audit screenshots (tests/e2e_app/test_layout_no_cut.py)
+out-shots/

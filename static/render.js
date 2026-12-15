@@ -65,6 +65,7 @@ function flushFrame(t) {
     if (FR.sel) FR.tracks.add(FR.sel.split("\u0000")[0]);
     if (S.sel) FR.tracks.add(S.sel.track);
     FR.sel = sk;
+    hsetSync(FR.tracks);   // #698: a box selection ends when the selected hit moves on (Tab, a click)
   }
   if (SP.on && ((FR.flags & (F.VIEW | F.SIZE | F.NEAR | F.GL)) || FR.tracks.size)) spLeave("draw");   // P4-1: back to the frame path
   let f = FR.flags;

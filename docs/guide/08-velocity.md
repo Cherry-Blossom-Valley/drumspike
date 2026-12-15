@@ -11,11 +11,11 @@ session. You shape them in the velocity lane.
 2. Drag a stalk to set one velocity. Drag over a range to draw a line across the hits:
    `Option`-drag draws a straight line, `Cmd`-drag draws freehand. One drag is one undo step.
 3. Drag the bottom border of the lane to resize it.
-4. Shape the whole track in the Inspector. The velocity floor and ceiling set the range: a hit
-   at or above the ceiling gets velocity 127. The Loudness cut leaves out hits whose peak is
+4. Shape the whole track in the Inspector. The Velocity range sets the two levels: a hit at or
+   above the second level gets velocity 127. The Loudness cut (in the fold Advanced) leaves out hits whose peak is
    below its level, for example quiet bleed. They show grey and stay in the project, but MIDI
    and spikes leave them out. An empty field means no cut.
-5. After a floor, ceiling or cut: **Edit > Recompute Velocities** builds the curve again from
+5. After a change of the range or the cut: **Edit > Recompute Velocities** builds the curve again from
    the levels of the hits.
 
 For why a velocity is what it is, see the 3b1b explainer "From waveform to velocity".

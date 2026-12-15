@@ -147,7 +147,8 @@ def test_an_edit_takes_a_hit_out_of_the_queue(app, make_project, tmp_path):
 def test_the_review_commands_are_in_the_keymap_the_menu_and_the_help_panel(app, make_project, tmp_path):
     rows = js(app, "() => DSKeys.COMMANDS.filter(c => c.id.startsWith('review_')).map(c => [c.id, c.menu, c.path, c.title, DSKeys.keysOf(c, 'default')])")
     assert rows == [["review_next", "review_next", "Hits", "Next Doubtful Hit", ["D"]],
-                    ["review_prev", "review_prev", "Hits", "Previous Doubtful Hit", ["Shift+D"]]]
+                    ["review_prev", "review_prev", "Hits", "Previous Doubtful Hit", ["Shift+D"]],
+                    ["review_ok", None, None, "Confirm Doubtful Hit and Go to the Next", ["Y"]]]   # #697
     open_project(app, build(make_project, tmp_path))
     assert menu(app, "review_next") is True                              # the native menu item runs the step
     wait_until(lambda: app.locator("#stMsg").inner_text() == "doubtful hit 1 of 10", msg="Hits > Next Doubtful Hit")

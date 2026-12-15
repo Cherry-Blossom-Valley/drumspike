@@ -27,7 +27,7 @@ The rules run on the analysed tracks, in this order:
 1. Analyze (chapter 3) or press **Hits > Analyze All**. The status line at the bottom of the
    editor says what the rules did, for example `tom bleed: 14 hits out of the output`.
 2. Select a track and open the Inspector. The line under the track numbers says what the
-   rules did to this track, for example `Bleed rules: 4 hits out of the output · Flams: 6
+   rules did to this track, for example `Crosstalk rules: 4 hits out of the output · Flams: 6
    hits added`.
 3. A rule-marked hit shows grey, like a hit under the loudness cut (chapter 8). To bring a
    bleed hit back, edit it, and edit it in a way that keeps the time: drag the hit's stalk
@@ -36,7 +36,7 @@ The rules run on the analysed tracks, in this order:
    back to the detected time makes the hit unedited again, and the bleed mark can return.
    The agent API (chapter 14) has a `restore` edit that unmarks a hit without moving it.
 4. To turn the flam rule off for one snare track, clear the Split flams check in the
-   Inspector. The change applies on the next analyze.
+   Inspector, fold Advanced. The change applies on the next analyze.
 5. To check a hit against the other mics, select it and press `O` for **View > Other Mics
    Under Hit**. A panel under the lanes shows a small lane per other track in a window
    around the hit, with the hit time as a line. This is how you see that the quiet hit on

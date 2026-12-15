@@ -17,6 +17,7 @@ const HST_SLOW_AFTER_MS = 30000;   // N1: after this long in one state with noth
 const HST_SLOW_MS = 5000;
 const HST_FADE_MS = 8000;   // the line of a finished document goes quiet after this long (its state stays in the data)
 
+HST.fadeMs = HST_FADE_MS;   // #700: a property, so that a test can shorten the time
 HST.on = () => hostMode() && HST.ready;
 HST.rows = () => (HST.st && HST.st.rows) || [];
 HST.docText = () => (HST.st && HST.st.doc && HST.st.doc.text) || "";
@@ -113,7 +114,10 @@ HST.paintLine = function () {
   if (HST.fault === "first-announce") { t.textContent = text; HST.writes++; HST.lineWrites++; }   // the fault run: written at every poll
   else if (t.textContent !== text) { hstSet(t, text); HST.lineWrites++; }
   el.dataset.state = HST.error ? "error" : d ? d.state : "unknown";
-  const quiet = d && d.state === "done" && HST.doneAt && performance.now() - HST.doneAt > HST_FADE_MS;
+  const quiet = d && d.state === "done" && HST.doneAt && performance.now() - HST.doneAt > HST.fadeMs;
+  // #700: a finished document is not asked again, so no paint came after the fade time and the line stayed (hand check 2026-12-14): the paint is timed
+  clearTimeout(HST.fadeT); HST.fadeT = null;
+  if (d && d.state === "done" && HST.doneAt && !quiet && !HST.error) HST.fadeT = setTimeout(() => HST.paintLine(), Math.max(0, HST.fadeMs - (performance.now() - HST.doneAt)) + 20);
   el.classList.toggle("hstQuiet", !!quiet || (HST.absent && !HST.st));
   let all = el.querySelector(".hstRetryAll");
   const need = HST.attention();

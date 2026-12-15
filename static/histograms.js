@@ -105,7 +105,7 @@ function hgSensState() {   // the counts the bars show, per slider value and per
     ...hgBarHeights(sb, HG.el.sensCanvas.clientHeight) };
 }
 function hgStrX(f, W, nb) { return (f * (nb - 1) + 0.5) * (W / nb); }   // the x of a fraction of the strength axis (the bin centres)
-const HG_SENS_TIP = "Every candidate hit of this track by its strength (log scale): the strongest at the left, weak ones and bleed at the right. Coloured = detected at this setting, grey = filtered out. The line is the Sensitivity threshold: drag the slider below. The triangle marks the largest gap between two clusters (Massey DRT: mind the gap); click it to snap the slider into the gap.";
+const HG_SENS_TIP = "Every possible hit of this track by its strength: the strongest at the left, weak ones and crosstalk at the right. Coloured: found at this setting. Grey: filtered out. The line is the Sensitivity threshold: drag the slider. The triangle marks the largest gap: click it to snap the slider into the gap.";
 function hgSensTitle(bar) {   // the tooltip of the canvas: the explanation, the counts and the thresholds; over a bar that bar's count
   const w = HG.el && HG.el.sensWrap; if (!w) return;
   w.title = (bar || "") + (bar ? "\n" : "") + HG_SENS_TIP + (HG.tip ? `\n${HG.tip}` : "");
@@ -115,7 +115,7 @@ function hgSensHover(ev) {
   const r = HG.el.sensCanvas.getBoundingClientRect();
   const b = Math.max(0, Math.min(s.nb - 1, Math.floor((ev.clientX - r.left) / Math.max(1, r.width) * s.nb)));
   const n = s.sb[b], on = s.son[b];
-  hgSensTitle(n ? `${n} ${n === 1 ? "candidate" : "candidates"} here: ${on} on, ${n - on} off` : "no candidate here");
+  hgSensTitle(n ? `${n} ${n === 1 ? "possible hit" : "possible hits"} here: ${on} on, ${n - on} off` : "no possible hit here");
 }
 function hgDrawSens() {
   const el = HG.el, d = hgDetection(), t = S.tracks[HG.name];
@@ -125,9 +125,9 @@ function hgDrawSens() {
   const [ctx, W, H] = hgCanvas(el.sensCanvas);
   if (!d) {
     el.count.textContent = st === "follows" ? "" : st === "no_model" ? "the slider applies on the next re-analyze"
-      : st === "missing" ? "no candidates yet" : "";
+      : st === "missing" ? "no hits listed yet" : "";
     // #630: the short text fits the line; the whole reason is the tooltip (a long text was cut off at the edge of the panel)
-    el.count.title = st === "missing" ? "The candidates of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
+    el.count.title = st === "missing" ? "The possible hits of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
     return;
   }
   const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || "#4da3ff";
@@ -444,6 +444,20 @@ function hgLoudState() {
   });
   return { range: r, bins, cutBins, n: HG.d.loudness.levels.length, nCut, floor: HG.p.vel_lo_db, ceiling: HG.p.vel_hi_db, cut };
 }
+function hgHandleLabels(ctx, W, hs) {   // #689: each handle label beside its handle, inside the canvas, clear of every handle line, of the other labels and of the ramp (one row above them)
+  ctx.font = "9px sans-serif"; ctx.fillStyle = "#7d8593"; ctx.textAlign = "left";
+  const placed = [];
+  for (const [x, lab] of hs) {
+    if (!lab) continue;
+    const w = Math.ceil(ctx.measureText(lab).width);
+    const free = ([l, y]) => l >= 2 && l + w <= W - 2 && !hs.some(([hx]) => l - 2 < hx + 2 && l + w + 2 > hx - 2) && !placed.some(q => q.y === y && l < q.r + 3 && l + w > q.l - 3);
+    const cands = [[x + 7, 9], [x - 7 - w, 9]];   // one row above the bars and the ramp
+    const at = cands.find(free);
+    if (!at) continue;   // handles closer than a label: no room that no line crosses; the line under the histogram names the three values
+    placed.push({ l: at[0], r: at[0] + w, y: at[1] });
+    ctx.fillText(lab, at[0], at[1]);
+  }
+}
 function hgDrawLoud() {
   const c = HG.el.loud, st = hgLoudState(), t = S.tracks[HG.name];
   const [ctx, W, H] = hgCanvas(c);
@@ -457,19 +471,18 @@ function hgDrawLoud() {
     ctx.fillStyle = color; ctx.fillRect(x, H - h, bw, h - hc);
     if (hc) { ctx.fillStyle = HG_GREY; ctx.fillRect(x, H - hc, bw, hc); }
   }
-  const yv = v => H - 2 - (v / 127) * (H - 12);
+  const yv = v => H - 2 - (v / 127) * (H - 24);   // #689: the ramp stays under the label band (one row of 9 px text at the top)
   const xf = hgLoudX(st.floor, W, r), xc = hgLoudX(st.ceiling, W, r);
   ctx.strokeStyle = "#cdd3de"; ctx.lineWidth = 1.5; ctx.beginPath();   // the velocity ramp 20 .. 127
   ctx.moveTo(6, yv(20)); ctx.lineTo(xf, yv(20)); ctx.lineTo(xc, yv(127)); ctx.lineTo(W - 6, yv(127)); ctx.stroke();
-  const handle = (x, lab, col) => {
-    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = "#7d8593"; ctx.font = "9px sans-serif"; ctx.fillText(lab, Math.min(W - 18, x + 4), 9);
-  };
-  handle(xf, "20", "#4da3ff"); handle(xc, "127", "#4da3ff");
   const xcut = hgLoudX(st.cut === null ? r.lo : st.cut, W, r);
   if (st.cut !== null) { ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(6, 0, xcut - 6, H); }   // the cut region
-  handle(xcut, st.cut === null ? "cut" : "", "#ff9f43");
+  const hs = [[xf, "20", "#4da3ff"], [xc, "127", "#4da3ff"], [xcut, st.cut === null ? "cut" : "", "#ff9f43"]];
+  for (const [x, , col] of hs) {
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
+  }
+  hgHandleLabels(ctx, W, hs);
   HG.el.loudInfo.textContent = `${st.n} hits · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
     (st.cut === null ? "no cut" : `${st.nCut} cut below ${st.cut} dB`) + ` · axis ${r.lo} to 0 dBFS`;
 }

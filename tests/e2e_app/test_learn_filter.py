@@ -361,12 +361,12 @@ def test_an_edit_is_refused_while_a_learn_change_is_on_its_way(lrf):
 def test_the_hints_for_not_this_alone_and_k_with_the_filter_off(lrf):
     app, sid = lrf
     mark_hit(app, 0.5, "K")
-    assert "Learn filter off: Shift+K on bleed or tick Filter to use it" in app.locator("#stMsg").inner_text()
+    assert "Learn filter off: Shift+K on an unwanted hit or tick Filter to use it" in app.locator("#stMsg").inner_text()
     hint = app.locator("#insParams .lnHintMsg")
     assert hint.is_hidden()
     undo(app)
     mark_hit(app, 1.0, "Shift+K")
-    want = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar bleed goes too."
+    want = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar hits go too."
     assert want in app.locator("#stMsg").inner_text()
     assert hint.is_visible() and hint.inner_text() == want
     mark_hit(app, 0.5, "K")                                       # planted fault: with a This example the hint goes
@@ -402,8 +402,8 @@ def test_the_histogram_is_drawn_when_the_learn_section_opens(lrf):
     """Owner check 2026-10-15: a Learn change while the section was closed drew the histogram at width 0, and opening
     the section left it empty. Opening must draw it, and the status line counts like the Learn row."""
     app, sid = lrf
-    head = app.locator('#inspector .insSec[data-sec="learn"] .insSecHead')
-    if js(app, "() => !!INSSEC.open.learn"):
+    head = app.locator('#inspector .insSec[data-sec="advanced"] .insSecHead')
+    if js(app, "() => !!INSSEC.open.advanced"):
         head.click()
     mark_hit(app, 1.0, "Shift+K")                      # the change draws the histogram while the section is closed
     scores(app)

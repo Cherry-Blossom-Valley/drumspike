@@ -81,7 +81,7 @@ function drawVelLane(canvas, name) {
   const color = trackColor(name);
   // the floor and the ceiling of the loudness settings (P4-3): the ramp maps them to the velocities 20 and 127
   ctx.strokeStyle = "rgba(138,147,163,0.4)"; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
-  for (const v of [20, 127]) { const y = vlYOf(v, H) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  for (const v of [20, 127]) { const y = vlYOf(v, H) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(Math.max(0, W - 26), y); ctx.stroke(); }   // #689: the guides stop before the scale at the right edge, so the line does not touch the 127
   ctx.setLineDash([]);
   // #208: the scale at the right edge (127 top, 64 middle, 0 bottom) and the name at the left
   ctx.fillStyle = "rgba(138,147,163,0.9)"; ctx.font = "10px sans-serif"; ctx.textBaseline = "middle";
@@ -99,7 +99,7 @@ function drawVelLane(canvas, name) {
     const e = (S.events[h.src] || evs)[h.i], i = h.i, x = Math.round(tToX(h.t, W));
     if (x < -2 || x > W + 2) continue;
     const range = LN.sel && LN.sel.track === h.src ? LN.sel : null;
-    const out = hgIsCut(e), sel = S.sel && S.sel.track === h.src && S.sel.index === i;
+    const out = hgIsCut(e), sel = (S.sel && S.sel.track === h.src && S.sel.index === i) || (hsetValid() && HSET.m.has(h.src) && HSET.m.get(h.src).has(e.id));   // #698: a box selection too
     const inRange = !!range && e.t >= range.t0 && e.t <= range.t1;
     ctx.fillStyle = out ? HG_GREY : e.edited || isManual(e) ? MANUAL_COLOR : color;
     const y = vlYOf(e.v, H);
@@ -155,14 +155,22 @@ function vlBind(row, name) {
     const list = [...d.set.entries()].map(([id, [from, to, was]]) => ({ id, from, to, ...(was ? { was } : {}) })).filter(s => s.to !== s.from);
     const name = d.track;   // #555: the source the gesture edited
     if (!list.length || d.gen !== (EDGEN[name] || 0)) { invalidateHits(name); if (list.length) setMsg("the hits changed during the drag: the velocities were dropped"); return; }
-    const step = list.length === 1
-      ? { type: "setv", track: name, id: list[0].id, from: list[0].from, to: list[0].to, ...(list[0].was ? { was: list[0].was } : {}) }
-      : { type: "setv-many", track: name, list };
-    edCall(name, evs2 => {
+    const plan = (name, list) => evs2 => {
+      const step = list.length === 1
+        ? { type: "setv", track: name, id: list[0].id, from: list[0].from, to: list[0].to, ...(list[0].was ? { was: list[0].was } : {}) }
+        : { type: "setv-many", track: name, list };
       const ops = [];
       for (const s of list) { const j = edIndex(evs2, s.id); if (j < 0) { setMsg("edit: the hit is not there any more"); return null; } ops.push({ op: "velocity", index: j, v: s.to, edited: true }); }
       return { ops, step };   // P4-40f: one gesture, one undo step
-    }).then(ok => { if (!ok) return edReload(S.sid, name); invalidateHits(name); updateStatus(); });
+    };
+    const more = (d.oth || []).map(o => ({ name: o.track, gen: o.gen, list: [...o.set.entries()].map(([id, [from, to, was]]) => ({ id, from, to, ...(was ? { was } : {}) })).filter(s => s.to !== s.from) })).filter(o => o.list.length);
+    if (more.length) {   // #698: the box selection spans several tracks: one gesture, one group step
+      const parts = [{ name, gen: d.gen, list }, ...more];
+      if (parts.some(o => o.gen !== (EDGEN[o.name] || 0))) { for (const o of parts) { invalidateHits(o.name); edReload(S.sid, o.name); } setMsg("the hits changed during the drag: the velocities were dropped"); return; }
+      edMany(`Set Velocity (${parts.reduce((n, o) => n + o.list.length, 0)} hits)`, parts.map(o => () => edNow(o.name, plan(o.name, o.list)))).then(ok => { for (const o of parts) { if (!ok) edReload(S.sid, o.name); invalidateHits(o.name); } updateStatus(); });
+      return;
+    }
+    edCall(name, plan(name, list)).then(ok => { if (!ok) return edReload(S.sid, name); invalidateHits(name); updateStatus(); });
   };
   const setRange = (x0, v0, x1, v1) => {   // the Option drag: a straight line from (x0, v0) to (x1, v1) over all hits between
     const W = laneWidth(), evsL = evs();
@@ -191,10 +199,11 @@ function vlBind(row, name) {
     if (hasPendingWrite(src)) pushEvents(src).catch(() => {});   // a write of another step goes out before the drag moves the page's copy; #249 R02: a refusal shows on the status line
     if (mode === "stalk") {
       const e = evs()[hi], grp = vlGroup(src, e);   // #208: a selected stalk moves the selection, scaled
-      VL.drag.anchor = e.id; VL.drag.v0 = e.v; VL.drag.base = grp.length > 1 ? new Map(grp.map(g => [g.id, g.v])) : null;
+      VL.drag.oth = vlOthers(src, e);   // #698: the hits of a box selection on the other tracks scale with it
+      VL.drag.anchor = e.id; VL.drag.v0 = e.v; VL.drag.base = grp.length > 1 || VL.drag.oth.length ? new Map(grp.map(g => [g.id, g.v])) : null;
       for (const g of grp) VL.drag.set.set(g.id, [g.v, g.v, hitWas(g)]);
       preview(e, vlVOf(ev.offsetY, H)); VL.drag.set.get(e.id)[1] = e.v;
-      if (VL.drag.base) vlScale(VL.drag, evs(), VL.drag.set.get(e.id)[1]);
+      if (VL.drag.base) { vlScale(VL.drag, evs(), VL.drag.set.get(e.id)[1]); vlScaleOthers(VL.drag); }
     }
     invalidateHits(src);
     const move = e2 => {
@@ -215,7 +224,7 @@ function vlBind(row, name) {
         }
       } else if (d.base) {   // #208: the selected hits scale by the ratio of the dragged stalk
         const i = evsL.findIndex(x => x.id === d.anchor);
-        if (i >= 0) { preview(evsL[i], vlVOf(d.curY, H)); d.set.get(d.anchor)[1] = evsL[i].v; vlScale(d, evsL, evsL[i].v); }
+        if (i >= 0) { preview(evsL[i], vlVOf(d.curY, H)); d.set.get(d.anchor)[1] = evsL[i].v; vlScale(d, evsL, evsL[i].v); vlScaleOthers(d); }
       } else {
         const i = evsL.findIndex(x => x.id === d.anchor);
         if (i >= 0) { preview(evsL[i], vlVOf(d.curY, H)); d.set.get(d.anchor)[1] = evsL[i].v; }
@@ -272,10 +281,35 @@ function vlResize(ev) {   // the drag of the bottom border: the lane grows when 
 function vlGroup(name, e) {
   const evsL = S.events[name] || [];
   let list;
-  if (LN.sel && LN.sel.track === name) list = evsL.filter(x => x.t >= LN.sel.t0 && x.t <= LN.sel.t1);
+  if (hsetValid() && HSET.m.has(name) && HSET.m.get(name).has(e.id)) list = evsL.filter(x => HSET.m.get(name).has(x.id));   // #698: a box selection
+  else if (LN.sel && LN.sel.track === name) list = evsL.filter(x => x.t >= LN.sel.t0 && x.t <= LN.sel.t1);
   else if (S.sel && S.sel.track === name && evsL[S.sel.index]) list = [evsL[S.sel.index]];
   else list = [];
   return list.includes(e) && list.length > 1 ? list : [e];
+}
+/* #698: the hits of a box selection on the other tracks than the dragged stalk's: [{track, gen, base: id -> v, set: id -> [from, to, was]}]; the stalk drag scales them by the same ratio. */
+function vlOthers(name, e) {
+  if (!hsetValid() || !HSET.m.has(name) || !HSET.m.get(name).has(e.id)) return [];
+  const out = [];
+  for (const [src, ids] of HSET.m) {
+    if (src === name) continue;
+    const evs = (S.events[src] || []).filter(x => ids.has(x.id));
+    if (evs.length) out.push({ track: src, gen: EDGEN[src] || 0, base: new Map(evs.map(x => [x.id, x.v])), set: new Map(evs.map(x => [x.id, [x.v, x.v, hitWas(x)]])) });
+  }
+  return out;
+}
+function vlScaleOthers(d) {
+  const ratio = d.set.get(d.anchor)[1] / d.v0;
+  for (const o of d.oth || []) {
+    const evsL = S.events[o.track] || [];
+    for (const [id, base] of o.base) {
+      const i = evsL.findIndex(x => x.id === id);
+      if (i < 0) continue;
+      const v = Math.max(1, Math.min(127, Math.round(base * ratio)));
+      evsL[i].v = v; o.set.get(id)[1] = v;
+    }
+    invalidateHits(o.track);
+  }
 }
 /* #208: the scale of a stalk drag: every selected hit gets its velocity times the ratio of the dragged stalk, rounded
    and kept in 1..127; the dragged hit gets the value of the pointer. */

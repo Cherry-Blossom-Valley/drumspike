@@ -364,7 +364,7 @@ def test_the_detection_hint_is_the_tooltip_of_the_detection_group(mode, request)
     select(page, NAMES[0])
     page.evaluate("() => { INSSEC.open.detection = true; insSecApply(); }")
     head = page.locator('#inspector .insSec[data-sec="detection"] .insSecHead')
-    assert head.get_attribute("title") == "Detection changes apply on the next re-analyze"
+    assert head.get_attribute("title") == "Sensitivity applies at once; the settings in Advanced apply on the next re-analyze"
     assert page.locator("#inspector .bReanalyze").is_visible()
-    assert "detection changes apply" not in page.inner_text("#inspector").lower(), "the sentence is no visible text"
+    assert "apply on the next re-analyze" not in page.inner_text("#inspector").lower(), "the sentence is no visible text"
     assert page.locator("#inspector .pactions .phint").count() == 0
