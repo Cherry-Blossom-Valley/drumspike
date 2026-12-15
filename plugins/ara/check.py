@@ -8486,7 +8486,7 @@ HK_FLAG_CMD = 1 << 20
 HK_TABLE = [
     ("space", "Space", "page", None), ("space-repeat", None, None, None), ("page-key", "KeyG", "page", None),
     ("page-add-hit", "KeyH", "page", None), ("absent-key", "KeyU", "absent", "audio"), ("absent-key-cmd", "KeyE", "absent", "files"),
-    ("no-command", "KeyY", "none", None), ("no-command-shift", "KeyY", "none", None), ("no-command-cmd", "KeyJ", "none", None),
+    ("no-command", "KeyQ", "none", None), ("no-command-shift", "KeyQ", "none", None), ("no-command-cmd", "KeyJ", "none", None),
     ("no-command-option", "KeyX", "none", None), ("page-key-cmd", "KeyZ", "page", None), ("escape", "Escape", "page", None),
     ("return", "Enter", "page", None), ("arrow-left", "ArrowLeft", "page", None), ("function-key", "F5", "none", None),
     ("control-key", "KeyL", "none", None), ("cmd-s", "KeyS", "absent", ""), ("cmd-w", "KeyW", "absent", ""),
@@ -8495,7 +8495,7 @@ HK_TABLE = [
     ("field-cmd-absent", "KeyE", "absent", "files"), ("field-cmd-none", "KeyJ", "none", None),
     ("field-option-at", "KeyL", "none", None), ("field-option-lbracket", "Digit5", "none", None),
     ("field-option-rbracket", "Digit6", "none", None), ("field-delete", "Backspace", "page", None), ("field-undo", "KeyZ", "page", None),
-    ("field-tab", "Tab", "page", None), ("field-tab-2", "Tab", "page", None), ("field-tab-3", "Tab", "page", None), ("field-tab-4", "Tab", "page", None), ("after-tab", "KeyY", "none", None), ("marker-field-off", "F14", "none", None),
+    ("field-tab", "Tab", "page", None), ("field-tab-2", "Tab", "page", None), ("field-tab-3", "Tab", "page", None), ("field-tab-4", "Tab", "page", None), ("after-tab", "KeyQ", "none", None), ("marker-field-off", "F14", "none", None),
     ("menu-action", None, None, None), ("system-hide", None, None, None), ("system-quit", None, None, None),
     ("click-out", None, None, None), ("given-back", None, None, None), ("mod-down", None, None, None), ("click-in", None, None, None),
     ("mod-up", None, None, None), ("taken", "KeyQ", "none", None), ("click-overlay", None, None, None), ("overlay-key", None, None, None), ("click-in-again", None, None, None),
@@ -8659,7 +8659,9 @@ def hostkeys_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
     fr = {x["step"]: x["class"] for x in krec.get("first_responder", [])}
     given = [k for k in krec.get("seen", []) if k["step"] == "given-back" and k["kind"] != "keyUp"]
     taken = hk_step_keys(krec, "taken")
-    page_q = [k for k in keys if k["code"] == "KeyQ"]
+    # Q is also the probe of the steps no-command, no-command-shift and after-tab (Y is the review key since #697): those are not focus keys
+    probe_q = [id(by_step[s]) for s in ("no-command", "no-command-shift", "after-tab") if s in by_step]
+    page_q = [k for k in keys if k["code"] == "KeyQ" and id(k) not in probe_q]
     web_after_in = "WebView" in fr.get("click-in", "")
     web_after_out = "WebView" in fr.get("click-out", "")
     focus_ok = bool(given) and not taken and len(page_q) == 1 and not web_after_out and web_after_in
@@ -8677,7 +8679,7 @@ def hostkeys_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
     # --- tab: Tab at the last element of the page does not leave the plugin
     tab_after = [fr.get(st, "") for st in ("field-tab-4", "after-tab")]
     after = by_step.get("after-tab", {})
-    tab_ok = all("WebView" in c for c in tab_after) and after.get("code") == "KeyY" and not hk_step_keys(krec, "field-tab", "field-tab-2", "field-tab-3", "field-tab-4", "after-tab")
+    tab_ok = all("WebView" in c for c in tab_after) and after.get("code") == "KeyQ" and not hk_step_keys(krec, "field-tab", "field-tab-2", "field-tab-3", "field-tab-4", "after-tab")
     tab_ev = (f"Four Tab keys in the text field, which is the last element of the page, left the focus in the plugin (first responder {tab_after[0]} after the fourth, {tab_after[1]} after the next key); the next key went to the page, not to the host"
               if tab_ok else f"the Tab key left the plugin: first responder after Tab {tab_after[0]!r}, after the next key {tab_after[1]!r}; host events at those steps {len(hk_step_keys(krec, 'field-tab', 'field-tab-2', 'field-tab-3', 'field-tab-4', 'after-tab'))}")
     # --- action: a menu action of the host with no target still reaches the host's views while the plugin has the focus

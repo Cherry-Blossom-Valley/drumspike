@@ -346,8 +346,9 @@ fn hostkeys_steps() -> Vec<Action> {
         Hk("absent-key", 32, "u", "u", 0),
         // Export (Cmd+E) is a command of the DAW page since #560; Export Again (Option+Cmd+E) is still absent in host mode
         Hk("absent-key-cmd", 14, "\u{b4}", "e", FLAG_COMMAND | FLAG_OPTION),
-        Hk("no-command", 16, "y", "y", 0),
-        Hk("no-command-shift", 16, "Y", "Y", SHIFT),
+        // Q has no command in any preset (Y is the review key since #697)
+        Hk("no-command", 12, "q", "q", 0),
+        Hk("no-command-shift", 12, "Q", "Q", SHIFT),
         Hk("no-command-cmd", 38, "j", "j", FLAG_COMMAND),
         Hk("no-command-option", 7, "\u{2248}", "x", FLAG_OPTION),
         Hk("page-key-cmd", K_Z, "z", "z", FLAG_COMMAND),
@@ -374,7 +375,7 @@ fn hostkeys_steps() -> Vec<Action> {
         Hk("field-tab-2", K_TAB, "\t", "\t", 0),
         Hk("field-tab-3", K_TAB, "\t", "\t", 0),
         Hk("field-tab-4", K_TAB, "\t", "\t", 0),
-        Hk("after-tab", 16, "y", "y", 0),
+        Hk("after-tab", 12, "q", "q", 0),
         Hk("marker-field-off", K_F14, "\u{f711}", "\u{f711}", 0),
         Menu("menu-action"),
         Hk("system-hide", 4, "h", "h", FLAG_COMMAND),
