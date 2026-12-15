@@ -44,16 +44,16 @@ function buildParamsPanel(div, name, p) {
     <div class="pbody">
       ${sec("detection", "Detection", `
       <div class="prow">
-        <label>Hits ${info("Own detection: the onset detector finds the hits of this track. Follow: the track takes the hits of another track, sample-exact, with velocities from its own signal (a kick sub mic follows the kick in). A follower is read-only in the lanes; its exports and its click use the followed hits.")}</label>
+        <label>Hits ${info("Own: the detector finds the hits. Follow: take the hits of another track. Velocities stay from this signal.")}</label>
         <div class="pctl"><select class="pFollow"></select></div>
       </div>
       <div class="prow">
-        <label>Detector ${info("Which detector runs on this track: Built-in (the DSP onset detector) or one of the installed plug-ins that support this track's role and rate. A plug-in's licence is shown and accepted before its first use. Applies on the next re-analyze.")}</label>
+        <label>Detector ${info("The built-in DSP detector or an installed plug-in for this role and rate. Applies on the next re-analyze.")}</label>
         <div class="pctl"><select class="pDetector" title="The detector of this track"><option value="">Built-in</option></select></div>
       </div>
       <div class="prow pDetectorNoteRow hidden"><label></label><div class="pctl"><span class="phint pDetectorNote"></span></div></div>
       <div class="prow">
-        <label class="hgHead">Sensitivity ${info("Scales the CRNN neural-network onset thresholds (default 0.22–0.32). Higher sensitivity lowers the thresholds: quieter, softer hits are detected — but bleed and noise produce more false hits. Lower sensitivity only catches clear attacks. From 100 on the thresholds go down to 0.01 for soft tracks (a kick sub mic). A track with no hit at its sensitivity is tried again at 95, 113, 134 and 150 (on while the hit count grows by more than 10 %); the value kept is stored here.")}<span class="phint hgSensCount"></span></label>
+        <label class="hgHead">Sensitivity ${info("Higher: quieter hits are found, with more bleed. Lower: only clear attacks. Applies on the next re-analyze.")}<span class="phint hgSensCount"></span></label>
         <div class="pctl pctlWide hgCol">
           <div class="hgWrap hgSensWrap" title="Every candidate hit of this track by its strength.">
             <canvas class="hgCanvas hgSensCanvas"></canvas>
@@ -65,23 +65,23 @@ function buildParamsPanel(div, name, p) {
       </div>
       <div class="prow pSensNoteRow hidden"><label></label><div class="pctl"><span class="phint pSensNote"></span></div></div>
       <div class="prow">
-        <label>Minimum gap ${info("Two detections closer together than this are merged into one (the earlier one wins). Raise it if one hit is detected twice (e.g. snare bleed into the kick mic); lower it for very fast playing such as rolls. Default 20 ms.")}</label>
+        <label>Minimum gap ${info("Closer detections merge into one (the earlier wins). Raise it for doubles, lower it for rolls. Default 20 ms.")}</label>
         <div class="pctl"><input type="number" class="pGap" min="1" max="500" value="${p.min_gap_ms}"><span class="punit">ms</span></div>
       </div>
       <div class="prow">
-        <label>Refine to attack ${info("After detection, each hit is moved to the first sample crossing 25% of the local peak — the physical stick impact, sample-exact. Leave this on; disable only to compare raw detector output.")}</label>
+        <label>Refine to attack ${info("Moves each hit to the first sample over 25% of the local peak: the stick impact. Leave it on.")}</label>
         <div class="pctl"><input type="checkbox" class="pRefine" ${p.refine?"checked":""}></div>
       </div>
       ${p.refine !== false ? `<div class="prow">
-        <label>Refine window low ${info("The search window around the coarse detection time, in ms: the refine looks for the attack from this far before it. Default -2. Stored at once; the next re-analyze uses it.")}</label>
+        <label>Refine window low ${info("Search window before the coarse hit, in ms. Default -2. The next re-analyze uses it.")}</label>
         <div class="pctl"><input type="number" class="pRefineLo" step="1" value="${Number.isFinite(p.refine_lo_ms) ? p.refine_lo_ms : -2}"><span class="punit">ms</span></div>
       </div>
       <div class="prow">
-        <label>Refine window high ${info("The search window around the coarse detection time, in ms: the refine looks for the attack up to this far after it. Default 12. Stored at once; the next re-analyze uses it.")}</label>
+        <label>Refine window high ${info("Search window after the coarse hit, in ms. Default 12. The next re-analyze uses it.")}</label>
         <div class="pctl"><input type="number" class="pRefineHi" step="1" value="${Number.isFinite(p.refine_hi_ms) ? p.refine_hi_ms : 12}"><span class="punit">ms</span></div>
       </div>` : ""}
       ${t.role === "snare" ? `<div class="prow">
-        <label>Split flams ${info("A flam or two strokes closer than about 30 ms look like one hit to the detector. On (the default for snare tracks): the second stroke inside a hit becomes a hit of its own, unless another mic of the project explains it as bleed. Off: one hit per flam. Applies on the next re-analyze.")}</label>
+        <label>Split flams ${info("On: the second stroke of a flam is its own hit, unless another mic explains it as bleed.")}</label>
         <div class="pctl"><input type="checkbox" class="pFlam" ${p.flam_split !== false ? "checked" : ""}></div>
       </div>` : ""}
       <div class="pactions">
@@ -91,39 +91,39 @@ function buildParamsPanel(div, name, p) {
       ${sec("velocity", "Velocity", `
       <div class="prow hgLoudRow">
         <div class="pctl pctlWide hgCol">
-          <div class="hgWrap hgLoudWrap" title="The peak level of every hit of this track (dBFS). Drag the two handles: the floor (velocity 20) and the ceiling (velocity 127); the line is the velocity ramp between them. The velocities follow live; they are stored when you let go (one undo step).">
+          <div class="hgWrap hgLoudWrap" title="Peak level of every hit (dBFS). Drag the floor (velocity 20) and the ceiling (127). One undo step on release.">
             <canvas class="hgCanvas hgLoudCanvas"></canvas>
           </div>
           <span class="phint hgLoudInfo"></span>
         </div>
       </div>
       <div class="prow">
-        <label>Velocity floor ${info("Hits with a peak at or below this dBFS level get velocity 20 (softest). Between floor and ceiling the velocity interpolates linearly with the peak level in dB. Default -40.")}</label>
+        <label>Velocity floor ${info("Hits at or below this dBFS level get velocity 20. The ramp to the ceiling follows dB. Default -40.")}</label>
         <div class="pctl"><input type="number" class="pVLo" value="${p.vel_lo_db}" step="1"><span class="punit">dBFS → vel 20</span></div>
       </div>
       <div class="prow">
-        <label>Velocity ceiling ${info("Hits with a peak at or above this dBFS level get velocity 127 (full). Default -6. The floor…ceiling range is stretched to MIDI 20…127.")}</label>
+        <label>Velocity ceiling ${info("Hits at or above this dBFS level get velocity 127. Default -6.")}</label>
         <div class="pctl"><input type="number" class="pVHi" value="${p.vel_hi_db}" step="1"><span class="punit">dBFS → vel 127</span></div>
       </div>
       <div class="prow">
-        <label>Loudness cut ${info("Hits with a peak below this dBFS level are cut: grey in the lane and the histogram, and left out of MIDI, spikes, Export All, the click and a follower (quiet bleed). They stay in the project; clear the field to bring them back. Edited hits are never cut. Empty = no cut (the default). The orange handle of the histogram sets the same.")}</label>
+        <label>Loudness cut ${info("Hits below this dBFS level go grey and leave MIDI, spikes and exports. Empty: no cut.")}</label>
         <div class="pctl"><input type="number" class="pVCut" value="${Number.isFinite(p.vel_cut_db) ? p.vel_cut_db : ""}" step="1" max="0" placeholder="off"><span class="punit">dBFS</span></div>
       </div>
       `)}
       ${sec("timing", "Timing", `
       <div class="prow">
-        <label>Hitpoint shift ${info("Shifts every hitpoint of this track by a fixed number of samples — positive = later, negative = earlier. Changing it shifts the current hits immediately by the difference and is stored for the next re-analysis. Use it to compensate a fixed latency offset of this track.")}</label>
+        <label>Hitpoint shift ${info("Shifts every hit of this track by a fixed number of samples: positive is later. Compensates a latency offset.")}</label>
         <div class="pctl"><input type="number" class="pShift" value="${Math.round(p.shift_samples||0)}" step="1" min="-100000" max="100000"><span class="punit">samples</span></div>
       </div>
       `)}
       ${sec("learn", "Learn", `
       <div class="prow lnRow">
-        <label>Examples ${info("Mark good and bad hits anywhere on the track: drag over a stretch of the wave lane (or click a hit), then Learn This (K) or Forget This (Shift+K). A range takes its hits; a ghost note under the Sensitivity threshold is found too. The marks are kept in the project. With the Filter on, hits unlike your examples go grey at once: they stay in the lane, Tab skips them, and they leave MIDI, spikes and the click.")}</label>
+        <label>Examples ${info("Drag a range or click a hit, then Learn This (K) or Forget This (Shift+K). Filter greys unlike hits.")}</label>
         <div class="pctl pctlWide lnCol">
           <span class="phint lnCount"></span>
           <span class="phint lnHintMsg hidden"></span>
-          <div class="lnBtns"><button class="btn mini lnThis" title="Learn This (K): the selected range or hit is a good example">Learn This</button><button class="btn mini lnNot" title="Forget This (Shift+K): bleed, or a ghost note to drop">Forget This</button><button class="btn mini lnForgetThis" title="Remove Example (Option+K): removes the Learn example at the selected hit or range, or the selected mark">Remove Example</button><button class="btn mini lnForget" title="Forget Examples of Track: removes every example of the track (Undo brings them back)">Forget All</button><label class="lnFilter" title="Learn Filter: hits unlike the examples go grey at once. They stay in the lane, Tab skips them, and they leave MIDI, spikes and the click. The first Forget This (Shift+K) turns it on. Undo brings the old state back."><input type="checkbox" class="lnFilterBox"> Filter</label></div>
-          <canvas class="lnHist" height="60" title="The similarity scores of the detection candidates (50 bins). Solid: they pass the Sensitivity. Outlined: under it. Green and red ticks: the examples. Drag the red line: the threshold (one undo step on release)."></canvas>
+          <div class="lnBtns"><button class="btn mini lnThis" title="Learn This (K): the selected range or hit is a good example">Learn This</button><button class="btn mini lnNot" title="Forget This (Shift+K): bleed, or a ghost note to drop">Forget This</button><button class="btn mini lnForgetThis" title="Remove Example (Option+K): removes the Learn example at the selected hit or range, or the selected mark">Remove Example</button><button class="btn mini lnForget" title="Forget Examples of Track: removes every example of the track (Undo brings them back)">Forget All</button><label class="lnFilter" title="Hits unlike the examples go grey: Tab skips them and they leave MIDI, spikes and the click. Forget This (Shift+K) turns it on."><input type="checkbox" class="lnFilterBox"> Filter</label></div>
+          <canvas class="lnHist" height="60" title="Scores of the detection candidates. Solid: pass the Sensitivity. Outlined: under it. Drag the red line: the threshold."></canvas>
           <div class="lnHistRow"><span class="lnHistInfo"></span><a href="#" class="lnAuto" title="The automatic threshold from the scores (the stage A rule)">Auto</a></div>
           <details class="lnList"><summary>Marks</summary><div class="lnRows"></div></details>
         </div>
@@ -131,7 +131,7 @@ function buildParamsPanel(div, name, p) {
       `)}
       ${sec("output", "Output", `
       <div class="prow">
-        <label>MIDI note ${info("General MIDI note of every hit on this track: kick C1 (36), snare D1 (38), toms C2–G2 (41–50), closed hat D#1 (42), crash C#2 (49). Name and number stay in sync.")}</label>
+        <label>MIDI note ${info("General MIDI note of every hit: kick C1 (36), snare D1 (38), toms C2–G2, closed hat D#1, crash C#2.")}</label>
         <div class="pctl"><input type="text" class="pNote" value="${nameFromNote(t.note)}" style="width:70px"><input type="number" class="pNoteNum" min="0" max="127" value="${t.note}" style="width:70px"></div>
       </div>
       <div class="insMixSlot"></div>`)}
@@ -231,7 +231,14 @@ function buildParamsPanel(div, name, p) {
   const noteName = div.querySelector(".pNote"), noteNum = div.querySelector(".pNoteNum");
   noteName.onchange = () => { const n = noteFromName(noteName.value); if (n!==null) { t.note = n; noteNum.value = n; saveMetaNote(name); refreshHeadNote(name);} else noteName.value = nameFromNote(t.note); };
   noteNum.onchange = () => { const n = Math.max(0, Math.min(127, +noteNum.value)); t.note = n; noteName.value = nameFromNote(n); saveMetaNote(name); refreshHeadNote(name); };
-  div.querySelector(".bReanalyze").onclick = () => startAnalysis([name]);
+  const reBtn = div.querySelector(".bReanalyze");
+  const reTip = reBtn.title;
+  // #688: a detection setting that changed since the last run puts a dot on Re-analyze (the sentence about it is the tooltip; the panel keeps no longer-lived state)
+  div.querySelector('.insSec[data-sec="detection"]').addEventListener("change", ev => {
+    if (ev.target.closest(".pFollow")) return;
+    reBtn.classList.add("stale"); reBtn.title = `${reTip} A setting changed: it applies on the next run.`;
+  });
+  reBtn.onclick = () => { reBtn.classList.remove("stale"); reBtn.title = reTip; startAnalysis([name]); };
   insSteppers(div);   // P4-25
   hgAttach(div, name, p);   // P4-3
   lnBuildRow(div, name);   // P4-6a
@@ -379,7 +386,7 @@ function insFlags(evs) {
   if (kicks) parts.push(`${quietRole}: ${kicks} quiet ${kicks === 1 ? "hit" : "hits"} added`);
   const el = row.querySelector(".insFlags");
   el.textContent = parts.join(" · ");
-  el.title = "Bleed hits are grey in the lane. They leave MIDI, spikes and exports. A hand velocity edit brings one back: select the hit and set the velocity in the info line. Flam hits are the second strokes of flams on a snare track. Quiet kick and snare hits are hits the onset detector found on a kick or snare track.";
+  el.title = "Bleed hits are grey and leave MIDI and exports. Flam hits: second strokes of flams on a snare. Quiet hits: hits the onset detector found.";
   row.classList.toggle("hidden", !parts.length);
 }
 function insSource() {   // the state now; the file after one round trip (the public track record carries no path)
@@ -499,7 +506,6 @@ function setupInspector() {   // once, at boot: the name field, the Relink butto
     setTrackRole(o.name, o.role, { note: o.suggest_note, source: o.role_source });
   };
   $("#inspectorBtn").onclick = () => toggleInspector();   // P4-25: the toolbar button, the same as View > Show Inspector
-  $("#insClose").onclick = () => toggleInspector();   // the × in the title bar: the same as View > Show Inspector (the check item follows)
   bindMixSlider($("#inspector .mslider.vol"), { label: "Volume", get: () => trackVol(INS.name),
     set: v => { if (INS.name) setTrackMix(INS.name, v, null); }, reset: () => { if (INS.name) setTrackMix(INS.name, 0, null); },
     toPos: volPos, fromPos: posVol, fmt: fmtDb });

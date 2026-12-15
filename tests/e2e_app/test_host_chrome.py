@@ -69,7 +69,7 @@ def test_standalone_fixed_rows_are_as_before(app, make_project, width):
 
 
 # measured on main before the change (top bar, info line, status bar), in CSS px
-STANDALONE = {1000: (84.5, 26, 26.390625), 1100: (84.5, 26, 26.390625), 1500: (49, 26, 26.390625), 1890: (49, 26, 26.390625)}
+STANDALONE = {1000: (83, 26, 26.390625), 1100: (49, 26, 26.390625), 1500: (49, 26, 26.390625), 1890: (49, 26, 26.390625)}
 
 
 

@@ -15,14 +15,20 @@ function hostEmptyText() {
   if (typeof HST !== "undefined" && HST.ready && !HST.absent) return HST.error || HST.docText() || "Checking the tracks of your DAW…";   // #578: the plugin says what happens and what to do
   return analysisRunning ? HOST_EMPTY_BUSY : HOST_EMPTY;
 }
+/* #688: an empty state is at most 8 words: the first sentence; the rest of the text is its tooltip. */
+function shortEmpty(full, max = 8) {
+  const first = (full.split(/(?<=[.!?…])\s/)[0] || full).trim(), w = first.split(/\s+/);
+  return w.length <= max ? first : w.slice(0, max).join(" ") + "…";
+}
+function hostEmptyShow(el) { const full = hostEmptyText(); el.textContent = shortEmpty(full); el.title = full; }
 function hostEmptyRefresh() {   // the text follows the analysis state (setAnalysisButtons)
   const el = document.querySelector(".empty-state.hostEmpty");
-  if (el && el.textContent !== hostEmptyText()) el.textContent = hostEmptyText();
+  if (el && el.title !== hostEmptyText()) hostEmptyShow(el);
 }
 function renderHostEmpty(scroll) {
   if (typeof HST !== "undefined" && HST.ready && HST.hasRows()) { HST.paint(); return; }   // #578: the cards of the DAW tracks say what happens
   const box = document.createElement("div"); box.className = "empty-state hostEmpty";
-  box.textContent = hostEmptyText();
+  hostEmptyShow(box);
   scroll.appendChild(box);
 }
 function renderNoProject(scroll) {
@@ -52,7 +58,8 @@ function buildTrackDOM() {
   if (!S.sid) { renderNoProject(scroll); return; }
   if (!S.order.length && hostMode()) { renderHostEmpty(scroll); return; }   // #539
   if (!S.order.length) {
-    scroll.innerHTML = `<div class="empty-state">No tracks yet — drop audio files or a folder here, or click <b>⬆ Add tracks</b> to add kick, snare, toms and overheads.<br>Then hit <b>⚙ Analyze all</b>.</div>`;
+    // #688: three words and an icon; the way to add tracks is the tooltip
+    scroll.innerHTML = `<div class="empty-state" title="Drop audio files or a folder here, or use File > Add Tracks (the arrow in the toolbar). Then Analyze All."><div class="esIcon" aria-hidden="true">⬆</div><div>Drop audio files here</div></div>`;
     return;
   }
   for (const name of S.order) {
@@ -93,6 +100,7 @@ function buildTrackDOM() {
     const nm = document.createElement("span"); nm.className = "tnm"; nm.textContent = trackLabel(name); nm.title = trackLabel(name);   // #558: a host shows the name of its track; the key stays the name
     tn.appendChild(nm);
     if (hostMode()) hostNoteTip(row, t);   // #652, #689
+    else row.querySelector(".thead").addEventListener("mouseenter", ev => { ev.currentTarget.title = headTip(name); });   // #688: role, note and follow are in the tooltip, not in a line
     setHeadIcon(row, t.role);   // 0.9.3: the role icon left of the name
     // P3-14c: the header is compact; the 🔗 badge and the hit counts are in the Inspector (source state, Detected, Edited)
     if (t.offline) {
@@ -277,6 +285,12 @@ function roleIconEl(role) {   // a role name is a fixed key, never data: the mar
   s.innerHTML = `<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ROLE_ICONS[role] || ROLE_ICONS.other}</svg>`;
   s.title = `role: ${role}`;
   return s;
+}
+/* #688: the tooltip of a header in the standalone page: the role (the icon shows it), the MIDI note, the followed track, and the gestures. */
+function headTip(name) {
+  const t = S.tracks[name]; if (!t) return "";
+  const own = `${t.role}, MIDI note ${nameFromNote(t.note)} (${t.note})${t.follows ? `, follows ${trackLabel(t.follows)}` : ""}.`;
+  return `${own} Click: select the track (the Inspector shows it). Drag: reorder. Right-click: Export…, Re-analyze, Reset Volume and Pan`;
 }
 function setHeadIcon(row, role) {   // the drawing sits right-aligned in the header's free area, in the track colour
   const th = row.querySelector(".thead"); if (!th) return;
@@ -491,7 +505,7 @@ function attachTrackHandlers(row, name) {
     evsL[i].t = nt;
     invalidateHits(dsrc);
     const dSmp = Math.round((evsL[i].t - dragState.origT)*dragState.sr);
-    $("#stSel").textContent = `${trackLabel(name)}: moving ${dSmp>0?"+":""}${dSmp} smp`;
+    $("#stSel").classList.add("live"); $("#stSel").textContent = `${trackLabel(name)}: moving ${dSmp>0?"+":""}${dSmp} smp`;   // #688: live text of the drag
     drawInfo();
   });
   spike.addEventListener("mouseleave", () => { spike.classList.remove("onHit"); curOver(false); });
@@ -582,19 +596,17 @@ function insRoleSourceText(t) {
 }
 /* #555: a DAW track with several sources: a short note says what the settings of the row reach. The row owns role and note (every source gets them);
    Sensitivity, Loudness, Learn and the hits stay with one source: the first one (the Inspector shows it) or the source of the hit or clip you work in.
-   #674: the note is an info icon with "N audio files" next to the role; the full sentence is its tooltip and its aria-label. */
+   #674: the note is a badge "×N" next to the role; the full sentence is its tooltip and its aria-label. */
 function insRowNote(name) {
   let n = document.getElementById("insRowNote");
   const k = HT.srcsOf(name).length;
   if (k <= 1) { if (n) n.remove(); return; }
   if (!n) {
     n = document.createElement("span"); n.id = "insRowNote"; n.setAttribute("role", "note");
-    const icon = document.createElement("span"); icon.className = "pinfo"; icon.setAttribute("aria-hidden", "true"); icon.textContent = "ⓘ";
-    n.append(icon, document.createElement("span"));
     $("#insRoleSel").after(n);
   }
-  n.lastChild.textContent = `${k} audio files`;
-  n.title = `This DAW track has ${k} audio files: role, note, Sensitivity, Loudness and Shift apply to all of them (one undo step). Learn marks and hit edits belong to the audio file of the clip you work in.`;
+  n.textContent = `×${k}`;   // #688: a badge; the sentence is the tooltip
+  n.title = `${k} audio files: role, note, Sensitivity, Loudness and Shift apply to all of them (one undo step). Learn marks and hits belong to the clip's file.`;
   n.setAttribute("aria-label", n.title);
 }
 function insRoleControls(offer) {   // the role select, the source hint and the note offer of the selected track

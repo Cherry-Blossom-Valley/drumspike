@@ -3,7 +3,7 @@
 1. The empty status line reads "No hit selected" in both modes; the key hint is its tooltip.
 2. In a DAW the first-open step is a chip "Step N of 5" at the right end of the status line. The full sentence is its tooltip, a press
    opens the help at the DAW steps, and it goes away with the first action.
-3. A DAW track with two audio files shows an info icon with "2 audio files" next to the role; the full sentence is the tooltip and the
+3. A DAW track with two audio files shows a badge "×2" next to the role (#688; was an info icon with "2 audio files"); the full sentence is the tooltip and the
    aria-label, and no paragraph shows.
 4. The two default actions lie in one small menu button "Defaults"; the keyboard reaches them.
 5. The role source hint has three words or fewer; the matched words are the tooltip; the warning colour of an unknown role stays.
@@ -20,8 +20,8 @@ from test_host_page import FOUR, host_open
 from test_host_song_time import NAMES, TRACKS, rows_payload, take
 
 KEY_HINT = "Tab: next hit, or click a hit in a spike lane"
-ROW_NOTE = ("This DAW track has 2 audio files: role, note, Sensitivity, Loudness and Shift apply to all of them (one undo step). "
-            "Learn marks and hit edits belong to the audio file of the clip you work in.")
+ROW_NOTE = ("2 audio files: role, note, Sensitivity, Loudness and Shift apply to all of them (one undo step). "
+            "Learn marks and hits belong to the clip's file.")
 STEP_WORDS = {1: ["put the plugin on the drum clips", "select one in your DAW"], 2: ["wait for the analysis"],
               3: ["check the hits and correct them", "drag the MIDI or the spikes into the DAW"]}
 STEP_STATE = {1: "S.order = []; S.events = {};", 2: "S.events = {};", 3: "S.events = { [S.order[0]]: [{ t: 1, v: 100 }] };"}
@@ -152,8 +152,7 @@ def test_a_daw_track_with_two_audio_files_shows_an_info_icon_and_no_paragraph(ho
     select(host, a)
     note = host.locator("#insRowNote")
     assert note.is_visible()
-    assert note.locator(".pinfo").count() == 1 and note.locator(".pinfo").inner_text() == "ⓘ"
-    assert note.inner_text().replace("ⓘ", "").strip() == "2 audio files"
+    assert note.inner_text().strip() == "×2"   # #688: a badge, was an info icon and "2 audio files"
     assert note.get_attribute("title") == ROW_NOTE and note.get_attribute("aria-label") == ROW_NOTE
     assert host.evaluate("() => document.getElementById('insRowNote').closest('.insRow').contains(document.getElementById('insRoleSel'))"), "next to the role"
     row = host.evaluate("""() => { const n = document.getElementById('insRowNote').getBoundingClientRect(), s = document.getElementById('insRoleSel').getBoundingClientRect(),
@@ -249,7 +248,7 @@ def test_the_role_source_hint_has_three_words_or_fewer_and_the_matched_words_in_
     assert warn == ["none"], "only a role that the name did not give warns"
     colours = {c for _, w, c in seen if not w}
     assert len(colours) == 1 and seen[-1][2] not in colours, f"the warning colour differs from the plain hint: {seen}"
-    orange = page.evaluate("() => { const p = document.createElement('span'); p.style.color = 'var(--orange)'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; }")
+    orange = page.evaluate("() => { const p = document.createElement('span'); p.style.color = 'var(--warn)'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; }")
     assert seen[-1][2] == orange
 
 

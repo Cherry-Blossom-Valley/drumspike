@@ -51,7 +51,11 @@ function copyProgress(label) {
 }
 function setAnalysisButtons(disabled) {
   if (typeof hostEmptyRefresh === "function") hostEmptyRefresh();   // #539: the empty state of host mode says that the analysis runs
-  $("#analyzeAllBtn").disabled = disabled;
+  const ab = $("#analyzeAllBtn");
+  if (disabled && !ab.disabled) ab.dataset.title = ab.title;   // #688: a disabled toolbar button says why in its title
+  ab.disabled = disabled;
+  if (disabled) ab.title = "Analyze All: an analysis is running. Wait for it, or stop it with Cancel in the status bar.";
+  else if (ab.dataset.title) ab.title = ab.dataset.title;
   $("#analyzeAllBtn").classList.toggle("running", disabled);   // 0.9.3: the accent colour while an analysis runs
   document.querySelectorAll(".bReanalyze").forEach(b => b.disabled = disabled);
   const rm = document.querySelector("#ctxMenu [data-act=reanalyze]"); if (rm) rm.disabled = disabled;
@@ -224,8 +228,9 @@ function showDetector(tracks, bleed) {
   const runs = Object.values(tracks || {}).filter(t => t.state === "done" && t.detector);
   const bad = failedTracks(tracks);
   const parts = [];
+  let names = [];
   if (runs.length) {
-    const names = [...new Set(runs.map(t => detectorLabel(t.detector) + (t.chain ? ` (${t.chain})` : "")))];
+    names = [...new Set(runs.map(t => detectorLabel(t.detector) + (t.chain ? ` (${t.chain})` : "")))];
     parts.push(`detector: ${names.join(", ")}`);
   }
   const notes = [...new Set(runs.map(t => t.note).filter(Boolean))];
@@ -237,10 +242,13 @@ function showDetector(tracks, bleed) {
                         : `tom bleed rule off: ${bleed.reason}`);   // P4-14: the analysis says why
   }
   if (!parts.length) return;
-  el.textContent = parts.join(" · ");
+  // #688: the status bar shows a short state (the detector, or "N failed"); the sentence is the tooltip
+  const brief = bad.length ? `${bad.length} failed` : (names.length ? names.join(", ") : (bleed && bleed.rule ? (bleed.on ? "bleed rule" : "bleed rule off") : "")) + (notes.length ? " ⚠" : "");
+  el.textContent = brief;
   el.classList.toggle("warn", notes.length > 0);
   el.classList.toggle("err", bad.length > 0);
-  el.title = bad.length ? bad.map(([n, m, d]) => `${trackLabel(n)}: ${m}` + (d ? `\n  (${d})` : "")).join("\n") : notes.join("\n");
+  const detail = bad.length ? bad.map(([n, m, d]) => `${trackLabel(n)}: ${m}` + (d ? `\n  (${d})` : "")).join("\n") : notes.join("\n");
+  el.title = parts.join("\n") + (detail ? "\n" + detail : "");
 }
 function markTrackErrors(tracks) {   // a red mark and the message in the header of each failed track
   document.querySelectorAll(".track").forEach(row => {

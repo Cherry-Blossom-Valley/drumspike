@@ -30,7 +30,9 @@ let _eid = 0;
 function newId(){ return "n" + (++_eid); }
 
 /* manual/edited hits: added by hand, or moved away from their detected position */
-const MANUAL_COLOR = "#ff4fd8";
+/* #687: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const CSS_TOKEN = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const MANUAL_COLOR = CSS_TOKEN("--edited", "#ff4fd8"), PLAYHEAD_COLOR = CSS_TOKEN("--playhead", "#ff9f43");
 function isManual(e) { return !!e.added || (e.orig !== undefined && Math.abs(e.t - e.orig) > 1e-9); }
 /* a kept hit: manual, a hand velocity or a restored hit (`edited: true`), or one of the user's
    per-hit overrides of #242 (`keep`/`deactivated`) — the page's copy of edit::is_kept
@@ -424,10 +426,10 @@ function drawOverview() {
   ctx.strokeStyle = "#4da3ff"; ctx.strokeRect(x0+0.5, 0.5, x1-x0-1, H-1);
   ctx.fillStyle = "#4da3ff"; ctx.fillRect(x0-1, 0, 3, H); ctx.fillRect(x1-2, 0, 3, H);
   const px = S.playhead/maxD*W;
-  ctx.strokeStyle = "#ff9f43"; ctx.lineWidth = 1.5;
+  ctx.strokeStyle = PLAYHEAD_COLOR; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(px,0); ctx.lineTo(px,H); ctx.stroke();
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#ff9f43";
+  ctx.fillStyle = PLAYHEAD_COLOR;
   ctx.beginPath(); ctx.moveTo(px-5,0); ctx.lineTo(px+5,0); ctx.lineTo(px,7); ctx.closePath(); ctx.fill();
 }
 
@@ -591,8 +593,7 @@ function setupGlobal() {
   $("#setZoomTall").onchange = ev => setZoomTall(ev.target.checked);   // P4-27
   $("#setTabMode").value = SETTINGS().ui.tabMode === "all" ? "all" : "active";   // #175
   $("#setTabMode").onchange = ev => setTabMode(ev.target.value);
-  $("#setAuditionTab").checked = !!SETTINGS().ui.auditionTab;   // P4-40d
-  $("#setAuditionTab").onchange = ev => setAuditionTab(ev.target.checked);   // #240: one flip for button, checkbox, menu and settings
+  document.querySelectorAll(".zBtn").forEach(b => b.onclick = () => zoomPlayhead(b.dataset.z === "in" ? 0.5 : 2));   // #688: the buttons exist for host mode (the Zoom select is hidden there); the standalone page hides them
   setupMaster();   // P3-16
   $("#tempoDetectBtn").onclick = () => DSShell.menu({id: "detect_tempo"});   // owner 2026-10-14: the same as Track > Detect Tempo
   setupInspector();   // P3-14a
@@ -602,9 +603,7 @@ function setupGlobal() {
   $("#importCancel").onclick = () => $("#importModal").classList.add("hidden");
   // global settings bindings
   const st = SETTINGS();
-  $("#setClickOn").checked = st.click.enabled;
   $("#setClickVol").value = Math.round(st.click.volume*100);
-  $("#setClickOn").onchange = ev => setClick(ev.target.checked);
   $("#setClickVol").oninput = ev => { st.click.volume = ev.target.value/100; saveSettings(); };
   const pitchBox = $("#setPitches");
   for (const role of ["kick","snare","tom","hat","cymbal","other"]) {
@@ -627,7 +626,6 @@ function setupGlobal() {
   $("#raKeep").onclick = () => { if (pendingRA) { const l = pendingRA; pendingRA = null; runAnalysis(l, true); } if (pendingRASel) { const s = pendingRASel; pendingRASel = null; runReanalyzeSelection(s, true); } };
   $("#raDiscard").onclick = () => { if (pendingRA) { const l = pendingRA; pendingRA = null; runAnalysis(l, false); } if (pendingRASel) { const s = pendingRASel; pendingRASel = null; runReanalyzeSelection(s, false); } };
   $("#raCancel").onclick = () => { $("#reanalyzeModal").classList.add("hidden"); pendingRA = null; pendingRASel = null; setMsg("re-analyze cancelled"); };
-  document.querySelectorAll(".zBtn").forEach(b => b.onclick = () => zoomPlayhead(b.dataset.z === "in" ? 0.5 : 2));
   $("#zoomSel").onchange = ev => { const v = ev.target.value; ev.target.value = ""; if (v && needProject()) applyZoomSpan(v); };
   $("#ruler").addEventListener("mousedown", rulerDown);
   const ov = $("#overview");

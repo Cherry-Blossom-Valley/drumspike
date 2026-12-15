@@ -361,7 +361,8 @@ def test_the_menu_and_the_button_open_the_native_file_dialog_and_use_its_files(a
 def test_the_empty_state_names_the_drop(app):
     empty_page(app)
     app.evaluate("async () => { const r = await B.newProject('Empty', null); await useProject(r); }")
-    expect(app.locator(".empty-state")).to_contain_text("drop audio files or a folder here")
+    expect(app.locator(".empty-state")).to_have_text("⬆Drop audio files here")   # #688: three words and an icon (the way to add tracks is the tooltip)
+    assert "folder" in app.locator(".empty-state").get_attribute("title")
 
 
 def test_the_scan_reads_only_headers_and_the_words_are_plain(app, tmp_path):

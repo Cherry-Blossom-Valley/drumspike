@@ -1936,8 +1936,9 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
 }
 
 /// M1b10: every track of an answer of `tracks_get` or `project_get` gets `display_name`, the name
-/// that the DAW shows (the track's own name when the host gave none). Only that one key is added:
-/// the key of the track, its hits and its files are not touched. `DS_ARA_NAMES_FAULT=ignore` and the
+/// that the DAW shows (the track's own name when the host gave none). Only that key is added:
+/// the key of the track, its hits and its files are not touched. #690: and `role_open` (true: role `other` that no name, no audio
+/// and no hand set). `DS_ARA_NAMES_FAULT=ignore` and the
 /// rule of `names.rs` decide what the map holds.
 fn add_display_names(answer: &mut Value, names: &std::collections::HashMap<String, String>) {
     let Some(tracks) = answer.get_mut("tracks").and_then(Value::as_object_mut) else {
@@ -1947,6 +1948,10 @@ fn add_display_names(answer: &mut Value, names: &std::collections::HashMap<Strin
         if let Some(obj) = track.as_object_mut() {
             let shown = names.get(key).cloned().unwrap_or_else(|| key.clone());
             obj.insert("display_name".into(), Value::from(shown));
+            // #690: the name said nothing and the user set no role: the row shows "role open" (a state, no text)
+            let open = obj.get("role").and_then(Value::as_str).is_none_or(|r| r == "other")
+                && !obj.get("role_source").is_some_and(Value::is_string);
+            obj.insert("role_open".into(), Value::from(open));
         }
     }
 }
@@ -2622,6 +2627,23 @@ unsafe extern "C" fn g_suggest_title(_p: *const clap_plugin, _title: *const c_ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_with_no_role_from_name_audio_or_hand_is_marked_open() {
+        let mut answer = json!({"tracks": {
+            "a": {"role": "other"},
+            "b": {"role": "other", "role_source": "user"},
+            "c": {"role": "snare", "role_source": "guess"},
+            "d": {"role": "other", "role_source": "audio"},
+            "e": {"role": "snare"},
+        }});
+        add_display_names(&mut answer, &std::collections::HashMap::new());
+        let open = |k: &str| answer["tracks"][k]["role_open"].as_bool();
+        assert_eq!(
+            ["a", "b", "c", "d", "e"].map(open),
+            [Some(true), Some(false), Some(false), Some(false), Some(false)]
+        );
+    }
 
     #[test]
     fn the_tempo_answer_carries_the_map_of_the_host_in_song_seconds() {

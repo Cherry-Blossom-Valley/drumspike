@@ -30,7 +30,7 @@ def test_a_display_name_is_shown_and_every_command_keeps_the_key(app, make_proje
     assert app.evaluate("() => S.order") == ["Kick In", "Snare Top"], "the keys are the names"
     # select: the header click selects the key and the Inspector shows the display name
     app.evaluate("() => { if (!S.inspector) setInspector(true); }")
-    app.locator('.track[data-name="Kick In"] .thead .tnote').click()
+    app.locator('.track[data-name="Kick In"] .thead .tname').click()
     app.wait_for_function("() => S.selTrack === 'Kick In'")
     ins = app.locator("#inspector")
     expect(ins.locator("#insName")).to_have_value("DAW Kick In")

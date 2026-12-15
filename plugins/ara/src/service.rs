@@ -2342,6 +2342,10 @@ fn pick_role(s: &SourceSnapshot) -> (&'static str, Option<&'static str>, Option<
     if let Some((role, words)) = s.label.as_deref().and_then(guess_role_matched) {
         return (role, Some("guess"), Some(words), None);
     }
+    // #690: a DAW name of a room, a bus or a mix says "not a close mic": the role stays open, the audio is not asked
+    if s.label.as_deref().is_some_and(drumspike_app::roles::is_excluded_name) {
+        return ("other", None, None, None);
+    }
     let stem = stem_of(&s.name);
     if let Some((role, words)) = guess_role_matched(&stem) {
         return (role, Some("guess"), Some(words), None);
@@ -2694,6 +2698,89 @@ pub(crate) mod tests {
         assert_eq!(
             make_track(&labelled(None), Path::new("/p")).role.as_deref(),
             Some("other")
+        );
+    }
+
+    /// #690: generic studio names (English, German, the owner's scheme) and the role the DAW name must give; `None` = open.
+    const DAW_NAMES: [(&str, Option<&str>); 49] = [
+        ("Kick", Some("kick")),
+        ("Kick In", Some("kick")),
+        ("Kick Out", Some("kick")),
+        ("Kick Sub", Some("kick")),
+        ("Bass Drum", Some("kick")),
+        ("BD", Some("kick")),
+        ("Bassdrum innen", Some("kick")),
+        ("K In", Some("kick")),
+        ("Snare", Some("snare")),
+        ("Snare Top", Some("snare")),
+        ("Snare Bottom", Some("snare")),
+        ("SN Top", Some("snare")),
+        ("S Bot", Some("snare")),
+        ("Snr", Some("snare")),
+        ("SD", Some("snare")),
+        ("Kleine Trommel", Some("snare")),
+        ("Tom 1", Some("tom")),
+        ("Tom 2", Some("tom")),
+        ("Floor Tom", Some("tom")),
+        ("Rack Tom", Some("tom")),
+        ("T1", Some("tom")),
+        ("T4", Some("tom")),
+        ("Hi Tom", Some("tom")),
+        ("Toms", Some("tom")),
+        ("Hi-Hat", Some("hat")),
+        ("HH", Some("hat")),
+        ("Hihat", Some("hat")),
+        ("Hats", Some("hat")),
+        ("OH L", Some("cymbal")),
+        ("OH R", Some("cymbal")),
+        ("OH", Some("cymbal")),
+        ("Overheads", Some("cymbal")),
+        ("Ride", Some("cymbal")),
+        ("Crash", Some("cymbal")),
+        ("Cymbals", Some("cymbal")),
+        ("Snare Room", None),
+        ("Drum Bus", None),
+        ("Mix", None),
+        ("Bass", None),
+        ("Kickstart Synth", None),
+        ("Tomato", None),
+        ("Audio 1", None),
+        ("Vocals", None),
+        ("Room Far", None),
+        ("Fußtrommel", Some("kick")),
+        ("Standtom", Some("tom")),
+        ("Hängetom 1", Some("tom")),
+        ("Crashbecken", Some("cymbal")),
+        ("Große Trommel", Some("kick")),
+    ];
+
+    #[test]
+    fn the_daw_name_table_gives_the_role_of_forty_generic_studio_names() {
+        for (label, want) in DAW_NAMES {
+            let t = make_track(&labelled(Some(label)), Path::new("/p"));
+            assert_eq!(t.role.as_deref(), Some(want.unwrap_or("other")), "{label}");
+            assert_eq!(
+                t.role_source.is_some(),
+                want.is_some(),
+                "{label}: a guessed role names its source"
+            );
+        }
+        // the plugin reads the table of the app: one table, no second list
+        for (label, want) in DAW_NAMES {
+            assert_eq!(guess_role(label), want, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_room_bus_or_mix_name_asks_no_audio() {
+        let mut s = labelled(Some("Mix"));
+        s.ready = true;
+        let before = AUDIO_ASKS.with(std::cell::Cell::get);
+        assert_eq!(pick_role(&s).0, "other");
+        assert_eq!(
+            AUDIO_ASKS.with(std::cell::Cell::get),
+            before,
+            "the name says no close mic: the audio is not asked"
         );
     }
 

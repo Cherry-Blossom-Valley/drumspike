@@ -711,6 +711,10 @@ struct DocShared {
     /// #693: the document data of the archive changed (an edit of the page, or the data a restore took): `notifyModelUpdates`
     /// tells the host with `notifyDocumentDataChanged`.
     data_notice: AtomicBool,
+    /// #697: the page changed document data (export settings, markers, row heights, tempo map) in this document after its
+    /// creation or after the last restore that took the document data. A restore with live tracks leaves such data alone;
+    /// without the flag the data are the archive's (a session load calls restore per source first, then once for the data).
+    data_edited: AtomicBool,
     /// M1d3 (#577): the export settings of the document as the archive keeps them (`formats`, `midi_mode`, `compensate`); empty until the
     /// page sets them or a restore brings them. Lock order: events, settings, export.
     export: Mutex<serde_json::Map<String, Value>>,
@@ -1035,6 +1039,7 @@ impl DocShared {
             members: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
             data_notice: AtomicBool::new(false),
+            data_edited: AtomicBool::new(false),
             playback: Mutex::new(None),
             playback_offer: Mutex::new(playback::Offer::default()),
         });
@@ -1291,11 +1296,14 @@ impl DocShared {
         // the tempo map) changes what the archive holds all the same. The host stores the archive only when told, so it is
         // told: `notifyAudioSourceContentChanged` for a source whose settings changed, `notifyDocumentDataChanged` for the
         // document data. (`DS_ARA_EDITOR_FAULT=no-settings-notice`: the way before.)
+        let doc_changed = *self.export.lock().unwrap_or_else(|e| e.into_inner()) != export_before
+            || *self.markers.lock().unwrap_or_else(|e| e.into_inner()) != markers_before
+            || *self.row_heights.lock().unwrap_or_else(|e| e.into_inner()) != rows_before
+            || *self.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) != tempo_before;
+        if doc_changed {
+            self.data_edited.store(true, Ordering::SeqCst); // #697
+        }
         if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() != Ok("no-settings-notice") {
-            let doc_changed = *self.export.lock().unwrap_or_else(|e| e.into_inner()) != export_before
-                || *self.markers.lock().unwrap_or_else(|e| e.into_inner()) != markers_before
-                || *self.row_heights.lock().unwrap_or_else(|e| e.into_inner()) != rows_before
-                || *self.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) != tempo_before;
             if doc_changed {
                 self.data_notice.store(true, Ordering::SeqCst);
             }
@@ -3958,6 +3966,16 @@ impl Session {
                 &mut refused.tempo,
             );
         }
+        // #697: a change of the document data that a read of the service brought (the page set it through the service) is
+        // an edit of the page: a later restore leaves it alone. A restore's own apply is not one (`pending`).
+        if !pending
+            && (*doc.export.lock().unwrap_or_else(|e| e.into_inner()) != export_before
+                || *doc.markers.lock().unwrap_or_else(|e| e.into_inner()) != markers_before
+                || *doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()) != rows_before
+                || *doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()) != tempo_before)
+        {
+            doc.data_edited.store(true, Ordering::SeqCst);
+        }
         drop(st);
         drop(ev);
         for f in old_files {
@@ -6478,6 +6496,17 @@ fn kept_for_round(
 
 /// #577 (round 3, D): set the export settings of the document from a read of the service made EARLIER, only when nobody changed them since that read
 /// (`before` is what the document held when the service was read); a newer change by the page stays.
+/// #697: does a restore take the document data of the archive? Only when it names them, and not when the page changed them in
+/// this document (`edited`) while the project has live tracks. (`doc-data-replaces`: always; `live-tracks-keep`: not with live tracks.)
+fn take_document_data(named: bool, live_any: bool, edited: bool, fault: &str) -> bool {
+    named
+        && match fault {
+            "doc-data-replaces" => true,
+            "live-tracks-keep" => !live_any,
+            _ => !(live_any && edited),
+        }
+}
+
 fn merge_export(
     cur: &mut serde_json::Map<String, Value>,
     before: &serde_json::Map<String, Value>,
@@ -7043,14 +7072,20 @@ unsafe fn restore_archive(
                 }
             }
         }
-        // #693 (path 3): the document data of a project with live tracks (export settings, markers, row heights, tempo
-        // map) are newer than the archive, as the live sources are (#686): the restore leaves them as they are. The
-        // session-load restore (no live track) takes them. (`DS_ARA_RESTORE_FAULT=doc-data-replaces`: the way before.)
-        let take_doc = scope.document_data && (!live_any || fault == "doc-data-replaces");
+        // #693 (path 3), #697: document data that the page changed in this document are newer than the archive: the restore
+        // leaves them as they are. A document the page did not change takes the data of the archive, also when it has live
+        // tracks: a session load restores per source first (filter, no document data) and then once for the data alone.
+        // (`DS_ARA_RESTORE_FAULT=doc-data-replaces`: the archive always wins; `live-tracks-keep`: the rule of #693, any live
+        // track keeps the data.)
+        let edited = ctl.doc.data_edited.load(Ordering::SeqCst);
+        let take_doc = take_document_data(scope.document_data, live_any, edited, &fault);
+        if take_doc {
+            ctl.doc.data_edited.store(false, Ordering::SeqCst);
+        }
         if scope.document_data && !take_doc {
             s.log(
                 json!({"event": "restore_kept_live_data", "fields": ["export", "markers", "row_heights", "tempo_map"],
-                    "why": "the project has live tracks: its document data are newer than the archive"})
+                    "why": if fault == "live-tracks-keep" { "the project has live tracks" } else { "the page changed the document data after the last restore" }})
                 .to_string(),
             );
         }
@@ -8470,6 +8505,33 @@ mod tests {
         let list = vec![json!({"t": 0.75, "v": 100})];
         assert_eq!(service::notes_for(&list, &round.0, round.1, i64::MAX).len(), 1);
         assert_eq!(service::notes_for(&list, &[rec(0.0, 0.5)], 48_000.0, i64::MAX).len(), 0);
+    }
+
+    /// #697: the load order of LUNA: per-source restores with live tracks, then the document data alone: the data are taken unless
+    /// the page changed them.
+    #[test]
+    fn the_document_data_of_a_load_are_taken_and_a_page_edit_is_kept() {
+        assert!(
+            take_document_data(true, true, false, ""),
+            "live tracks, no page edit: the archive's data arrive"
+        );
+        assert!(
+            take_document_data(true, false, true, ""),
+            "no live track: a session load"
+        );
+        assert!(
+            !take_document_data(true, true, true, ""),
+            "live tracks and a page edit: the live data stay"
+        );
+        assert!(
+            !take_document_data(false, false, false, ""),
+            "the restore does not name them"
+        );
+        assert!(
+            !take_document_data(true, true, false, "live-tracks-keep"),
+            "the fault: the rule of the first #693"
+        );
+        assert!(take_document_data(true, true, true, "doc-data-replaces"));
     }
 
     /// B1: a failed read is `None` and keeps what the document holds; a read that succeeded is

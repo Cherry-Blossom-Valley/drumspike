@@ -90,6 +90,7 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  project, the sources the archive names have its state (fault: the restore ignores the round)
   doc-restore-data  #693: a restore with no filter (or with the document data named) leaves the export settings, markers
                  and row heights of a project with live tracks alone (fault: the archive replaces them)
+  doc-restore-load-order  #697: the load order of LUNA (a restore per source, then the document data alone) brings the document data (fault: live-tracks-keep)
   doc-edit-notice  #693: an edit that changes no hit (mix, markers) reaches the host as a change notice (fault: it tells nobody)
   doc-restore-guard  #693: a restored track never replaces a live track of another source, unsaved edits and a job of the
                  page stop a restore (unit tests; fault runs: same-name, force-close)
@@ -8334,6 +8335,46 @@ def stage_editor_roles_fault() -> bool:
     return ok
 
 
+# ---- #690: the role comes from the DAW track name, one table (the app's), and a name that says nothing leaves the role open
+
+TABLE_SEQS = ["Snare Top", "Kick In", "Tom 2", "Mix"]
+TABLE_WANT = [("snare", 38, False), ("kick", 36, False), ("tom", 48, False), ("other", 36, True)]   # role, note, role_open
+
+
+def roles_table_run(label: str, env: dict | None = None) -> dict:
+    keys = [safe_name(stem_of(h)) for h in ROLE_HEX]
+    args = ["--names", *ROLE_HEX, "--seq-names", *TABLE_SEQS, "--arg", "table"]
+    rc, summary, rows = run_phase(label, "names", CLAP, env, args)
+    return {"rc": rc, "rows": rows, "keys": keys}
+
+
+def roles_table_parts(run: dict) -> dict:
+    keys = run["keys"]
+    first = (page_reports(run["rows"], "names") or [{}])[0]
+    got = got_roles(first, keys)
+    triple = lambda lst: [(r.get("role"), r.get("note"), bool(r.get("role_open"))) for r in lst]
+    wrong = [f"{TABLE_SEQS[i]!r} is {t} (want {TABLE_WANT[i]})" for i, t in enumerate(triple(got)) if t != TABLE_WANT[i]]
+    return {"editor-roles-table": (
+        run["rc"] == 0 and first.get("order") == keys and not wrong,
+        f"DAW tracks {TABLE_SEQS} gave (role, note, role_open) {triple(got)}; "
+        f"{'all as wanted' if not wrong else 'wrong: ' + '; '.join(wrong)}")}
+
+
+def stage_editor_roles_table() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-roles-table", False, "no host")
+    return print_parts("", roles_table_parts(roles_table_run("editor-roles-table")))
+
+
+def stage_editor_roles_table_fault() -> bool:
+    """The name table is off (the role guess reads the audio source name only): the DAW names give no role and the check names the track."""
+    run_ = roles_table_run("editor-roles-table-fault", {"DS_ARA_NAMES_FAULT": "role-source"})
+    parts = roles_table_parts(run_)
+    ok = fault_part("editor-roles-table-fault", parts, "editor-roles-table", "the name table is off: the DAW names give no role")
+    ev = parts["editor-roles-table"][1]
+    return pass_fail("editor-roles-table-fault-names", "'Snare Top' is" in ev, "the failure names the track 'Snare Top'") and ok
+
+
 # ---- M1b10 N10: a restore of the archive puts back what the user set
 
 def restore_settings_parts(first_run: dict, run: dict, archive: Path, keys: list) -> dict:
@@ -10642,6 +10683,58 @@ def stage_doc_restore_data_fault() -> bool:
     return pass_fail("doc-restore-data-fault", not good and "were replaced by the archive" in ev, f"the fault run (the archive replaces the live document data) was seen by the check: {ev}")
 
 
+def restore_order_facts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """#697: the order of a session load in LUNA on a fresh document: one filtered restore per source (no document data), then
+    ONE restore of the document data alone, when the project already has live tracks. The archive holds export settings,
+    markers, row heights and a tempo map; the document stored after the load must hold them all."""
+    data = {**DATA_OLD, "tempo_map": DOC_TEMPO}
+    older, post = OUT / f"{label}-older.araarchive", OUT / f"{label}-post.araarchive"
+    rc, _t, _l = host_run(
+        f"{label}-store", CLAP,
+        ["store", "--files", *fixture_args([FILES[0], FILES[2]]), "--pids", LIVE_PIDS[0], LIVE_PIDS[2], "--archive", str(older), "--wait", HOST_WAIT],
+        f"cache-{label}-store", extra={"DS_ARA_SCENARIO": "doc-data:" + json.dumps(data)},
+    )
+    if rc != 0 or not older.exists():
+        return False, f"the archive was not made (rc={rc}, out/host-{label}-store.log)"
+    stored = json.loads(older.read_text())
+    if stored.get("markers") != data["markers"] or (stored.get("tempo_map") or {}).get("bpm") != 95.0:
+        return False, f"the archive does not hold the document data (markers {stored.get('markers')}): the stage is blind"
+    rc, _t, _l = host_run(
+        label, CLAP,
+        ["restore-order", "--files", *fixture_args([FILES[0], FILES[2]]), "--pids", LIVE_PIDS[0], LIVE_PIDS[2], "--archive", str(older),
+         "--filter", LIVE_PIDS[0], LIVE_PIDS[2], "--out-post", str(post), "--wait", HOST_WAIT],
+        f"cache-{label}", extra=extra,
+    )
+    if rc != 0 or not post.exists():
+        return False, f"the run did not complete: rc={rc} (out/host-{label}.log)"
+    after = json.loads(post.read_text())
+    problems = [
+        f"{key} of the archive did not arrive ({stored.get(key)} became {after.get(key)})"
+        for key in ("markers", "row_heights", "export")
+        if after.get(key) != stored.get(key)
+    ]
+    if (after.get("tempo_map") or {}).get("bpm") != 95.0:
+        problems.append(f"the tempo map of the archive did not arrive ({after.get('tempo_map')})")
+    kept = len(report_rows(label) and [r for r in report_rows(label) if r.get("event") == "restore_kept_live_data"])
+    shown = ", ".join(problems) if problems else "no difference"
+    return not problems, f"after the per-source restores and the data restore: markers {after.get('markers')}, row heights {after.get('row_heights')}, tempo {(after.get('tempo_map') or {}).get('bpm')}, {kept} restore_kept_live_data row(s); {shown}"
+
+
+def stage_doc_restore_load_order() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-restore-load-order", False, "no host or no CLAP: run check.sh build first")
+    good, ev = restore_order_facts("doc-restore-load-order")
+    return pass_fail("doc-restore-load-order", good, ev)
+
+
+def stage_doc_restore_load_order_fault() -> bool:
+    """The fault run: any live track keeps the document data (the rule of the first #693), so the data restore of the load is dropped."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-restore-load-order-fault", False, "no host or no CLAP: run check.sh build first")
+    good, ev = restore_order_facts("doc-restore-load-order-fault", {"DS_ARA_RESTORE_FAULT": "live-tracks-keep"})
+    return pass_fail("doc-restore-load-order-fault", not good and "did not arrive" in ev, f"the fault run (a live track keeps the document data) was seen by the check: {ev}")
+
+
 def edit_notice_facts(label: str, extra: dict | None = None) -> tuple[bool, str]:
     """#693 (path 2): the plugin makes two edits that change no hit as the page does (the mix of a track, the review markers).
     The host must get a change notice for each: `notifyAudioSourceContentChanged` for the source, `notifyDocumentDataChanged`
@@ -11192,9 +11285,9 @@ def stage_doc_archive_document_pending() -> bool:
     the page makes ONE write in the window: the scenario `apply-after-record` holds the apply of
     the worker until a record ran (the row `doc_record_pending` says it ran while pending), so
     the record is IN the window and not after the apply (the hold is released only by the record
-    that follows the page's own write). Since #693 (path 3) the live data win in a document with live tracks: the page's write
-    stays, one row `restore_kept_live_data` says the restore skipped the document data, and the next archive holds the
-    page's row heights."""
+    that follows the page's own write). The restore wins: the copies stay, the apply puts them over
+    the page's write, one row `restore_replaced_live_data` names the replaced field, and the next
+    archive holds the archive's values for markers, row heights and tempo."""
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("doc-archive-document-pending", False, "no host or no CLAP: run check.sh build first")
     ok_store, archive, why = pending_archive()
@@ -11209,9 +11302,8 @@ def stage_doc_archive_document_pending() -> bool:
         ["--restore-archive", str(archive), "--archive", str(out), "--arg", "pending"],
     )
     seen = event_rows("doc-archive-document-pending", "doc_record_pending")
-    # #693 (path 3) changes the rule R1 of #568 for a document with live tracks: the write of the page ({"Snare Top": 3}) is
-    # the live data and stays; the restore skips the document data of the archive and one row says so
-    replaced = event_rows("doc-archive-document-pending", "restore_kept_live_data")
+    # the rule (R1): while a restore is pending the restore wins; the write of the page ({"Snare Top": 3}) is replaced and one row names the field
+    replaced = event_rows("doc-archive-document-pending", "restore_replaced_live_data")
     stored = json.loads(out.read_text()) if out.exists() else {}
     back = doc_facts("doc-archive-document-pending-restore", out, {}) if out.exists() else {"rc": 1, "doc": {}}
     doc = back["doc"]
@@ -11219,16 +11311,19 @@ def stage_doc_archive_document_pending() -> bool:
         rc == 0
         and len(seen) >= 1
         and len(replaced) == 1
-        and stored.get("row_heights") == {"Snare Top": 3}
-        and not stored.get("markers")
+        and replaced[0].get("fields") == ["row_heights"]
+        and (stored.get("tempo_map") or {}).get("bpm") == 95.0
+        and stored.get("markers") == DOC_MARKERS_SORTED
+        and stored.get("row_heights") == DOC_ROW_HEIGHTS
         and back["rc"] == 0
-        and doc.get("row_heights") == {"Snare Top": 3}
+        and doc.get("markers") == DOC_MARKERS_SORTED
+        and doc.get("row_heights") == DOC_ROW_HEIGHTS
     )
     return pass_fail(
         "doc-archive-document-pending",
         ok,
         f"the record of the page's write ran in the window of the restore ({len(seen)} row(s) doc_record_pending), "
-        f"the live data won ({len(replaced)} row(s) restore_kept_live_data: {[r.get('fields') for r in replaced]}): the archive holds markers {len(stored.get('markers') or [])}, "
+        f"the restore won ({len(replaced)} row(s) restore_replaced_live_data: {[r.get('fields') for r in replaced]}): the archive holds markers {len(stored.get('markers') or [])}, "
         f"row heights {stored.get('row_heights')}; a new process restored markers "
         f"{len(doc.get('markers') or [])}, row heights {doc.get('row_heights')}",
     )
@@ -11414,6 +11509,8 @@ STAGES = {
     "doc-restore-round-fault": stage_doc_restore_round_fault,
     "doc-restore-data": stage_doc_restore_data,
     "doc-restore-data-fault": stage_doc_restore_data_fault,
+    "doc-restore-load-order": stage_doc_restore_load_order,
+    "doc-restore-load-order-fault": stage_doc_restore_load_order_fault,
     "doc-edit-notice": stage_doc_edit_notice,
     "doc-edit-notice-fault": stage_doc_edit_notice_fault,
     "doc-restore-guard": stage_doc_restore_guard,
@@ -11612,6 +11709,8 @@ STAGES = {
     "editor-firstopen": stage_editor_firstopen,
     "editor-firstopen-fault": stage_editor_firstopen_fault,
     "editor-roles": stage_editor_roles,
+    "editor-roles-table": stage_editor_roles_table,
+    "editor-roles-table-fault": stage_editor_roles_table_fault,
     "restore-settings": stage_restore_settings,
     "restore-settings-fault": stage_restore_settings_fault,
     "editor-roles-fault": stage_editor_roles_fault,
@@ -11647,7 +11746,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
@@ -11670,7 +11769,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

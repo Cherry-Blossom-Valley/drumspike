@@ -20,7 +20,7 @@ function lyHTML() {
   return `
       <div class="prow">
         <div class="pctl pctlWide lyCol">
-          <div class="lyZone" title="Drop one WAV or AIFF one-shot here, or choose one. The app plays it at every hit of this track, with its onset on the hit, and renders it as Exports/&lt;track&gt;_layer.wav.">
+          <div class="lyZone" title="Drop a WAV or AIFF one-shot here. It plays at every hit of this track, onset on the hit.">
             <span class="lyFile">no one-shot</span>
             <span class="lyBtns"><button type="button" class="btn mini lyChoose">Choose…</button><button type="button" class="btn mini lyRemove" title="Remove the layer of this track">Remove</button></span>
           </div>
@@ -31,17 +31,17 @@ function lyHTML() {
         <div class="pctl pctlWide lyCol">
           <div class="lyViewHead">
             <span class="lyViewTitle">Onset</span>
-            <span class="lyBtns"><button type="button" class="btn mini lyPlay" title="Hear the one-shot once from its first sample (the close mic sounds underneath, as with the audition key)">Play one-shot</button><button type="button" class="btn mini lyReset" title="Put the onset line back on the measured onset">Reset onset</button></span>
+            <span class="lyBtns"><button type="button" class="btn mini lyPlay" title="Hear the one-shot once from its first sample">Play one-shot</button><button type="button" class="btn mini lyReset" title="Put the onset line back on the measured onset">Reset onset</button></span>
           </div>
           <span class="phint lyViewHint">Drag the line (the handle at its top) to set the moment the one-shot sounds on each hit.</span>
           <span class="phint lyViewInfo"></span>
-          <div class="lyViewWrap" title="The first 200 ms of the one-shot. Drag the line to override the onset the layer places on every hit; drag the wave to pan, wheel to zoom. With a sampler calibration the bounce shows with its offset line.">
+          <div class="lyViewWrap" title="First 200 ms of the one-shot. Drag the line to set the onset; drag the wave to pan, wheel to zoom.">
             <canvas class="lyView"></canvas>
           </div>
         </div>
       </div>
       <div class="prow lyRow">
-        <label>Play ${info("Hear the one-shot at every hit while the session plays (also at half speed). Overlapping hits sound together; nothing is cut. The render does not depend on it.")}</label>
+        <label>Play ${info("Hear the one-shot at every hit while the session plays. The render does not depend on it.")}</label>
         <div class="pctl"><input type="checkbox" class="lyOn"></div>
       </div>
       <div class="prow lyRow">
@@ -49,24 +49,24 @@ function lyHTML() {
         <div class="pctl"><input type="number" class="lyLevel" min="-60" max="12" step="0.5" value="0"><span class="punit">dB</span></div>
       </div>
       <div class="prow lyRow">
-        <label>Polarity ${info("Normal: the one-shot as it is. Inverted: upside down. Auto (experimental): the polarity that most hits match in the alignment with the close mic (Measure); on the real sessions it picked inverted for printed samples that were normal, so check it by ear.")}</label>
+        <label>Polarity ${info("Normal, inverted, or auto (experimental): the polarity most hits match with the close mic. Check auto by ear.")}</label>
         <div class="pctl"><select class="lyPol"><option value="normal">normal</option><option value="invert">inverted</option><option value="auto">auto (experimental)</option></select></div>
       </div>
       <div class="prow lyRow">
-        <label>Velocity curve ${info("The gain of each hit from its velocity. dB: velocity 127 is the level, lower velocities fall linearly in dB over the range. Linear: the amplitude follows the velocity. Fixed: every hit at the level.")}</label>
+        <label>Velocity curve ${info("Gain from the velocity: dB (falls linearly over the range), linear, or fixed (every hit at the level).")}</label>
         <div class="pctl"><select class="lyCurve"><option value="db">dB</option><option value="linear">linear</option><option value="fixed">fixed</option></select><input type="number" class="lyRange" min="0" max="96" step="1" value="24"><span class="punit lyRangeUnit">dB range</span></div>
       </div>
       <div class="prow lyRow">
-        <label>Align ${info("Place each hit's one-shot where its attack matches the close mic best (cross-correlation of the first 10 ms, within 3 ms, sub-sample in the render). The match (0 to 1) of each hit shows in the info line; a low match marks an uncertain hit.")}</label>
+        <label>Align ${info("Place each one-shot where its attack best matches the close mic (within 3 ms). Match 0 to 1: info line.")}</label>
         <div class="pctl"><input type="checkbox" class="lyAlign"><button type="button" class="btn mini lyMeasure" title="Measure the alignment of every hit now">Measure</button></div>
       </div>
       <div class="prow lyRow"><label></label><div class="pctl"><span class="phint lyAlignInfo"></span></div></div>
-      <div class="pactions lyRow"><button type="button" class="btn lyRender" title="Save the one-shot at every hit as a WAV file (the save dialog starts in the export folder): the rate, length and session position of the track">Render Layer</button></div>
+      <div class="pactions lyRow"><button type="button" class="btn lyRender" title="Save the one-shot at every hit as one WAV file, in the rate, length and session position of the track">Render Layer</button></div>
       <div class="prow">
         <div class="pctl pctlWide lyCol">
-          <div class="smZone" title="Sampler calibration (P4-7c): write the calibration MIDI, import it at the session start, bounce the sampler's kit piece for its note, then load the bounce here (or drop it on this zone). The MIDI exports then put each note at the aligned attack minus the sampler offset.">
+          <div class="smZone" title="Sampler calibration: save the calibration MIDI, bounce the sampler for its note, then load the bounce here or drop it on this zone.">
             <span class="smFile">no sampler calibration</span>
-            <span class="smBtns"><button type="button" class="btn mini smCal" title="Save the calibration MIDI: one note (this track's note) on a bar line; the save dialog starts in the export folder">Calibration MIDI…</button><button type="button" class="btn mini smLoad" title="Load the bounce of the calibration note (WAV or AIFF, from the session start)">Load bounce…</button></span>
+            <span class="smBtns"><button type="button" class="btn mini smCal" title="Save the calibration MIDI: one note of this track on a bar line">Calibration MIDI…</button><button type="button" class="btn mini smLoad" title="Load the bounce of the calibration note (WAV or AIFF, from the session start)">Load bounce…</button></span>
           </div>
           <span class="phint smInfo"></span>
           <span class="smBtns smRow2"><button type="button" class="btn mini smShot" title="Use the loaded bounce as this track's one-shot (with its polarity)">Use as one-shot</button><button type="button" class="btn mini smClear" title="Remove the sampler calibration of this track">Clear</button></span>

@@ -232,7 +232,7 @@ def test_settings_row_installs_the_bundled_skill_and_shows_the_version_and_the_m
     expect(app.locator("#setSkillInstall")).to_have_text("Install")
     line = app.locator("#setSkillCmd").text_content()
     assert line.startswith('claude mcp add --scope user drumspike -- "') and line.endswith('" mcp')
-    hint = app.locator("#setAgentSkill .phint").text_content()
+    hint = app.locator("#setAgentSkill .phint").get_attribute("title")   # #688: the one-line hint shows "Install the skill, then run the line once in a terminal."; the rest is its tooltip
     assert "Keep the Drum Spike window open with the song in it" in hint and "Quit" not in hint, hint   # #388
     assert "The line is per user" in hint, hint
     app.locator("#setSkillInstall").click()

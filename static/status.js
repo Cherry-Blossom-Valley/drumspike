@@ -57,6 +57,7 @@ function hitNo(track, index) {
 function updateStatus() {   // P3-14b: the status bar is short; the info line has the details
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
+  $("#stSel").classList.remove("live");   // #688: the selection text is the info line's; #stSel shows only the live text of a drag (class live)
   $("#stSel").textContent = e ? `${trackLabel(S.sel.track)}: hit ${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}` : hostMode() ? "" : "no selection";   // #689: a DAW strip says nothing without a selection
   ensureSelTrack();   // P4-39c
   hostIntroRefresh();   // #644: the first-open line names the step of the tracks as they are now (host mode only)
@@ -205,10 +206,7 @@ function setupInfoLine() {
   }
   $("#timeDisplay").addEventListener("click", () => exchangeCounters());
   $("#timeDisplay").style.cursor = "pointer";
-  const ns = $("#nudgeSel");   // P3-20a: the list of nudge values; focus goes back to the page so the keys work
-  for (const k of NUDGE_ORDER) ns.add(new Option(`Nudge ${NUDGE_VALUES[k].label}`, k));
-  ns.value = S.nudgeValue;
-  ns.addEventListener("change", () => { chooseNudgeValue(ns.value); ns.blur(); });
+  // #688: the nudge value is chosen in Edit > Nudge Value (the select left the transport); the keys read S.nudgeValue
   DSKeys.live.nudge_earlier = DSKeys.live.nudge_later = () => `now ${NUDGE_VALUES[S.nudgeValue].label}`;
   $("#timeDisplay").title = `Main counter (${counterMode()}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
   drawInfo();

@@ -272,9 +272,10 @@ def test_the_close_button_hides_the_inspector_and_keeps_the_setting(app, make_pr
     open_project(app, make_project())
     app.evaluate("() => setInspector(true)")
     wait_until(lambda: settings_json(app).get("inspector") is True, msg="the setting on")
-    close = app.locator("#insClose")
+    assert app.locator("#insClose").count() == 0   # #688: the x left the title bar; the toolbar button (the same command) stays
+    close = app.locator("#inspectorBtn")
     expect(close).to_be_visible()
-    assert close.get_attribute("title") == "Hide Inspector (Option+I)"
+    assert "Option+I" in close.get_attribute("title")
     close.click()
     expect(app.locator("#inspector")).to_be_hidden()
     assert js(app, "() => S.inspector") is False

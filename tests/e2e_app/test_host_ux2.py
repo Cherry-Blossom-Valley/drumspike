@@ -131,7 +131,7 @@ def test_the_section_track_is_open_by_default_in_a_daw_and_a_saved_choice_wins(h
 def test_the_standalone_row_header_and_inspector_are_as_before(app, make_project):
     open_project(app, make_project(tracks=TRACKS, seconds=6.0))
     app.evaluate("() => { localStorage.removeItem('dsg_ins_sec'); INSSEC.open = { ...INS_SEC_DEFAULT }; insSecLoad(); setInspector(false, false); }")
-    app.click(f'.track[data-name="{NAMES[1]}"] .thead .tnote')
+    app.click(f'.track[data-name="{NAMES[1]}"] .thead .tname')
     got = sections(app)
     assert got["inspector"] is False and got["focus"] != "insRoleSel" and got["trackOpen"] is False, got
     app.evaluate("() => setInspector(true, false)")

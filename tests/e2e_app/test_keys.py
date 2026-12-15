@@ -242,3 +242,24 @@ def test_key_notation_of_the_page(app):
     assert js(app, "() => runKey('no_such_command')") is False
     assert js(app, "() => { runKey('shortcuts'); return !document.querySelector('#helpModal').classList.contains('hidden'); }") is True
     app.click("#helpDone")
+
+
+def test_every_tab_stop_of_the_top_bar_shows_a_focus_ring(app):
+    """#687: Tab through the top bar. Every stop (button, select, input, slider) has a drawn outline, never `none`."""
+    app.evaluate("() => { document.activeElement && document.activeElement.blur(); document.getElementById('topbar').querySelector('button, select, input').focus(); }")
+    seen = []
+    for _ in range(60):
+        info = app.evaluate("""() => {
+            const a = document.activeElement;
+            if (!a || !a.closest('#topbar')) return null;
+            const c = getComputedStyle(a);
+            return {id: a.id || a.tagName + ':' + (a.title || a.textContent || '').trim().slice(0, 24),
+                    style: c.outlineStyle, width: parseFloat(c.outlineWidth), focusVisible: a.matches(':focus-visible')};
+        }""")
+        if info is None:
+            break
+        seen.append(info)
+        app.keyboard.press("Tab")
+    assert len(seen) >= 8, f"the walk left the top bar early: {seen}"
+    bad = [i for i in seen if not (i["focusVisible"] and i["style"] != "none" and i["width"] >= 2)]
+    assert bad == [], f"stops without a focus ring: {bad}"

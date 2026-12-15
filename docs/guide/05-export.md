@@ -15,7 +15,7 @@ found, files out.
      25 % of the largest of the first three). The snippet ends on a zero crossing, at most
      60 ms. A kick gives about 15 to 25 ms, a snare about 5 to 10 ms.
    - Both: a synthetic spike and an audio spike.
-4. Pick the destination folder and export.
+4. Pick the destination folder (the button **Folder…**) and export.
 5. **File > Export Again** (`Option+Cmd+E`) repeats the last export with the same settings. This
    is handy after an edit: export again and the DAW gets the new files. The spike files are
    written in blocks, so an export of a long track does not hold the whole file in memory.

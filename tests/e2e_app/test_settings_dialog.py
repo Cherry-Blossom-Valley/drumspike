@@ -15,7 +15,7 @@ CONTROL_IN_CAT = {
     "audio": ["#setOutput", "#setOutputNow", "#setOutputNote"],
     "keyboard": ["#setKeyPreset"],
     "view": ["#setZoomTall", "#setTabMode"],
-    "audition": ["#setAuditionTab", "#setClickOn", "#setClickVol"],
+    "audition": ["#setClickVol"],   # #688: the Audition and Click checkboxes left Settings (the toolbar buttons stay)
     "pitches": ["#setPitches"],
     "plugins": ["#setPlugins"],
     "agent": ["#setAgentSkill", "#setSkillStatus", "#setSkillInstall", "#setSkillCmd", "#setSkillCopy"],
