@@ -756,3 +756,5 @@ body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { col
 /* #697 */
 #stReview { flex: none; font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--warn); border-radius: 9px; color: var(--warn); font-variant-numeric: tabular-nums; }
 #stReview.done { border-color: var(--learn-this); color: var(--learn-this); }
+/* #698 */
+#hitBox { position: fixed; z-index: 30; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(255, 224, 102, 0.9); background: rgba(255, 224, 102, 0.1); }

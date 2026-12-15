@@ -63,6 +63,7 @@ function addHitAtPlayhead() {
 }
 function deleteSelectedHit() {
   if (LN.sel) return rangeDelete();   // #151: a range selection takes the key: every hit of the range, one undo step
+  if (hsetLive()) return setDelete();   // #698: a box selection: every hit of the set, also on other tracks, one undo step
   if (!S.sel) { setMsg("No hit selected"); return; }
   const trk = S.sel.track, e = (S.events[trk] || [])[S.sel.index];
   if (followerLocked(trk)) return;   // P3-18
@@ -127,6 +128,104 @@ async function rangeDelete() {
       step: { type: "del-many", track: trk, list } };
   });
 }
+/* #698: the box selection (rubber band) and Shift-click. The selected set is a few hits on any tracks (HSET.m: source -> Set of hit ids).
+   One of them is the primary: the page's single selection S.sel, so every key and menu item that needs "a selected hit" stays enabled, and a
+   Tab or a click that moves S.sel ends the set (hsetValid). The set follows the hits by id, so a nudge keeps it. Delete, the nudge keys and
+   the stalk drag of the velocity lane act on the whole set; each is one undo step (edMany). A set of one hit is the plain selection. */
+const HSET = { m: new Map(), prim: null };
+function hsetValid() {   // no side effect (the drawing reads it): the set is there, no range selection took over, and S.sel is still its primary hit
+  if (!HSET.m.size || !HSET.prim || LN.sel) return false;
+  const p = HSET.prim, e = S.sel && S.sel.track === p.track ? (S.events[p.track] || [])[S.sel.index] : null;
+  return !!e && e.id === p.id;
+}
+function hsetClear(addTo) {   // addTo: a Set of tracks to redraw (the frame passes FR.tracks), else invalidateHits
+  const old = [...HSET.m.keys()]; HSET.m = new Map(); HSET.prim = null;
+  for (const s of old) { if (addTo) addTo.add(s); else invalidateHits(s); }
+}
+function hsetSync(addTo) { if (HSET.m.size && !hsetValid()) hsetClear(addTo); }   // the frame calls it when S.sel changed
+function hsetLive() { if (hsetValid()) return true; hsetSync(); return false; }
+function hsetIds(src) { return hsetValid() ? HSET.m.get(src) || null : null; }   // the drawing: the ids of the set on one source
+function hsetCount() { if (!hsetValid()) return 0; let n = 0; for (const ids of HSET.m.values()) n += ids.size; return n; }
+function hsetMembers() {   // the current selection as a Map source -> Set of ids: the set, else the one selected hit
+  const m = new Map();
+  if (hsetValid()) { for (const [s, ids] of HSET.m) m.set(s, new Set(ids)); return m; }
+  const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
+  if (e) m.set(S.sel.track, new Set([e.id]));
+  return m;
+}
+function hsetApply(map, prim) {   // make `map` the selection; prim {track, id} becomes S.sel; fewer than two hits are the plain selection
+  const old = [...HSET.m.keys()], touched = new Set(old);
+  if (S.sel) touched.add(S.sel.track);
+  let n = 0, one = null;
+  for (const [s, ids] of map) { n += ids.size; for (const id of ids) one = { track: s, id }; touched.add(s); }
+  HSET.m = new Map(); HSET.prim = null;
+  if (n >= 2) { HSET.m = new Map([...map].filter(([, ids]) => ids.size)); }
+  if (n && (!prim || !map.get(prim.track) || !map.get(prim.track).has(prim.id))) prim = one;
+  const j = n && prim ? (S.events[prim.track] || []).findIndex(e => e.id === prim.id) : -1;
+  S.sel = j >= 0 ? { track: prim.track, index: j } : null;
+  if (n >= 2 && j >= 0) HSET.prim = prim; else HSET.m = new Map();
+  for (const s of touched) invalidateHits(s);
+  updateStatus();
+}
+function hsetToggle(src, id) {   // Shift-click on a hit: it joins the selection or leaves it
+  if (followerLocked(src)) return;
+  lnClearSel(); if (LN.mark) lnSetMark(null);
+  const m = hsetMembers(), ids = m.get(src) || new Set();
+  const had = ids.has(id);
+  if (had) ids.delete(id); else ids.add(id);
+  if (ids.size) m.set(src, ids); else m.delete(src);
+  hsetApply(m, had ? (S.sel ? { track: S.sel.track, id: S.events[S.sel.track][S.sel.index].id } : null) : { track: src, id });
+}
+async function setRead(src) {   // the service's hits of one source, as rangeDelete reads them
+  let stored = [];
+  try {
+    if (S.sid && (S.events[src] || []).length) { if (hasPendingWrite(src)) await settleEvents(src); const r = await B.events(S.sid, src); stored = Array.isArray(r) ? r : (r && r.events) || []; }
+  } catch (e) { stored = []; }
+  return stored;
+}
+async function setDelete() {   // #698: the hits of the set, one undo step (a del-many step per track, one group for several tracks)
+  const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids })), prim = HSET.prim, total = hsetCount();
+  if (items.some(it => followerLocked(it.src))) return;
+  const jobs = items.map(({ src, ids }) => async () => {
+    const stored = await setRead(src);
+    return edNow(src, evs => {
+      const pool = stored.slice(), list = [];
+      for (const e of evs) {
+        if (!ids.has(e.id)) continue;
+        const raw = pool.find(x => Math.abs(x.t - e.t) < 1e-9);
+        if (raw) pool.splice(pool.indexOf(raw), 1);
+        list.push({ id: e.id, t: e.t, v: e.v, added: !!e.added, ...(e.orig !== undefined ? { orig: e.orig } : {}), keep: delKeep(raw) });
+      }
+      if (!list.length) return null;
+      return { ops: list.map(x => ({ op: "delete", index: edIndex(evs, x.id) })), drop: list.map(x => x.id), ...(prim && prim.track === src ? { sel: null } : {}),
+        step: { type: "del-many", track: src, list } };
+    });
+  });
+  const ok = await edMany(`Delete ${total} Hits`, jobs);
+  hsetClear();
+  setMsg(ok ? `deleted ${total} hits of the selection` : "No hits deleted");
+  return ok > 0;
+}
+function setNudge(units) {   // #698: every hit of the set by units x the nudge value, one undo step
+  const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids }));
+  if (items.some(it => followerLocked(it.src))) return;
+  const jobs = items.map(({ src, ids }) => () => {
+    const sr = S.tracks[src] && S.tracks[src].sr;
+    if (!sr) return false;
+    return edNow(src, evs => {
+      const list = [];
+      for (const e of evs) {
+        if (!ids.has(e.id)) continue;
+        const to = HT.clampTo(src, e.t, Math.max(0, Math.round((e.t + units * nudgeSamples(sr) / sr) * sr) / sr));
+        if (to !== e.t) list.push({ id: e.id, from: e.t, to, was: hitWas(e) });
+      }
+      if (!list.length) return null;
+      return { ops: list.map(x => ({ op: "move", index: edIndex(evs, x.id), t: x.to })), drop: list.map(x => x.id), make: list.map(x => [x.to, x.id]),
+        step: { type: "move-many", track: src, list } };
+    });
+  });
+  return edMany(`Nudge ${hsetCount()} Hits`, jobs).then(ok => { if (ok) setMsg(`nudged ${hsetCount()} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
+}
 /* P3-20a (A1 p. 28 "Change Nudge value"): the nudge value of the arrow, comma and period keys. 1, 10, 100 samples, 1 ms, 10 ms
    (ms at the rate of the hit's track, rounded to a sample, at least one). A view setting (app setting "nudge_value"). */
 const NUDGE_VALUES = { "1smp": { label: "1 smp", smp: () => 1 }, "10smp": { label: "10 smp", smp: () => 10 }, "100smp": { label: "100 smp", smp: () => 100 },
@@ -149,6 +248,7 @@ function stepNudgeValue(dir) {   // Option+Cmd+numpad plus (+1) and minus (-1)
 }
 function nudgeUnits(units) {   // the selected hit by units x the nudge value (negative = earlier); a range selection moves all its hits (#151)
   if (LN.sel) return rangeNudge(units);
+  if (hsetLive()) return setNudge(units);   // #698
   if (!S.sel) { setMsg("No hit selected"); return; }
   nudgeSelected(units * nudgeSamples(S.tracks[S.sel.track].sr));
 }

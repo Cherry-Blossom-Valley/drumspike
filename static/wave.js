@@ -385,6 +385,7 @@ function drawEventLines(canvas, name) {
   const doubts = [];   // #697: x of the doubtful hits that no one confirmed yet
   let unrated = null;
   let sel = null;
+  const hv = hsetValid(), setXs = [];   // #698: the hits of a box selection
   const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad, S.view.t1 + pad, hitDrag)
     : hitsIn(events, S.view.t0 - pad, S.view.t1 + pad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
   for (const h of refs) {
@@ -396,6 +397,7 @@ function drawEventLines(canvas, name) {
     const evGrey = pv === null ? hgIsCut(ev) : pv || hgCutOnly(ev);
     const rq = evGrey || (S.tracks[src] || {}).follows ? "" : rqState(src, ev);   // #697
     if (rq === null) unrated = src;
+    if (hv && HSET.m.has(src) && HSET.m.get(src).has(ev.id) && !(S.sel && S.sel.track===src && S.sel.index===i)) { setXs.push(x); continue; }
     if (S.sel && S.sel.track===src && S.sel.index===i) { sel = { x, i, n: evs.length, no: hitNo(src, i), grey: evGrey, doubt: rq === "doubt" }; continue; }   // #175: a selected deactivated hit keeps its state visible
     const lnNot = lnNotOf(src);
     if (rq === "doubt") { doubts.push(x); continue; }
@@ -414,6 +416,7 @@ function drawEventLines(canvas, name) {
   for (const xs of groups.values()) for (const x of xs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   if (sel) { ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x, H); }
+  for (const x of setXs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   ctx.stroke();
   ctx.lineWidth = 1; ctx.globalAlpha = isSpike ? 1 : 0.6;
   for (const [c, xs] of groups) {
@@ -457,6 +460,11 @@ function drawEventLines(canvas, name) {
         ctx.fillText(selNo(sel), sel.x+5, 9);
       }
     }
+  }
+  if (setXs.length) {   // #698: the other hits of a box selection: yellow like the selected hit, no number
+    ctx.globalAlpha = 1; ctx.strokeStyle = "#ffe066"; ctx.fillStyle = "#ffe066"; ctx.lineWidth = 2;
+    ctx.beginPath(); for (const x of setXs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); } ctx.stroke();
+    if (isSpike) for (const x of setXs) { ctx.beginPath(); ctx.moveTo(x-4, 0); ctx.lineTo(x+4, 0); ctx.lineTo(x, 7); ctx.closePath(); ctx.fill(); }
   }
   ctx.globalAlpha = 1; ctx.lineWidth = 1;
   if (isSpike) lnDrawMarks(ctx, W, H, name);   // P4-6a: the mark bars and the example ticks over the hit lines

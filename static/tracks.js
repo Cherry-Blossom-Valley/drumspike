@@ -399,6 +399,54 @@ const laneXOf = ev => ev.clientX - GEO.laneX;
 const rulerXOf = ev => ev.clientX - GEO.rulerX;
 const ovXOf = ev => ev.clientX - GEO.ovX;
 
+/* #698: the box (rubber band) of the hit lanes. The gesture is Shift + drag in a spike lane, from a hit or from empty lane: a plain drag there
+   still pans, a drag in a wave lane still selects a time range, Option and Cmd keep their meaning. The box spans every track row it crosses
+   (the lanes of the rows, so a box can start in one track and end in another); the hits inside it become the selection (Shift adds them to the
+   current one). A Shift-click without a drag toggles the hit under the pointer; off a hit it is the playhead, as before. The box is a fixed
+   element over the lanes (#hitBox), clipped to the lane area. */
+function hbLaneRect() {
+  const sc = $("#lanesScroll").getBoundingClientRect();
+  return { l: GEO.laneX, r: GEO.laneX + laneWidth(), t: sc.top, b: sc.bottom };
+}
+function hbHits(x0, y0, x1, y1) {   // Map source -> Set of ids of the hits in the box (client coordinates)
+  const W = laneWidth(), ta = xToT(Math.min(x0, x1) - GEO.laneX, W), tb = xToT(Math.max(x0, x1) - GEO.laneX, W), ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+  const out = new Map(), add = (src, id) => { if (!out.has(src)) out.set(src, new Set()); out.get(src).add(id); };
+  for (const row of document.querySelectorAll("#lanesScroll .track")) {
+    const lanes = row.querySelector(".tlanes"), r = lanes && lanes.getBoundingClientRect();
+    if (!r || r.height <= 0 || r.bottom < ya || r.top > yb) continue;
+    const name = row.dataset.name, clips = HT.clips(name);
+    const refs = clips ? HT.hitRefs(clips, S.events, ta, tb, hitDrag) : hitsIn(S.events[name] || [], ta, tb, -1).map(i => ({ src: name, i }));
+    for (const h of refs) {
+      const e = (S.events[h.src] || [])[h.i];
+      if (e && !(S.tracks[h.src] && S.tracks[h.src].follows)) add(h.src, e.id);   // a follower's hits are derived: never in the set
+    }
+  }
+  return out;
+}
+function hbShiftGesture(ev, hr) {
+  const x0 = ev.clientX, y0 = ev.clientY, px = laneXOf(ev), base = hsetMembers();
+  let box = null;
+  const mv = e2 => {
+    if (!box && Math.hypot(e2.clientX - x0, e2.clientY - y0) <= 3) return;
+    if (!box) { box = document.createElement("div"); box.id = "hitBox"; document.body.appendChild(box); }
+    const L = hbLaneRect(), cx = v => Math.max(L.l, Math.min(L.r, v)), cy = v => Math.max(L.t, Math.min(L.b, v));
+    const ax = cx(x0), ay = cy(y0), bx = cx(e2.clientX), by = cy(e2.clientY);
+    box.style.left = Math.min(ax, bx) + "px"; box.style.top = Math.min(ay, by) + "px";
+    box.style.width = Math.abs(bx - ax) + "px"; box.style.height = Math.abs(by - ay) + "px";
+    const m = new Map([...base].map(([s, ids]) => [s, new Set(ids)]));
+    for (const [s, ids] of hbHits(ax, ay, bx, by)) { const a = m.get(s) || new Set(); for (const id of ids) a.add(id); m.set(s, a); }
+    lnClearSel();
+    const first = [...m].find(([, ids]) => ids.size);
+    hsetApply(m, S.sel && m.get(S.sel.track) && m.get(S.sel.track).has(((S.events[S.sel.track] || [])[S.sel.index] || {}).id) ? { track: S.sel.track, id: S.events[S.sel.track][S.sel.index].id } : first ? { track: first[0], id: [...first[1]][0] } : null);
+  };
+  const up = () => {
+    window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
+    if (box) { box.remove(); const n = hsetCount(); if (n) setMsg(`${n} hits selected on ${HSET.m.size} ${HSET.m.size === 1 ? "track" : "tracks"}`); return; }
+    if (hr) { hsetToggle(hr.src, S.events[hr.src][hr.i].id); return; }
+    lnClearSel(); S.playhead = snapPlayhead(xToT(px, laneWidth())); invalidate(F.HEAD); updateStatus();   // as before: Shift-click on empty lane = the playhead
+  };
+  window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+}
 function attachTrackHandlers(row, name) {
   const spike = row.querySelector(".spike"), wave = row.querySelector(".wave");
   const evs = () => S.events[name] || [];
@@ -479,14 +527,14 @@ function attachTrackHandlers(row, name) {
       const hr = hitRef(px);
       if (hr) { if (!followerLocked(hr.src)) edDelete(hr.src, S.events[hr.src][hr.i].id); return; }
     }
-    if (ev.shiftKey) { lnClearSel(); S.playhead = snapPlayhead(xToT(px, laneWidth())); invalidate(F.HEAD); updateStatus(); return; }
+    if (ev.shiftKey) { hbShiftGesture(ev, hitRef(px)); return; }   // #698: Shift-click a hit toggles it in the selection; Shift-drag draws a box; Shift-click off a hit is the playhead, as before
     if (ev.altKey) { addAt(px, true); return; }   // P3-13b: Option-click adds a hit (Cubase); #144: on the attack
     const hr = hitRef(px), i = hr ? hr.i : -1, src = hr ? hr.src : name;   // #555: the source of the clip that holds the hit
     if (i < 0) {   // P4-6a: a click on a Learn mark bar selects the mark (Delete removes it)
       const lm = lnMarkAt(name, px, ev.offsetY);
       if (lm) { lnClearSel(); S.sel = null; lnSetMark(lm.src || name, lm.id); updateStatus(); setMsg(`${trackLabel(lm.src || name)}: mark ${lm.id} (${lm.kind === "not" ? "not this" : "this"}, ${(lm.at || []).length} ${(lm.at || []).length === 1 ? "example" : "examples"}); Delete removes it, right-click for more`); return; }
     }
-    lnClearSel(); if (LN.mark) lnSetMark(null);
+    lnClearSel(); if (LN.mark) lnSetMark(null); hsetClear();   // #698: a plain click ends a box selection
     if (i >= 0 && followerLocked(src)) { S.sel = {track:src, index:i}; invalidateHits(src); updateStatus(); return; }   // P3-18: select, no drag
     if (i >= 0) {
       S.sel = {track:src, index:i};
@@ -538,6 +586,7 @@ function attachTrackHandlers(row, name) {
     const px = laneXOf(ev);
     if (ev.shiftKey) { lnClearSel(); S.playhead = snapPlayhead(xToT(px, laneWidth())); invalidate(F.HEAD); updateStatus(); return; }
     if (ev.altKey) { lnClearSel(); addAt(px, true); return; }     // P3-13b: Option-click adds a hit; #144: on the attack
+    hsetClear();   // #698: a range selection ends a box selection
     lnRangeGesture(ev, name);   // P4-6a: click = playhead, drag = select a range (the pan stays on the spike lane, the wheel and the overview)
   });
   wave.addEventListener("mousemove", ev => curOver(false, ev));   // P4-40b

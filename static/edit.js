@@ -282,6 +282,19 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   return true;
 }
 function edCall(name, mk, before) { return shSerial(() => edNow(name, mk, before)); }
+/* #698: one gesture over the hits of several tracks (a box selection) is ONE undo step. The jobs run one after the other in one queue
+   entry; each job is an edNow call that pushes its own step; the steps of the jobs are then one group step (undo takes them back in the reverse
+   order, all or nothing: groupApplyOp). One job: its step stays as it is. Answers the number of jobs the service applied. */
+function edMany(label, jobs) {
+  return shSerial(async () => {
+    const n0 = S.undo.length; let ok = 0;
+    for (const job of jobs) if (await job()) ok++;
+    const added = S.undo.splice(n0);
+    if (added.length === 1) { S.undo.push(added[0]); undoShell(); }
+    else if (added.length > 1) pushUndo({ type: "group", label, steps: added });
+    return ok;
+  });
+}
 const edIndex = (evs, id) => evs.findIndex(e => e.id === id);
 function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or back (runs in the queue)
   if (op.type === "setv-many") {   // P4-40f: one velocity gesture over several hits
