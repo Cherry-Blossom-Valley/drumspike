@@ -240,6 +240,7 @@ function drawMarkerRuler(kind, c) {
   for (const it of mk) {
     const x = Math.round(tToX(it.t, W)) + 0.5;
     if (x > W) break;
+    if (x < 0) continue;   // #707: a marker left of the view has no line to show and its label would be cut at the edge: the carry label below says its value
     const on = it.id === selId;
     ctx.strokeStyle = on ? col.accent : (kind === "markers" ? col.marker : col.dim);
     ctx.fillStyle = on ? col.accent : col.text;
@@ -247,7 +248,7 @@ function drawMarkerRuler(kind, c) {
     if (kind === "markers") {   // a flag: the marker's note, or its number
       ctx.beginPath(); ctx.moveTo(x, 2); ctx.lineTo(x + 5, 2); ctx.stroke();
     }
-    ctx.fillText(it.text, x + 4, H / 2);
+    if (x + 4 + tmTextW(it.text) <= W) ctx.fillText(it.text, x + 4, H / 2);   // #707: no label cut by the right edge
   }
   /* #150: the value in force at the left edge of each view the canvas draws. One view: the label at x 3. Under the
      follow strip the canvas holds two views (spApply, SP.drawing): a label only at x 3 would glide off-screen with
@@ -295,7 +296,7 @@ function drawBeatsRuler(c) {
   ctx.strokeStyle = col.dim; ctx.beginPath();
   for (const x of bigs) { ctx.moveTo(x, 2); ctx.lineTo(x, H); }
   ctx.stroke();
-  for (const [x, text, dim] of labels) { ctx.fillStyle = dim ? col.dim : col.text; ctx.fillText(text, x + 4, H / 2); }
+  for (const [x, text, dim] of labels) { if (x < 0 || x + 4 + tmTextW(text) > W) continue; ctx.fillStyle = dim ? col.dim : col.text; ctx.fillText(text, x + 4, H / 2); }   // #707: a label cut by an edge is not drawn
   const x1 = Math.round(tToX(g.bars[0], W)) + 0.5;   // P4-39d: the bar-1 marker (drag it, or double-click it for its time)
   if (x1 >= 0 && x1 <= W) { ctx.strokeStyle = col.accent; ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, H); ctx.stroke(); }
 }

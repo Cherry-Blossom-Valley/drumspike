@@ -109,6 +109,10 @@ AUDIT_JS = r"""
     for (let n = e; n && n.nodeType === 1; n = n.parentElement) {
       const c = cs(n);
       if (c.display === 'none' || c.visibility === 'hidden' || c.visibility === 'collapse' || +c.opacity === 0 || n.hasAttribute('hidden') || n.hasAttribute('inert')) return true;
+      if (n.tagName === 'DETAILS' && !n.open) {   // the content of a closed details is not shown (it keeps a box in the tree); its summary is
+        const sm = [...n.children].find(k => k.tagName === 'SUMMARY');
+        if (!(sm && sm.contains(e))) return true;
+      }
     }
     return false;
   }
@@ -238,7 +242,9 @@ AUDIT_JS = r"""
       }
     }
     if (edge.length && !allowed(e, 'cut')) out.push({ kind: 'cut', path: path(e), text, rects: { clippedBy: edge[0].clip, text: edge[0].rect, clip: edge[0].box } });
-    if (!ck.scroll.some(s => s !== e) && (rect.l < -1 || rect.t < -1 || rect.r > vw + 1 || rect.b > vh + 1) && !edge.length && !allowed(e, 'cut'))
+    // the part of the text that its own clip shows (an ellipsis with its title is no cut, handled above); a text with no clip of its own is whole
+    const ownClip = hardRects.find(o => o.n === e), seeRect = ownClip ? (inter(rect, { l: ownClip.x ? ownClip.r.l : -1e9, r: ownClip.x ? ownClip.r.r : 1e9, t: ownClip.y ? ownClip.r.t : -1e9, b: ownClip.y ? ownClip.r.b : 1e9 }) || null) : rect;
+    if (seeRect && !ck.scroll.some(s => s !== e) && (seeRect.l < -1 || seeRect.t < -1 || seeRect.r > vw + 1 || seeRect.b > vh + 1) && !edge.length && !allowed(e, 'cut'))
       out.push({ kind: 'cut', path: path(e), text, rects: { text: rect, viewport: [vw, vh] } });
   }
 
