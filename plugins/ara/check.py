@@ -92,6 +92,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  and row heights of a project with live tracks alone (fault: the archive replaces them)
   doc-restore-load-order  #697: the load order of LUNA (a restore per source, then the document data alone) brings the document data (fault: live-tracks-keep)
   doc-edit-notice  #693: an edit that changes no hit (mix, markers) reaches the host as a change notice (fault: it tells nobody)
+  doc-mark-notice  #711: a confirmed hit (mark reviewed, no note change) reaches the host as a change notice for its source and the mark
+                 survives a store and a restore (fault: it tells nobody)
   doc-restore-guard  #693: a restored track never replaces a live track of another source, unsaved edits and a job of the
                  page stop a restore (unit tests; fault runs: same-name, force-close)
   doc-deletes-page  #692: a delete after a re-analyze of the page, a content update or a Retry with the same samples, and an edit by
@@ -10777,6 +10779,59 @@ def stage_doc_edit_notice_fault() -> bool:
     return pass_fail("doc-edit-notice-fault", not good and "got no change notice" in ev, f"the fault run (an edit that changes no hit tells nobody) was seen by the check: {ev}")
 
 
+def mark_notice_facts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """#711 (the gate of #709): the plugin confirms the first hit of the first track as the page does (the op `review`; the mark
+    `reviewed`, no note changes). The host must get the change notice for that audio source; the archive it stores then holds the
+    mark, and after a restore of that archive into a new document the mark is still on the hit."""
+    pre, post, again = OUT / f"{label}-pre.araarchive", OUT / f"{label}-post.araarchive", OUT / f"{label}-restored.araarchive"
+    rc, _t, lines = host_run(
+        label, CLAP, ["edit-notice", "--row", "mark_edit", "--files", *fixture_args(FILES[:2]), "--out-pre", str(pre), "--out-post", str(post), "--wait", HOST_WAIT],
+        f"cache-{label}", extra={"DS_ARA_SCENARIO": "mark-edit", **(extra or {})},
+    )
+    edit = next((r for r in report_rows(label) if r.get("event") == "mark_edit"), {})
+    if rc != 0 or not edit.get("ok"):
+        return False, f"the run did not complete: rc={rc}, edit {edit or 'none'} (out/host-{label}.log)"
+    content = [r for r in lines if r.get("event") == "host_content_changed" and r.get("phase") == "edit"]
+    data = [r for r in lines if r.get("event") == "host_document_data_changed" and r.get("phase") == "edit"]
+    track = edit["track"]
+    marked = lambda path: [e for e in (json.loads(path.read_text()).get("events") or {}).get(track, []) if e.get("reviewed")]  # noqa: E731
+    stored = marked(post) if post.exists() else []
+    problems = []
+    if not content:
+        problems.append("the host got no change notice for the audio source after the confirmation of a hit")
+    elif not any(r.get("index") == 0 for r in content):
+        problems.append(f"the change notice is not for the source of {track} (index {[r.get('index') for r in content]})")
+    if not stored:
+        problems.append(f"the archive does not hold the mark reviewed on {track}: the stage is blind")
+    kept: list = []
+    if stored:
+        rc2, _t2, _l2 = host_run(
+            f"{label}-restore", CLAP,
+            ["restore-order", "--files", *fixture_args(FILES[:2]), "--archive", str(post), "--filter", "ara-host-source-0", "ara-host-source-1",
+             "--out-post", str(again), "--wait", HOST_WAIT],
+            f"cache-{label}-restore",
+        )
+        kept = marked(again) if rc2 == 0 and again.exists() else []
+        if not kept:
+            problems.append(f"after the store and the restore of the archive the hit has no mark reviewed (rc={rc2}, out/host-{label}-restore.log)")
+    shown = ", ".join(problems) if problems else "no difference"
+    return not problems, f"after the confirmation the host got {len(content)} source notice(s) and {len(data)} document data notice(s); the mark is on {len(stored)} hit(s) of the archive and {len(kept)} after the restore; {shown}"
+
+
+def stage_doc_mark_notice() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-mark-notice", False, "no host or no CLAP: run check.sh build first")
+    good, ev = mark_notice_facts("doc-mark-notice")
+    return pass_fail("doc-mark-notice", good, ev)
+
+
+def stage_doc_mark_notice_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("doc-mark-notice-fault", False, "no host or no CLAP: run check.sh build first")
+    good, ev = mark_notice_facts("doc-mark-notice-fault", {"DS_ARA_EDITOR_FAULT": "no-mark-notice"})
+    return pass_fail("doc-mark-notice-fault", not good and "got no change notice" in ev, f"the fault run (a confirmed hit tells nobody) was seen by the check: {ev}")
+
+
 GUARD_TESTS = [
     "a_restored_track_with_the_name_of_a_live_track_of_another_source_never_replaces_it",
     "two_restored_tracks_of_one_name_get_two_names",
@@ -11515,6 +11570,8 @@ STAGES = {
     "doc-restore-load-order-fault": stage_doc_restore_load_order_fault,
     "doc-edit-notice": stage_doc_edit_notice,
     "doc-edit-notice-fault": stage_doc_edit_notice_fault,
+    "doc-mark-notice": stage_doc_mark_notice,
+    "doc-mark-notice-fault": stage_doc_mark_notice_fault,
     "doc-restore-guard": stage_doc_restore_guard,
     "doc-restore-guard-fault": stage_doc_restore_guard_fault,
     "doc-deletes-page": stage_doc_deletes_page,
@@ -11748,7 +11805,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",

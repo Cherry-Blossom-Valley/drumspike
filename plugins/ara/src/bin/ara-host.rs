@@ -81,7 +81,8 @@
 //!
 //! `edit-notice --files <wav>... --out-pre <file> --out-post <file>` (#693): the sources are analysed; the plugin makes
 //! edits that change no hit (`DS_ARA_SCENARIO=settings-edit`); the host pumps its model update calls and prints every
-//! change notice it gets under the phase `edit` (`host_content_changed`, `host_document_data_changed`).
+//! change notice it gets under the phase `edit` (`host_content_changed`, `host_document_data_changed`). `--row <event>`
+//! (#711): the plugin row that ends the wait for the edit (default `settings_edit`; `mark_edit` for `DS_ARA_SCENARIO=mark-edit`).
 //!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
@@ -2949,7 +2950,8 @@ fn run_edit_notice(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             pump_for(d.inst, 300);
             set_phase("edit");
             let t0 = Instant::now();
-            while !report_has_row("settings_edit") && t0.elapsed() < Duration::from_secs(30) {
+            let row = args_value(rest, "--row").unwrap_or_else(|| "settings_edit".to_string());
+            while !report_has_row(&row) && t0.elapsed() < Duration::from_secs(30) {
                 pump_for(d.inst, 50);
             }
             pump_for(d.inst, 700);
