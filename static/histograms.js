@@ -21,6 +21,10 @@ const HG = { rowBusy: 0, name: null, p: null, el: null, d: null, lv: new Map(), 
   vel: { base: null, drag: null } };
 const HG_THUMB = 12;   // px: the slider thumb (style.css .hgRange); the bars sit on the thumb's travel
 const HG_GREY = "#4a505c";
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const HG_CSS = getComputedStyle(document.documentElement);
+const HG_ACCENT = HG_CSS.getPropertyValue("--accent").trim() || "#4da3ff", HG_DIM = HG_CSS.getPropertyValue("--dim").trim() || "#7d8593",
+  HG_TEXT = HG_CSS.getPropertyValue("--text").trim() || "#cdd3de", HG_MARKER = HG_CSS.getPropertyValue("--marker").trim() || "#ff9f43";
 function pyRound(x) { return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x); }   // Python round: ties to even
 function velOfDb(d, lo, hi) {   // crates/core/src/velocity.rs velocity_of_db, the same doubles
   const denom = Math.max(hi - lo, 1e-6), vv = 20 + pyRound((d - lo) / denom * 107);
@@ -130,7 +134,7 @@ function hgDrawSens() {
     el.count.title = st === "missing" ? "The possible hits of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
     return;
   }
-  const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || "#4da3ff";
+  const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || HG_ACCENT;
   for (let b = 0; b < s.nb; b++) {
     const h = s.heights[b]; if (!h) continue;
     const n = s.sb[b], onH = s.son[b] ? Math.max(1, Math.round(h * s.son[b] / n)) : 0, x = b * bw + 0.5, w = Math.max(1, bw - 1);
@@ -139,7 +143,7 @@ function hgDrawSens() {
   }
   if (s.lineF !== null) {   // the threshold: between the weakest candidate that is on and the strongest that is off
     const x = s.lineF === 0 ? 0.5 : s.lineF === 1 ? W - 0.5 : Math.round(hgStrX(s.lineF, W, s.nb)) + 0.5;   // all on: at the left edge; none on: at the right
-    ctx.strokeStyle = LN_CSS.getPropertyValue("--accent").trim() || "#4da3ff"; ctx.lineWidth = 1;
+    ctx.strokeStyle = HG_ACCENT; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
   }
   // the marker under the canvas: in the middle of the largest gap; a click snaps the slider into it
@@ -445,7 +449,7 @@ function hgLoudState() {
   return { range: r, bins, cutBins, n: HG.d.loudness.levels.length, nCut, floor: HG.p.vel_lo_db, ceiling: HG.p.vel_hi_db, cut };
 }
 function hgHandleLabels(ctx, W, hs) {   // #689: each handle label beside its handle, inside the canvas, clear of every handle line, of the other labels and of the ramp (one row above them)
-  ctx.font = "9px sans-serif"; ctx.fillStyle = "#7d8593"; ctx.textAlign = "left";
+  ctx.font = "9px sans-serif"; ctx.fillStyle = HG_DIM; ctx.textAlign = "left";
   const placed = [];
   for (const [x, lab] of hs) {
     if (!lab) continue;
@@ -463,7 +467,7 @@ function hgDrawLoud() {
   const [ctx, W, H] = hgCanvas(c);
   if (!st) { HG.el.loudInfo.textContent = ""; return; }
   const { range: r, bins, cutBins } = st, top = Math.max(1, ...bins), bw = Math.max(1, (W - 12) / bins.length);
-  const color = (t && t.color) || "#4da3ff";
+  const color = (t && t.color) || HG_ACCENT;
   for (let i = 0; i < bins.length; i++) {
     if (!bins[i]) continue;
     const h = Math.max(2, Math.round(Math.sqrt(bins[i] / top) * (H - 12))), x = hgLoudX(r.lo + i, W, r);
@@ -473,11 +477,11 @@ function hgDrawLoud() {
   }
   const yv = v => H - 2 - (v / 127) * (H - 24);   // #689: the ramp stays under the label band (one row of 9 px text at the top)
   const xf = hgLoudX(st.floor, W, r), xc = hgLoudX(st.ceiling, W, r);
-  ctx.strokeStyle = "#cdd3de"; ctx.lineWidth = 1.5; ctx.beginPath();   // the velocity ramp 20 .. 127
+  ctx.strokeStyle = HG_TEXT; ctx.lineWidth = 1.5; ctx.beginPath();   // the velocity ramp 20 .. 127
   ctx.moveTo(6, yv(20)); ctx.lineTo(xf, yv(20)); ctx.lineTo(xc, yv(127)); ctx.lineTo(W - 6, yv(127)); ctx.stroke();
   const xcut = hgLoudX(st.cut === null ? r.lo : st.cut, W, r);
   if (st.cut !== null) { ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(6, 0, xcut - 6, H); }   // the cut region
-  const hs = [[xf, "20", "#4da3ff"], [xc, "127", "#4da3ff"], [xcut, st.cut === null ? "cut" : "", "#ff9f43"]];
+  const hs = [[xf, "20", HG_ACCENT], [xc, "127", HG_ACCENT], [xcut, st.cut === null ? "cut" : "", HG_MARKER]];
   for (const [x, , col] of hs) {
     ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
     ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
