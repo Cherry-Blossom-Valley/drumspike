@@ -34,6 +34,7 @@ function newId(){ return "n" + (++_eid); }
 /* #687: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
 const CSS_TOKEN = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 const MANUAL_COLOR = CSS_TOKEN("--edited", "#ff4fd8"), PLAYHEAD_COLOR = CSS_TOKEN("--playhead", "#ff9f43");
+const ACCENT_COLOR = CSS_TOKEN("--accent", "#4da3ff"), PANEL_COLOR = CSS_TOKEN("--panel", "#1c1f26");   /* #717: the canvas colours that have a token */
 function isManual(e) { return !!e.added || (e.orig !== undefined && Math.abs(e.t - e.orig) > 1e-9); }
 /* a kept hit: manual, a hand velocity or a restored hit (`edited: true`), or one of the user's
    per-hit overrides of #242 (`keep`/`deactivated`) — the page's copy of edit::is_kept
@@ -308,7 +309,7 @@ function drawHits(name) {
 function drawRuler() {
   const c = $("#ruler"), ctx = c.getContext("2d"), W = GEO.rulerW, H = 22;
   ctx.clearRect(0,0,W,H);
-  ctx.fillStyle = "#1c1f26"; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = PANEL_COLOR; ctx.fillRect(0,0,W,H);
   const dur = viewDur();
   const steps = [0.001,0.002,0.005,0.01,0.02,0.05,0.1,0.2,0.5,1,2,5,10,30,60];
   const step = steps.find(s => s*W/dur > 60) || 60;
@@ -326,7 +327,7 @@ function drawRuler() {
     if (x1 > x0) { ctx.fillStyle = "rgba(255, 184, 77, 0.45)"; ctx.fillRect(x0, 0, x1 - x0, H); ctx.fillStyle = "#ffb84d"; ctx.fillRect(x0, H - 3, x1 - x0, 3); }
   }
   if (LN.sel) {   // P4-6a: two small edge marks of the range selection
-    ctx.fillStyle = "#4da3ff";
+    ctx.fillStyle = ACCENT_COLOR;
     for (const t of [LN.sel.t0, LN.sel.t1]) { const x = Math.round(tToX(t, W)); if (x >= -4 && x <= W + 4) { ctx.fillRect(x - 1, 0, 2, H); ctx.beginPath(); ctx.moveTo(x - 4, 0); ctx.lineTo(x + 4, 0); ctx.lineTo(x, 5); ctx.closePath(); ctx.fill(); } }
   }
   drawMapRulers();   // P4-8: the tempo, meter and Bars|Beats rulers share the x scale (and the strip)
@@ -425,8 +426,8 @@ function drawOverview() {
   if (c.width && c.height) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(overviewTracks(c, W, H), 0, 0); ctx.restore(); }
   const x0 = S.view.t0/maxD*W, x1 = S.view.t1/maxD*W;
   ctx.fillStyle = "rgba(77,163,255,0.10)"; ctx.fillRect(x0, 0, x1-x0, H);
-  ctx.strokeStyle = "#4da3ff"; ctx.strokeRect(x0+0.5, 0.5, x1-x0-1, H-1);
-  ctx.fillStyle = "#4da3ff"; ctx.fillRect(x0-1, 0, 3, H); ctx.fillRect(x1-2, 0, 3, H);
+  ctx.strokeStyle = ACCENT_COLOR; ctx.strokeRect(x0+0.5, 0.5, x1-x0-1, H-1);
+  ctx.fillStyle = ACCENT_COLOR; ctx.fillRect(x0-1, 0, 3, H); ctx.fillRect(x1-2, 0, 3, H);
   const px = S.playhead/maxD*W;
   ctx.strokeStyle = PLAYHEAD_COLOR; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(px,0); ctx.lineTo(px,H); ctx.stroke();

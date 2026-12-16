@@ -61,7 +61,7 @@ CANVAS_HOOK_JS = r"""
     if (full(ctx, ...b)) { reset(ctx.canvas); return; }
     const am = /rgba?\([^)]*,\s*([\d.]+)\)\s*$/.exec(String(ctx.fillStyle)), alpha = (am && /rgba/.test(String(ctx.fillStyle)) ? parseFloat(am[1]) : 1) * ctx.globalAlpha;
     const opaque = alpha >= 0.9;
-    if (opaque && !(b[2] - b[0] <= 3 || b[3] - b[1] <= 3)) r.plates.push({ l: b[0], t: b[1], r: b[2], b: b[3], seq: r.seq++ });
+    if (opaque && !(b[2] - b[0] <= 3 || b[3] - b[1] <= 3)) r.plates.push({ l: b[0], t: b[1], r: b[2], b: b[3], seq: r.seq++, col: String(ctx.fillStyle) });
     else if (b[2] - b[0] <= 3 || b[3] - b[1] <= 3) r.lines.push({ rect: true, l: b[0], t: b[1], r: b[2], b: b[3], w: 1, seq: r.seq++ });
   });
   wrap('beginPath', ctx => { const p = path(ctx); p.segs = []; p.cur = null; p.start = null; });
