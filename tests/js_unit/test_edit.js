@@ -182,6 +182,24 @@ module.exports.tests = {
     assert.equal(said.at(-1).ms, 2000);
   },
 
+  /* #721: in a DAW the text of an undo step names the song time of the hit, as the info line does
+     (HT.drawInfo); a hit in no clip of its DAW track keeps the time in the file. */
+  async "in a DAW the undo and redo texts name the song time of the hit"(env) {
+    const S = freshEditEnv(env);
+    stubService(env);
+    env.sandbox.trackLabel = (n) => n;
+    env.sandbox.HT = { on: () => true, homeFor: (n) => n, songTime: (src, t) => (t >= 10 ? t + 5 : null) };
+    env.get("editInit")({ pushEvents: () => Promise.resolve(), voidHitDrag() {} });
+    S.events.kick = [{ t: 12, v: 90, id: "h1" }, { t: 1, v: 90, id: "h2" }];
+    env.get("pushUndo")({ type: "move", track: "kick", id: "h1", from: 12, to: 13 });
+    const st = env.get("stepText");
+    assert.equal(st(S.undo[0], true), "Move Hit (kick, 17.000 s)");   // the undo names where the hit goes back to: the song time, not 12 s in the file
+    assert.equal(st(S.undo[0], false), "Move Hit (kick, 18.000 s)");   // the redo names where the step moves it: 13 s in the file is 18 s in the song
+    env.get("S").undo.length = 0;
+    env.get("pushUndo")({ type: "del", track: "kick", id: "h2", t: 1 });
+    assert.equal(st(S.undo[0], true), "Delete Hit (kick, 1.000 s)", "a hit in no clip keeps the time in the file");
+  },
+
   /* #691: the status line empties after the time, but a newer message is never taken away. Loads the real status.js. */
   async "a timed status message leaves after its time and never removes a newer one"(env) {
     Object.assign(env.sandbox, { trackText: (t) => t, hostMode: () => false });

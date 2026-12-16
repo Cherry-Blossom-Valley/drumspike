@@ -92,7 +92,10 @@ function opWhere(op, isUndo) { return op.type === "move" && isUndo ? { track: op
 function stepText(op, isUndo) {   // "Delete Hit (s top, 12.345 s)"
   const w = opWhere(op, isUndo), parts = [];
   if (w.track) parts.push(trackLabel(w.track));   // #575
-  if (w.t !== null && w.t !== undefined) parts.push(`${w.t.toFixed(3)} s`);
+  if (w.t !== null && w.t !== undefined) {
+    const st = w.track && typeof HT !== "undefined" && HT.on() ? HT.songTime(w.track, w.t) : null;   // #721: in a DAW the text names the song time of the hit, as the info line does; a hit in no clip keeps the time in the file
+    parts.push(`${(st ?? w.t).toFixed(3)} s`);
+  }
   return (op.label || "Edit") + (parts.length ? ` (${parts.join(", ")})` : "");
 }
 const UNDO_FEEDBACK_MS = 2000;   // #691: how long "Undid: ..." / "Redid: ..." stays in the status bar
