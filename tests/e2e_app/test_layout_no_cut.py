@@ -704,3 +704,256 @@ def test_dense_hits_in_every_zoom_and_the_velocity_lane(plain):
     plain.keyboard.press("Tab")
     settle(plain)
     check(plain, "standalone-velocity-lane", plain.wh)
+
+
+# ======================================================================================= #707: the plugin page with dense hits, the lanes' hit lines, small heights
+
+def dense_hits(page, step=0.05):
+    """Dense hits on two tracks (about 150 and 100 hits): the numbers and the lines of the lanes meet at every zoom."""
+    sid = page.evaluate("() => S.sid")
+    for name, st in (("Kick In", step), (LONG_TRACK, step * 1.4)):
+        invoke(page, "events_set", sid=sid, name=name, events=[{"t": 0.2 + i * st, "v": 20 + (i * 7) % 100, "id": f"{name[0]}{i}"} for i in range(int(7.5 / st))])
+    page.evaluate("async () => { await loadProject(); }")
+    page.wait_for_function(IDLE)
+
+
+def note_and_pill(page):
+    """The status notes of the plugin page (the note of the outside-host strip) and the review counter, both shown."""
+    page.evaluate("p => { HT.take(p); }", rows_payload())
+    page.wait_for_selector("#hostOutsideNote")
+    page.evaluate("() => { RQ.timer = -1; const e = document.getElementById('stReview'); e.classList.remove('hidden', 'done'); e.textContent = '12 / 128'; }")
+
+
+def fires(page, state, kind, css=None, root=None):
+    """The planted case: a style makes the defect, the audit must report `kind`; the style is taken away again."""
+    tag = page.add_style_tag(content=css)
+    page.wait_for_timeout(100)
+    res = audit(page, root=root)
+    got = sorted({f["kind"] for f in res["findings"]})
+    tag.evaluate("e => e.remove()")
+    page.wait_for_timeout(50)
+    assert kind in got, f"{state}: the planted defect was not found ({got})\n{describe(res)}"
+    return res
+
+
+def strike(page):
+    """Draw a line through the last recorded text of a lane canvas, in the device pixels of the hook (a hit line over a number)."""
+    n = page.evaluate("""() => { let n = 0; for (const [cv, r] of window.__DSCV) { if (!cv.isConnected || !r.texts.length || cv.getClientRects().length === 0) continue;
+      const t = r.texts[r.texts.length - 1], ctx = cv.getContext('2d'); ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(Math.round((t.l + t.r) / 2), 0); ctx.lineTo(Math.round((t.l + t.r) / 2), cv.height); ctx.stroke(); ctx.restore(); n++; } return n; }""")
+    assert n >= 1, "no lane canvas holds a text to strike"
+
+
+@hosted
+def test_host_dense_hits_the_numbers_the_info_line_the_review_counter_and_the_status_notes(host):
+    dense_hits(host)
+    note_and_pill(host)
+    for n, (t0, t1) in enumerate([(0, 8), (0, 1), (2.0, 2.3), (2.0, 2.02)]):
+        host.evaluate("([a, b]) => setView(a, b)", [t0, t1])
+        host.wait_for_function(IDLE)
+        host.keyboard.press("Tab")
+        host.wait_for_function("() => !!S.sel")
+        settle(host)
+        res = check(host, f"host-dense-zoom{n}", host.wh)
+        assert host.locator("#stReview").is_visible() and host.locator("#hostOutsideNote").is_visible()
+    assert host.evaluate("() => { const e = document.getElementById('infoLine'); return !!e && e.getClientRects().length > 0 && e.textContent.trim().length > 0; }"), "the info line of the selected hit is shown"
+    assert res["canvas"]["texts"] >= 1, "the number of the selected hit was recorded"
+
+
+def test_host_the_dense_hits_checks_can_fire(host_app, make_project, tmp_path):
+    """The planted cases of the check above (640 x 360): a cut info line, a review counter moved onto its neighbour, a cut status note, a line through the hit number."""
+    size(host_app, (640, 360))
+    host_open(host_app, long_project(make_project, tmp_path))
+    host_app.evaluate("() => { document.getElementById('hostIntro')?.remove(); setTrackHeight('large'); }")
+    dense_hits(host_app)
+    note_and_pill(host_app)
+    host_app.evaluate("() => setView(0, 1)")
+    host_app.wait_for_function(IDLE)
+    host_app.keyboard.press("Tab")
+    host_app.wait_for_function("() => !!S.sel")
+    settle(host_app)
+    arm(host_app)
+    assert audit(host_app)["findings"] == [], "clean before the planting"
+    clip = " { max-width: 24px !important; overflow: hidden !important; text-overflow: clip !important; white-space: nowrap !important; display: inline-block !important; }"
+    fires(host_app, "info line", "cut", css="#infoLine, #infoLine *" + clip)
+    fires(host_app, "review counter", "overlap", css="#stReview { position: relative; left: -60px; }")
+    fires(host_app, "status note", "cut", css="#hostOutsideNote" + clip)
+    strike(host_app)
+    res = audit(host_app)
+    assert any(f["kind"] == "canvas-line" for f in res["findings"]), describe(res)
+    arm(host_app)
+    assert audit(host_app)["findings"] == [], "clean again after the repaint"
+
+
+# ---------------------------------------------------------------------------------------- the hit lines of the GPU lanes
+
+def lane_lines(page):
+    """What the hook recorded on the lane canvases: the number of vertical lines (hit lines, guides) and of texts. The wave lanes are WebGL2, their hit lines
+    and numbers are Canvas 2D on top of them, so the hook sees them: the line positions come from the page state, not from pixels."""
+    return page.evaluate("""() => { let lines = 0, texts = 0, tall = 0;
+      for (const [cv, r] of window.__DSCV) { if (!cv.isConnected || cv.getClientRects().length === 0) continue; texts += r.texts.length;
+        for (const l of r.lines) { lines++; if (!l.rect && Math.abs(l.x1 - l.x0) < 0.5 && Math.abs(l.y1 - l.y0) > cv.height * 0.5) tall++; } }
+      return { lines, texts, tall, gl: !!glEngine() }; }""")
+
+
+def lane_state(page):
+    """Dense hits, a Learn mark on the selected hit (a bar and ticks in the top rows of the lane), a selected hit next to close ones, the playhead."""
+    dense_hits(page, 0.03)
+    page.evaluate("() => { S.playhead = 0.5; setView(0, 1); }")
+    page.wait_for_function(IDLE)
+    page.keyboard.press("Tab")
+    page.wait_for_function("() => !!S.sel")
+    page.keyboard.press("k")   # Learn This: the mark bar and its ticks are drawn in the spike lane
+    settle(page)
+
+
+@standalone([(1280, 800), (1024, 640)])
+def test_the_gpu_lanes_hit_lines_and_guides_do_not_cross_a_canvas_label(plain):
+    lane_state(plain)
+    for n, (t0, t1) in enumerate([(0, 1), (0.4, 0.8), (0.5, 0.56)]):
+        plain.evaluate("([a, b]) => setView(a, b)", [t0, t1])
+        plain.wait_for_function(IDLE)
+        plain.keyboard.press("Tab")
+        settle(plain)
+        res = check(plain, f"standalone-lane-lines{n}", plain.wh)
+        seen = lane_lines(plain)
+        assert seen["gl"], "the page runs the WebGL2 lanes"
+        assert seen["tall"] >= 10 and seen["texts"] >= 1, seen   # hit lines were recorded, and a label: the check could cross them
+
+
+@hosted
+def test_host_the_gpu_lanes_hit_lines_and_guides_do_not_cross_a_canvas_label(host):
+    lane_state(host)
+    for n, (t0, t1) in enumerate([(0, 1), (0.4, 0.8)]):
+        host.evaluate("([a, b]) => setView(a, b)", [t0, t1])
+        host.wait_for_function(IDLE)
+        host.keyboard.press("Tab")
+        settle(host)
+        check(host, f"host-lane-lines{n}", host.wh)
+        seen = lane_lines(host)
+        assert seen["tall"] >= 10 and seen["texts"] >= 1, seen
+
+
+@standalone([(1280, 800)])
+def test_a_hit_line_or_a_guide_over_a_lane_label_fails_the_check(plain):
+    """The planted cases: a vertical hit line through the number of the selected hit, and a horizontal guide through it. Both are found; a plate over the line is not."""
+    lane_state(plain)
+    arm(plain)
+    assert audit(plain)["findings"] == [], "clean before the planting"
+    strike(plain)
+    res = audit(plain)
+    assert any(f["kind"] == "canvas-line" for f in res["findings"]), describe(res)
+    arm(plain)
+    plain.evaluate("""() => { for (const [cv, r] of window.__DSCV) { if (!cv.isConnected || !r.texts.length || cv.getClientRects().length === 0) continue;
+      const t = r.texts[r.texts.length - 1], ctx = cv.getContext('2d'); ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, Math.round((t.t + t.b) / 2)); ctx.lineTo(cv.width, Math.round((t.t + t.b) / 2)); ctx.stroke(); ctx.restore(); } }""")
+    res = audit(plain)
+    assert any(f["kind"] == "canvas-line" for f in res["findings"]), describe(res)
+    arm(plain)
+    assert audit(plain)["findings"] == []
+
+
+# ---------------------------------------------------------------------------------------- small heights: Inspector, Learn row, keys help, export
+
+def learn_rows_open(page):
+    """The Inspector open on the track with a Learn mark, every fold open and the list of marks open."""
+    dense_hits(page)
+    page.evaluate("() => { setView(0, 2); }")
+    page.wait_for_function(IDLE)
+    page.keyboard.press("Tab")
+    page.wait_for_function("() => !!S.sel")
+    page.keyboard.press("k")
+    page.evaluate("""n => { setInspector(true, false); for (const k of INS_SEC_ORDER) INSSEC.open[k] = true; setSelTrack(n); syncInspector(true); insSecApply();
+      document.querySelectorAll('#inspector details.lnList').forEach(d => { d.open = true; }); }""", "Kick In")
+    settle(page)
+    assert page.evaluate("() => document.querySelectorAll('#inspector .lnRows .lnMk').length") >= 1, "a Learn mark is listed"
+
+
+def learn_in_view(page):
+    """Scroll the Learn row (buttons, filter, list of marks) into the middle of the Inspector: at a small height it is below the fold."""
+    page.evaluate("() => document.querySelector('#inspector .lnRows').scrollIntoView({ block: 'center' })")
+    page.wait_for_timeout(100)
+    assert page.evaluate("() => { const r = document.querySelector('#inspector .lnBtns').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }"), "the Learn buttons are in the window"
+
+
+@hosted
+def test_host_the_inspector_with_the_learn_row_and_its_marks_at_a_small_height(host):
+    learn_rows_open(host)
+    check(host, "host-learn-row-top", host.wh)
+    learn_in_view(host)
+    check(host, "host-learn-row", host.wh)
+    host.evaluate("() => { const i = document.getElementById('inspector'); i.scrollTop = i.scrollHeight; }")
+    host.wait_for_timeout(100)
+    check(host, "host-learn-row-bottom", host.wh)
+
+
+@hosted
+def test_host_the_keys_help_at_a_small_height(host):
+    host.evaluate("() => DSHelp.open('shortcuts')")
+    host.wait_for_function("() => !document.querySelector('#helpModal').classList.contains('hidden')")
+    host.wait_for_function("() => document.querySelectorAll('#helpBox kbd, #helpBox tr').length > 5")
+    check(host, "host-keys-help", host.wh, root="#helpModal")
+    host.evaluate("() => document.querySelector('#helpModal').classList.add('hidden')")
+
+
+@hosted
+def test_host_the_export_dialog_and_the_export_menu_at_a_small_height(host):
+    host.evaluate("() => { openExport(); }")
+    host.wait_for_function("() => EX.open")
+    host.wait_for_timeout(250)
+    check(host, "host-export", host.wh, root="#exportModal")
+    host.evaluate("() => { document.querySelector('#exCancel, #exportModal .exClose')?.click(); }")
+    host.evaluate("() => hostMenuOpen()")
+    host.wait_for_selector("#hostMenu:not(.hidden)")
+    assert host.evaluate("() => /export/i.test(document.getElementById('hostMenu').textContent)"), "the export item is in the menu panel"
+    check(host, "host-export-menu", host.wh, root="#hostMenu")
+    host.evaluate("() => hostMenuClose(false)")
+
+
+def test_host_the_small_height_checks_can_fire(host_app, make_project, tmp_path):
+    """The planted cases (640 x 360): a cut Learn button, a cut key in the keys help, a cut export option; each is clean before the planting."""
+    size(host_app, (640, 360))
+    host_open(host_app, long_project(make_project, tmp_path))
+    host_app.evaluate("() => { document.getElementById('hostIntro')?.remove(); setTrackHeight('large'); }")
+    learn_rows_open(host_app)
+    learn_in_view(host_app)
+    cut = " { max-width: 18px !important; overflow: hidden !important; text-overflow: clip !important; white-space: nowrap !important; display: inline-block !important; }"
+    assert audit(host_app)["findings"] == [], "the Inspector is clean before the planting"
+    fires(host_app, "learn row", "cut", css="#inspector .lnBtns .btn, #inspector .lnTxt" + cut)
+    fires(host_app, "learn row overlap", "overlap", css="#inspector .lnBtns .lnForget { position: relative; left: -50px; }")
+    host_app.evaluate("() => DSHelp.open('shortcuts')")
+    host_app.wait_for_function("() => document.querySelectorAll('#helpBox kbd, #helpBox tr').length > 5")
+    assert audit(host_app, root="#helpModal")["findings"] == []
+    fires(host_app, "keys help", "cut", css="#helpBox kbd, #helpBox td" + cut, root="#helpModal")
+    host_app.evaluate("() => document.querySelector('#helpModal').classList.add('hidden')")
+    host_app.evaluate("() => { openExport(); }")
+    host_app.wait_for_function("() => EX.open")
+    host_app.wait_for_timeout(250)
+    assert audit(host_app, root="#exportModal")["findings"] == []
+    fires(host_app, "export", "cut", css="#exportModal label, #exportModal button" + cut, root="#exportModal")
+
+
+@standalone([(1280, 800)])
+def test_the_marks_of_a_closed_details_in_the_learn_row_are_not_audited(plain):
+    """#707: the closed list of Learn marks keeps boxes for its rows (they lay over the head of the next fold). The audit saw them as an overlap.
+    The premise is checked first (the rows have boxes and lie over the next head), so the test would fail if the audit looked at them."""
+    lane_state(plain)
+    prem = plain.evaluate("""() => { const d = document.querySelector('#inspector details.lnList'), r = d.querySelector('.lnMk'), h = document.querySelector('#inspector .insSec:has(.lnList) + .insSec > .insSecHead');
+      const a = r.getBoundingClientRect(), b = h.getBoundingClientRect(); return { open: d.open, boxes: r.getClientRects().length, over: a.bottom > b.top + 1 && a.top < b.bottom }; }""")
+    assert prem == {"open": False, "boxes": 1, "over": True}, prem
+    res = audit(plain, root="#inspector")
+    assert [f for f in res["findings"] if "lnMk" in f["path"]] == [], describe(res)
+    plain.evaluate("() => { document.querySelector('#inspector details.lnList').open = true; }")
+    plain.wait_for_timeout(100)
+    assert plain.evaluate("() => document.querySelector('#inspector details.lnList').open")   # open: the rows are shown and audited by the Inspector states above
+
+
+def test_a_text_that_ends_in_its_own_ellipsis_box_inside_the_window_is_no_cut_but_a_clip_less_one_is(lab):
+    """#707: the status message is clipped by its own box (ellipsis, full text in the title): its long text beyond the window is no cut. Without the clip it is."""
+    long = "a long status message " * 12
+    row = '<span style="position:fixed;left:300px;top:100px;width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" %s>' + long + '</span>'
+    plant(lab, row % ('title="' + long + '"'))
+    lab.evaluate("() => { const e = document.querySelector('#__plant span'); e.style.left = (innerWidth - 150) + 'px'; }")
+    assert audit(lab, root="#__plant")["findings"] == []
+    plant(lab, '<span style="position:fixed;left:300px;top:100px;white-space:nowrap">' + long + '</span>')
+    assert "cut" in {f["kind"] for f in audit(lab, root="#__plant")["findings"]}

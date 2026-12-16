@@ -704,6 +704,7 @@ body.host #statusbar { align-items: center; gap: 12px; padding: 2px 12px; line-h
 body.host #statusbar #infoLine { flex: 0 1 auto; width: auto; height: 18px; padding: 0; background: none; border: 0; contain: none; min-width: 0; line-height: 18px; }
 body.host #statusbar #infoLine .ilIn { height: 18px; }
 body.host #statusbar #stMsg { flex: 1 0 200px; text-align: right; }
+body.host #statusbar #stMsg:empty { flex-basis: 0; }   /* #707: no message, no reserved 200 px: at 640 px the info line (Hit, Time, Velocity) and the note keep their words */
 body.host #statusbar .spacer { flex: 0 0 0; }
 /* #578: the states of the first open (host mode only; the elements are made by static/hoststate.js, so the standalone page has none) */
 body.host .hstLine { display: flex; align-items: center; gap: 10px; padding: 4px 12px; font-size: 12px; color: var(--text); background: rgba(54, 197, 160, .10); border-bottom: 1px solid rgba(54, 197, 160, .35); }

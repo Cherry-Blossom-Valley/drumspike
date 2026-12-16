@@ -317,7 +317,8 @@ function drawRuler() {
   for (let t = Math.ceil(S.view.t0/step)*step; t <= S.view.t1; t += step) {
     const x = Math.round(tToX(t, W)) + 0.5;
     ctx.beginPath(); ctx.moveTo(x, 3); ctx.lineTo(x, H); ctx.stroke();
-    ctx.fillText(step < 1 ? fmt(t,3) : fmt(t,1), x+5, 5);
+    const lab = step < 1 ? fmt(t,3) : fmt(t,1);
+    if (x + 5 + Math.ceil(ctx.measureText(lab).width) <= W) ctx.fillText(lab, x+5, 5);   // #707: a label that would run over the right edge is not drawn (a cut number reads as another time)
     for (let k=1;k<5;k++){ const xx = Math.round(tToX(t + step*k/5, W)) + 0.5; ctx.beginPath(); ctx.moveTo(xx,H-5); ctx.lineTo(xx,H); ctx.stroke(); }
   }
   if (AU.win) {   // P4-40d: the loop of the audition
