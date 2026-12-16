@@ -8514,6 +8514,8 @@ def hostkeys_run(label: str, bundle: Path, env: dict | None = None) -> tuple[int
     controller. Returns the rc, the summary, the rows of the plugin, the host's playback record and its key record."""
     args = ["--transport", "follow", "--arg", "full", "--snap", str(PB_SNAP), "--playback", "full",
             "--regions-all", ",".join(str(x) for x in TRANSPORT_REGION)]
+    # #726: these stages prove the machinery of the M1b12 rule (a key that no page command has stays in the plugin)
+    env = {"DS_ARA_KEYS_RULE": "m1b12", **(env or {})}
     rc, summary, rows = run_phase(label, "hostkeys", bundle, env, args, files=transport_files())
     return rc, summary, rows, host_row(label, "playback_record"), host_row(label, "key_record")
 

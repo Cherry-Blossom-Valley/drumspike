@@ -424,7 +424,7 @@ impl Answer {
 /// must not make every other command of the page answer 503. The queue of host requests has its
 /// own small limit ([`crate::playback::MAX_PENDING`]).
 fn counts_inflight(rest: &str) -> bool {
-    !rest.starts_with("invoke/plugin_host_")
+    !rest.starts_with("invoke/plugin_host_") && rest != "keys"
 }
 
 /// True when a request may start, given the number in flight after counting it.
@@ -661,6 +661,21 @@ fn route(sh: &Arc<Shared>, rest: &str, query: &str, body: &[u8]) -> Answer {
     if let Some(id) = rest.strip_prefix("channel/") {
         let msgs = poll_channel(sh, id, std::time::Duration::from_millis(ms));
         return Answer::json(200, &Value::Array(msgs));
+    }
+    if rest == "keys" {
+        // #726: the page tells the key monitor which keys it uses and whether a text field or a dialog has the focus
+        let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let combos: Vec<String> = v["combos"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let applied = match v["seq"].as_u64() {
+            Some(seq) if !sh.closed.load(Ordering::SeqCst) => {
+                crate::keys::set_page_keys(seq, v["capture"].as_bool().unwrap_or(true), combos)
+            }
+            _ => false,
+        };
+        return Answer::json(200, &json!({"applied": applied}));
     }
     if rest == "transport" {
         let msgs = poll_transport(sh, std::time::Duration::from_millis(ms));
@@ -2262,6 +2277,7 @@ impl Editor {
             sheet: AtomicUsize::new(0),
         });
         *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared);
+        crate::keys::reset_page_keys(); // #726: a new page has not spoken yet
         self.webview
             .load_url(PAGE_URL)
             .map_err(|e| format!("the page did not load: {e}"))?;
@@ -2304,6 +2320,7 @@ impl Editor {
         // the monitors go whether the editor was opened or not (an editor that was made and never opened has them too)
         crate::keys::unwatch(std::mem::take(&mut *self.monitor.borrow_mut()));
         let shared = self.current.lock().unwrap_or_else(|e| e.into_inner()).take();
+        crate::keys::reset_page_keys();
         let Some(shared) = shared else { return };
         shared.closed.store(true, Ordering::SeqCst);
         unsafe { crate::deliver::end_sheet(shared.sheet.swap(0, Ordering::SeqCst)) };

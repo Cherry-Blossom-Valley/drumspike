@@ -1,9 +1,10 @@
 //! The key rule of the editor (M1b12, #561).
 //!
-//! Rule: while the plugin's view has the keyboard focus, EVERY key reaches the plugin only. Each key
-//! down, key up, modifier change and key equivalent is consumed here, whether the page used it or not.
-//! Nothing travels on to the host's responder chain, its key commands or its menu, except the short
-//! list `SYSTEM_KEYS` below. The space bar is no exception: the page takes it and asks the host to
+//! Rule: while the plugin's view has the keyboard focus, a key that the page uses reaches the plugin only. Each
+//! such key down, key up, modifier change and key equivalent is consumed here. A key that no command of the page
+//! has in host mode (and no key while a text field or a dialog of the page has the focus: they are the page's)
+//! goes on to the host (#726: `host_key`, with the state that the page posts). Until the page has posted its
+//! keys, EVERY key is consumed, except the short list `SYSTEM_KEYS` below, which always goes on. The space bar is no exception: the page takes it and asks the host to
 //! play or stop through `B.hostTransport` (#554); it never reaches the host as a key.
 //!
 //! Three parts hold the rule (the design note `docs/design/daw-plugin/m1b12-keys.md` has the full path
@@ -116,6 +117,175 @@ pub fn system_key(chars: &str, code: u16, flags: u64) -> Option<&'static SystemK
                 !k.chars.is_empty() && k.chars == chars
             }
     })
+}
+
+/// What the page told the plugin about its keys (#726, `editor/keys.js` posts it to `/__ds/keys`).
+#[derive(Default, Clone)]
+pub struct PageKeys {
+    /// The page has told its keys. Until then, and again after the editor closes, every key stays with the plugin (the rule of M1b12).
+    pub published: bool,
+    /// A text field of the page has the focus, or a dialog of the page is open: every key is the page's.
+    pub capture: bool,
+    /// The keys (notation of `static/keymap.js`, see `page_key_name`) that a command of the page has in host mode.
+    pub combos: std::collections::HashSet<String>,
+    /// The number of the last post: a late post of an older state is dropped.
+    pub seq: u64,
+}
+
+static PAGE_KEYS: std::sync::Mutex<Option<PageKeys>> = std::sync::Mutex::new(None);
+
+fn page_keys() -> PageKeys {
+    PAGE_KEYS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// The page posts its key state. Returns false for a post that is older than the last one.
+pub fn set_page_keys(seq: u64, capture: bool, combos: Vec<String>) -> bool {
+    let mut g = PAGE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|k| seq <= k.seq) {
+        return false;
+    }
+    *g = Some(PageKeys {
+        published: true,
+        capture,
+        combos: combos.into_iter().collect(),
+        seq,
+    });
+    true
+}
+
+/// The editor opens or closes: back to the rule of M1b12 (every key stays with the plugin) until the page speaks.
+pub fn reset_page_keys() {
+    *PAGE_KEYS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The characters of `static/keymap.js` (`CHARS`) that are a key of the table by themselves.
+const PAGE_CHARS: &str = "[],.=_/;'`\\";
+
+/// The key of an event in the notation of `static/keymap.js` (`keyOf`): modifiers in the order Control, Option, Shift,
+/// Cmd, then the key. `None` when the notation has no name for the key (a function key, `*`, a dead character): the
+/// page has no command for it either. `chars` is `charactersIgnoringModifiers`.
+pub fn page_key_name(chars: &str, code: u16, flags: u64) -> Option<String> {
+    let named = match code {
+        36 => Some("Return"),
+        48 => Some("Tab"),
+        49 => Some("Space"),
+        51 => Some("Backspace"),
+        53 => Some("Escape"),
+        117 => Some("Delete"),
+        123 => Some("Left"),
+        124 => Some("Right"),
+        125 => Some("Down"),
+        126 => Some("Up"),
+        76 => Some("NumpadEnter"),
+        65 => Some("NumpadPeriod"),
+        78 => Some("NumpadMinus"),
+        69 => Some("NumpadPlus"),
+        82 => Some("Numpad0"),
+        83 => Some("Numpad1"),
+        84 => Some("Numpad2"),
+        85 => Some("Numpad3"),
+        86 => Some("Numpad4"),
+        87 => Some("Numpad5"),
+        88 => Some("Numpad6"),
+        89 => Some("Numpad7"),
+        91 => Some("Numpad8"),
+        92 => Some("Numpad9"),
+        _ => None,
+    };
+    let mut shift_counts = true;
+    let key: String = match named {
+        Some(n) => n.to_string(),
+        None => {
+            let mut it = chars.chars();
+            let (Some(c), None) = (it.next(), it.next()) else {
+                return None;
+            };
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase().to_string()
+            } else if c == '+' || c == '-' {
+                shift_counts = false;
+                (if c == '+' { "Plus" } else { "Minus" }).to_string()
+            } else if PAGE_CHARS.contains(c) {
+                shift_counts = false;
+                c.to_string()
+            } else {
+                return None;
+            }
+        }
+    };
+    let mut out = String::new();
+    for (bit, name) in [
+        (CONTROL, "Control"),
+        (OPTION, "Option"),
+        (SHIFT, "Shift"),
+        (COMMAND, "Cmd"),
+    ] {
+        if flags & bit != 0 && (bit != SHIFT || shift_counts) {
+            out.push_str(name);
+            out.push('+');
+        }
+    }
+    out.push_str(&key);
+    Some(out)
+}
+
+/// Does the page keep this key? True while the page has not spoken, while a text field or a dialog of the page has the
+/// focus, for the keys of the page's own navigation (Space, Return, Tab, Escape, Delete, Backspace, arrows, with no
+/// Command, Control or Option), and for every key that a command of the page has in host mode. False: no command of
+/// the page has the key, so the host may have it (#726).
+pub fn page_owns(chars: &str, code: u16, flags: u64, keys: &PageKeys) -> bool {
+    if !keys.published || keys.capture {
+        return true;
+    }
+    let Some(name) = page_key_name(chars, code, flags) else {
+        return false;
+    };
+    let plain = flags & (COMMAND | CONTROL | OPTION) == 0;
+    let own_nav = [
+        "Space",
+        "Return",
+        "Tab",
+        "Escape",
+        "Delete",
+        "Backspace",
+        "Left",
+        "Right",
+        "Up",
+        "Down",
+    ];
+    if plain && own_nav.contains(&name.trim_start_matches("Shift+")) {
+        return true;
+    }
+    keys.combos.contains(&name)
+}
+
+/// The decision of the key monitor, the key shield and the menu actions: why this key goes on to the host, or `None`
+/// (the plugin takes it). A system key always goes on; any other key goes on when the page has no command for it.
+pub fn host_key(chars: &str, code: u16, flags: u64) -> Option<&'static str> {
+    if let Some(k) = system_key(chars, code, flags) {
+        return Some(k.why);
+    }
+    // the stages of the M1b12 rule post keys that no page command has and expect none at the host
+    if crate::editor::fault() == "no-page-keys" || crate::test_switch("DS_ARA_KEYS_RULE").is_ok_and(|v| v == "m1b12") {
+        return None;
+    }
+    host_key_with(chars, code, flags, &page_keys())
+}
+
+/// `host_key` for a given state of the page (the unit tests use it).
+pub fn host_key_with(chars: &str, code: u16, flags: u64, keys: &PageKeys) -> Option<&'static str> {
+    if let Some(k) = system_key(chars, code, flags) {
+        return Some(k.why);
+    }
+    if page_owns(chars, code, flags, keys) {
+        None
+    } else {
+        Some("no command of the page has the key")
+    }
 }
 
 /// The number of key events the plugin took, for the report (the check compares it with the host's record).
@@ -346,7 +516,10 @@ extern "C-unwind" fn key_down(this: &AnyObject, _sel: Sel, event: *mut AnyObject
     // SAFETY: AppKit gives a valid event.
     let event: &NSEvent = unsafe { &*(event as *const NSEvent) };
     crate::guard("key shield", (), || {
-        if shield_open() {
+        // a key that no command of the page has (#726) goes up the chain to the host, as the key of a system command does
+        if shield_open()
+            || (is_key(event) && host_key(&event_chars(event), event.keyCode(), event_flags(event)).is_some())
+        {
             let _: () = unsafe { msg_send![super(this, NSView::class()), keyDown: event] };
             return;
         }
@@ -400,8 +573,8 @@ extern "C-unwind" fn perform_key_equivalent(this: &AnyObject, _sel: Sel, event: 
             return Bool::NO;
         }
         if is_key(event) && crate::editor::fault() != "no-system-keys" {
-            if let Some(k) = system_key(&event_chars(event), event.keyCode(), event_flags(event)) {
-                note("pass", event, Some(k.why));
+            if let Some(why) = host_key(&event_chars(event), event.keyCode(), event_flags(event)) {
+                note("pass", event, Some(why));
                 return Bool::NO;
             }
         }
@@ -520,7 +693,7 @@ fn current_event_class() -> (bool, bool) {
                     | NSEventType::OtherMouseDown
                     | NSEventType::OtherMouseUp
             );
-            let system = is_key(&ev) && system_key(&event_chars(&ev), ev.keyCode(), event_flags(&ev)).is_some();
+            let system = is_key(&ev) && host_key(&event_chars(&ev), ev.keyCode(), event_flags(&ev)).is_some();
             (mouse, system)
         }
         None => (false, false),
@@ -765,9 +938,9 @@ pub fn watch(shield: &Retained<NSView>) -> Monitors {
                 return pass;
             }
             if is_key(event) && crate::editor::fault() != "no-system-keys" {
-                if let Some(k) = system_key(&event_chars(event), event.keyCode(), event_flags(event)) {
+                if let Some(why) = host_key(&event_chars(event), event.keyCode(), event_flags(event)) {
                     if event.r#type() == NSEventType::KeyDown {
-                        note("pass", event, Some(k.why));
+                        note("pass", event, Some(why));
                     }
                     return pass;
                 }
@@ -964,5 +1137,105 @@ mod tests {
         assert!(!is_system_key("h", 4, COMMAND | OPTION | SHIFT));
         assert!(!is_system_key("", 0, 0));
         assert!(!is_system_key("`", 50, COMMAND | OPTION));
+    }
+
+    fn page_with(combos: &[&str], capture: bool) -> PageKeys {
+        PageKeys {
+            published: true,
+            capture,
+            combos: combos.iter().map(|s| s.to_string()).collect(),
+            seq: 1,
+        }
+    }
+
+    #[test]
+    fn a_key_with_no_command_of_the_page_goes_to_the_host() {
+        let keys = page_with(&["Cmd+Z", "Shift+Cmd+Z", "Y", "Plus"], false);
+        // R (record), Cmd+S (save), Cmd+W: the page has no command for them in host mode
+        assert!(host_key_with("r", 15, 0, &keys).is_some(), "R is the DAW's");
+        assert!(host_key_with("s", 1, COMMAND, &keys).is_some(), "Cmd+S is the DAW's");
+        assert!(host_key_with("w", 13, COMMAND, &keys).is_some());
+        assert!(host_key_with("r", 15, SHIFT | OPTION, &keys).is_some());
+        // a function key and a key with no name in the notation: the page has no command for it
+        assert!(host_key_with("\u{f704}", 122, 0, &keys).is_some());
+    }
+
+    #[test]
+    fn a_key_of_the_page_stays_with_the_page() {
+        let keys = page_with(&["Cmd+Z", "Shift+Cmd+Z", "Y", "Plus", "Control+Cmd+Y"], false);
+        assert_eq!(host_key_with("z", 6, COMMAND, &keys), None, "undo");
+        assert_eq!(host_key_with("Z", 6, COMMAND | SHIFT, &keys), None, "redo");
+        assert_eq!(host_key_with("y", 16, 0, &keys), None, "confirm doubtful hit");
+        assert_eq!(
+            host_key_with("+", 24, SHIFT, &keys),
+            None,
+            "zoom in: Shift does not count for Plus"
+        );
+        // the page's own navigation needs no entry
+        assert_eq!(host_key_with(" ", 49, 0, &keys), None, "Space");
+        assert_eq!(host_key_with("\t", 48, 0, &keys), None, "Tab");
+        assert_eq!(host_key_with("\t", 48, SHIFT, &keys), None, "Shift+Tab");
+        assert_eq!(host_key_with("\u{f702}", 123, 0, &keys), None, "arrow");
+        assert_eq!(host_key_with("\u{7f}", 51, 0, &keys), None, "Delete key");
+        assert_eq!(host_key_with("\u{1b}", 53, 0, &keys), None, "Escape");
+        assert_eq!(host_key_with("\r", 36, 0, &keys), None, "Return");
+        // a system key still goes to the host, whatever the page has
+        assert!(host_key_with("q", 12, COMMAND, &keys).is_some());
+    }
+
+    #[test]
+    fn every_key_stays_with_the_page_in_a_text_field_or_a_dialog() {
+        let keys = page_with(&["Cmd+Z"], true);
+        for (chars, code, flags) in [
+            ("r", 15, 0),
+            ("s", 1, COMMAND),
+            ("a", 0, 0),
+            ("\u{f704}", 122, 0),
+            ("1", 18, OPTION),
+        ] {
+            assert_eq!(
+                host_key_with(chars, code, flags, &keys),
+                None,
+                "{chars} while a text field has the focus"
+            );
+        }
+        // the system keys are still the system's
+        assert!(host_key_with("h", 4, COMMAND, &keys).is_some());
+    }
+
+    #[test]
+    fn until_the_page_speaks_every_key_stays_with_the_plugin() {
+        let none = PageKeys::default();
+        assert_eq!(host_key_with("r", 15, 0, &none), None);
+        assert_eq!(host_key_with("s", 1, COMMAND, &none), None);
+    }
+
+    #[test]
+    fn the_name_of_a_key_is_the_notation_of_the_page() {
+        assert_eq!(page_key_name("z", 6, COMMAND | SHIFT).as_deref(), Some("Shift+Cmd+Z"));
+        assert_eq!(page_key_name("Z", 6, COMMAND | SHIFT).as_deref(), Some("Shift+Cmd+Z"));
+        assert_eq!(
+            page_key_name("e", 14, CONTROL | OPTION | SHIFT | COMMAND).as_deref(),
+            Some("Control+Option+Shift+Cmd+E")
+        );
+        assert_eq!(page_key_name("+", 24, SHIFT).as_deref(), Some("Plus"));
+        assert_eq!(page_key_name("-", 27, 0).as_deref(), Some("Minus"));
+        assert_eq!(page_key_name("]", 30, SHIFT).as_deref(), Some("]"));
+        assert_eq!(page_key_name("5", 87, 0).as_deref(), Some("Numpad5"));
+        assert_eq!(page_key_name("5", 23, 0).as_deref(), Some("5"));
+        assert_eq!(page_key_name("*", 67, 0), None);
+        assert_eq!(page_key_name("", 0, 0), None);
+    }
+
+    #[test]
+    fn the_page_state_is_set_by_a_post_and_a_late_post_is_dropped() {
+        reset_page_keys();
+        assert!(!page_keys().published);
+        assert!(set_page_keys(5, false, vec!["Y".into()]));
+        assert!(page_keys().combos.contains("Y"));
+        assert!(!set_page_keys(4, true, vec![]), "an older post");
+        assert!(!page_keys().capture);
+        reset_page_keys();
+        assert!(!page_keys().published, "the editor closed");
     }
 }
