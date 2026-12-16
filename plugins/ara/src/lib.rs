@@ -9790,12 +9790,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(selection::PUSH_GAP_MS * 3));
     }
 
-    /// The most messages the gate may send for a burst that took this long: the first one at once, one for each whole gap of
-    /// the burst, and the waiting one after it. The rule is "at most one message in `PUSH_GAP_MS`", so the count follows the time
-    /// of the burst, not the speed of the host (a fixed count failed on a loaded Intel host, #683). The gate counts whole
-    /// milliseconds, so a gap is taken 1 ms shorter here.
-    fn burst_limit(burst: std::time::Duration) -> usize {
-        usize::try_from(burst.as_millis() / u128::from(selection::PUSH_GAP_MS - 1)).unwrap() + 2
+    /// The most messages the gate may send in a window that took this long: the first one at once, one for each whole gap of
+    /// the window, and the waiting one after it. The window is the burst plus the wait for the gate: messages still arrive
+    /// while the test waits, so the limit counts them (the verify of #683 found the count of the wait missing on a fast host).
+    /// The rule is "at most one message in `PUSH_GAP_MS`", so the count follows the time of the window, not the speed of the
+    /// host (a fixed count failed on a loaded Intel host, #683). The wait of the test alone (`wait_gate`) keeps the limit at 5
+    /// on every host; a longer window raises it. The gate counts whole milliseconds, so a gap is taken 1 ms shorter here.
+    fn burst_limit(window: std::time::Duration) -> usize {
+        usize::try_from(window.as_millis() / u128::from(selection::PUSH_GAP_MS - 1)).unwrap() + 2
     }
 
     #[test]
@@ -9866,8 +9868,8 @@ mod tests {
             s.regions.lock().unwrap()[0].rec.start_play = 10.0 + f64::from(i);
             doc.rows_changed();
         }
-        let limit = burst_limit(t0.elapsed());
         wait_gate();
+        let limit = burst_limit(t0.elapsed());
         let evs = region_events(&doc);
         assert!(
             evs.len() <= limit,
@@ -9957,8 +9959,8 @@ mod tests {
                 ..selection::RawSel::default()
             });
         }
-        let limit = burst_limit(start.elapsed());
         wait_gate();
+        let limit = burst_limit(start.elapsed());
         let evs = selection_events(&doc);
         assert!(
             evs.len() <= limit,

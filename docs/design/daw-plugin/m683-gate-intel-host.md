@@ -100,6 +100,26 @@ same fixed count and got the same rule. On a fast host the new limit is lower th
 alone here). The test still fails for a gate that holds nothing back: with a gap of 0 it says
 `500 messages for 500 changes, at most 4 in the time of the burst`.
 
+## The verify of 2026-12-14: the count of the wait
+
+The verify ran the whole gate on Apple silicon (timers exact, head 98a0c57): 820 stages ok, 2
+FAIL, both the same test, `a_burst_of_region_changes_sends_few_rows_and_the_last_state_always_arrives`
+(`crate-test` and `crate-test-delivery`): `4 messages for 500 changes, at most 3 in the time of
+the burst` (src/lib.rs). On main the fixed limit of 6 had passed there. Cause: a defect of the
+test. It counted the messages that arrive in its `wait_gate()` after the loop, but took the limit
+from the time of the loop only. On a fast host the loop is short (49 to 98 ms, limit 3) and the
+wait still delivers one message more.
+
+Fix: the limit comes from the window up to the end of `wait_gate()` — the burst plus the wait — in
+both burst tests. The rule explains the whole limit: the first message at once, one for each whole
+gap of the window, and the waiting one after it. The wait alone (3 gaps) keeps the limit at 5 on
+every host, so a gate that holds nothing back still fails it on any host. No product code changed.
+
+Proof on the Intel host, this note's host: 20 runs of the lib tests (gate variant), the gap-0
+fault run of both burst tests, and the whole gate. The counts are in the pull request of #683.
+The 20 runs on Apple silicon are owed to the verify there: the Apple silicon run of the gate has
+been the part of the coordinator at every verify so far.
+
 ## What this note does not show
 
 The 20 runs that a changed limit needs were not made: no limit changed. The result of the whole
