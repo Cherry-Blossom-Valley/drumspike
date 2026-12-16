@@ -270,8 +270,34 @@ def test_the_standalone_page_has_no_zoom_to_daw_selection(app, make_project):
     app.evaluate("() => { setView(1, 2); document.activeElement && document.activeElement.blur(); }")
     app.keyboard.press("w")
     assert app.evaluate("() => [S.view.t0, S.view.t1]") == [1, 2]
-    assert app.evaluate("() => DSKeys.COMMANDS.some(c => /zoom to daw/i.test(c.title))") is False
     assert app.evaluate("() => DSHostSel.zoom()") is False
+    # #724: the row of the table exists, but the standalone app shows it nowhere: no key, no help row, no menu item
+    assert app.evaluate("() => DSKeys.table().has('W')") is False
+    assert app.evaluate("() => { const t = document.createElement('table'); DSKeys.renderHelp(t); return t.querySelectorAll('[data-cmd=\"host_zoom_selection\"]').length; }") == 0
+    assert app.evaluate("() => DSKeys.COMMANDS.filter(c => c.menu && /zoom to daw/i.test(c.title)).length") == 0
+
+
+def test_the_keys_help_in_host_mode_lists_the_command_with_its_key(host):
+    row = host.evaluate("""() => { const t = document.createElement('table'); DSKeys.renderHelp(t); const r = t.querySelector('[data-cmd="host_zoom_selection"]');
+      return r ? r.textContent : null; }""")
+    assert row and row.startswith("W") and "Zoom to DAW Selection" in row, row
+
+
+def test_a_changed_key_of_the_row_changes_the_key_and_the_menu_text(host):
+    send(host, payload([NAMES[1]], {"t0": 2.0, "t1": 3.0}))
+    host.evaluate("""() => { const c = DSKeys.COMMANDS.find(r => r.id === 'host_zoom_selection'); window.__old = c.cubase; c.cubase = ['Q']; DSKeys.setPreset('cubase'); setView(0, 6);
+      document.activeElement && document.activeElement.blur(); }""")
+    try:
+        host.keyboard.press("w")
+        assert state(host)["view"] == [0, 6], "W is no key of the command any more"
+        host.keyboard.press("q")
+        v = state(host)["view"]
+        assert abs(v[0] - 1.95) < 1e-6 and abs(v[1] - 3.05) < 1e-6, v
+        open_menu(host)
+        group(host, "View")
+        assert host.locator('#hostMenu [data-host="host_zoom_selection"]').inner_text().replace("\\n", " ").strip().endswith("Q")
+    finally:
+        host.evaluate("() => { DSKeys.COMMANDS.find(r => r.id === 'host_zoom_selection').cubase = window.__old; DSKeys.setPreset('default'); }")
 
 
 # ---------- the standalone page ----------

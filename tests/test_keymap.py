@@ -66,12 +66,12 @@ def test_the_view_toggles_of_439_have_a_key(cmd, key):
     assert key in keys_of(row, "default") and key in keys_of(row, "cubase")
 
 
-def test_the_host_only_zoom_key_of_724_is_free_in_both_presets():
-    """#724: Zoom to DAW Selection has no row in the table (the standalone app has no such command), so its key W
-    must not be taken by a command of the table, or the host page would run two commands on one key."""
-    hostsel = (ROOT / "static" / "hostsel.js").read_text()
-    key = re.search(r'const HS_ZOOM_KEY = "(.)"', hostsel).group(1)
+def test_the_host_only_zoom_row_of_724_holds_the_key_w_in_both_presets():
+    """#724: Zoom to DAW Selection is one row of the table (host_only, no menu item) with the page key W in both
+    presets; no other row has W, and hostsel.js has no key text or listener of its own."""
+    row = next(r for r in rows() if r["id"] == "host_zoom_selection")
+    assert row["host_only"] is True and row["menu"] is None and row["path"] is None
     for preset in ("default", "cubase"):
-        used = {k for r in rows() for k in keys_of(r, preset)}
-        assert key not in used and key.lower() not in used, preset
-    assert not any("zoom to daw" in r["title"].lower() for r in rows())
+        assert keys_of(row, preset) == ["W"], preset
+    hostsel = (ROOT / "static" / "hostsel.js").read_text()
+    assert "keydown" not in hostsel.split("function hostSelInit")[0] and "HS_ZOOM_KEY" not in hostsel

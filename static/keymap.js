@@ -21,6 +21,7 @@
                 The menu accelerator of the row in this preset is the FIRST key of the list that has Cmd,
                 Control or Option; the other keys are page keys (menuKeyOf here, accel_of in menu/keymap.rs).
      note       a short line for the help panel, or null
+     host_only  optional, true: the command exists in host mode only (#724); menu/keymap.rs ignores the field
    Key notation: modifiers in the macOS order Control, Option, Shift, Cmd, then one key, joined with "+":
    "Shift+Cmd+S", "Control+Option+Tab". Keys: A to Z, 0 to 9, the characters [ ] , . = _ / ; ' ` \, and the
    names Plus, Minus, Space, Tab, Return, Delete, Backspace, Escape, Left, Right, Up, Down, NumpadMinus,
@@ -150,7 +151,8 @@
     {"id": "nudge_value_down", "menu": null, "path": null, "title": "Nudge Value Down", "menu_key": null, "page_keys": ["Option+Cmd+NumpadMinus"], "cubase": [], "note": "the next smaller value"},
     {"id": "zoom_keep", "menu": null, "path": null, "title": "Keep the Zoom", "menu_key": null, "page_keys": ["Option+Shift+E"], "cubase": [], "note": "forget the zoom that E stored; the view stays"},
     {"id": "deselect", "menu": null, "path": null, "title": "Deselect the Hit", "menu_key": null, "page_keys": ["Escape"], "cubase": null, "note": null},
-    {"id": "review_ok", "menu": null, "path": null, "title": "Confirm Doubtful Hit and Go to the Next", "menu_key": null, "page_keys": ["Y"], "cubase": null, "note": "#697: the selected doubtful hit counts as reviewed (its doubtful look goes, the counter in the status bar counts it) and the next doubtful hit is selected; the hit and the detection stay as they are; Y is free in both presets"}
+    {"id": "review_ok", "menu": null, "path": null, "title": "Confirm Doubtful Hit and Go to the Next", "menu_key": null, "page_keys": ["Y"], "cubase": null, "note": "#697: the selected doubtful hit counts as reviewed (its doubtful look goes, the counter in the status bar counts it) and the next doubtful hit is selected; the hit and the detection stay as they are; Y is free in both presets"},
+    {"id": "host_zoom_selection", "menu": null, "path": null, "host_only": true, "title": "Zoom to DAW Selection", "menu_key": null, "page_keys": ["W"], "cubase": null, "note": "#724: host mode only: the view takes the time range that the DAW has selected, with a small margin; no range: the view stays and the status line says why"}
   ]/*KEYMAP-END*/;
 
   /* The mouse gestures of the help panel (no commands, no keys). */
@@ -287,6 +289,9 @@
     return out;
   }
 
+  /* #724: a row with "host_only": true exists in host mode only (the standalone app has no such command: no key, no help row). */
+  const absent = c => !!c.host_only && !hostMode();
+
   /* key -> {cmd, menu}: menu = the key is the command's menu accelerator (the native menu runs it in the app) */
   const tables = {};
   function table(preset) {
@@ -296,7 +301,7 @@
     if (tables[cacheKey]) return tables[cacheKey];
     const t = new Map();
     for (const c of COMMANDS) {
-      if (host && hostOwned(c.id)) continue;
+      if ((host && hostOwned(c.id)) || absent(c)) continue;
       for (const k of keysOf(c, p)) if (!t.has(k)) t.set(k, { cmd: c, menu: k === menuKeyOf(c, p) });
     }
     return (tables[cacheKey] = t);
@@ -360,7 +365,7 @@
     };
     let group = undefined, n = 0;
     for (const c of COMMANDS) {
-      if (hostOwned(c.id)) continue;   // #509: absent from the keys, absent from the panel
+      if (hostOwned(c.id) || absent(c)) continue;   // #509: absent from the keys, absent from the panel; #724: a host-only row is absent in the standalone app
       const g = c.path ? c.path.split(" > ")[0] : "Keys without a menu item";
       if (g !== group) { group = g; row("kmGroup", null, g); }
       const keys = keysOf(c, DSKeys.preset).map(display).join(", ");
