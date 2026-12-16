@@ -949,6 +949,10 @@ impl DocShared {
             if old.get(&track) == new.get(&track) {
                 continue;
             }
+            // (`DS_ARA_EDITOR_FAULT=no-mark-notice`: the way before #709, a mark that changes no note tells nobody.)
+            if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() == Ok("no-mark-notice") {
+                continue;
+            }
             if let Ok(mut p) = self.pending.lock() {
                 if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
                     p.push(s.clone());
@@ -4103,6 +4107,7 @@ impl Session {
         // #686 (scenario `hand-edit`): the first round that ends makes the hand edits of a user on its first track
         self.hand_edit_scenario(doc, &result.project_tracks, &result.events);
         self.settings_edit_scenario(doc, &result.project_tracks);
+        self.mark_edit_scenario(doc, &result.project_tracks);
         // the page reloads its project: it holds the tracks and events of this round (F1, F8)
         doc.names_changed(false);
         doc.announce_reload(&audio_changed);
@@ -4193,6 +4198,33 @@ impl Session {
         }
         send(self, Msg::PageSync(doc.clone()));
         self.log(json!({"event": "settings_edit", "ok": true, "track": track}).to_string());
+    }
+
+    /// #711: the scenario `DS_ARA_SCENARIO=mark-edit` of the check. After the first round of the process the plugin confirms
+    /// the first hit of the first track as the page does (the op `review`, the record of the page edit, the sync): the mark
+    /// `reviewed` is set and no note changes. One `mark_edit` row says it is done.
+    fn mark_edit_scenario(&'static self, doc: &Arc<DocShared>, tracks: &[String]) {
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if crate::test_switch("DS_ARA_SCENARIO").as_deref() != Ok("mark-edit") || DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let fail = |why: String| {
+            self.log(json!({"event": "mark_edit", "ok": false, "why": why}).to_string());
+        };
+        let (Some(track), Some(svc), Some(sid)) = (tracks.first(), doc.page.service(), doc.page.sid()) else {
+            return fail("no track or no service".into());
+        };
+        // the host has seen the notices of the round by then (it asks for them while it waits for the round)
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let op = json!({"op": "review", "index": 0, "reviewed": true});
+        if let Err(e) = svc.events_edit(&sid, track, std::slice::from_ref(&op)) {
+            return fail(format!("review: {e}"));
+        }
+        if let Err(e) = doc.record_page_edit(&svc, &sid) {
+            return fail(format!("record: {e}"));
+        }
+        send(self, Msg::PageSync(doc.clone()));
+        self.log(json!({"event": "mark_edit", "ok": true, "track": track}).to_string());
     }
 
     /// The page changed the project (an edit): the events of the tracks are read again, the
