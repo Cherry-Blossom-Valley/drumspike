@@ -201,8 +201,30 @@ function hostSelSetFollow(on) {
   hostSelRun();
 }
 
+/* #724: Zoom to DAW Selection (host mode only; no row in the command table, so the standalone app and its menu have nothing of it).
+   The view takes the range that the DAW has selected (all parts of it) with a margin of 5 % of its length on each side. No range:
+   the view stays and the status line says why. */
+const HS_ZOOM_KEY = "W";
+function hostSelZoom() {
+  if (!hostMode()) return false;
+  const rs = HS.ranges;
+  if (!rs.length) { setMsg("no time range is selected in the DAW"); return false; }
+  const a = Math.min(...rs.map(r => r.t0)), b = Math.max(...rs.map(r => r.t1)), m = (b - a) * 0.05;
+  S.followHold = true;   // a view that the user asked for pauses the follow of the playhead, as every zoom does
+  setView(a - m, b + m);
+  return true;
+}
+function hostSelZoomKey(ev) {
+  if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey || ev.repeat) return;
+  if (ev.key !== "w" && ev.key !== "W") return;
+  if (hostSelEditing() || (typeof HM !== "undefined" && HM.open)) return;   // a text field or the open page menu keeps its keys
+  ev.preventDefault();
+  hostSelZoom();
+}
+
 function hostSelInit() {
   if (!hostMode() || HS.band) return;
+  window.addEventListener("keydown", hostSelZoomKey);
   try { HS.follow = window.localStorage.getItem("dsHostFollowSel") !== "0"; } catch (e) { /* no storage */ }
   const band = document.createElement("div");
   band.id = "hostRange"; band.title = "The time range that the DAW has selected (not the selection of this page)";
@@ -233,7 +255,7 @@ function hostSelInit() {
 }
 
 window.DSHostSel = {
-  init: hostSelInit, event: hostSelEvent, setFollow: hostSelSetFollow, follows: () => HS.follow, busy: hostSelBusy, reapply: hostSelReapply,
+  init: hostSelInit, zoom: hostSelZoom, ZOOM_KEY: HS_ZOOM_KEY, event: hostSelEvent, setFollow: hostSelSetFollow, follows: () => HS.follow, busy: hostSelBusy, reapply: hostSelReapply,
   get ready() { return HS.ready; },
   state: () => ({ follow: HS.follow, n: HS.n, range: HS.ranges[0] || null, ranges: HS.ranges, pending: !!HS.pending, applied: HS.applied, payload: HS.state,
     marked: [...document.querySelectorAll(".track.hostSel")].map(r => r.dataset.name),

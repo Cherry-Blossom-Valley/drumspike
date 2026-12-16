@@ -64,3 +64,14 @@ def test_a_menu_key_always_has_a_modifier_and_a_menu_item():
 def test_the_view_toggles_of_439_have_a_key(cmd, key):
     row = next(r for r in rows() if r["id"] == cmd)
     assert key in keys_of(row, "default") and key in keys_of(row, "cubase")
+
+
+def test_the_host_only_zoom_key_of_724_is_free_in_both_presets():
+    """#724: Zoom to DAW Selection has no row in the table (the standalone app has no such command), so its key W
+    must not be taken by a command of the table, or the host page would run two commands on one key."""
+    hostsel = (ROOT / "static" / "hostsel.js").read_text()
+    key = re.search(r'const HS_ZOOM_KEY = "(.)"', hostsel).group(1)
+    for preset in ("default", "cubase"):
+        used = {k for r in rows() for k in keys_of(r, preset)}
+        assert key not in used and key.lower() not in used, preset
+    assert not any("zoom to daw" in r["title"].lower() for r in rows())

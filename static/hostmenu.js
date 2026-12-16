@@ -58,6 +58,7 @@ function hostMenuHidden(id) {
    audit never see them; the panel adds them at the end of the group. */
 const HM_EXTRA = [{ id: "host_load_preset", group: "Track", title: "Load Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openLoad() },   /* #577: the presets of the plugin (an action, no check mark) */
   { id: "host_save_preset", group: "Track", title: "Save Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openSave() },
+  { id: "host_zoom_selection", group: "View", title: "Zoom to DAW Selection", action: true, key: "W", enabled: () => !!S.sid, run: () => DSHostSel.zoom() },   /* #724: the key is handled in hostsel.js; the item is never greyed for a missing range, the status line says why */
   { id: "host_follow_selection", group: "View", title: "Follow the DAW Selection", checked: () => DSHostSel.follows(), run: () => DSHostSel.setFollow(!DSHostSel.follows()) }];
 
 /* The entries of the panel: [{name, items: [{id, title, keys, check, checked, enabled, sub, arg}]}], one group per menu of the
@@ -155,7 +156,7 @@ function hmRender(groupName) {   // level 0: the menus (a menu of one item is th
     const b = hmEl("button", "hmItem", ""); b.type = "button"; b.tabIndex = -1; b.setAttribute("role", x.action ? "menuitem" : "menuitemcheckbox"); b.dataset.host = x.id;
     if (!x.action) b.setAttribute("aria-checked", String(x.checked()));
     if (x.enabled && !x.enabled()) b.setAttribute("aria-disabled", "true");
-    b.appendChild(hmEl("span", "hmMark", !x.action && x.checked() ? "✓" : "")); b.appendChild(hmEl("span", "hmTitle", x.title)); b.appendChild(hmEl("span", "hmKeys", ""));
+    b.appendChild(hmEl("span", "hmMark", !x.action && x.checked() ? "✓" : "")); b.appendChild(hmEl("span", "hmTitle", x.title)); b.appendChild(hmEl("span", "hmKeys", x.key || ""));
     b.onclick = () => { if (x.enabled && !x.enabled()) return; hostMenuClose(true); x.run(); };
     p.appendChild(b);
   }
