@@ -206,9 +206,9 @@ async function setDelete() {   // #698: the hits of the set, one undo step (a de
   setMsg(ok ? `deleted ${total} hits of the selection` : "No hits deleted");
   return ok > 0;
 }
-function setNudge(units) {   // #698: every hit of the set by units x the nudge value, one undo step
+function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src, hit) (a time of the source), one call per track, one undo step (move-many)
   const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids }));
-  if (items.some(it => followerLocked(it.src))) return;
+  if (items.some(it => followerLocked(it.src))) return Promise.resolve(0);
   const jobs = items.map(({ src, ids }) => () => {
     const sr = S.tracks[src] && S.tracks[src].sr;
     if (!sr) return false;
@@ -216,7 +216,7 @@ function setNudge(units) {   // #698: every hit of the set by units x the nudge 
       const list = [];
       for (const e of evs) {
         if (!ids.has(e.id)) continue;
-        const to = HT.clampTo(src, e.t, Math.max(0, Math.round((e.t + units * nudgeSamples(sr) / sr) * sr) / sr));
+        const to = HT.clampTo(src, e.t, Math.max(0, Math.round(toOf(src, e) * sr) / sr));
         if (to !== e.t) list.push({ id: e.id, from: e.t, to, was: hitWas(e) });
       }
       if (!list.length) return null;
@@ -224,7 +224,12 @@ function setNudge(units) {   // #698: every hit of the set by units x the nudge 
         step: { type: "move-many", track: src, list } };
     });
   });
-  return edMany(`Nudge ${hsetCount()} Hits`, jobs).then(ok => { if (ok) setMsg(`Nudged ${hsetCount()} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
+  return edMany(label, jobs);
+}
+function setNudge(units) {   // #698: every hit of the set by units x the nudge value, one undo step
+  const n = hsetCount();
+  return setMoveWith(`Nudge ${n} Hits`, (src, e) => e.t + units * nudgeSamples(S.tracks[src].sr) / S.tracks[src].sr)
+    .then(ok => { if (ok) setMsg(`Nudged ${n} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
 }
 /* P3-20a (A1 p. 28 "Change Nudge value"): the nudge value of the arrow, comma and period keys. 1, 10, 100 samples, 1 ms, 10 ms
    (ms at the rate of the hit's track, rounded to a sample, at least one). A view setting (app setting "nudge_value"). */
