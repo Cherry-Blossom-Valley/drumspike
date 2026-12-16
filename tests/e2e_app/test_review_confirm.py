@@ -53,8 +53,9 @@ def test_a_doubtful_hit_looks_different_and_y_works_through_the_queue(app, make_
 import hashlib
 import json
 
-from app_support import edits_done, export_dialog, invoke, menu, wait_until
-from test_export_dialog import clear_exports, exports
+from app_support import edits_done, ex_run, export_dialog, invoke
+from test_export_dialog import clear_exports
+from test_host_page import host_open
 
 
 def confirm_first(page, n):
@@ -120,21 +121,89 @@ def export_hashes(folder):
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.iterdir()) if p.is_file()}
 
 
+def undo_state(page):
+    """(labels of the undo steps, labels of the redo steps), oldest first."""
+    return js(page, "() => [S.undo.map(o => o.label), S.redo.map(o => o.label)]")
+
+
+def undo_redo(page, what):
+    js(page, f"() => {what}()")
+    edits_done(page)
+
+
+# ---------- #713: a confirmation is one undo step ----------
+def check_undo_and_redo_of_a_confirmation(page, sid):
+    wait_counter(page, "0 / 10")
+    assert undo_state(page) == [[], []] and reviewed_times(page, sid) == []      # before the action: no step, no mark
+    confirm_first(page, 1)
+    trk, t = reviewed_times(page, sid)[0]
+    step = ["Confirm Doubtful Hit"]
+    assert undo_state(page) == [step, []]                                       # one confirmation, one step
+    assert js(page, "() => undoTitles().undoTitle").startswith("Undo Confirm Doubtful Hit (")
+    undo_redo(page, "undo")
+    wait_counter(page, "0 / 10")
+    assert reviewed_times(page, sid) == [] and undo_state(page) == [[], step]
+    assert js(page, "([n, t]) => rqState(n, S.events[n].find(e => Math.abs(e.t - t) < 1e-6))", [trk, t]) == "doubt"
+    assert js(page, "() => S.events[S.sel.track][S.sel.index].t") == t          # the undo selects the hit ...
+    js(page, "() => { S.sel = null; }")                                         # ... and a selected hit draws in the selection colour
+    assert column(page, trk, t)["warn"] > 3                                     # the hit looks doubtful again
+    undo_redo(page, "redo")
+    wait_counter(page, "1 / 10")
+    assert reviewed_times(page, sid) == [(trk, t)] and undo_state(page) == [step, []]
+    assert column(page, trk, t)["warn"] == 0
+
+
+def test_a_confirmation_undoes_and_redoes(app, make_project, tmp_path):
+    check_undo_and_redo_of_a_confirmation(app, open_project(app, build(make_project, tmp_path)))
+
+
+def test_a_confirmation_undoes_and_redoes_on_the_plugin_page(host_app, make_project, tmp_path):
+    host_open(host_app, build(make_project, tmp_path))
+    check_undo_and_redo_of_a_confirmation(host_app, js(host_app, "() => S.sid"))
+
+
+def test_every_confirmation_is_one_undo_step_of_its_own(app, make_project, tmp_path):
+    sid = open_project(app, build(make_project, tmp_path))
+    wait_counter(app, "0 / 10")
+    confirm_first(app, 3)
+    assert undo_state(app) == [["Confirm Doubtful Hit"] * 3, []]
+    for left in (2, 1, 0):
+        undo_redo(app, "undo")
+        wait_counter(app, f"{left} / 10")
+        assert len(reviewed_times(app, sid)) == left
+    assert undo_state(app)[0] == []
+    # two Y on the same hit, the second before the first has its answer: one step
+    js(app, "async () => { await reviewStep(1); await Promise.all([reviewOk(), reviewOk()]); }")
+    edits_done(app)
+    wait_counter(app, "1 / 10")
+    assert undo_state(app)[0] == ["Confirm Doubtful Hit"]
+
+
+def export_with_audio_spikes(page):
+    """MIDI, synthetic spikes and audio spikes (#713) through the Export dialog."""
+    export_dialog(page, formats=("midi", "spikes"), go=False)
+    page.locator("#exSpikeBoth").check()
+    ex_run(page)
+    page.click("#exCancel")
+    page.wait_for_function("() => document.querySelector('#exportModal').classList.contains('hidden')")
+
+
 def test_a_confirmation_changes_no_export_byte(app, make_project, tmp_path):
     folder = build(make_project, tmp_path)
     sid = open_project(app, folder)
     wait_counter(app, "0 / 10")
-    export_dialog(app, formats=("midi", "spikes"))
+    export_with_audio_spikes(app)
     before = export_hashes(folder)
-    assert len(before) >= 3, before                                            # a MIDI file and the spike files
+    assert any("audio" in n.lower() for n in before), before                  # MIDI, spike and audio spike files
+    assert len(before) >= 5, before
     clear_exports(folder)
     confirm_first(app, 3)
     assert len(reviewed_times(app, sid)) == 3
-    export_dialog(app, formats=("midi", "spikes"))
+    export_with_audio_spikes(app)
     assert export_hashes(folder) == before                                     # byte-identical with confirmations
     # the check can fail: an edit of a hit changes the export, so the comparison sees a difference
     clear_exports(folder)
     js(app, "() => { S.sel = { track: 'Kick In', index: 3 }; nudgeSelected(480); }")
     edits_done(app)
-    export_dialog(app, formats=("midi", "spikes"))
+    export_with_audio_spikes(app)
     assert export_hashes(folder) != before

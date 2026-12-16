@@ -42,6 +42,7 @@ function undoMeta(op) {
   switch (op.type) {
     case "del": set("Delete Hit", at(op.track, op.t)); break;
     case "toggle": set("Toggle Hit Active", at(op.track, op.t)); break;   // #242
+    case "review": set("Confirm Doubtful Hit", at(op.track, op.t)); break;   // #713
     case "add": set("Add Hit", at(op.track, op.t)); break;
     case "move": set("Move Hit", at(op.track, op.to)); break;
     case "setv": set("Set Velocity", at(op.track, hitT(op.track, op.id))); break;
@@ -155,7 +156,7 @@ function pushGroup(label, steps) {
   if (steps.length === 1 || HT.fault === "no-group") { for (const s of steps) pushUndo(s); return; }   // no-group: the fault run (one entry for each source)
   pushUndo({ type: "group", label, steps });
 }
-function edOwns(op) { return !!op && (op.type === "group" ? op.steps.some(edOwns) : false) || !!op && (op.type === "trkdel" || op.type === "shift" || op.type === "add" || op.type === "del" || op.type === "move" || op.type === "setv" || op.type === "setv-many" || op.type === "del-many" || op.type === "move-many" || op.type === "toggle"); }
+function edOwns(op) { return !!op && (op.type === "group" ? op.steps.some(edOwns) : false) || !!op && (op.type === "trkdel" || op.type === "shift" || op.type === "add" || op.type === "del" || op.type === "move" || op.type === "setv" || op.type === "setv-many" || op.type === "del-many" || op.type === "move-many" || op.type === "toggle" || op.type === "review"); }
 async function undoStep(isUndo) {
   const from = isUndo ? S.undo : S.redo, to = isUndo ? S.redo : S.undo, op = from[from.length - 1];
   if (tmUndoWaits() || lnUndoWaits() || hgUndoWaits(op) || !op) return;
@@ -253,7 +254,7 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   const pl = mk(S.events[name] || []);
   if (!pl) return false;
   let r;
-  const training = trainingOn() && (!!pl.step || !!pl.confirm);   // #343: a plan with an undo step is the owner's correction (a confirm too, #354); an undo or redo (no step) is not
+  const training = trainingOn() && (!!pl.step && pl.step.type !== "review" || !!pl.confirm);   // #343: a plan with an undo step is the owner's correction (a confirm too, #354); an undo or redo (no step) is not; #713: a doubtful-hit confirmation logs through its own `confirm` call
   const view = training ? trainingView(name) : null;   // #353: the view rides with the training flag
   const by = training ? editBy() : null;   // #389: person or agent, read when the call runs
   try { r = await B.eventsEdit(sid, name, pl.ops, training, view, by); }
@@ -340,6 +341,13 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
       if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
       if (reverse) return { ops: [{ op: "toggle", index: j, keep: op.was.keep, deactivated: op.was.deactivated, was: op.was }], sel: op.id };
       return { ops: [{ op: "toggle", index: j, keep: op.to.keep, deactivated: op.to.deactivated }], sel: op.id };
+    });
+  }
+  if (op.type === "review") {   // #713: a confirmation (Y): undo takes the mark `reviewed` off, redo sets it; the step only ever starts from "not confirmed"
+    return edNow(op.track, evs => {
+      const j = edIndex(evs, op.id);
+      if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
+      return { ops: [{ op: "review", index: j, reviewed: !reverse }], sel: op.id };
     });
   }
   const id = op.id, label = reverse ? "Undo" : "Redo";

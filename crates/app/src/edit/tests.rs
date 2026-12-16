@@ -550,3 +550,29 @@ fn a_review_mark_is_set_by_the_review_op_and_an_edit_of_the_hit_takes_it_off() {
     assert_eq!(off[0], ev(0.5, 80));
     assert!(apply_ops(list, &[json!({"op": "review", "index": 0})], None, None).is_err());
 }
+
+#[test]
+fn the_undo_and_the_redo_of_a_confirmation_give_the_document_back_byte_for_byte() {
+    let list = vec![ev(0.5, 80), json!({"t": 1.0, "v": 90, "rescue": true})];
+    let review = |l: &[Value], on: bool| {
+        apply_ops(
+            l.to_vec(),
+            &[json!({"op": "review", "index": 1, "reviewed": on})],
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let confirmed = review(&list, true);
+    let undone = review(&confirmed, false);
+    assert_eq!(
+        serde_json::to_string(&undone).unwrap(),
+        serde_json::to_string(&list).unwrap()
+    );
+    let redone = review(&undone, true);
+    assert_eq!(
+        serde_json::to_string(&redone).unwrap(),
+        serde_json::to_string(&confirmed).unwrap()
+    );
+}
