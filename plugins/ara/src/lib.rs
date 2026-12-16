@@ -930,6 +930,33 @@ impl DocShared {
         }
     }
 
+    /// #709: a mark that changes no note (a review confirmation) changes what the archive holds all the same. The host stores
+    /// the archive of an audio file only when told, so a source whose hit list changed is told like one whose notes changed.
+    /// Called before the new lists become the document's, on both paths of a page edit (the record and the sync).
+    fn tell_changed_hit_lists(
+        &self,
+        members: &[Arc<SourceState>],
+        old: &serde_json::Map<String, Value>,
+        new: &serde_json::Map<String, Value>,
+    ) {
+        for s in members {
+            if !s.has_events.load(Ordering::SeqCst) || s.removed.load(Ordering::SeqCst) {
+                continue;
+            }
+            let Some(track) = s.track.lock().ok().and_then(|t| t.clone()) else {
+                continue;
+            };
+            if old.get(&track) == new.get(&track) {
+                continue;
+            }
+            if let Ok(mut p) = self.pending.lock() {
+                if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
+                    p.push(s.clone());
+                }
+            }
+        }
+    }
+
     /// A sync of the page's edits found new events and notes: they become the document's (F5 #572: under the locks of a store, events
     /// then settings). Returns the names of the sources whose notes changed and the events as a line.
     fn apply_synced(
@@ -972,6 +999,7 @@ impl DocShared {
                 }
             }
         }
+        self.tell_changed_hit_lists(&members, &ev_guard, &events);
         let line = service::events_line(&events);
         *ev_guard = events;
         drop(st_guard);
@@ -1326,6 +1354,7 @@ impl DocShared {
         if *cur == all {
             return Ok(false);
         }
+        self.tell_changed_hit_lists(&members, &cur, &all);
         *cur = all;
         for (s, notes) in made {
             let differs = s.notes.lock().map(|old| *old != notes).unwrap_or(false);
@@ -9162,6 +9191,36 @@ mod tests {
         notes.insert(a.seq, vec![[1.0, 0.5]; 11]);
         doc.apply_synced(serde_json::Map::new(), notes);
         assert_eq!(pushed_hits(&doc), json!(11), "the page was told the new count");
+    }
+
+    /// #709: a review confirmation changes a hit's mark and no note. The host stores the archive of an audio file only when
+    /// told, so the source is told all the same; a sync that changes nothing tells no one.
+    #[test]
+    fn a_page_edit_that_changes_a_mark_and_no_note_tells_the_host() {
+        let (doc, a, _b) = first_open_doc();
+        a.has_events.store(true, Ordering::SeqCst);
+        *a.notes.lock().unwrap() = vec![[1.0, 0.5]];
+        let name = "kick".to_string();
+        *a.track.lock().unwrap() = Some(name.clone());
+        let events = |reviewed: bool| -> serde_json::Map<String, Value> {
+            let mut hit = json!({"t": 1.0, "v": 64});
+            if reviewed {
+                hit["reviewed"] = json!(true);
+            }
+            let mut m = serde_json::Map::new();
+            m.insert(name.clone(), json!([hit]));
+            m
+        };
+        let notes = || HashMap::from([(a.seq, vec![[1.0, 0.5]])]);
+        doc.apply_synced(events(false), notes());
+        doc.pending.lock().unwrap().clear();
+        doc.apply_synced(events(false), notes());
+        assert_eq!(doc.pending.lock().unwrap().len(), 0, "nothing changed: no notice");
+        let (changed, _line) = doc.apply_synced(events(true), notes());
+        assert!(changed.is_empty(), "no note changed");
+        let pending = doc.pending.lock().unwrap();
+        assert_eq!(pending.len(), 1, "the host is told about the source");
+        assert!(Arc::ptr_eq(&pending[0], &a));
     }
 
     #[test]
