@@ -470,8 +470,8 @@ function setDragGesture(ev, hr) {
     for (const m of mem) { const a = (HT.clampTo(m.src, m.t, Math.max(0, m.t + d / m.k)) - m.t) * m.k; if (Math.abs(a) < Math.abs(d)) d = a; }   // no member leaves its clip or goes before 0: the set stops together
     dt = d; setDrag = { dt: d, ids };
     touch();
-    const n = Math.round(d * sr0);
-    $("#stSel").classList.add("live"); $("#stSel").textContent = `${mem.length} hits: moving ${n > 0 ? "+" : ""}${n} smp`;
+    const shift = Math.round(d * sr0);
+    $("#stSel").classList.add("live"); $("#stSel").textContent = `${mem.length} hits: moving ${shift > 0 ? "+" : ""}${shift} smp`;
     drawInfo();
   };
   const tick = () => {
@@ -496,9 +496,9 @@ function setDragGesture(ev, hr) {
     const d = dt; setDrag = null; touch();
     if (!moved) { hsetClear(); S.sel = { track: hr.src, index: hr.i }; invalidateHits(hr.src); updateStatus(); return; }   // a click on a member: it alone is selected
     if (!hsetLive() || [...gen].some(([s, g]) => g !== (EDGEN[s] || 0))) { updateStatus(); setMsg("the hits changed during the drag: the move was dropped"); return; }
-    const n = hsetCount(), smp = Math.round(d * sr0);
+    const count = hsetCount(), smp = Math.round(d * sr0);
     if (!smp) { updateStatus(); return; }
-    setMoveWith(`Move ${n} Hits`, (src, e) => e.t + d / kOf(src, e.t)).then(ok => { updateStatus(); setMsg(ok ? `Moved ${n} hits by ${smp > 0 ? "+" : ""}${smp} smp` : "The hits did not move"); });
+    setMoveWith(`Move ${count} Hits`, (src, e) => e.t + d / kOf(src, e.t)).then(ok => { updateStatus(); setMsg(ok ? `Moved ${count} hits by ${smp > 0 ? "+" : ""}${smp} smp` : "The hits did not move"); });
   };
   window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
 }

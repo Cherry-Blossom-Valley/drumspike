@@ -227,9 +227,9 @@ function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src,
   return edMany(label, jobs);
 }
 function setNudge(units) {   // #698: every hit of the set by units x the nudge value, one undo step
-  const n = hsetCount();
-  return setMoveWith(`Nudge ${n} Hits`, (src, e) => e.t + units * nudgeSamples(S.tracks[src].sr) / S.tracks[src].sr)
-    .then(ok => { if (ok) setMsg(`Nudged ${n} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
+  const count = hsetCount();
+  return setMoveWith(`Nudge ${count} Hits`, (src, e) => e.t + units * nudgeSamples(S.tracks[src].sr) / S.tracks[src].sr)
+    .then(ok => { if (ok) setMsg(`Nudged ${count} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
 }
 /* P3-20a (A1 p. 28 "Change Nudge value"): the nudge value of the arrow, comma and period keys. 1, 10, 100 samples, 1 ms, 10 ms
    (ms at the rate of the hit's track, rounded to a sample, at least one). A view setting (app setting "nudge_value"). */
