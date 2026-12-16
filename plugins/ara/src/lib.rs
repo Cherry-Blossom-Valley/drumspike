@@ -930,6 +930,33 @@ impl DocShared {
         }
     }
 
+    /// #709: a mark that changes no note (a review confirmation) changes what the archive holds all the same. The host stores
+    /// the archive of an audio file only when told, so a source whose hit list changed is told like one whose notes changed.
+    /// Called before the new lists become the document's, on both paths of a page edit (the record and the sync).
+    fn tell_changed_hit_lists(
+        &self,
+        members: &[Arc<SourceState>],
+        old: &serde_json::Map<String, Value>,
+        new: &serde_json::Map<String, Value>,
+    ) {
+        for s in members {
+            if !s.has_events.load(Ordering::SeqCst) || s.removed.load(Ordering::SeqCst) {
+                continue;
+            }
+            let Some(track) = s.track.lock().ok().and_then(|t| t.clone()) else {
+                continue;
+            };
+            if old.get(&track) == new.get(&track) {
+                continue;
+            }
+            if let Ok(mut p) = self.pending.lock() {
+                if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
+                    p.push(s.clone());
+                }
+            }
+        }
+    }
+
     /// A sync of the page's edits found new events and notes: they become the document's (F5 #572: under the locks of a store, events
     /// then settings). Returns the names of the sources whose notes changed and the events as a line.
     fn apply_synced(
@@ -972,23 +999,7 @@ impl DocShared {
                 }
             }
         }
-        // #709: a mark that changes no note (a review confirmation) changes what the archive holds all the same. The host
-        // stores the archive of an audio file only when told, so a source whose hit list changed is told like one whose
-        // notes changed.
-        for s in &members {
-            if !s.has_events.load(Ordering::SeqCst) || s.removed.load(Ordering::SeqCst) {
-                continue;
-            }
-            let name = s.props().name;
-            if changed.contains(&name) || ev_guard.get(&name) == events.get(&name) {
-                continue;
-            }
-            if let Ok(mut p) = self.pending.lock() {
-                if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
-                    p.push(s.clone());
-                }
-            }
-        }
+        self.tell_changed_hit_lists(&members, &ev_guard, &events);
         let line = service::events_line(&events);
         *ev_guard = events;
         drop(st_guard);
@@ -1343,6 +1354,7 @@ impl DocShared {
         if *cur == all {
             return Ok(false);
         }
+        self.tell_changed_hit_lists(&members, &cur, &all);
         *cur = all;
         for (s, notes) in made {
             let differs = s.notes.lock().map(|old| *old != notes).unwrap_or(false);
@@ -9188,7 +9200,8 @@ mod tests {
         let (doc, a, _b) = first_open_doc();
         a.has_events.store(true, Ordering::SeqCst);
         *a.notes.lock().unwrap() = vec![[1.0, 0.5]];
-        let name = a.props().name;
+        let name = "kick".to_string();
+        *a.track.lock().unwrap() = Some(name.clone());
         let events = |reviewed: bool| -> serde_json::Map<String, Value> {
             let mut hit = json!({"t": 1.0, "v": 64});
             if reviewed {
