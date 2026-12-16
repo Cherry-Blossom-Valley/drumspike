@@ -447,6 +447,61 @@ function hbShiftGesture(ev, hr) {
   };
   window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
 }
+/* #716: a plain drag on a hit of the selected set moves the whole set by the same distance (one move-many step per track, one undo step for the
+   gesture; a drag on a hit outside the set ends the set, as a click does). The stored hits stay as they are while the pointer is down: the page
+   draws the members shifted (setDrag, wave.js). The pointer held in the outer 30 px of the lane area (or beyond it) scrolls the view, so a far
+   target is reached in one gesture; the distance is the time under the pointer now minus the time under it at the start. */
+const SETDRAG_EDGE = 30, SETDRAG_TICK_MS = 40;
+function kOf(src, t) {   // the clip factor of the source at t in a DAW page (a distance in song time is 1/k in the source); 1 standalone
+  if (HT.on()) for (const e of HT.view) for (const c of e.clips) if (c.src === src && t >= c.a && t < c.b) return c.k;
+  return 1;
+}
+function setDragGesture(ev, hr) {
+  const startT = xToT(laneXOf(ev), laneWidth()), ids = hsetMembers(), mem = [], gen = new Map(), sr0 = S.tracks[hr.src].sr;
+  for (const [src, set] of ids) {
+    gen.set(src, EDGEN[src] || 0);
+    if (hasPendingWrite(src)) pushEvents(src).catch(() => {});   // a write of another step goes out before the drag
+    for (const e of S.events[src] || []) if (set.has(e.id)) mem.push({ src, t: e.t, k: kOf(src, e.t) });
+  }
+  let lastX = ev.clientX, moved = false, dt = 0, timer = null;
+  const touch = () => { for (const s of ids.keys()) invalidateHits(s); };
+  const preview = () => {
+    let d = Math.round((xToT(lastX - GEO.laneX, laneWidth()) - startT) * sr0) / sr0;
+    for (const m of mem) { const a = (HT.clampTo(m.src, m.t, Math.max(0, m.t + d / m.k)) - m.t) * m.k; if (Math.abs(a) < Math.abs(d)) d = a; }   // no member leaves its clip or goes before 0: the set stops together
+    dt = d; setDrag = { dt: d, ids };
+    touch();
+    const n = Math.round(d * sr0);
+    $("#stSel").classList.add("live"); $("#stSel").textContent = `${mem.length} hits: moving ${n > 0 ? "+" : ""}${n} smp`;
+    drawInfo();
+  };
+  const tick = () => {
+    const L = hbLaneRect();
+    const f = lastX > L.r - SETDRAG_EDGE ? Math.min(3, (lastX - (L.r - SETDRAG_EDGE)) / SETDRAG_EDGE) : lastX < L.l + SETDRAG_EDGE ? -Math.min(3, (L.l + SETDRAG_EDGE - lastX) / SETDRAG_EDGE) : 0;
+    if (!f) return;
+    S.followHold = true;
+    const d = viewDur() * 0.03 * f;
+    setView(S.view.t0 + d, S.view.t0 + d + viewDur());
+    preview();
+  };
+  const mv = e2 => {
+    lastX = e2.clientX;
+    if (Math.abs(lastX - ev.clientX) > 2) moved = true;
+    if (!moved) return;
+    if (!timer) timer = setInterval(tick, SETDRAG_TICK_MS);
+    preview();
+  };
+  const up = () => {
+    window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
+    if (timer) clearInterval(timer);
+    const d = dt; setDrag = null; touch();
+    if (!moved) { hsetClear(); S.sel = { track: hr.src, index: hr.i }; invalidateHits(hr.src); updateStatus(); return; }   // a click on a member: it alone is selected
+    if (!hsetLive() || [...gen].some(([s, g]) => g !== (EDGEN[s] || 0))) { updateStatus(); setMsg("the hits changed during the drag: the move was dropped"); return; }
+    const n = hsetCount(), smp = Math.round(d * sr0);
+    if (!smp) { updateStatus(); return; }
+    setMoveWith(`Move ${n} Hits`, (src, e) => e.t + d / kOf(src, e.t)).then(ok => { updateStatus(); setMsg(ok ? `Moved ${n} hits by ${smp > 0 ? "+" : ""}${smp} smp` : "The hits did not move"); });
+  };
+  window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+}
 function attachTrackHandlers(row, name) {
   const spike = row.querySelector(".spike"), wave = row.querySelector(".wave");
   const evs = () => S.events[name] || [];
@@ -534,6 +589,7 @@ function attachTrackHandlers(row, name) {
       const lm = lnMarkAt(name, px, ev.offsetY);
       if (lm) { lnClearSel(); S.sel = null; lnSetMark(lm.src || name, lm.id); updateStatus(); setMsg(`${trackLabel(lm.src || name)}: mark ${lm.id} (${lm.kind === "not" ? "not this" : "this"}, ${(lm.at || []).length} ${(lm.at || []).length === 1 ? "example" : "examples"}); Delete removes it, right-click for more`); return; }
     }
+    if (i >= 0 && hsetLive() && (hsetIds(src) || new Set()).has(S.events[src][i].id) && !SH.pending && !hgRepickBusy()) { setDragGesture(ev, hr); return; }   // #716: a drag of a hit of the set moves the set
     lnClearSel(); if (LN.mark) lnSetMark(null); hsetClear();   // #698: a plain click ends a box selection
     if (i >= 0 && followerLocked(src)) { S.sel = {track:src, index:i}; invalidateHits(src); updateStatus(); return; }   // P3-18: select, no drag
     if (i >= 0) {

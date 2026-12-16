@@ -365,6 +365,10 @@ function hitsIn(evs, t0, t1, skip) {
   return out;
 }
 function dragSkip(name) { return hitDrag && hitDrag.track === name ? hitDrag.index : -1; }
+/* #716: the drag of a selected set shows its hits shifted by dt (page time); the stored hits and their order stay as they are until release.
+   {dt, ids: Map source -> Set of hit ids}. The hit search widens by |dt|, so a hit that moves into the view is found. */
+let setDrag = null;
+const sdOff = (src, id) => setDrag && setDrag.ids.has(src) && setDrag.ids.get(src).has(id) ? setDrag.dt : 0;
 /* Event lines drawn through BOTH lanes: handle in spike lane, continuation in wave lane. */
 let DOUBT_COLOR = null;   // #697: read from --warn at the first draw (app.js defines CSS_TOKEN after this file)
 function drawEventLines(canvas, name) {
@@ -386,11 +390,12 @@ function drawEventLines(canvas, name) {
   let unrated = null;
   let sel = null;
   const hv = hsetValid(), setXs = [];   // #698: the hits of a box selection
-  const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad, S.view.t1 + pad, hitDrag)
-    : hitsIn(events, S.view.t0 - pad, S.view.t1 + pad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
+  const sdPad = setDrag ? Math.abs(setDrag.dt) : 0;
+  const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad - sdPad, S.view.t1 + pad + sdPad, hitDrag)
+    : hitsIn(events, S.view.t0 - pad - sdPad, S.view.t1 + pad + sdPad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
   for (const h of refs) {
     const evs = S.events[h.src] || events, ev = evs[h.i], src = h.src, i = h.i;
-    const x = Math.round(tToX(h.t, W)) + 0.5;
+    const x = Math.round(tToX(h.t + sdOff(src, ev.id), W)) + 0.5;
     if (x < -5 || x > W+5) continue;
     const t0 = ev.t;
     const pv = lnPreview(src, ev);   // P4-6c: a threshold drag shows the grey of the live threshold
