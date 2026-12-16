@@ -497,7 +497,12 @@ fn snap_onset_finds_the_analysis_onset_of_the_attack_and_nothing_in_a_tail() {
 
 #[test]
 fn a_review_mark_is_set_by_the_review_op_and_an_edit_of_the_hit_takes_it_off() {
-    let list = vec![ev(0.5, 80), ev(1.0, 90), ev(1.5, 100), json!({"t": 2.0, "v": 70, "edited": true})];
+    let list = vec![
+        ev(0.5, 80),
+        ev(1.0, 90),
+        ev(1.5, 100),
+        json!({"t": 2.0, "v": 70, "edited": true}),
+    ];
     let (marked, c) = apply_ops(
         list.clone(),
         &[0, 1, 2, 3].map(|i| json!({"op": "review", "index": i, "reviewed": true})),
@@ -535,7 +540,13 @@ fn a_review_mark_is_set_by_the_review_op_and_an_edit_of_the_hit_takes_it_off() {
     assert_eq!(back[0], marked[0]);
     assert_eq!(back[1], marked[1]);
     // `false` takes it off, a bad value is refused
-    let (off, _) = apply_ops(marked, &[json!({"op": "review", "index": 0, "reviewed": false})], None, None).unwrap();
+    let (off, _) = apply_ops(
+        marked,
+        &[json!({"op": "review", "index": 0, "reviewed": false})],
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(off[0], ev(0.5, 80));
     assert!(apply_ops(list, &[json!({"op": "review", "index": 0})], None, None).is_err());
 }
