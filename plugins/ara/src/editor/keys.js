@@ -161,6 +161,8 @@
         if (p.mods.indexOf("Cmd") >= 0 && p.mods.indexOf("Control") < 0) add(p.mods.filter(function (m) { return m !== "Cmd"; }).concat(["Control"]), p.key);   // find reads Control as Cmd
       }
     }
+    var extra = window.__DS_KEYS_EXTRA__;   // the check's driver: keys that it posts as markers and the page must keep
+    if (extra) for (var x = 0; x < extra.length; x++) set[extra[x]] = 1;
     return Object.keys(set).sort();
   }
   /* a text field has the focus, or a dialog (or a sheet) of the page is open: every key is the page's */
@@ -175,6 +177,10 @@
     return combos ? { capture: capture(), combos: combos } : null;
   }
   function publish() {
+    posted.calls = (posted.calls || 0) + 1;
+    try { publishNow(); } catch (e) { posted.err = String(e && e.message || e); }
+  }
+  function publishNow() {
     if (posted.busy) { posted.dirty = true; return; }
     var st = state();
     if (!st) return;

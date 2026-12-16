@@ -181,6 +181,9 @@ pub fn page_key_name(chars: &str, code: u16, flags: u64) -> Option<String> {
         125 => Some("Down"),
         126 => Some("Up"),
         76 => Some("NumpadEnter"),
+        111 => Some("F12"),
+        105 => Some("F13"),
+        107 => Some("F14"),
         65 => Some("NumpadPeriod"),
         78 => Some("NumpadMinus"),
         69 => Some("NumpadPlus"),
@@ -913,6 +916,25 @@ fn release_modifiers(shield: &AnyObject, like: &NSEvent) {
     }
 }
 
+/// A key down for the host (#726): its main menu may have the key (a key equivalent without Command), else the responder
+/// above the shield gets it, as it would get a key that a view of the plugin did not use.
+fn give_to_host(shield: &NSView, event: &NSEvent) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    // SAFETY: mainMenu is an NSMenu or nil; performKeyEquivalent: is its method.
+    let menu: *mut AnyObject = unsafe { msg_send![&*app, mainMenu] };
+    if !menu.is_null() {
+        let taken: Bool = unsafe { msg_send![menu, performKeyEquivalent: event] };
+        if taken.as_bool() {
+            return;
+        }
+    }
+    // SAFETY: the next responder is a live responder of the window.
+    if let Some(next) = unsafe { shield.nextResponder() } {
+        let _: () = unsafe { msg_send![&*next, keyDown: event] };
+    }
+}
+
 /// The monitors of the editor. Both run inside `[NSApp sendEvent:]`, before the host's menu and views.
 ///
 /// Key monitor: while the plugin's view has the focus, EVERY key down, key up and modifier change of its window is
@@ -941,6 +963,15 @@ pub fn watch(shield: &Retained<NSView>) -> Monitors {
                 if let Some(why) = host_key(&event_chars(event), event.keyCode(), event_flags(event)) {
                     if event.r#type() == NSEventType::KeyDown {
                         note("pass", event, Some(why));
+                        // #726: a key for the host that has no Command goes to the host's menu and then to the responder above
+                        // the shield here. The normal dispatch ends in the web view, and WebKit does not hand an unused key
+                        // on (it asks for an editing command); a key with Command is left to the menu and the views as before.
+                        if system_key(&event_chars(event), event.keyCode(), event_flags(event)).is_none()
+                            && event_flags(event) & COMMAND == 0
+                        {
+                            give_to_host(&shield, event);
+                            return std::ptr::null_mut();
+                        }
                     }
                     return pass;
                 }

@@ -8509,13 +8509,13 @@ HK_PAGE_CLASS = [(t[2], t[3]) for t in HK_TABLE if t[1]]
 HK_SYSTEM_STEPS = {"system-hide": "Host Hide", "system-quit": "Host Quit"}   # Cmd+H, Cmd+Q: the exception list
 
 
-def hostkeys_run(label: str, bundle: Path, env: dict | None = None) -> tuple[int, dict, list, dict, dict]:
+def hostkeys_run(label: str, bundle: Path, env: dict | None = None, old_rule: bool = True) -> tuple[int, dict, list, dict, dict]:
     """One run of the `hostkeys` mode: real key events posted to the window of the test host, a host with a playback
     controller. Returns the rc, the summary, the rows of the plugin, the host's playback record and its key record."""
     args = ["--transport", "follow", "--arg", "full", "--snap", str(PB_SNAP), "--playback", "full",
             "--regions-all", ",".join(str(x) for x in TRANSPORT_REGION)]
     # #726: these stages prove the machinery of the M1b12 rule (a key that no page command has stays in the plugin)
-    env = {"DS_ARA_KEYS_RULE": "m1b12", **(env or {})}
+    env = {**({"DS_ARA_KEYS_RULE": "m1b12"} if old_rule else {}), **(env or {})}
     rc, summary, rows = run_phase(label, "hostkeys", bundle, env, args, files=transport_files())
     return rc, summary, rows, host_row(label, "playback_record"), host_row(label, "key_record")
 
@@ -8798,6 +8798,72 @@ def stage_editor_keys_fault() -> bool:
     parts = hostkeys_parts(2, [], {}, {})
     ok = pass_fail("editor-keys-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
                    f"a run with no page report and no host key record fails all {len(parts)} parts with 'no usable run'") and ok
+    return ok
+
+
+# the steps of HK_TABLE that #726 sends to the host (no command of the page has the key, no text field has the focus) and the
+# steps that stay with the page (a command of the page has the key; a text field has the focus)
+HK_TO_HOST = ["no-command", "no-command-shift", "no-command-cmd", "no-command-option", "function-key", "control-key"]
+HK_FIELD_STEPS = ["field-letter", "field-cmd-absent", "field-cmd-none", "field-option-at", "field-option-lbracket", "field-option-rbracket"]
+HK_PAGE_STEPS = {"space": "Space", "page-key": "KeyG", "page-add-hit": "KeyH", "page-key-cmd": "KeyZ"}
+
+
+def host_down(krec: dict, *steps: str) -> dict:
+    """step -> the key events at the host (not a modifier change, not a key up) that the step caused."""
+    return {st: [k for k in krec.get("seen", []) if k["step"] == st and k["kind"] not in ("flagsChanged", "keyUp")] for st in steps}
+
+
+def keys_to_host_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
+    names = ["editor-keys-to-host-unused", "editor-keys-to-host-page", "editor-keys-to-host-field"]
+    reps = page_reports(rows, "hostkeys")
+    rep = reps[0] if reps else {}
+    bad = hk_unusable(names, rc, rep, krec)
+    if bad:
+        return bad
+    got = host_down(krec, *HK_TO_HOST)
+    missing = [st for st, ks in got.items() if not ks]
+    unused_ok = not missing
+    unused_ev = (f"{len(HK_TO_HOST)} keys that no command of the page has (Q, Shift+Q, Cmd+J, Option+X, F5, Control+L) each arrived at the host: "
+                 f"{ {st: hk_show(ks[0]) for st, ks in got.items()} }" if unused_ok else
+                 f"a key that no command of the page has did not reach the host: {missing}")
+    page = host_down(krec, *HK_PAGE_STEPS)
+    leaked = {st: [hk_show(k) for k in ks] for st, ks in page.items() if ks}
+    seen = {}
+    for k in rep.get("keys", []):
+        seen.setdefault(k.get("code"), k)
+    acted = {st: bool(seen.get(c, {}).get("prevented")) for st, c in HK_PAGE_STEPS.items()}
+    kinds = [r["kind"] for r in rec.get("requests", [])]
+    page_ok = not leaked and all(acted.values()) and kinds.count("play") == 1
+    page_ev = (f"Space, G, H and Cmd+Z (commands of the page) did not reach the host and the page used each one (prevented), Space gave one play request"
+               if page_ok else f"a key of the page reached the host {leaked} or the page did not use it {acted} (host requests {kinds})")
+    fld = host_down(krec, *HK_FIELD_STEPS)
+    fleaked = {st: [hk_show(k) for k in ks] for st, ks in fld.items() if ks}
+    field_ok = not fleaked
+    field_ev = (f"with a text field of the page in focus none of {len(HK_FIELD_STEPS)} keys that no command has (U, Cmd+E, Cmd+J, Option+L, Option+5, Option+6) reached the host"
+                if field_ok else f"{len(fleaked)} key(s) typed with a text field in focus reached the host: {fleaked}")
+    return dict(zip(names, [(unused_ok, unused_ev), (page_ok, page_ev), (field_ok, field_ev)]))
+
+
+def stage_editor_keys_to_host() -> bool:
+    """#726: with the focus in the plugin view a key that no command of the page has goes on to the host (the DAW keys work),
+    a key of the page stays with the page, and no key goes on while a text field of the page has the focus. The key rule of
+    M1b12 is NOT forced (no DS_ARA_KEYS_RULE). Real key events posted to the window of the test host. On main (before #726) the
+    unused keys never reach the host and the part '-unused' fails."""
+    ok = True
+    for which, bundle, suffix in (("clap", CLAP, ""), ("vst3", EMBEDDED_CLAP, "-vst3")):
+        rc, _s, rows, rec, krec = hostkeys_run(f"editor-keys-to-host-{which}", bundle, old_rule=False)
+        ok = print_parts(suffix, keys_to_host_parts(rc, rows, rec, krec)) and ok
+    return ok
+
+
+def stage_editor_keys_to_host_fault() -> bool:
+    ok = True
+    for label, env, part, what, reason in (
+        ("no-page-keys", {"DS_ARA_EDITOR_FAULT": "no-page-keys"}, "editor-keys-to-host-unused", "the plugin takes every key again", "did not reach the host"),
+        ("no-key-publish", {"DS_ARA_EDITOR_FAULT": "no-key-publish"}, "editor-keys-to-host-unused", "the page does not post its keys", "did not reach the host"),
+    ):
+        rc, _s, rows, rec, krec = hostkeys_run(f"editor-fault-keys-to-host-{label}", CLAP, env, old_rule=False)
+        ok = fault_reason(f"editor-keys-to-host-fault-{label}", keys_to_host_parts(rc, rows, rec, krec), part, what, reason) and ok
     return ok
 
 
@@ -11794,6 +11860,8 @@ STAGES = {
     "editor-focus": stage_editor_focus,
     "editor-focus-fault": stage_editor_focus_fault,
     "editor-keys-fault": stage_editor_keys_fault,
+    "editor-keys-to-host": stage_editor_keys_to_host,
+    "editor-keys-to-host-fault": stage_editor_keys_to_host_fault,
     "editor-keys-twin": stage_editor_keys_twin,
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
@@ -11829,7 +11897,7 @@ ORDER = [
     "editor-playback-tracks", "editor-playback-tracks-fault",
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
-    "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-twin", "editor-keys-twin-fault",
+    "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
