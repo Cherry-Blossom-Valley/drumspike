@@ -104,11 +104,12 @@ function rqSelect(p) {   // select a queue item, put the playhead on it and scro
   updateStatus();
 }
 /* #697: the look and the counter. A doubtful hit that no one confirmed draws dashed with a hollow diamond (wave.js, rqState);
-   Y (reviewOk) confirms the selected one and selects the next. A confirmation lives in the page for the open project, keyed by
-   track and rqKey, so an edit of the hit (a new key) makes it doubtful again. It changes no hit and no detection result.
+   Y (reviewOk) confirms the selected one and selects the next. #706: a confirmation is the hit's own mark `reviewed` (the service's
+   `review` op), so it is saved with the project and the plugin's document data; a move, a velocity edit or a restore takes it off
+   (edit.rs), and the undo's `was` brings it back. It changes no detection result and no exported byte.
    The ratings come from the same service answer as the queue; a track with unrated hits is asked once from the draw. */
-RQ.ok = { sid: null, set: new Set() }; RQ.busy = {}; RQ.cool = {}; RQ.timer = 0;
-function rqIsOk(n, e) { return RQ.ok.sid === S.sid && RQ.ok.set.has(`${n}|${rqKey(e)}`); }
+RQ.busy = {}; RQ.cool = {}; RQ.timer = 0;
+function rqIsOk(n, e) { return e.reviewed === true; }
 function rqState(n, e) {   // "doubt" (to review), "ok" (confirmed), "" (sure), null (not rated yet: the draw asks the service)
   const a = RQ.at.get(e);
   if (!a || a.key !== rqKey(e)) return null;
@@ -155,9 +156,10 @@ async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the n
   const at = cur ? q.findIndex(p => p.e === cur) : -1;
   if (at >= 0) {
     if (trainingOn()) await confirmHit();   // #354: Training Mode also logs the review
-    if (RQ.ok.sid !== S.sid) RQ.ok.set = new Set();
-    RQ.ok.set.add(`${q[at].track}|${rqKey(cur)}`);
-    RQ.ok.sid = S.sid;
+    const trk = q[at].track, id = cur.id;
+    if (followerLocked(trk)) return;
+    const done = await edCall(trk, evs => { const j = edIndex(evs, id); return j < 0 ? null : { ops: [{ op: "review", index: j, reviewed: true }], sel: id }; });   // #706: no undo step; the project is dirty
+    if (!done) return;
     drawHits(HT.on() ? HT.homeFor(q[at].track) : q[at].track);
     q = await rqQueue();
   }

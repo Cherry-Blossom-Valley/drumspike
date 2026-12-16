@@ -47,3 +47,94 @@ def test_a_doubtful_hit_looks_different_and_y_works_through_the_queue(app, make_
     assert column(app, "Kick In", t_doubt)["warn"] == 0                  # a confirmed hit looks like a sure one
     app.keyboard.press("d")
     app.wait_for_function("() => document.querySelector('#stMsg').textContent === 'no doubtful hits'")
+
+
+# ---------- #706: the confirmation stays with the hit ----------
+import hashlib
+import json
+
+from app_support import edits_done, export_dialog, invoke, menu, wait_until
+from test_export_dialog import clear_exports, exports
+
+
+def confirm_first(page, n):
+    """Y until n doubtful hits are confirmed (the first Y only selects the first doubtful hit)."""
+    js(page, "() => { S.sel = null; setView(0, 2); updateStatus(); }")
+    page.keyboard.press("y")
+    for k in range(1, n + 1):
+        page.keyboard.press("y")
+        wait_counter(page, f"{k} / 10")
+    edits_done(page)
+
+
+def stored(page, sid, track="Kick In"):
+    return invoke(page, "events_get", sid=sid, name=track)["events"]
+
+
+def reviewed_times(page, sid):
+    """[(track, t)] of the hits the project stores as confirmed."""
+    return [(n, e["t"]) for n in ("Kick In", "Snare Top") for e in stored(page, sid, n) if e.get("reviewed")]
+
+
+def test_a_confirmation_is_saved_with_the_project_and_survives_close_and_open(app, make_project, tmp_path):
+    folder = build(make_project, tmp_path)
+    sid = open_project(app, folder)
+    wait_counter(app, "0 / 10")
+    invoke(app, "project_save", sid=sid)
+    assert "reviewed" not in next(folder.glob("*.drumspike")).read_text()      # no confirmation: no new field in the file
+    confirm_first(app, 2)
+    assert len(reviewed_times(app, sid)) == 2
+    invoke(app, "project_save", sid=sid)
+    assert next(folder.glob("*.drumspike")).read_text().count('"reviewed"') == 2
+    want = sorted(reviewed_times(app, sid))
+    invoke(app, "project_close", sid=sid, force=True)
+    sid2 = open_project(app, folder)
+    wait_counter(app, "2 / 10")                                                # the counter shows 2 confirmed
+    assert sorted(reviewed_times(app, sid2)) == want
+    states = js(app, "(hs) => hs.map(([n, t]) => rqState(n, S.events[n].find(x => Math.abs(x.t - t) < 1e-6)))", want)
+    assert states == ["ok", "ok"], states                                      # the two hits draw as confirmed
+    assert all(column(app, n, t)["warn"] == 0 for n, t in want)
+
+
+def test_an_edit_makes_the_hit_doubtful_again_and_undo_and_redo_follow(app, make_project, tmp_path):
+    sid = open_project(app, build(make_project, tmp_path))
+    wait_counter(app, "0 / 10")
+    confirm_first(app, 1)
+    trk, t = reviewed_times(app, sid)[0]
+    js(app, "([n, t]) => { S.sel = { track: n, index: S.events[n].findIndex(e => Math.abs(e.t - t) < 1e-6) }; nudgeSelected(2); }", [trk, t])
+    edits_done(app)
+    wait_counter(app, "0 / 9")                                                 # the moved hit is the engineer's own: out of the count, and its confirmation is gone
+    assert reviewed_times(app, sid) == []
+    js(app, "() => undo()")
+    edits_done(app)
+    wait_counter(app, "1 / 10")                                                # undo: the confirmation comes back with the old place
+    assert reviewed_times(app, sid) == [(trk, t)]
+    js(app, "() => redo()")
+    edits_done(app)
+    wait_counter(app, "0 / 9")
+    assert reviewed_times(app, sid) == []
+
+
+def export_hashes(folder):
+    d = folder / "Exports"
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.iterdir()) if p.is_file()}
+
+
+def test_a_confirmation_changes_no_export_byte(app, make_project, tmp_path):
+    folder = build(make_project, tmp_path)
+    sid = open_project(app, folder)
+    wait_counter(app, "0 / 10")
+    export_dialog(app, formats=("midi", "spikes"))
+    before = export_hashes(folder)
+    assert len(before) >= 3, before                                            # a MIDI file and the spike files
+    clear_exports(folder)
+    confirm_first(app, 3)
+    assert len(reviewed_times(app, sid)) == 3
+    export_dialog(app, formats=("midi", "spikes"))
+    assert export_hashes(folder) == before                                     # byte-identical with confirmations
+    # the check can fail: an edit of a hit changes the export, so the comparison sees a difference
+    clear_exports(folder)
+    js(app, "() => { S.sel = { track: 'Kick In', index: 3 }; nudgeSelected(480); }")
+    edits_done(app)
+    export_dialog(app, formats=("midi", "spikes"))
+    assert export_hashes(folder) != before

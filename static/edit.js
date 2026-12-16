@@ -364,7 +364,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
    the hit did not have it. */
 function hitWas(e) {
   return { orig: e.orig === undefined ? null : e.orig, edited: !!e.edited, cut: !!e.cut, bleed: !!e.bleed, filtered: !!e.filtered,
-    learned: !!e.learned, roll: !!e.roll, flam: !!e.flam, rescue: !!e.rescue, keep: !!e.keep, deactivated: !!e.deactivated, rise: e.rise !== undefined };
+    learned: !!e.learned, roll: !!e.roll, flam: !!e.flam, rescue: !!e.rescue, keep: !!e.keep, deactivated: !!e.deactivated, reviewed: !!e.reviewed, rise: e.rise !== undefined };
 }
 function delKeep(raw) {   // P4-40a: the stored fields of a deleted hit besides t, v, orig and added (the page's own list drops some, e.g. rise_db); the undo gives them back. #154: the stored `id` too, so the undo of a delete restores the hit byte-identically
   const out = {};
