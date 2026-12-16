@@ -7,6 +7,9 @@
    fail() turns it into Error(`<code>: <text>`) with .status.
    Bytes: peaks_tile = u32 level, start, n then f32 min[n], max[n], rms[n];
    samples_window = u32 start, sr then f32 samples (little endian). */
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const B_CSS = getComputedStyle(document.documentElement);
+const B_ACCENT = B_CSS.getPropertyValue("--accent").trim() || "#4da3ff", B_ONFILL = B_CSS.getPropertyValue("--on-fill").trim() || "#fff";
 /* P4-30: the options of the Export dialog as the commands take them (a missing one is null: the default) */
 function exportArgs(o) {
   return { dest: (o && o.dest) || null, midi_mode: (o && o.midi_mode) || null, tracks: (o && o.tracks) || null, formats: (o && o.formats) || null,
@@ -356,8 +359,8 @@ function shellMethods(invoke, T) {
     dragFiles: async paths => {
       if (bridge()) { (window.__DS_DRAG__ = window.__DS_DRAG__ || []).push(paths.slice()); return { result: "Dropped" }; }
       const c = document.createElement("canvas"); c.width = c.height = 64;
-      const g = c.getContext("2d"); g.fillStyle = "#4da3ff"; g.beginPath(); if (g.roundRect) g.roundRect(4, 4, 56, 56, 10); else g.rect(4, 4, 56, 56); g.fill();
-      g.fillStyle = "#fff"; g.font = "bold 30px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(paths.length), 32, 34);
+      const g = c.getContext("2d"); g.fillStyle = B_ACCENT; g.beginPath(); if (g.roundRect) g.roundRect(4, 4, 56, 56, 10); else g.rect(4, 4, 56, 56); g.fill();
+      g.fillStyle = B_ONFILL; g.font = "bold 30px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(paths.length), 32, 34);
       const on_event = new T.core.Channel(); on_event.onmessage = () => {};
       return invoke("plugin:drag|start_drag", { item: paths, image: c.toDataURL("image/png"), onEvent: on_event });
     },

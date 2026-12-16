@@ -14,6 +14,7 @@ the drop hint, the Inspector, the delivery handles, the menu panel) at 1280x800,
 real-world names: a track "Snare Bottom SM57 take 12 comp" and a project name of 60 characters. One screenshot per state and size goes to
 out-shots/layout/ for the coordinator."""
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -957,3 +958,58 @@ def test_a_text_that_ends_in_its_own_ellipsis_box_inside_the_window_is_no_cut_bu
     assert audit(lab, root="#__plant")["findings"] == []
     plant(lab, '<span style="position:fixed;left:300px;top:100px;white-space:nowrap">' + long + '</span>')
     assert "cut" in {f["kind"] for f in audit(lab, root="#__plant")["findings"]}
+
+
+# ======================================================================================= #717: canvas colours read the CSS tokens
+
+WELL_CV = """() => { let c = document.getElementById('__wellcv'); if (!c) { c = document.createElement('canvas'); c.id = '__wellcv';
+  c.width = 160; c.height = 30; document.body.appendChild(c); }
+  const ctx = c.getContext('2d'); ctx.clearRect(0, 0, 160, 30); ctx.font = '12px sans-serif'; ctx.globalAlpha = 1;
+  ctx.fillText('1/4', 10, 20); hitLabelPlate(ctx, '1/4', 10, 20); }"""
+
+PLATE_COLS = """() => { const c = document.getElementById('__wellcv');
+  return [...((window.__DSCV && window.__DSCV.get(c)) || { plates: [] }).plates].map(p => p.col || ''); }"""
+
+
+def test_the_hit_label_plate_reads_the_well_token(lab):
+    """#717: the plate behind the selected hit's number is the --well token, not a literal. The test changes --well
+    on the page, draws again and reads the label background from the canvas state: false before the change."""
+    layout_audit.hook(lab)
+    lab.evaluate(WELL_CV)
+    assert not lab.evaluate(PLATE_COLS) or all(c != "#7f00ff" for c in lab.evaluate(PLATE_COLS)), "the new colour is there before the change"
+    lab.evaluate("n => document.documentElement.style.setProperty('--well', n)", "#7f00ff")
+    lab.evaluate(WELL_CV)   # draw again: the token was re-read (the observer of wave.js cleared the cache)
+    cols = lab.evaluate(PLATE_COLS)
+    assert "#7f00ff" in cols, cols
+    lab.evaluate("() => document.getElementById('__wellcv').remove()")
+
+
+def test_canvas_colours_read_the_tokens():
+    """#717: no canvas colour literal that equals a token value of style.css is left in static/*.js (a draw reads the
+    tokens). A literal is fine as the fallback argument of a token read (CSS_TOKEN, wvTok, get, getPropertyValue) and
+    in ROLE_COLORS (data mirrored from role_color in crates/app/src/roles.rs, not a theme colour). The report is the
+    count of token-read fallbacks that now carry the canvas colours: FAIL on 0 (nothing was replaced)."""
+    static = ROOT / "static"
+    css = (static / "style.css").read_text()
+    token_vals = {m.group(1).strip().lower() for m in re.finditer(r"--[a-z0-9-]+:\s*([^;]+);", css)}
+    token_vals = {v for v in token_vals if re.fullmatch(r"#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)", v)}
+    assert token_vals, "style.css has no colour tokens: the check cannot fire"
+    bad, reads = [], 0
+    fallback_before = [r"(?:CSS_TOKEN|wvTok|get)\s*\([^()]*,\s*$",                       # an argument of an open token read
+                       r"(?:CSS_TOKEN|wvTok|get|getPropertyValue)\s*\([^()]*\)[^,]*\|\|\s*$"]   # the value after the || of a token read
+    for f in sorted(static.glob("*.js")):
+        code = re.sub(r"/\*.*?\*/", "", f.read_text(), flags=re.S)
+        for ln, line in enumerate(code.splitlines(), 1):
+            line = re.sub(r"//.*", "", line)
+            for m in re.finditer(r"""["'](#\w{3,8}|rgba?\([^)]*\))["']""", line):
+                if m.group(1).lower() not in token_vals:
+                    continue
+                if "ROLE_COLORS" in line:   # the role palette is data (crates roles.rs), not a theme colour
+                    continue
+                if any(re.search(p, line[:m.start()]) for p in fallback_before):
+                    reads += 1
+                    continue
+                bad.append(f"{f.name}:{ln}: {m.group(1)}")
+    print(f"canvas colours: {reads} literals are token-read fallbacks (the replaced literals)")
+    assert reads > 0, "no canvas colour is a token-read fallback: the ticket replaced 0 literals"
+    assert bad == [], "colour literals equal to a token value, not a token read:\n" + "\n".join(bad)

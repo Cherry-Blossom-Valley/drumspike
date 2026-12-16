@@ -16,6 +16,7 @@
 const LN_CSS = getComputedStyle(document.documentElement);   // the theme tokens, read once (never in a frame)
 const LN_NOT_TINT = "#b8706c";   // P4-6c: a "not" example that is still in the output (not the filtered grey)
 const LN_THIS = LN_CSS.getPropertyValue("--learn-this").trim() || "#4cc38a", LN_NOT = LN_CSS.getPropertyValue("--learn-not").trim() || "#e5534b", LN_SAME = 0.002, LN_BAR = 3, LN_PULSE_MS = 450;
+const LN_ACCENT = LN_CSS.getPropertyValue("--accent").trim() || "#4da3ff", LN_ONFILL = LN_CSS.getPropertyValue("--on-fill").trim() || "#fff";   /* #717: the canvas colours that have a token */
 const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {}, gone: false };
 function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; LN.refused = {}; }   // #607: a refusal belongs to the project it was made in
 function lnLearn(name) { const t = S.tracks[name]; return t && t.learn && Array.isArray(t.learn.marks) && t.learn.marks.length ? t.learn : null; }
@@ -81,7 +82,7 @@ function lnDrawBand(ctx, W, H, name) {
 function lnPaintBand(ctx, W, H, xa, xb) {
   const x0 = Math.max(0, xa), x1 = Math.min(W, xb);
   if (x1 < 0 || x0 > W) return;
-  ctx.globalAlpha = 0.2; ctx.fillStyle = "#4da3ff"; ctx.fillRect(x0, 0, Math.max(1, x1 - x0), H);
+  ctx.globalAlpha = 0.2; ctx.fillStyle = LN_ACCENT; ctx.fillRect(x0, 0, Math.max(1, x1 - x0), H);
   ctx.globalAlpha = 0.75; ctx.fillRect(Math.round(x0), 0, 1, H); ctx.fillRect(Math.round(x1) - (x1 - x0 < 1 ? 0 : 1), 0, 1, H);
   ctx.globalAlpha = 1;
 }
@@ -106,7 +107,7 @@ function lnDrawMarksOf(ctx, W, H, name, c) {
     const pulse = sel && LN.pulse && performance.now() < LN.pulse.until, r = pulse ? 3.5 : 2;   // the ticks of a selected mark pulse once
     ctx.globalAlpha = dim ? 0.4 : 1; ctx.fillStyle = col;
     ctx.fillRect(x0, 0, x1 - x0, sel ? LN_BAR + 1 : LN_BAR);   // the bar and the ticks stay in the top 4 px (concept 2.4)
-    if (sel) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, 0.5, x1 - x0 - 1, LN_BAR); }
+    if (sel) { ctx.strokeStyle = LN_ONFILL; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, 0.5, x1 - x0 - 1, LN_BAR); }
     for (const a of m.at || []) {
       if (c && (a + shift < c.a || a + shift >= c.b)) continue;
       const x = Math.round(tToX(c ? HT.toSong(c, a + shift) : a + shift, W)) + 0.5;
@@ -666,20 +667,20 @@ function lnHistDraw(name) {   // the Similarity histogram of the Learn row (conc
   const max = Math.max(1, ...bins, ...binsOut), bw = W / NB, barBot = H - 12 * dpr;
   for (let b = 0; b < NB; b++) {
     const h = bins[b] / max * (barBot - labelBand), ho = binsOut[b] / max * (barBot - labelBand);
-    if (bins[b]) { ctx.fillStyle = "#4da3ff"; ctx.fillRect(b * bw + 1, barBot - h, bw - 2, h); }
-    if (binsOut[b]) { ctx.strokeStyle = "#4da3ff"; ctx.strokeRect(b * bw + 1.5, barBot - ho, bw - 3, ho); }
+    if (bins[b]) { ctx.fillStyle = LN_ACCENT; ctx.fillRect(b * bw + 1, barBot - h, bw - 2, h); }
+    if (binsOut[b]) { ctx.strokeStyle = LN_ACCENT; ctx.strokeRect(b * bw + 1.5, barBot - ho, bw - 3, ho); }
   }
-  ctx.strokeStyle = "#e5534b"; ctx.beginPath(); ctx.moveTo(thX, 0); ctx.lineTo(thX, barBot); ctx.stroke();
-  ctx.fillStyle = "#e5534b";   // P4-37b: the strictness label
+  ctx.strokeStyle = LN_NOT; ctx.beginPath(); ctx.moveTo(thX, 0); ctx.lineTo(thX, barBot); ctx.stroke();
+  ctx.fillStyle = LN_NOT;   // P4-37b: the strictness label
   ctx.fillText(lbl, mx, topPad);
   if (add !== null) {
-    ctx.strokeStyle = "#4cc38a"; ctx.beginPath(); ctx.moveTo(add * W, 0); ctx.lineTo(add * W, barBot); ctx.stroke();
-    ctx.fillStyle = "#4cc38a";
+    ctx.strokeStyle = LN_THIS; ctx.beginPath(); ctx.moveTo(add * W, 0); ctx.lineTo(add * W, barBot); ctx.stroke();
+    ctx.fillStyle = LN_THIS;
     ctx.fillText(albl, axx, ay);
   }
-  ctx.fillStyle = "#4cc38a";   // the this ticks
+  ctx.fillStyle = LN_THIS;   // the this ticks
   for (const x of (e.data.examples.this || []).map(x2 => x2[1] * W)) { ctx.fillRect(x - 1.5, H - 10 * dpr, 3, 4 * dpr); }
-  ctx.fillStyle = "#e5534b";   // the not ticks
+  ctx.fillStyle = LN_NOT;   // the not ticks
   for (const x of (e.data.examples.not || []).map(x2 => x2[1] * W)) { ctx.fillRect(x - 1.5, H - 6 * dpr, 3, 4 * dpr); }
 }
 function lnAutoOn(name) { const l = lnLearn(name); return !!(l && l.auto === true); }
