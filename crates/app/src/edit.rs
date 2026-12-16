@@ -269,6 +269,7 @@ pub fn apply_ops(
             "review" => {
                 // #706: the engineer's confirmation of a doubtful hit (key Y): `reviewed: true` sets the mark, `false`
                 // takes it off. No other field of the hit changes, so no export byte depends on it. Counted as toggled.
+                // #713: the page's undo of a confirmation sends `false`, its redo `true`.
                 let i = hit_index(o, n)?;
                 let slot = list[i]
                     .as_mut()
