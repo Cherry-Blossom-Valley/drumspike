@@ -248,6 +248,7 @@ def test_the_command_is_in_the_page_menu_with_its_key_and_zooms(host):
     host.evaluate("() => setView(0, 6)")
     open_menu(host)
     group(host, "View")
+    host.click('#hostMenu .hmFold[data-sub="Waveform Zoom"]')   # the row is the first item of that fold (the View level stays short)
     item = host.locator('#hostMenu [data-host="host_zoom_selection"]')
     assert item.inner_text().replace("\n", " ").strip().endswith("W") and "Zoom to DAW Selection" in item.inner_text()
     item.click()
