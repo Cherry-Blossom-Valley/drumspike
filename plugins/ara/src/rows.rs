@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// One live playback region as the rows need it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RegionFact {
     /// The id of the region sequence (the DAW track), 0 when the host gave none.
     pub sequence: u64,
@@ -27,6 +27,8 @@ pub struct RegionFact {
     pub dur_play: f64,
     /// The id of the playback region.
     pub region_id: u64,
+    /// #725: the name of the playback region (the DAW clip name), when the host gave one.
+    pub name: Option<String>,
 }
 
 /// One source with a track.
@@ -50,6 +52,8 @@ pub struct SrcFacts {
 pub struct SeqFact {
     pub name: Option<String>,
     pub order: Option<i32>,
+    /// #725: the colour of the DAW track as `#rrggbb`, when the host gave one.
+    pub colour: Option<String>,
 }
 
 /// The fault runs of the check (`DS_ARA_SONG_FAULT`); a delivery build reads none (see `crate::test_switch`).
@@ -76,6 +80,8 @@ pub struct Clip {
     pub b: f64,
     pub s: f64,
     pub k: f64,
+    /// #725: the region name, sent only when the host gave one.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +91,15 @@ pub struct Row {
     /// The keys of the sources of the row by creation index; the first is the home source of the settings.
     pub srcs: Vec<String>,
     pub clips: Vec<Clip>,
+    /// #725: the colour of the DAW track (`#rrggbb`), sent only when the host gave one.
+    pub colour: Option<String>,
+}
+
+/// The colour of an `ARAColor` (floats 0 to 1) as `#rrggbb`; `None` for a value that is not finite or outside 0 to 1.
+#[must_use]
+pub fn hex_colour(r: f32, g: f32, b: f32) -> Option<String> {
+    let ch = |v: f32| (v.is_finite() && (0.0..=1.0).contains(&v)).then(|| (v * 255.0).round() as u8);
+    Some(format!("#{:02x}{:02x}{:02x}", ch(r)?, ch(g)?, ch(b)?))
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -149,6 +164,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
         order: i32,
         first_seq: usize,
         name: String,
+        colour: Option<String>,
         srcs: Vec<(usize, String)>,
         clips: Vec<Clip>,
     }
@@ -173,6 +189,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
                 let q = seqs.get(&seq_id);
                 accs.push(Acc {
                     name: pick(q, src.region_name.as_deref(), &src.key, nf),
+                    colour: q.and_then(|q| q.colour.clone()),
                     id,
                     group,
                     order: q.and_then(|q| q.order).unwrap_or(i32::MAX),
@@ -196,6 +213,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
                 b: if src.len_s.is_finite() { src.len_s.max(0.0) } else { 0.0 },
                 s: 0.0,
                 k: 1.0,
+                name: None,
             };
             place(format!("s{}", src.seq), 1, 0, clip);
             continue;
@@ -208,6 +226,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
                 b: r.start_mod + r.dur_mod,
                 s: r.start_play,
                 k,
+                name: r.name.clone(),
             };
             if r.sequence == 0 {
                 place(format!("s{}", src.seq), 1, 0, clip);
@@ -240,6 +259,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
             name: shown,
             srcs: srcs.into_iter().map(|(_, k)| k).collect(),
             clips,
+            colour: a.colour,
         });
     }
     out
@@ -253,10 +273,23 @@ impl Rows {
             "gen": gen,
             "n": gen,
             "doc": doc,
-            "rows": self.rows.iter().map(|r| json!({
-                "id": r.id, "name": r.name, "srcs": r.srcs,
-                "clips": r.clips.iter().map(|c| json!({"src": c.src, "a": c.a, "b": c.b, "s": c.s, "k": c.k})).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
+            "rows": self.rows.iter().map(|r| {
+                let mut row = json!({
+                    "id": r.id, "name": r.name, "srcs": r.srcs,
+                    "clips": r.clips.iter().map(|c| {
+                        let mut clip = json!({"src": c.src, "a": c.a, "b": c.b, "s": c.s, "k": c.k});
+                        if let Some(n) = &c.name {
+                            clip["name"] = json!(n);
+                        }
+                        clip
+                    }).collect::<Vec<_>>(),
+                });
+                // #725: the colour and the clip names are fields of a DAW that gave them; a host with none sends the rows as before
+                if let Some(c) = &r.colour {
+                    row["colour"] = json!(c);
+                }
+                row
+            }).collect::<Vec<_>>(),
             "song_end": self.song_end,
             "gone": self.gone,
         })
@@ -275,6 +308,7 @@ mod tests {
             start_play: p,
             dur_play: d,
             region_id: 1,
+            name: None,
         }
     }
     fn src(key: &str, seq: usize, regions: Vec<RegionFact>) -> SrcFacts {
@@ -291,6 +325,7 @@ mod tests {
         SeqFact {
             name: Some(name.into()),
             order: Some(order),
+            colour: None,
         }
     }
 
@@ -345,7 +380,8 @@ mod tests {
                 a: 0.0,
                 b: 30.0,
                 s: 0.0,
-                k: 1.0
+                k: 1.0,
+                name: None
             }]
         );
     }
@@ -439,5 +475,30 @@ mod tests {
         assert_eq!(v["rows"][0]["clips"][0]["s"], 2.0);
         assert_eq!(v["rows"][0]["srcs"][0], "a");
         assert_eq!(v["song_end"], 6.0);
+    }
+
+    #[test]
+    fn the_colour_of_the_daw_track_and_the_clip_names_reach_the_payload_only_when_the_host_gave_them() {
+        let mut named = reg(7, 0.0, 4.0, 0.0);
+        named.name = Some("Kick take 3".into());
+        let s = [src("f1", 0, vec![named]), src("f2", 1, vec![reg(8, 0.0, 4.0, 0.0)])];
+        let mut q7 = seq("Kick", 0);
+        q7.colour = hex_colour(1.0, 0.0, 0.5);
+        let seqs = HashMap::from([(7, q7), (8, seq("Snare", 1))]);
+        let j = build(&s, &seqs).to_json(1, "d");
+        assert_eq!(j["rows"][0]["colour"], "#ff0080");
+        assert_eq!(j["rows"][0]["clips"][0]["name"], "Kick take 3");
+        // no colour and no name from the host: the fields are absent (the payload of a host that gives neither)
+        assert!(j["rows"][1].get("colour").is_none());
+        assert!(j["rows"][1]["clips"][0].get("name").is_none());
+    }
+
+    #[test]
+    fn a_colour_outside_zero_to_one_or_not_finite_is_no_colour() {
+        assert_eq!(hex_colour(0.0, 0.0, 0.0).as_deref(), Some("#000000"));
+        assert_eq!(hex_colour(1.0, 1.0, 1.0).as_deref(), Some("#ffffff"));
+        assert_eq!(hex_colour(1.5, 0.0, 0.0), None);
+        assert_eq!(hex_colour(0.0, f32::NAN, 0.0), None);
+        assert_eq!(hex_colour(0.0, 0.0, -0.1), None);
     }
 }

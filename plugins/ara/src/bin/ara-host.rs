@@ -155,6 +155,15 @@ static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SEQ_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SEQ_OF: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static REGION_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// #725 `--seq-colours <r,g,b>...` (floats 0 to 1, `-`: none): the colour of the DAW track j; `--recolour-seq <j>=<r,g,b>` (mode `song`) changes it
+/// after the page's first report (`updateRegionSequenceProperties`); `--rename-region <i>=<name>` (mode `song`) renames the playback region i
+/// (`updatePlaybackRegionProperties`). The table holds the colour the host has NOW, so every update of a sequence carries it.
+static SEQ_COLOURS: Mutex<Vec<Option<[f32; 3]>>> = Mutex::new(Vec::new());
+
+fn parse_colour(v: &str) -> Option<[f32; 3]> {
+    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (p.len() == 3).then(|| [p[0], p[1], p[2]])
+}
 /// `--rename-seq <j>=<name>` in the modes `restore`: the names arrive AFTER the restore (a real host may make
 /// them late), and `--linger-ms <n>`: the host keeps pumping that long at the end (a late round would show).
 static RENAMES_AFTER_RESTORE: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
@@ -1185,14 +1194,25 @@ fn name_of_arg(list: &Mutex<Vec<String>>, i: usize) -> Option<CString> {
         .map(|n| CString::new(n.as_str()).unwrap())
 }
 
-fn sequence_props(name: Option<&CString>, order: i32) -> ARARegionSequenceProperties {
+/// The properties of region sequence `order`; `colour` must outlive the call (the struct points at it).
+fn sequence_props(name: Option<&CString>, order: i32, colour: Option<&ARAColor>) -> ARARegionSequenceProperties {
     ARARegionSequenceProperties {
         structSize: std::mem::size_of::<ARARegionSequenceProperties>(),
         name: name.map_or(std::ptr::null(), |n| n.as_ptr()),
         orderIndex: order,
         musicalContextRef: std::ptr::null_mut(),
-        color: std::ptr::null(),
+        color: colour.map_or(std::ptr::null(), |c| c as *const ARAColor),
     }
+}
+
+fn colour_of_seq(j: usize) -> Option<ARAColor> {
+    SEQ_COLOURS
+        .lock()
+        .unwrap()
+        .get(j)
+        .copied()
+        .flatten()
+        .map(|[r, g, b]| ARAColor { r, g, b })
 }
 
 /// The region sequence `j` of the host: made on first use (inside the edit cycle), by `createRegionSequence`.
@@ -1203,7 +1223,8 @@ unsafe fn ensure_sequence(inst: Inst, state: *mut HostState, j: usize) -> ARAReg
     }
     if st.sequences.get(j).is_some_and(|r| r.is_null()) {
         let name = name_of_arg(&SEQ_NAMES, j);
-        let props = sequence_props(name.as_ref(), j as i32);
+        let colour = colour_of_seq(j);
+        let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
         let dc = iface_of(inst);
         let r = (dc.createRegionSequence.expect("createRegionSequence"))(
             dc_ref_of(inst),
@@ -1226,7 +1247,8 @@ unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &st
     } else {
         Some(CString::new(name).unwrap())
     };
-    let props = sequence_props(name.as_ref(), j as i32);
+    let colour = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
     let dc = iface_of(inst);
     // a host changes its model inside an edit cycle
     if let Some(f) = dc.beginEditing {
@@ -1241,6 +1263,53 @@ unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &st
         "{{\"event\":\"host_sequence_renamed\",\"index\":{j},\"name\":{:?}}}",
         name.map(|n| n.to_string_lossy().into_owned())
     );
+}
+
+/// #725: the colour of the DAW track `j` changes (`updateRegionSequenceProperties`; the name and the order stay).
+unsafe fn recolour_sequence(inst: Inst, state: *mut HostState, j: usize, colour: [f32; 3]) {
+    let r = ensure_sequence(inst, state, j);
+    {
+        let mut t = SEQ_COLOURS.lock().unwrap();
+        if t.len() <= j {
+            t.resize(j + 1, None);
+        }
+        t[j] = Some(colour);
+    }
+    let name = name_of_arg(&SEQ_NAMES, j);
+    let c = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), j as i32, c.as_ref());
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updateRegionSequenceProperties
+        .expect("updateRegionSequenceProperties"))(dc_ref_of(inst), r, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_sequence_recoloured\",\"index\":{j},\"colour\":{colour:?}}}");
+}
+
+/// #725: the playback region `i` gets a new name (`updatePlaybackRegionProperties`, the times stay).
+unsafe fn rename_region(inst: Inst, state: *mut HostState, i: usize, name: &str) {
+    let st = &mut *state;
+    let (Some(reg), Some(meta)) = (st.regions.get(i).copied(), st.region_meta.get_mut(i)) else {
+        eprintln!("--rename-region {i}: no such region");
+        return;
+    };
+    meta.name = Some(CString::new(name).unwrap());
+    let (a, d, p) = meta.times;
+    let props = playback_props_for(&*state, i, a, d, p);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), reg, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_region_renamed\",\"region\":{i},\"name\":{name:?}}}");
 }
 
 /// M1d1 (mode `leftovers`): the host replaces the samples of source `k` (the same length and rate, other content) and tells the plugin
@@ -1984,6 +2053,10 @@ fn main() {
         .filter_map(|v| v.parse().ok())
         .collect();
     *REGION_NAMES.lock().unwrap() = args_list(&rest, "--region-names");
+    *SEQ_COLOURS.lock().unwrap() = args_list(&rest, "--seq-colours")
+        .iter()
+        .map(|v| parse_colour(v))
+        .collect();
     *RENAMES_AFTER_RESTORE.lock().unwrap() = args_list(&rest, "--rename-seq")
         .iter()
         .filter_map(|v| {

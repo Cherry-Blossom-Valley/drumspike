@@ -2565,6 +2565,7 @@ mod tests {
             b,
             s,
             k,
+            name: None,
         }
     }
 
@@ -2982,6 +2983,7 @@ mod tests {
                     name: (*k).into(),
                     srcs: vec![(*k).into()],
                     clips: vec![clip(k, 0.0, 3.5, 0.0, 1.0)],
+                    colour: None,
                 })
                 .collect(),
             ..Rows::default()
@@ -3062,6 +3064,7 @@ mod tests {
                     name: (*k).into(),
                     srcs: vec![(*k).into()],
                     clips: vec![clip(k, 0.0, 3.5, 0.0, 1.0)],
+                    colour: None,
                 })
                 .collect(),
             ..Rows::default()
@@ -3335,6 +3338,7 @@ mod tests {
                     name: format!("t{k}"),
                     srcs: vec![format!("t{k}")],
                     clips: vec![clip(&format!("t{k}"), 0.0, secs, 0.0, 1.0)],
+                    colour: None,
                 })
                 .collect(),
             ..Rows::default()
@@ -4415,6 +4419,7 @@ mod tests {
                         name: name.clone(),
                         srcs: vec![src.clone()],
                         clips: vec![clip(src, 0.0, 3.5, 0.0, 1.0)],
+                        colour: None,
                     })
                     .collect(),
                 ..Rows::default()

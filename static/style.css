@@ -148,6 +148,7 @@ canvas.mxCan { width: 240px; height: 40px; display: block; border-radius: 3px; }
 .tstrip { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
 .tname { font-weight: 600; font-size: 12px; line-height: 16px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
 .tname .tnm { overflow: hidden; text-overflow: ellipsis; }
+.tname .dawColour { flex: none; width: 8px; height: 8px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .25); }   /* #725: the DAW track colour (host mode only) */
 /* 0.9.3: the role icon of the track header (inline SVG, no image files, no external fonts).
    #9: an instrument drawing right-aligned in the header's free area, sized with the track
    height (--tart-size, set in setTrackHeight); hidden at Small. A role change swaps it
