@@ -593,6 +593,9 @@ struct SeqInfo {
 /// confused with a later one).
 static NEXT_REGION_ID: AtomicU64 = AtomicU64::new(1);
 
+/// #740: the longest window of an audition (seconds): a range selection plays once, never a whole file.
+const AUDITION_MAX_S: f64 = 10.0;
+
 /// One playback region the host holds: its source's creation index and its record id.
 struct PlaybackRegion {
     seq: usize,
@@ -1109,6 +1112,48 @@ impl DocShared {
             }
         }
         (seqs, longest)
+    }
+
+    /// #740: the audition of a hit window of a track, once through the output while the host does not play. The window is in
+    /// source seconds (the page's time of a hit). Answers the length of the preview in seconds, or why there is none:
+    /// `daw-playing` (the DAW plays the audio), `bad-window`, `no-source` (no source with that track name), `no-audio` (the
+    /// audio of the source is not read yet or the window holds no sample).
+    fn start_audition(&self, track: &str, start: f64, end: f64, gain: f32) -> Result<f64, &'static str> {
+        render::read_audition_switch();
+        if !(start.is_finite() && end.is_finite() && end > start && end - start <= AUDITION_MAX_S) {
+            return Err("bad-window");
+        }
+        if transport::daw_plays() && !render::audition_fault_mixes() {
+            return Err("daw-playing");
+        }
+        let members: Vec<Arc<SourceState>> = self
+            .members
+            .lock()
+            .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+            .unwrap_or_default();
+        let mut found = false;
+        let mut audio = None;
+        for s in members.iter().filter(|s| !s.removed.load(Ordering::SeqCst)) {
+            if s.track.lock().map(|t| t.as_deref() == Some(track)).unwrap_or(false) {
+                found = true;
+                if let Some(a) = s.audio.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    audio = Some(a);
+                    break;
+                }
+            }
+        }
+        if !found {
+            return Err("no-source");
+        }
+        let rate = f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed));
+        let cut = audio
+            .and_then(|a| render::preview_audio(&a, start, end, rate))
+            .ok_or("no-audio")?;
+        let secs = cut.frames() as f64 / cut.rate;
+        if crate::test_switch("DS_ARA_AUDITION_FAULT").as_deref() != Ok("no-voice") {
+            render::preview().start(cut, gain, transport::now_us());
+        }
+        Ok(secs)
     }
 
     /// The calls of the page to the host's playback controller (M1b7). The caller is on the host's
@@ -4753,6 +4798,7 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
     let p10 = doc.clone();
     let p11 = doc.clone();
     let p12 = doc.clone();
+    let p13 = doc.clone();
     let prep = doc.prep();
     editor::Backend {
         prep,
@@ -4777,6 +4823,9 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
         states: Arc::new(move || p11.states_now()),
         retry: Arc::new(move |ids: &[String]| p12.retry_rows(ids)),
         export_folders: Arc::new(move || Some(service::folder_of(&p9.cache, &p9.id()).join(deliver::FOLDERS_FILE))),
+        audition: Arc::new(move |track: &str, start: f64, end: f64, gain: f32| {
+            p13.start_audition(track, start, end, gain)
+        }),
     }
 }
 
@@ -8152,6 +8201,13 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
                 clap_sys::events::CLAP_TRANSPORT_IS_PLAYING | clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
             (t.flags & want == want).then(|| t.song_pos_seconds as f64 / 2_147_483_648.0)
         };
+        // #740: the preview voice plays through this instance while the host does not play (see `render::Preview`)
+        let daw_plays =
+            !pr.transport.is_null() && (*pr.transport).flags & clap_sys::events::CLAP_TRANSPORT_IS_PLAYING != 0;
+        let preview = match (renderer, render::preview_if_made()) {
+            (Some(_), Some(pv)) if pv.begin_block(p as u64, transport::now_us(), daw_plays) => Some(pv),
+            _ => None,
+        };
         if pr.audio_outputs_count > 0 {
             let out = &*pr.audio_outputs;
             let input = if pr.audio_inputs_count > 0 {
@@ -8170,6 +8226,9 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
                     if let Some(pos) = song_pos {
                         r.published.with(|table| render::add_channel(table, rate, pos, c, buf));
                     }
+                    if let Some(pv) = preview {
+                        pv.add_channel(rate, c, buf);
+                    }
                     continue;
                 }
                 let src: *const f32 = if !input.is_null() && ((*input).channel_count as usize) > c {
@@ -8183,6 +8242,9 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
                     std::ptr::copy_nonoverlapping(src, dst, frames);
                 }
             }
+        }
+        if let Some(pv) = preview {
+            pv.end_block(frames);
         }
         CLAP_PROCESS_CONTINUE
     })

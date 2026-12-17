@@ -345,6 +345,9 @@ function shellMethods(invoke, T) {
     deliverExport: (items, dest, start) => invoke("plugin_deliver_export", { items, ...(dest ? { dest } : {}), start: !!start }),
     deliverProgress: cancel => invoke("plugin_deliver_progress", cancel ? { cancel: true } : {}),
     deliverWant: (kind, row) => invoke("plugin_deliver_want", row ? { kind, row } : { kind }),
+    /* #740: hear a hit in a DAW: o = {track, start, end} (the time of the audio file, seconds); answers {played, reason, seconds}. The plugin mixes the
+       window into its output once, unless the DAW plays. The test bridge has no host: not played. */
+    hostAudition: o => (bridge() ? Promise.resolve({ played: false, reason: "no-source", seconds: 0 }) : invoke("plugin_host_audition", o)),
     hostStates: () => invoke("plugin_host_states"),   // #578: the states of the first open (the plugin only)
     hostRetry: rows => invoke("plugin_host_retry", { rows }),
     /* #577: the user defaults and presets of the plugin (the plugin owns the files; the test bridge and the standalone app have none: defaultsGet answers none). */

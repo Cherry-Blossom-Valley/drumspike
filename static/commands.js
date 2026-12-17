@@ -610,8 +610,7 @@ function toggleStopReturnMode() {
 /* #240: Audition on Tab as a toolbar button and a shortcut: a step to a hit (Tab) plays it, unless
    the page plays. One flip sets the button state, the Settings checkbox, the menu check and the
    saved app settings together (like setClick). */
-function setAuditionTab(on) {
-  if (hostAbsent("audio")) return;   // #539: no audition in host mode; a saved setting stays off
+function setAuditionTab(on) {   // #740: in a DAW the audition plays the hit window through the plugin (hostAudition, static/transport.js)
   const st = SETTINGS();
   st.ui.auditionTab = !!on; saveSettings();
   $("#auditionTabBtn").classList.toggle("on", st.ui.auditionTab);
@@ -619,7 +618,6 @@ function setAuditionTab(on) {
   DSShell.sync();
 }
 function toggleAuditionTab() {
-  if (hostAbsent("audio")) return;
   setAuditionTab(!SETTINGS().ui.auditionTab);
   setMsg(`Audition on tab: ${SETTINGS().ui.auditionTab ? "on" : "off"}`);
 }

@@ -198,7 +198,7 @@ def test_the_view_options_work_from_the_menu(host_app, make_project, restore_set
     host_app.keyboard.press("Escape"); host_app.keyboard.press("Escape")
     # Hits: Analyze All is in the panel and runs the analysis of the host mode
     open_menu(host_app); group(host_app, "Hits")
-    assert item(host_app, "analyze_all").count() == 1 and item(host_app, "audition").count() == 0   # Audition Hit belongs to the host
+    assert item(host_app, "analyze_all").count() == 1 and item(host_app, "audition").count() == 1   # #740: Audition Hit plays through the plugin
     host_app.keyboard.press("Escape"); host_app.keyboard.press("Escape")
 
 

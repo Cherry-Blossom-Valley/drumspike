@@ -8056,6 +8056,100 @@ def stage_editor_leftovers_fault() -> bool:
                      "a run with no page report fails with 'no usable run'") and ok
 
 
+# ---- #740: hear a hit in the plugin page (audition, as in Melodyne)
+
+# Mode `audition` (src/editor/driver.js) with the transport `audition` of the test host (it stands still until the page's first report, then plays from
+# song 0): two sources (the kick and the hat, both 48 kHz mono, so the host's own sum of the clips is exact). With the host standing still the page
+# auditions the selected hit (the command Audition Hit) and the hit that Tab steps to (Audition on Tab); after each request the driver waits until the
+# plugin says the preview has ended. The host keeps every sample the plugin wrote and judges it (`audition_out`): each window is in the output as the exact
+# run of samples of the source (the track of the page is the source of the host), nothing else sounds, and while the host plays the output is the sum of the
+# clips alone: the page sent no request and said so, and a request that reaches the plugin itself is refused.
+AUDITION_FILES = [FILES[0], FILES[3]]
+
+
+def audition_run(label: str, env: dict | None = None) -> dict:
+    files = [str(FIXTURES / f) for f in AUDITION_FILES]
+    rc, summary, rows = run_phase(label, "audition", CLAP, env, ["--transport", "audition"], files=files)
+    out = [x for x in host_lines(label) if x.get("event") == "audition_out"]
+    return {"rc": rc, "summary": summary, "rows": rows, "out": out[-1] if out else None}
+
+
+def audition_parts(run: dict) -> dict:
+    rows, out = run["rows"], run["out"]
+    first = (page_reports(rows, "audition") or [None])[0]
+    after = (page_reports(rows, "audition-after") or [None])[0]
+    names = ["editor-audition-heard", "editor-audition-tab", "editor-audition-once", "editor-audition-playing", "editor-audition-refused", "editor-audition-own-audio"]
+    if first is None or after is None or out is None:
+        why = f"no usable run (rc={run['rc']}, {len(page_reports(rows, 'audition'))} first and {len(page_reports(rows, 'audition-after'))} second report, host verdict {out is not None})"
+        return {n: (False, why) for n in names}
+    keys = [safe_name(stem_of(f)) for f in AUDITION_FILES]
+    stopped = [c for c in first.get("calls", []) if c.get("phase") == "stopped"]
+    heard = out.get("heard", [])
+    parts: dict = {}
+    # each request of the stopped host: answered played, and the output holds the exact window of the audio of its track (a run of samples, bit for bit)
+    why = []
+    for k, c in enumerate(stopped):
+        h = heard[k] if k < len(heard) else {"found": []}
+        sources = [f["source"] for f in h["found"]]
+        want = keys.index(c["track"]) if c.get("track") in keys else -1
+        if not c.get("played"):
+            why.append(f"request {k + 1} ({c.get('track')}) was answered {c.get('reason')!r}")
+        elif want not in sources:
+            why.append(f"request {k + 1} ({c.get('track')}): the output holds no run of samples that equals the window {c.get('start')} to {c.get('end')} s of its audio (found in source(s) {sources or 'none'}, want {want})")
+    parts["editor-audition-heard"] = (
+        len(stopped) == 2 and not why,
+        f"with the host standing still the plugin wrote the window of each of the {len(stopped)} requests (want 2) sample for sample into its output: {'; '.join(why) or 'all found'} "
+        f"({out.get('stopped_nonzero')} samples sounded in {out.get('stopped_frames')} frames)")
+    tab = first.get("tab") or {}
+    second = stopped[1] if len(stopped) > 1 else {}
+    span = second.get("end", 0) - second.get("start", 0)
+    parts["editor-audition-tab"] = (
+        first.get("tab_on") is True and bool(tab) and second.get("track") == tab.get("track") and (abs(span - 0.28) < 1e-6 or second.get("start") == 0),
+        f"Audition on Tab on ({first.get('tab_on')}): the Tab step to {tab} sent its own request for that track with a window of 280 ms ({second.get('track')}, {second.get('start')} to {second.get('end')} s); "
+        f"status lines {first.get('msg1')!r} and {first.get('msg2')!r}")
+    parts["editor-audition-once"] = (
+        out.get("stray_nonzero") == 0 and first["idle1"]["idle"] and first["idle2"]["idle"] and (out.get("stopped_nonzero") or 0) > 0,
+        f"the preview plays once and ends: {out.get('stray_nonzero')} samples outside the two windows (want 0); the plugin said idle after {first['idle1']['ms']} and {first['idle2']['ms']} ms (want true, true: {first['idle1']['idle']}, {first['idle2']['idle']})")
+    bad = out.get("playing_bad")
+    parts["editor-audition-playing"] = (
+        after.get("saw_playing") is True and (out.get("playing_frames") or 0) >= 24000 and (out.get("playing_nonzero") or 0) > 0 and bad == 0,
+        f"while the host plays the output is the sum of the clips alone: the page saw the host play {after.get('saw_playing')}, {out.get('playing_frames')} frames judged, "
+        f"{out.get('playing_nonzero')} of them sound, {bad} differ from the clips (first at {out.get('playing_first_bad')}); no preview is mixed in")
+    direct = after.get("direct") or {}
+    parts["editor-audition-refused"] = (
+        after.get("page_sent") == 0 and after.get("msg3") == "the DAW plays: no preview" and direct.get("played") is False and direct.get("reason") == "daw-playing"
+        and after.get("active_after") is False,
+        f"while the host plays the page sent {after.get('page_sent')} request(s) (want 0) and said {after.get('msg3')!r}; a request that reached the plugin was answered "
+        f"played {direct.get('played')} {direct.get('reason')!r} (want false 'daw-playing'); a preview active afterwards: {after.get('active_after')} (want false)")
+    closes = [r for r in rows if r.get("event") == "editor_close"]
+    tcmds = closes[-1].get("transport_commands") if closes else None
+    jserr = [r for r in rows if r.get("event") == "page_report" and r.get("kind") == "js_error"]
+    parts["editor-audition-own-audio"] = (
+        tcmds == 0 and not jserr,
+        f"the page ran {tcmds} command(s) of the app's own audio transport (want 0) and {len(jserr)} JavaScript error row(s) (want 0)")
+    return parts
+
+
+def stage_editor_audition() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-audition", False, "no reference or host")
+    return print_parts("", audition_parts(audition_run("editor-audition")))
+
+
+def stage_editor_audition_fault() -> bool:
+    ok = True
+    for label, env, part, what, reason in (
+        ("no-voice", {"DS_ARA_AUDITION_FAULT": "no-voice"}, "editor-audition-heard", "a request is answered and no preview voice starts", "holds no run of samples"),
+        ("mix", {"DS_ARA_AUDITION_FAULT": "mix-while-playing"}, "editor-audition-playing", "the preview is mixed in while the host plays", "differ from the clips"),
+        ("mix-refused", {"DS_ARA_AUDITION_FAULT": "mix-while-playing"}, "editor-audition-refused", "the plugin takes a request while the host plays", "played True"),
+    ):
+        parts = audition_parts(audition_run(f"editor-audition-fault-{label}", env))
+        ok = fault_reason(f"editor-audition-fault-{label}", parts, part, what, reason) and ok
+    parts = audition_parts({"rc": 2, "rows": [], "summary": {}, "out": None})
+    return pass_fail("editor-audition-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     "a run with no page report and no verdict of the host fails with 'no usable run'") and ok
+
+
 # ---- M1d4 (#578): clear states at the first open
 
 # Mode `firstopen`: the editor opens BEFORE the audio (the host adds the four sources after the page booted, as `open-first` does) and the page samples what it
@@ -11915,6 +12009,8 @@ STAGES = {
     "editor-names-fault": stage_editor_names_fault,
     "editor-leftovers": stage_editor_leftovers,
     "editor-leftovers-fault": stage_editor_leftovers_fault,
+    "editor-audition": stage_editor_audition,
+    "editor-audition-fault": stage_editor_audition_fault,
     "editor-firstopen": stage_editor_firstopen,
     "editor-firstopen-fault": stage_editor_firstopen_fault,
     "editor-roles": stage_editor_roles,
@@ -11980,7 +12076,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
