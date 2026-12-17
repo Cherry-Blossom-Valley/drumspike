@@ -7909,7 +7909,8 @@ def leftovers_parts(run: dict) -> dict:
     texts = {k: first.get(k) or "" for k in ("progress", "info", "sel", "undo", "follower", "status", "export_sel")}
     texts["follow_menu"] = " | ".join(first.get("follow_menu") or [])
     holds_key = sorted(k for k, t in texts.items() if any(x in t for x in keys))
-    want = {"info": db, "undo": f"Undo Delete Hit ({db}, 1.500 s)", "status": f"{db}: 12 hits", "export_sel": f"Selected track (1): {db}"}
+    # #721: the step text names the song time (the hit at 1.500 s of the audio file is at 6.500 s of the song)
+    want = {"info": db, "undo": f"Undo Delete Hit ({db}, 6.500 s)", "status": f"{db}: 12 hits", "export_sel": f"Selected track (1): {db}"}
     wrong = sorted(k for k, v in want.items() if texts[k] != v)
     if not texts["sel"].startswith(f"{db}:"):
         wrong.append("sel")
