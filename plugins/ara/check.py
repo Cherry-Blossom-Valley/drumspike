@@ -10711,7 +10711,7 @@ def round_restore_facts(label: str, filtered: bool, extra: dict | None = None) -
     older, post = OUT / f"{label}-older.araarchive", OUT / f"{label}-post.araarchive"
     rc, _t, _l = host_run(
         f"{label}-store", CLAP,
-        ["store", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--wait", HOST_WAIT],
+        ["store", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--wait", HOST_WAIT, "--wait-edit"],   # #732: store after the hand edit reached the document, not after a time
         f"cache-{label}-store", extra={"DS_ARA_SCENARIO": "hand-edit"},
     )
     edit = next((r for r in report_rows(f"{label}-store") if r.get("event") == "hand_edit"), {})
