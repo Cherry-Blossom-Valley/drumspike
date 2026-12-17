@@ -77,6 +77,7 @@ def test_a_press_of_export_inside_the_150_ms_runs_the_waiting_plan_call_first_an
       document.querySelector('#exGo').click(); }""")   # Export in the same task: inside the 150 ms
     host.wait_for_function("() => EX.done > 0 && !EX.busy")
     seen = host.evaluate("() => window.__calls.map(c => c[0])")
+    seen = seen[:seen.index("export") + 1]   # the plan call that the finished export asks for comes about 150 ms later and is no part of this order
     assert seen == ["plan", "planned", "press", "export"], f"the waiting plan call was answered before Export ran: {seen}"
     assert calls(host, "press")[0][1] == "7 files will be replaced", "the count on the screen when the files are written is the new one"
     # the dialog in the quiet state: no plan call is pending, Export does not call the plan again
@@ -104,6 +105,7 @@ def test_a_press_of_export_while_the_plan_call_is_in_flight_waits_for_it_and_sho
     host.evaluate("() => { document.querySelector('#exGo').click(); }")
     host.wait_for_function("() => EX.done > 0 && !EX.busy")
     seen = host.evaluate("() => window.__calls.map(c => c[0])")
+    seen = seen[:seen.index("export") + 1]   # the plan call that the finished export asks for comes later and is no part of this order
     assert seen == ["plan", "planned", "press", "export"], f"Export waited for the plan call that was in flight: {seen}"
     assert calls(host, "press")[0][1] == "7 files will be replaced", "the count on the screen when the files are written is the new one"
 
@@ -134,17 +136,26 @@ def test_a_newer_plan_call_that_starts_while_export_waits_is_waited_for_too(host
     give(host, payload(spike=S_READY, audio=S_READY, used={"spike": True, "audio": True}))
     open_dialog(host)
     host.wait_for_function("() => window.__calls.some(c => c[0] === 'plan') && document.querySelector('#exReplace').textContent === '2 files will be replaced'")
-    host.evaluate("""() => { EX.tempoAck = true; window.__calls = []; let n = 0;
-      B.deliverPlan = async (items, dest) => { const k = ++n; window.__calls.push(['plan', k]); await new Promise(r => setTimeout(r, 300)); window.__calls.push(['planned', k]); return { files: [], replace: 10 + k, dest }; };
+    # Each plan call answers when the test lets it (window.__release[k]()), not after a time: the order of the events is then the same on a busy machine.
+    host.evaluate("""() => { EX.tempoAck = true; window.__calls = []; window.__release = {}; let n = 0;
+      B.deliverPlan = async (items, dest) => { const k = ++n; window.__calls.push(['plan', k]); await new Promise(r => { window.__release[k] = r; }); window.__calls.push(['planned', k]); return { files: [], replace: 10 + k, dest }; };
       const o = B.deliverExport;
       B.deliverExport = async (items, dest, start) => { window.__calls.push(['press', document.querySelector('#exReplace').textContent]); return o(items, dest, start); };
       document.querySelector('#exSpikeBoth').click(); }""")
-    host.wait_for_function("() => window.__calls.some(c => c[0] === 'plan')")
-    host.evaluate("() => { document.querySelector('#exGo').click(); setTimeout(() => { document.querySelector('#exAudio') && document.querySelector('#exAudio').click(); exChanged(); }, 100); }")
-    host.wait_for_function("() => EX.done > 0", timeout=10000)
-    seen = host.evaluate("() => window.__calls.map(c => c[0])")
-    i = seen.index("press")
-    assert seen[:i].count("plan") == seen[:i].count("planned") >= 2, f"every plan call was answered before Export ran: {seen}"
+    host.wait_for_function("() => window.__calls.some(c => c[0] === 'plan')")   # plan call 1 is in flight
+    host.evaluate("() => { document.querySelector('#exGo').click(); }")
+    host.wait_for_function("() => EX.busy")   # Export is pressed and waits for plan call 1
+    host.evaluate("() => { document.querySelector('#exAudio') && document.querySelector('#exAudio').click(); exChanged(); }")   # the newer change: its plan call starts after the 150 ms timer
+    host.wait_for_function("() => window.__calls.filter(c => c[0] === 'plan').length === 2")   # plan call 2 started while Export waits and while call 1 is still unanswered
+    host.evaluate("() => window.__release[1]()")
+    host.wait_for_function("() => window.__calls.some(c => c[0] === 'planned' && c[1] === 1)")
+    assert host.evaluate("() => window.__calls.some(c => c[0] === 'press')") is False, "Export did not run after the answer of call 1: call 2 is still open"
+    host.evaluate("() => window.__release[2]()")
+    host.wait_for_function("() => EX.done > 0 && !EX.busy", timeout=10000)
+    seen = host.evaluate("() => window.__calls.map(c => c[0] + (c[0] === 'plan' || c[0] === 'planned' ? c[1] : ''))")
+    seen = seen[:seen.index("export") + 1]   # a plan call that the finished export asks for comes later and is no part of this order
+    assert seen == ["plan1", "plan2", "planned1", "planned2", "press", "export"], f"every plan call was answered before Export ran: {seen}"
+    assert calls(host, "press")[0][1] == "12 files will be replaced", "the count on the screen when the files are written is the one of the newest call"
 
 
 def test_the_spike_types_the_single_file_and_the_selected_track(host):
