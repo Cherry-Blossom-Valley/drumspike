@@ -730,6 +730,7 @@ const KEY_RUN = {
   prev_hit_all: () => gotoEvent(-1, true),
   review_next: () => reviewStep(1),
   review_prev: () => reviewStep(-1),
+  host_zoom_selection: () => DSHostSel.zoom(),   // #724: a host-only row of the table (W)
   review_ok: () => reviewOk(),   // #697: Y confirms the doubtful hit and goes to the next
   other_mics: () => mxToggle(),   // #157: View > Other Mics Under Hit (O)
   zoom_in: () => zoomStep(true),

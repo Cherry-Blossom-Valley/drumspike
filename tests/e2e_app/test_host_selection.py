@@ -232,6 +232,75 @@ def test_a_click_on_a_track_in_the_page_calls_no_host_selection(host):
     assert not [c for c in after if c.startswith("plugin_host_")], after
 
 
+# ---------- #724: Zoom to DAW Selection ----------
+
+def test_the_key_zooms_the_view_to_the_daw_range_with_a_small_margin(host):
+    send(host, payload([NAMES[1]], {"t0": 2.0, "t1": 3.0}))
+    host.evaluate("() => setView(0, 6)")
+    host.evaluate("() => document.activeElement && document.activeElement.blur()")
+    host.keyboard.press("w")
+    v = state(host)["view"]
+    assert abs(v[0] - 1.95) < 1e-6 and abs(v[1] - 3.05) < 1e-6, v
+
+
+def test_the_command_is_in_the_page_menu_with_its_key_and_zooms(host):
+    send(host, payload([NAMES[1]], [{"t0": 1.0, "t1": 2.0}, {"t0": 3.0, "t1": 4.0}]))
+    host.evaluate("() => setView(0, 6)")
+    open_menu(host)
+    group(host, "View")
+    host.click('#hostMenu .hmFold[data-sub="Waveform Zoom"]')   # the row is the first item of that fold (the View level stays short)
+    item = host.locator('#hostMenu [data-host="host_zoom_selection"]')
+    assert item.inner_text().replace("\n", " ").strip().endswith("W") and "Zoom to DAW Selection" in item.inner_text()
+    item.click()
+    host.wait_for_selector("#hostMenu.hidden", state="attached")
+    v = state(host)["view"]
+    assert abs(v[0] - 0.85) < 1e-6 and abs(v[1] - 4.15) < 1e-6, "all parts of the range, a margin of 5 % each side"
+    assert host.evaluate("() => DSHostMenu.audit()") == {"missing": [], "both": [], "stale": [], "unhandled": [], "noCheck": []}
+
+
+def test_no_range_in_the_daw_refuses_with_a_short_text_and_keeps_the_view(host):
+    send(host, payload([NAMES[1]], None))
+    host.evaluate("() => { setView(1, 2); document.activeElement && document.activeElement.blur(); }")
+    host.keyboard.press("w")
+    assert state(host)["view"] == [1, 2]
+    assert "no time range is selected in the DAW" in host.evaluate("() => document.getElementById('stMsg').textContent")
+
+
+def test_the_standalone_page_has_no_zoom_to_daw_selection(app, make_project):
+    open_project(app, make_project(tracks=FOUR, seconds=6.0))
+    app.evaluate("() => { setView(1, 2); document.activeElement && document.activeElement.blur(); }")
+    app.keyboard.press("w")
+    assert app.evaluate("() => [S.view.t0, S.view.t1]") == [1, 2]
+    assert app.evaluate("() => DSHostSel.zoom()") is False
+    # #724: the row of the table exists, but the standalone app shows it nowhere: no key, no help row, no menu item
+    assert app.evaluate("() => DSKeys.table().has('W')") is False
+    assert app.evaluate("() => { const t = document.createElement('table'); DSKeys.renderHelp(t); return t.querySelectorAll('[data-cmd=\"host_zoom_selection\"]').length; }") == 0
+    assert app.evaluate("() => DSKeys.COMMANDS.filter(c => c.menu && /zoom to daw/i.test(c.title)).length") == 0
+
+
+def test_the_keys_help_in_host_mode_lists_the_command_with_its_key(host):
+    row = host.evaluate("""() => { const t = document.createElement('table'); DSKeys.renderHelp(t); const r = t.querySelector('[data-cmd="host_zoom_selection"]');
+      return r ? r.textContent : null; }""")
+    assert row and row.startswith("W") and "Zoom to DAW Selection" in row, row
+
+
+def test_a_changed_key_of_the_row_changes_the_key_and_the_menu_text(host):
+    send(host, payload([NAMES[1]], {"t0": 2.0, "t1": 3.0}))
+    host.evaluate("""() => { const c = DSKeys.COMMANDS.find(r => r.id === 'host_zoom_selection'); window.__old = c.cubase; c.cubase = ['Q']; DSKeys.setPreset('cubase'); setView(0, 6);
+      document.activeElement && document.activeElement.blur(); }""")
+    try:
+        host.keyboard.press("w")
+        assert state(host)["view"] == [0, 6], "W is no key of the command any more"
+        host.keyboard.press("q")
+        v = state(host)["view"]
+        assert abs(v[0] - 1.95) < 1e-6 and abs(v[1] - 3.05) < 1e-6, v
+        open_menu(host)
+        group(host, "View")
+        assert host.locator('#hostMenu [data-host="host_zoom_selection"]').inner_text().replace("\\n", " ").strip().endswith("Q")
+    finally:
+        host.evaluate("() => { DSKeys.COMMANDS.find(r => r.id === 'host_zoom_selection').cubase = window.__old; DSKeys.setPreset('default'); }")
+
+
 # ---------- the standalone page ----------
 
 def test_standalone_page_has_nothing_of_the_follow(app, make_project):

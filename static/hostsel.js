@@ -201,6 +201,19 @@ function hostSelSetFollow(on) {
   hostSelRun();
 }
 
+/* #724: Zoom to DAW Selection (host mode only: the row host_zoom_selection of static/keymap.js is host_only, so the standalone app has no such command; the key comes from that row and app.js runs it).
+   The view takes the range that the DAW has selected (all parts of it) with a margin of 5 % of its length on each side. No range:
+   the view stays and the status line says why. */
+function hostSelZoom() {
+  if (!hostMode()) return false;
+  const rs = HS.ranges;
+  if (!rs.length) { setMsg("no time range is selected in the DAW"); return false; }
+  const a = Math.min(...rs.map(r => r.t0)), b = Math.max(...rs.map(r => r.t1)), m = (b - a) * 0.05;
+  S.followHold = true;   // a view that the user asked for pauses the follow of the playhead, as every zoom does
+  setView(a - m, b + m);
+  return true;
+}
+
 function hostSelInit() {
   if (!hostMode() || HS.band) return;
   try { HS.follow = window.localStorage.getItem("dsHostFollowSel") !== "0"; } catch (e) { /* no storage */ }
@@ -233,7 +246,7 @@ function hostSelInit() {
 }
 
 window.DSHostSel = {
-  init: hostSelInit, event: hostSelEvent, setFollow: hostSelSetFollow, follows: () => HS.follow, busy: hostSelBusy, reapply: hostSelReapply,
+  init: hostSelInit, zoom: hostSelZoom, event: hostSelEvent, setFollow: hostSelSetFollow, follows: () => HS.follow, busy: hostSelBusy, reapply: hostSelReapply,
   get ready() { return HS.ready; },
   state: () => ({ follow: HS.follow, n: HS.n, range: HS.ranges[0] || null, ranges: HS.ranges, pending: !!HS.pending, applied: HS.applied, payload: HS.state,
     marked: [...document.querySelectorAll(".track.hostSel")].map(r => r.dataset.name),
