@@ -405,12 +405,9 @@ body.host.hostLow .empty-state.hostEmpty { padding: 12px 24px; }
 #esRecentClear[hidden] { display: none; }
 
 /* P3-14e: icon toggles, the zoom dropdown, the track header context menu */
-.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; font-family: inherit; line-height: 14px; height: 24px; }
-/* #730: a glyph button (an arrow, an emoji) took its height from the fallback font of the glyph: 30, 32, 28.8 or 27 px by host. These are the heights that the macOS page had, so the top bar row (32 px) is the same on every host. */
-#addTracksBtn, #exportAllBtn { height: 30px; }
-#clickBtn { height: 32px; }
-#snapTgl { height: 28.8px; }
-#followBtn { height: 27px; }
+.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; font-family: inherit; line-height: 14px; }
+/* #735: every button and the Zoom select of the top bar have one height. #730 had pinned the five glyph buttons to 27 to 32 px (the heights the macOS page happened to have), which left the row uneven. */
+#topbar .btn, #topbar .zoomSel { box-sizing: border-box; height: 28px; padding-top: 0; padding-bottom: 0; }
 .btn.tgl { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .btn.tgl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .btn.tgl:has(input:checked), .btn.tgl.on { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
@@ -652,7 +649,7 @@ body.host .track.hostHidden, body.host .track.hostMerged { display: none; }   /*
 /* #673: the one handle of the top bar: grip, the name of the chosen kind, a state dot; the chevron button is joined to it and opens the menu of the kinds. */
 .dlvBar { display: inline-flex; align-items: center; margin-left: 6px; }
 .dlvBar .dlvTop { align-items: center; gap: 6px; max-width: none; border-radius: 4px 0 0 4px; }
-body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px; min-height: 26px; box-sizing: border-box; }
+body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px; min-height: 28px; box-sizing: border-box; }
 .dlvTop .dlvG { display: block; width: 8px; height: 12px; color: var(--dim); }
 .dlvTop .dlvG svg { display: block; width: 100%; height: 100%; }
 .dlvTop .dlvL { font-weight: 600; color: var(--text); }
