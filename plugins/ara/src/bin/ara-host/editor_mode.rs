@@ -786,6 +786,21 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 .and_then(|(i, j)| Some((i.parse().ok()?, j.parse().ok()?)))
         })
         .collect();
+    // #725 (mode `song`): `--recolour-seq <j>=<r,g,b>` and `--rename-region <i>=<name>`
+    let recolours: Vec<(usize, [f32; 3])> = args_list(rest, "--recolour-seq")
+        .iter()
+        .filter_map(|v| {
+            v.split_once('=')
+                .and_then(|(j, c)| Some((j.parse().ok()?, parse_colour(c)?)))
+        })
+        .collect();
+    let region_renames: Vec<(usize, String)> = args_list(rest, "--rename-region")
+        .iter()
+        .filter_map(|v| {
+            v.split_once('=')
+                .and_then(|(i, n)| Some((i.parse().ok()?, n.to_string())))
+        })
+        .collect();
     // M1c1: `--shift-region <i>=<song seconds>` moves region i in playback time only (no new analysis round), in mode
     // `delivery` after the page's report `delivery-ready`
     let shifts: Vec<(usize, f64)> = args_list(rest, "--shift-region")
@@ -1496,6 +1511,12 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                     }
                     for (i, a, d) in &trims {
                         trim_region(doc.inst, doc.state, *i, *a, *d);
+                    }
+                    for (j, c) in &recolours {
+                        recolour_sequence(doc.inst, doc.state, *j, *c);
+                    }
+                    for (i, n) in &region_renames {
+                        rename_region(doc.inst, doc.state, *i, n);
                     }
                 }
                 if mode == "analyse-race" && destroyed_jobs.is_none() {

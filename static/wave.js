@@ -381,7 +381,7 @@ let DOUBT_COLOR = null;   // #697: read from --warn at the first draw (app.js de
 /* #723: the frame of each clip of a DAW row: a thin border at the start and the end (song time, through HT.toSong) in both lanes,
    and in the wave lane a small name tag at the top left of the clip. The tag is a DOM span over the lane (like the velocity
    label), not canvas text: the browser cuts a long name with an ellipsis and shows the full name as its title. The payload
-   carries no region name yet (plugins/ara/src/rows.rs): with names absent only the borders draw. The tag hides while the clip
+   carries the region name of a DAW clip when the host gave one (#725, plugins/ara/src/rows.rs): with names absent only the borders draw. The tag hides while the clip
    is narrower than the tag needs, so it never covers a hit flag or the selected hit (those live in the spike lane). */
 let CLIP_LINE = null;   // the token, read at the first draw
 function clipTagLayer(row) {

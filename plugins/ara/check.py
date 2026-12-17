@@ -7801,6 +7801,85 @@ def stage_editor_song_rows() -> bool:
     return print_parts("", song_edit_parts(song_edit_run("editor-song-edit", "edit"), song_edit_run("editor-song-base", "base"))) and ok
 
 
+# ---- #725: the row shows the colour of the DAW track and the clips show their names; a change in the DAW reaches the open page
+
+# The test host (mode `song`, four sources on two DAW tracks, as SONG_ARGS) gives the tracks a colour (floats 0 to 1) and the regions a name. After the page's first report the
+# host makes the first DAW track green and renames the region of source 1. The page must show the colour as the mark in the head of the row (a computed rgb) and the names as the
+# tags of the clips, before and after, from the payload the plugin sends (`#rrggbb`, a field only when the DAW gave one). The run with no colour and no name is the payload as before.
+COLOUR_BASE = ["--seq-names", "Kick", "Snare", "--seq-of", "0", "0", "1", "1", "--regions-all", "0,1.5,0", "--regions-step", "2"]
+COLOUR_ARGS = COLOUR_BASE + ["--seq-colours", "1,0,0", "0,0,1", "--region-names", "take A", "take B", "take C", "-",
+                             "--recolour-seq", "0=0,1,0", "--rename-region", "1=Renamed take"]
+
+
+def colour_run(label: str, env: dict | None = None, args: list | None = None) -> dict:
+    rc, _summary, rows = run_phase(label, "song", CLAP, env, args or COLOUR_ARGS)
+    return {"rc": rc, "rows": rows}
+
+
+def colour_parts(run: dict, none: bool = False) -> dict:
+    names = ("editor-colour-payload", "editor-colour-mark", "editor-colour-tags", "editor-colour-no-round")
+    first = (page_reports(run["rows"], "song") or [None])[0]
+    after = (page_reports(run["rows"], "song-after") or [None])[0]
+    if first is None or after is None:
+        return {n: (False, f"no usable run (rc={run['rc']}, {len(page_reports(run['rows'], 'song'))} first and {len(page_reports(run['rows'], 'song-after'))} second report)") for n in names}
+
+    def col(rep):
+        return [r.get("colour") for r in rep["rows"]["rows"]]
+
+    def cnames(rep):
+        return [[c.get("name") for c in r["clips"]] for r in rep["rows"]["rows"]]
+
+    def fields(rep):   # the payload has the fields only when the DAW gave them
+        return any("colour" in r or any("name" in c for c in r["clips"]) for r in rep["rows"]["rows"])
+    rounds = [r for r in run["rows"] if r.get("event") == "round_start"]
+    parts: dict = {}
+    if none:
+        parts["editor-colour-payload"] = (not fields(first) and not fields(after),
+                                          f"a DAW that gave no colour and no name: the payload has no colour and no clip name field (colours {col(first)}, names {cnames(first)})")
+        parts["editor-colour-mark"] = (first["page"]["marks"] == [None, None] and after["page"]["marks"] == [None, None],
+                                       f"the heads of the rows have no colour mark ({first['page']['marks']}, then {after['page']['marks']})")
+        parts["editor-colour-tags"] = (first["page"]["tags"] == [[], []],
+                                       f"the clips of a DAW with no region names draw no name tag ({first['page']['tags']})")
+        parts["editor-colour-no-round"] = (run["rc"] == 0, f"the run ended with rc {run['rc']}")
+        return parts
+    parts["editor-colour-payload"] = (
+        col(first) == ["#ff0000", "#0000ff"] and col(after) == ["#00ff00", "#0000ff"] and cnames(first) == [["take A", "take B"], ["take C", None]]
+        and cnames(after) == [["take A", "Renamed take"], ["take C", None]],
+        f"the rows of the plugin carry the colours {col(first)} and then {col(after)} (want ['#ff0000', '#0000ff'] and ['#00ff00', '#0000ff']: the DAW made the first track green) "
+        f"and the clip names {cnames(first)} and then {cnames(after)} (want take A, take B / take C / none, and 'Renamed take' for the region renamed in the DAW)")
+    parts["editor-colour-mark"] = (
+        first["page"]["marks"] == ["rgb(255, 0, 0)", "rgb(0, 0, 255)"] and after["page"]["marks"] == ["rgb(0, 255, 0)", "rgb(0, 0, 255)"],
+        f"the heads of the rows show the colour marks {first['page']['marks']} and, after the DAW changed a colour, {after['page']['marks']} "
+        f"(want rgb(255, 0, 0), rgb(0, 0, 255) and then rgb(0, 255, 0), rgb(0, 0, 255))")
+    parts["editor-colour-tags"] = (
+        first["page"]["tags"] == [["take A", "take B"], ["take C"]] and after["page"]["tags"] == [["take A", "Renamed take"], ["take C"]],
+        f"the clips draw the name tags {first['page']['tags']} and, after the rename in the DAW, {after['page']['tags']} (want take A, take B / take C and then take A, Renamed take / take C)")
+    parts["editor-colour-no-round"] = (
+        len(rounds) == 1, f"{len(rounds)} analysis round(s) in the whole run: a colour or a name changed in the DAW starts none")
+    return parts
+
+
+def stage_editor_song_colour() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-song-colour", False, "no host")
+    ok = print_parts("", colour_parts(colour_run("editor-song-colour")))
+    return print_parts("", colour_parts(colour_run("editor-song-colour-none", args=COLOUR_BASE), none=True)) and ok
+
+
+def stage_editor_song_colour_fault() -> bool:
+    ok = True
+    for label, part, what in (
+        ("no-update", "editor-colour-mark", "a new colour of the DAW track is not taken: the page keeps the old mark"),
+        ("no-clip-name", "editor-colour-tags", "the rows carry no region name: the clips draw no name tag"),
+        ("no-clip-rename", "editor-colour-tags", "a new name of a region is not taken: the page keeps the old tag"),
+    ):
+        parts = colour_parts(colour_run(f"editor-song-colour-fault-{label}", {"DS_ARA_COLOUR_FAULT": label}))
+        ok = fault_part(f"editor-song-colour-fault-{label}", parts, part, what) and ok
+    parts = colour_parts({"rc": 2, "rows": []})
+    return pass_fail("editor-song-colour-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     "a run with no page report fails with 'no usable run'") and ok
+
+
 # ---- #644: the page in a DAW shows the bars and beats of the DAW song
 
 # The test host with `--musical tempo` has this tempo (src/bin/ara-host.rs TEMPO_ENTRIES, BAR_SIGNATURES): song 0 s = quarter 0, 10 s = quarter 20, 40 s = quarter 70
@@ -11815,6 +11894,8 @@ STAGES = {
     "editor-names": stage_editor_names,
     "editor-song-rows": stage_editor_song_rows,
     "editor-song-rows-fault": stage_editor_song_rows_fault,
+    "editor-song-colour": stage_editor_song_colour,
+    "editor-song-colour-fault": stage_editor_song_colour_fault,
     "editor-bars": stage_editor_bars,
     "delivery": stage_delivery,
     "host-tempo-exports": stage_host_tempo_exports,
@@ -11899,7 +11980,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

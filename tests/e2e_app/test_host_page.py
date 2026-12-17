@@ -681,6 +681,51 @@ def named_rows(gen=1):
         {"id": "s3", "name": d, "srcs": [d], "clips": [{"src": d, "a": 0.0, "b": 6.0, "s": 0.0, "k": 1.0}]}]}
 
 
+def test_host_a_row_shows_the_daw_track_colour_as_a_small_mark_and_a_new_colour_reaches_the_open_page(host_app, make_project):
+    """#725: the colour of the DAW track is a small mark in the header of its row (no text, the role strip stays); a new colour of the
+    payload (the plugin sends one when the DAW changes it) repaints it, a payload with none removes it; the page with no host colour looks as before."""
+    host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
+    a, b, c, d = [n for n, *_ in FOUR]
+    rows = named_rows()
+    mark = """() => Object.fromEntries([...document.querySelectorAll('#lanesScroll .track:not(.hostMerged)')].map(r => {
+      const m = r.querySelector('.tname .dawColour'), s = r.querySelector('.tstrip');
+      return [r.dataset.name, m ? { bg: getComputedStyle(m).backgroundColor, text: m.textContent, w: m.offsetWidth, h: m.offsetHeight, strip: getComputedStyle(s).backgroundColor } : null]; }))"""
+    before = host_app.evaluate(mark)
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a] is None, "no colour in the payload: no mark"
+    strip = host_app.evaluate(mark)  # the role colours, to compare after the marks
+    rows["rows"][0]["colour"] = "#e8553d"
+    rows["rows"][1]["colour"] = "#3d8be8"
+    rows["gen"] = 2
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    got = host_app.evaluate(mark)
+    assert got[a]["bg"] == "rgb(232, 85, 61)" and got[c]["bg"] == "rgb(61, 139, 232)", got
+    assert got[a]["text"] == "" and (got[a]["w"], got[a]["h"]) == (8, 8), "a small mark with no text"
+    assert got[d] is None, "a row with no colour has no mark"
+    assert host_app.evaluate("() => document.querySelectorAll('.tname .dawColour').length") == 2
+    # the DAW changes the colour: the same page, the next payload
+    rows["rows"][0]["colour"] = "#10c040"
+    rows["gen"] = 3
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a]["bg"] == "rgb(16, 192, 64)"
+    assert host_app.evaluate("() => document.querySelectorAll('.tname .dawColour').length") == 2, "the mark is changed, not added again"
+    # the DAW takes the colour away
+    del rows["rows"][0]["colour"]
+    rows["gen"] = 4
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a] is None
+    # a payload colour that is not #rrggbb is no colour
+    rows["rows"][0]["colour"] = "red"
+    rows["gen"] = 5
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a] is None
+    # the mode off: no mark anywhere, and the standalone rows (no host colour) are what they were
+    host_app.evaluate("() => { HT.rows = []; HT.gen = 0; HT.rebuild(); HT.paint(); }")
+    assert host_app.evaluate("() => document.querySelectorAll('.tname .dawColour').length") == 0
+    assert before == host_app.evaluate(mark), "the rows look as before the host gave rows"
+    assert strip is not None
+
+
 def border_at(page, row, song_t):
     """True when the spike lane of the row has a line of the clip colour at the song time (the alpha of a pixel of the column)."""
     return page.evaluate("""([n, t]) => {

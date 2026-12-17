@@ -507,7 +507,10 @@
       rows[r.id] = { home: home, hits: hits, outside: outside };
     });
     var shown = [].slice.call(document.querySelectorAll(".track")).filter(function (r) { return getComputedStyle(r).display !== "none"; });
-    return { rows: rows, shown: shown.map(function (r) { return r.dataset.name; }), headers: shown.map(function (r) { return r.querySelector(".tnm").textContent; }),
+    // #725: the colour mark in the head of each shown row (null: none) and the name tags of its clips in the wave lane, in clip order
+    var marks = shown.map(function (r) { var m = r.querySelector(".tname .dawColour"); return m ? getComputedStyle(m).backgroundColor : null; });
+    var tags = shown.map(function (r) { return [].slice.call(r.querySelectorAll(".clipTag")).sort(function (x, y) { return x.dataset.clip - y.dataset.clip; }).map(function (e) { return e.textContent; }); });
+    return { rows: rows, shown: shown.map(function (r) { return r.dataset.name; }), headers: shown.map(function (r) { return r.querySelector(".tnm").textContent; }), marks: marks, tags: tags,
       merged: [].slice.call(document.querySelectorAll(".track.hostMerged")).map(function (r) { return r.dataset.name; }), max_dur: maxDur() };
   }
   async function songSnap(upto) {

@@ -585,6 +585,8 @@ struct SeqInfo {
     name: Option<String>,
     /// `None`: the host gave no order (a struct too short): such a track is sorted last.
     order: Option<i32>,
+    /// #725: the colour of the DAW track as `#rrggbb` (None: the host gave none).
+    colour: Option<String>,
 }
 
 /// The next region id (unique per process, so a destroyed region's record cannot be
@@ -1532,6 +1534,7 @@ impl DocShared {
                     rows::SeqFact {
                         name: v.name.clone(),
                         order: v.order,
+                        colour: v.colour.clone(),
                     },
                 )
             })
@@ -1545,6 +1548,7 @@ impl DocShared {
         let flagged = self.timestretch.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let round = self.round_regions.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fault = rows::Fault::read();
+        let colour_fault = crate::test_switch("DS_ARA_COLOUR_FAULT").unwrap_or_default();
         let mut facts = Vec::new();
         for s in members.iter().filter(|s| !s.removed.load(Ordering::SeqCst)) {
             let Some(key) = s.track.lock().ok().and_then(|t| t.clone()) else {
@@ -1568,6 +1572,8 @@ impl DocShared {
                         start_play: x.rec.start_play,
                         dur_play,
                         region_id: x.id,
+                        // `DS_ARA_COLOUR_FAULT=no-clip-name` (the check's fault run): the rows carry no region name
+                        name: if colour_fault == "no-clip-name" { None } else { x.name.clone() },
                     }
                 })
                 .collect();
@@ -1584,6 +1590,7 @@ impl DocShared {
                                 start_play: x.start_play,
                                 dur_play: x.dur_mod,
                                 region_id: 0,
+                                name: None,
                             })
                             .collect()
                     })
@@ -5423,6 +5430,32 @@ unsafe fn sequence_order(p: *const ARARegionSequenceProperties) -> Option<i32> {
     Some(std::ptr::addr_of!((*p).orderIndex).read_unaligned())
 }
 
+/// #725: the colour of a region sequence (ARA 2: `color`, a pointer valid for the call): `#rrggbb`, None when the host gave none, the
+/// struct is too short or a channel is not in 0 to 1.
+unsafe fn sequence_colour(p: *const ARARegionSequenceProperties) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    let declared = std::ptr::addr_of!((*p).structSize).read_unaligned();
+    if !size_covers(
+        declared,
+        std::mem::offset_of!(ARARegionSequenceProperties, color),
+        std::mem::size_of::<usize>(),
+    ) {
+        return None;
+    }
+    let c = std::ptr::addr_of!((*p).color).read_unaligned();
+    if c.is_null() {
+        return None;
+    }
+    let (r, g, b) = (
+        std::ptr::addr_of!((*c).r).read_unaligned(),
+        std::ptr::addr_of!((*c).g).read_unaligned(),
+        std::ptr::addr_of!((*c).b).read_unaligned(),
+    );
+    rows::hex_colour(r, g, b)
+}
+
 /// The region sequence and the name of a playback region (M1b10): the sequence id (0 when the host
 /// gave none) and the name (None when the host gave none). Only the fields that the declared
 /// struct size covers are read.
@@ -5469,6 +5502,7 @@ unsafe extern "C" fn dc_createRegionSequence(
             SeqInfo {
                 name: sequence_name(p),
                 order: sequence_order(p),
+                colour: sequence_colour(p),
             },
         );
         id as usize as ARARegionSequenceRef
@@ -5490,8 +5524,14 @@ unsafe extern "C" fn dc_updateRegionSequenceProperties(
         let ctl = controller_of(c);
         let id = r as usize as u64;
         let (name, order) = (sequence_name(p), sequence_order(p));
+        // `DS_ARA_COLOUR_FAULT=no-update`: a new colour of the DAW track is not taken (the check's fault run)
+        let colour = if crate::test_switch("DS_ARA_COLOUR_FAULT").as_deref() == Ok("no-update") {
+            ctl.doc.sequences.lock().unwrap_or_else(|e| e.into_inner()).get(&id).and_then(|q| q.colour.clone())
+        } else {
+            sequence_colour(p)
+        };
         if let Some(slot) = ctl.doc.sequences.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
-            *slot = SeqInfo { name, order };
+            *slot = SeqInfo { name, order, colour };
         }
         ctl.doc.names_touched();
         if fault == "round" {
@@ -6438,7 +6478,10 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
                         // a move of the region to another DAW track (or a new name of the region)
                         // changes the label only: no round, the hits are the same
                         slot.sequence = sequence;
-                        slot.name = name;
+                        // `DS_ARA_COLOUR_FAULT=no-clip-rename`: a new name of the region is not taken (the check's fault run)
+                        if crate::test_switch("DS_ARA_COLOUR_FAULT").as_deref() != Ok("no-clip-rename") {
+                            slot.name = name;
+                        }
                         // a move in playback time alone changes nothing the analysis uses: the
                         // record is kept, no round starts (`DS_ARA_TOUCH_FAULT=playback-time`
                         // brings back the round)
@@ -9169,6 +9212,7 @@ mod tests {
                 SeqInfo {
                     name: Some(name.into()),
                     order: Some(order),
+                    colour: None,
                 },
             );
         }
@@ -9404,6 +9448,7 @@ mod tests {
             SeqInfo {
                 name: Some("Bus".into()),
                 order: Some(2),
+                colour: None,
             },
         );
         a.regions.lock().unwrap().push(RegionSlot {
@@ -9452,6 +9497,7 @@ mod tests {
             SeqInfo {
                 name: Some("Bus".into()),
                 order: Some(2),
+                colour: None,
             },
         );
         a.regions.lock().unwrap().push(RegionSlot {
@@ -9717,6 +9763,7 @@ mod tests {
             SeqInfo {
                 name: Some("Kick".into()),
                 order: Some(0),
+                colour: None,
             },
         );
         let id = doc.id();
@@ -9778,6 +9825,7 @@ mod tests {
                 SeqInfo {
                     name: Some(name.into()),
                     order: Some(order),
+                    colour: None,
                 },
             );
         }
@@ -10059,6 +10107,7 @@ mod tests {
             SeqInfo {
                 name: Some("Snare".into()),
                 order: Some(0),
+                colour: None,
             },
         );
         let _src = named_source(&doc, 0, "t0", 3, 1);
@@ -10082,6 +10131,7 @@ mod tests {
             SeqInfo {
                 name: Some(name.into()),
                 order: Some(0),
+                colour: None,
             },
         );
         let src = named_source(&doc, 0, "t0", 1, 1);

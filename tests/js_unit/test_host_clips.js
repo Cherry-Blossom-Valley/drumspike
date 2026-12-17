@@ -1,6 +1,6 @@
 /* js_unit: #723, the clips of a DAW row in the lane. HT.apply keeps the region name of a clip when the payload
    carries one (static/wave.js draws it as the name tag of the clip); a payload without names (plugins/ara/src/rows.rs
-   sends none yet) draws the borders only, and the same rows twice change nothing. */
+   sends the name of a DAW clip when the host gave one, #725) draws the borders only, and the same rows twice change nothing. */
 "use strict";
 
 const assert = require("node:assert/strict");
@@ -45,5 +45,34 @@ exports.tests = {
     const clips = env.get("HT").clips("a");
     assert.equal(clips[0].name, "Verse take 3");
     assert.deepEqual([...env.get("HT").clips("no-such-track")], [], "no such track: no clips (S is empty here)");
+  },
+
+  async "HT.apply keeps the colour of a DAW track as #rrggbb and drops anything else (#725)"(env) {
+    load(env);
+    const HT = env.get("HT");
+    const p = JSON.parse(JSON.stringify(PAYLOAD));
+    p.rows[0].colour = "#FF0080";
+    assert.equal(HT.apply(p), true);
+    assert.equal(HT.view[0].row.colour, "#ff0080");
+    for (const bad of ["red", "#fff", "#ff00800", 7, null, "rgb(1,2,3)"]) {
+      p.gen++;
+      p.rows[0].colour = bad;
+      HT.apply(p);
+      assert.equal(HT.view[0].row.colour, undefined, `${JSON.stringify(bad)} is no colour`);
+    }
+  },
+
+  async "a new colour or a new clip name is a change of the rows, the same rows are none (#725)"(env) {
+    load(env);
+    const HT = env.get("HT");
+    const p = JSON.parse(JSON.stringify(PAYLOAD));
+    p.rows[0].colour = "#112233";
+    assert.equal(HT.apply(p), true);
+    assert.equal(HT.apply(p), false, "the same rows twice");
+    p.gen++; p.rows[0].colour = "#445566";
+    assert.equal(HT.apply(p), true, "the DAW track got another colour");
+    p.gen++; p.rows[0].clips[0].name = "Verse take 4";
+    assert.equal(HT.apply(p), true, "the DAW clip was renamed");
+    assert.equal(HT.view[0].clips[0].name, "Verse take 4");
   },
 };
