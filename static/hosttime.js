@@ -38,7 +38,7 @@ HT.apply = function (p) {
   for (const r of p.rows) {
     if (!r || typeof r.id !== "string" || !Array.isArray(r.srcs) || !Array.isArray(r.clips)) continue;
     const clips = r.clips.filter(c => c && typeof c.src === "string" && fin(c.a) && fin(c.b) && fin(c.s) && fin(c.k) && c.b > c.a && c.k > 0)
-      .map(c => ({ src: c.src, a: c.a, b: c.b, s: c.s, k: c.k }));
+      .map(c => ({ src: c.src, a: c.a, b: c.b, s: c.s, k: c.k, name: typeof c.name === "string" && c.name ? c.name : undefined }));   // #723: the region name when the payload has one (plugins/ara/src/rows.rs sends none yet: the borders draw alone)
     rows.push({ id: r.id, name: typeof r.name === "string" ? r.name : r.id, srcs: r.srcs.filter(x => typeof x === "string"), clips });
   }
   if (Number.isFinite(p.gen)) HT.gen = p.gen;

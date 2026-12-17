@@ -378,6 +378,58 @@ let setDrag = null;
 const sdOff = (src, id) => setDrag && setDrag.ids.has(src) && setDrag.ids.get(src).has(id) ? setDrag.dt : 0;
 /* Event lines drawn through BOTH lanes: handle in spike lane, continuation in wave lane. */
 let DOUBT_COLOR = null;   // #697: read from --warn at the first draw (app.js defines CSS_TOKEN after this file)
+/* #723: the frame of each clip of a DAW row: a thin border at the start and the end (song time, through HT.toSong) in both lanes,
+   and in the wave lane a small name tag at the top left of the clip. The tag is a DOM span over the lane (like the velocity
+   label), not canvas text: the browser cuts a long name with an ellipsis and shows the full name as its title. The payload
+   carries no region name yet (plugins/ara/src/rows.rs): with names absent only the borders draw. The tag hides while the clip
+   is narrower than the tag needs, so it never covers a hit flag or the selected hit (those live in the spike lane). */
+let CLIP_LINE = null;   // the token, read at the first draw
+function clipTagLayer(row) {
+  let lay = row.querySelector(".clipTags");
+  if (!lay) { lay = document.createElement("div"); lay.className = "clipTags"; row.querySelector(".tlanes").appendChild(lay); }
+  return lay;
+}
+function drawClipFrame(canvas, name, clips) {
+  const row = canvas.closest(".track");
+  if (!clips) {   // the mode is off (or the row is no DAW track): no layer
+    const lay = row && row.querySelector(".clipTags");
+    if (lay) lay.remove();
+    return;
+  }
+  if (!CLIP_LINE) CLIP_LINE = wvTok("--host", "#36c5a0");
+  const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
+  ctx.save();
+  ctx.strokeStyle = CLIP_LINE; ctx.globalAlpha = 0.55; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const c of clips) {
+    const x0 = Math.round(tToX(c.s, W)) + 0.5, x1 = Math.round(tToX(c.s + HT.songLen(c), W)) + 0.5;
+    if (x1 < 0 || x0 > W) continue;
+    ctx.moveTo(x0, 0); ctx.lineTo(x0, H);
+    ctx.moveTo(x1, 0); ctx.lineTo(x1, H);
+  }
+  ctx.stroke();
+  ctx.restore();
+  if (!canvas.classList.contains("wave") || !row) return;
+  const lay = clipTagLayer(row);
+  const top = (row.querySelector("canvas.spike") || {}).offsetHeight || 0;
+  const keep = new Set();
+  clips.forEach((c, i) => {
+    if (!c.name) return;
+    const x0 = tToX(c.s, W), w = Math.max(0, tToX(c.s + HT.songLen(c), W) - x0);
+    const maxW = Math.floor(w) - 8;
+    if (maxW < 12) return;   // the clip is narrower than the tag would be: the tag hides
+    keep.add(String(i));
+    let el = lay.querySelector(`.clipTag[data-clip="${i}"]`);
+    if (!el) { el = document.createElement("span"); el.className = "clipTag"; el.dataset.clip = String(i); lay.appendChild(el); }
+    const text = c.name;
+    if (el.textContent !== text) { el.textContent = text; el.title = text; }   // the full name stays the title when the ellipsis cuts it
+    el.style.left = `${Math.round(x0) + 4}px`;
+    el.style.top = `${top + 2}px`;
+    el.style.maxWidth = `${maxW}px`;
+    el.style.display = "";
+  });
+  for (const el of [...lay.querySelectorAll(".clipTag")]) if (!keep.has(el.dataset.clip)) el.remove();
+}
 function drawEventLines(canvas, name) {
   const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
   const isSpike = canvas.classList.contains("spike");
@@ -385,6 +437,7 @@ function drawEventLines(canvas, name) {
   lnDrawBand(ctx, W, H, name);   // P4-6a: the range selection
   const color = trackColor(name), events = S.events[name] || [];
   const clips = HT.clips(name);   // #555: in a DAW the row is a DAW track: its clips (of every source of the row) lie at their song time; null otherwise
+  drawClipFrame(canvas, name, clips);   // #723: the clip borders (both lanes) and the name tags (wave lane) under the hit lines
   const notOf = new Map();   // P4-6a: a hit marked "not"; P4-6c: grey when the filter took it out, else a red tint (it is exported, Tab stops on it); per source
   const lnNotOf = src => { if (!notOf.has(src)) notOf.set(src, lnLearn(src) ? lnTimes(src).not : null); return notOf.get(src); };
   const pad = 5 * viewDur() / W;   // the hits up to 5 px outside the lane: their markers (8 px wide) reach into it (P4-1: a strip shows them too)

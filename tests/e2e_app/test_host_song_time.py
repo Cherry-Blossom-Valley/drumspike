@@ -45,12 +45,23 @@ def take(page, p):
     return changed
 
 
-def line_at(page, row, song_t, lane="spike"):
-    """True when the lane of the row has a hit line at the song time (the alpha of the pixel column in the middle of the lane)."""
+def pixel_at(page, row, song_t, lane="spike"):
+    """The pixel of the lane column at the song time, in the middle of the lane: [r, g, b, a]."""
     return page.evaluate("""([n, t, lane]) => {
       const c = document.querySelector(`.track[data-name="${CSS.escape(n)}"] canvas.${lane}`), dpr = GEO.dpr, W = laneWidth();
       const x = Math.round(tToX(t, W)) + 0.5, d = c.getContext('2d').getImageData(Math.floor(x * dpr), Math.floor(c.height / 2), 1, 1).data;
-      return d[3] > 100; }""", [row, song_t, lane])   # the lane background has an alpha of 13; a hit line has more than 100
+      return [d[0], d[1], d[2], d[3]]; }""", [row, song_t, lane])
+
+
+def line_at(page, row, song_t, lane="spike"):
+    """True when the lane of the row has a hit line at the song time. A hit line is the track colour at full alpha
+    (wave.js draws the spike-lane lines at globalAlpha 1); the alpha alone is not enough since #723: a clip border is
+    the host colour at 0.55 alpha, whose alpha is over the old hit limit. So the colour of the pixel decides too."""
+    return page.evaluate("""([n, t, lane]) => {
+      const c = document.querySelector(`.track[data-name="${CSS.escape(n)}"] canvas.${lane}`), dpr = GEO.dpr, W = laneWidth();
+      const x = Math.round(tToX(t, W)) + 0.5, d = c.getContext('2d').getImageData(Math.floor(x * dpr), Math.floor(c.height / 2), 1, 1).data;
+      const tk = trackColor(n), want = [1, 3, 5].map(i => parseInt(tk.slice(i, i + 2), 16));
+      return d[3] > 200 && [0, 1, 2].every(i => Math.abs(d[i] - want[i]) <= 8); }""", [row, song_t, lane])
 
 
 def test_the_round_trip_between_song_time_and_source_time_is_within_one_sample(host):
@@ -99,6 +110,16 @@ def test_two_sources_on_one_daw_track_are_one_row_with_both_clips_at_their_song_
         assert line_at(host, a, t), f"a hit line at song {t} s in the row of the DAW track"
     for t in (10.0, 11.0, 7.0):
         assert not line_at(host, a, t), f"no hit line at song {t} s"
+    # #723 review: the column at 10.0 s is the border of the second clip at its start: the host colour at 0.55 alpha over
+    # the lane background - a hit line is the track colour at full alpha, so the two tell each other apart by colour,
+    # not by alpha alone (the border's alpha alone was over the old hit limit). The real hit column at 10.5 s still is one.
+    border, hit = pixel_at(host, a, 10.0), pixel_at(host, a, 10.5)
+    host_rgb = host.evaluate("a => [1, 3, 5].map(i => parseInt(trackColor(a).slice(i, i + 2), 16))", [a])
+    host_line = host.evaluate("() => [1, 3, 5].map(i => parseInt(wvTok('--host', '#36c5a0').slice(i, i + 2), 16))")
+    assert all(abs(hit[i] - host_rgb[i]) <= 8 for i in range(3)) and hit[3] > 200, (hit, host_rgb)
+    # the border is the host colour at 0.55 over the lane background (the track colour at 0x0d): its composite
+    border_rgb = [(0.55 * h + 0.45 * (13 / 255) * t) / (0.55 + 0.45 * 13 / 255) for h, t in zip(host_line, host_rgb)]
+    assert all(abs(border[i] - border_rgb[i]) <= 4 for i in range(3)) and border[3] < 200, (border, border_rgb)
     # the hit at 0.5 s of the second source lies before the start of its clip: in no clip, so it is not drawn (and not in the project's song)
     assert host.evaluate("([a]) => HT.hitRefs(HT.clips(a), S.events, 0, 12).map(r => [r.src, r.i, Math.round(r.t * 1000) / 1000])", [a]) == [
         [a, 0, 0.5], [a, 1, 1.5], [a, 2, 2.5], [NAMES[1], 1, 10.5], [NAMES[1], 2, 11.5]]

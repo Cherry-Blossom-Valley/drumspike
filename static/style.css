@@ -181,6 +181,12 @@ canvas.lane.vel.onStalk { cursor: pointer; }
    the lane's scale text. */
 .velWrap { position: relative; }
 .velLabel { position: absolute; left: 4px; top: 5px; font: 10px sans-serif; color: rgba(138,147,163,0.9); pointer-events: auto; }
+/* #723: the name tag of a clip in the wave lane of a DAW row. A DOM span (like the velocity label), not canvas text: a
+   long name is cut with an ellipsis and the full name is its title. The layer never takes a click (pointer-events: none);
+   only the tags do, so the lane keeps its gestures. */
+.clipTags { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.clipTags .clipTag { position: absolute; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: 9px sans-serif; line-height: 12px; color: var(--dim); background: var(--well); padding: 0 2px; pointer-events: auto; }
 /* P4-40b: the lane cursor says what a click does. Select: the arrow over a hit (ew-resize: it drags), crosshair on the lane; Option: a plus (add);
    Option+Shift over a hit: an eraser cross (delete). The classes come from app.js (curApply). */
 canvas.spike.onHit { cursor: ew-resize; }

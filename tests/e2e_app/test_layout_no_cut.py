@@ -26,7 +26,7 @@ from layout_audit import arm, audit, describe
 from test_box_selection import BOX, box_over, drag_box
 from test_host_deliver import S_OFF, S_PREP, S_READY, err
 from test_host_firstopen import payload as states, row, give as give_states
-from test_host_page import host_open
+from test_host_page import host_open, named_rows
 from test_menus import empty_page
 from test_follow_strip import IDLE
 
@@ -391,6 +391,15 @@ def test_host_track_rows_with_the_role_ring_and_long_names(host):
 @hosted
 def test_host_rows_one_for_each_project_track(host):
     check(host, "host-rows-plain", host.wh)
+
+
+@hosted
+def test_host_the_clip_borders_and_name_tags_are_quiet_at_every_size(host):
+    # #723: the clips of the rows draw their borders and (when the payload carries the region name) their name
+    # tags; the audit must stay quiet with them on the lane at every host size. On main there are no tags.
+    host.evaluate("p => { HT.take(p); }", named_rows())
+    settle(host)
+    check(host, "host-clip-frames", host.wh)
 
 
 @hosted
