@@ -2053,7 +2053,10 @@ fn main() {
         .filter_map(|v| v.parse().ok())
         .collect();
     *REGION_NAMES.lock().unwrap() = args_list(&rest, "--region-names");
-    *SEQ_COLOURS.lock().unwrap() = args_list(&rest, "--seq-colours").iter().map(|v| parse_colour(v)).collect();
+    *SEQ_COLOURS.lock().unwrap() = args_list(&rest, "--seq-colours")
+        .iter()
+        .map(|v| parse_colour(v))
+        .collect();
     *RENAMES_AFTER_RESTORE.lock().unwrap() = args_list(&rest, "--rename-seq")
         .iter()
         .filter_map(|v| {

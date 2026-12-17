@@ -1573,7 +1573,11 @@ impl DocShared {
                         dur_play,
                         region_id: x.id,
                         // `DS_ARA_COLOUR_FAULT=no-clip-name` (the check's fault run): the rows carry no region name
-                        name: if colour_fault == "no-clip-name" { None } else { x.name.clone() },
+                        name: if colour_fault == "no-clip-name" {
+                            None
+                        } else {
+                            x.name.clone()
+                        },
                     }
                 })
                 .collect();
@@ -5526,7 +5530,12 @@ unsafe extern "C" fn dc_updateRegionSequenceProperties(
         let (name, order) = (sequence_name(p), sequence_order(p));
         // `DS_ARA_COLOUR_FAULT=no-update`: a new colour of the DAW track is not taken (the check's fault run)
         let colour = if crate::test_switch("DS_ARA_COLOUR_FAULT").as_deref() == Ok("no-update") {
-            ctl.doc.sequences.lock().unwrap_or_else(|e| e.into_inner()).get(&id).and_then(|q| q.colour.clone())
+            ctl.doc
+                .sequences
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id)
+                .and_then(|q| q.colour.clone())
         } else {
             sequence_colour(p)
         };
