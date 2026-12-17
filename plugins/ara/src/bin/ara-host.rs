@@ -201,6 +201,8 @@ static CANCEL_READ_PHASE: Mutex<Option<String>> = Mutex::new(None);
 /// How long `analyse` waits for the plugin (seconds; `--wait N` changes it, the check gives
 /// the new document modes a short bound so a broken plugin fails fast).
 static WAIT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(300);
+/// `store --wait-edit` (#732): the archive is taken after the hand edit of the scenario `hand-edit` reached the document (its `hand_edit` and `page_sync` rows), not at the end of the analysis.
+static WAIT_EDIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SAMPLE_RATE: f64 = 48_000.0;
 
 /// One audio source of the host: the samples per channel, loaded from the WAV.
@@ -2105,6 +2107,7 @@ fn main() {
     if let Some(w) = args_value(&rest, "--wait").and_then(|v| v.parse::<u64>().ok()) {
         WAIT_SECS.store(w, Ordering::SeqCst);
     }
+    WAIT_EDIT.store(rest.iter().any(|a| a == "--wait-edit"), Ordering::SeqCst);
     let mut files = args_list(&rest, "--files");
     if files.is_empty() {
         files = args_value(&rest, "--file").into_iter().collect();
@@ -3195,6 +3198,19 @@ fn run_store(bundle: &str, files: &[String], archive: Option<String>, old_call: 
     let rc = with_document(bundle, files, &full_regions, Vec::new(), &|inst, state, pairs| unsafe {
         analyse(inst, pairs)?;
         print_notes(inst, state, pairs);
+        if WAIT_EDIT.load(Ordering::SeqCst) {
+            // #732: the hand edit runs after the round ends, on the plugin's own thread; wait on its rows (an event), as `restore-live` does, then let the sync settle
+            let t0 = Instant::now();
+            while (!report_has_row("hand_edit") || !report_has_row("page_sync"))
+                && t0.elapsed() < Duration::from_secs(WAIT_SECS.load(Ordering::SeqCst))
+            {
+                pump_for(inst, 50);
+            }
+            if !report_has_row("hand_edit") || !report_has_row("page_sync") {
+                return Err("the hand edit did not reach the document in time".into());
+            }
+            pump(inst); // the rows are the events; one more pump hands the host the updates of the sync
+        }
         // one writer; the plugin writes its state blob through the archive controller
         let dc = iface_of(inst);
         let dc_ref = dc_ref_of(inst);
