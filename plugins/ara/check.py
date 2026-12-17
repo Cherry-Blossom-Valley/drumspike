@@ -8661,13 +8661,13 @@ HK_FLAG_CMD = 1 << 20
 # of the key, the group of an absent command). The check proves the keys are what the stage says they are.
 HK_TABLE = [
     ("space", "Space", "page", None), ("space-repeat", None, None, None), ("page-key", "KeyG", "page", None),
-    ("page-add-hit", "KeyH", "page", None), ("absent-key", "KeyU", "absent", "audio"), ("absent-key-cmd", "KeyE", "absent", "files"),
+    ("page-add-hit", "KeyH", "page", None), ("absent-key", "KeyC", "absent", "audio"), ("absent-key-cmd", "KeyE", "absent", "files"),
     ("no-command", "KeyQ", "none", None), ("no-command-shift", "KeyQ", "none", None), ("no-command-cmd", "KeyJ", "none", None),
     ("no-command-option", "KeyX", "none", None), ("page-key-cmd", "KeyZ", "page", None), ("escape", "Escape", "page", None),
     ("return", "Enter", "page", None), ("arrow-left", "ArrowLeft", "page", None), ("function-key", "F5", "none", None),
     ("control-key", "KeyL", "none", None), ("cmd-s", "KeyS", "absent", ""), ("cmd-w", "KeyW", "absent", ""),
     ("slow-delete", "Backspace", "none", None), ("slow-move", "ArrowLeft", "none", None),
-    ("marker-field-on", "F13", "none", None), ("field-letter", "KeyU", "absent", "audio"), ("field-space", "Space", "page", None),
+    ("marker-field-on", "F13", "none", None), ("field-letter", "KeyC", "absent", "audio"), ("field-space", "Space", "page", None),
     ("field-cmd-absent", "KeyE", "absent", "files"), ("field-cmd-none", "KeyJ", "none", None),
     ("field-option-at", "KeyL", "none", None), ("field-option-lbracket", "Digit5", "none", None),
     ("field-option-rbracket", "Digit6", "none", None), ("field-delete", "Backspace", "page", None), ("field-undo", "KeyZ", "page", None),
@@ -8794,7 +8794,7 @@ def hostkeys_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
     fs = by_step.get("field-space", {})
     in_field = [c for c in calls if fs and abs(c["at"] - fs.get("at", 0)) <= 1500]
     space_ok = (kinds.count("play") == 1 and len(plays) == 1 and near and not space_key and space_page.get("prevented") is True
-                and not held and not in_field and bool(fs) and fs.get("value") == "u "
+                and not held and not in_field and bool(fs) and fs.get("value") == "c "
                 and any(r["kind"] == "play" and r.get("playing_after") is True for r in reqs))
     space_ev = (f"the space bar gave exactly one play request to the host (host requests {kinds}: the play within {plays[0]['at'] - t0 if plays else None} ms of the key), through "
                 f"B.hostTransport; a held space bar (repeating key down) gave no second request, a space typed into the text field gave none and typed its space "
@@ -8818,19 +8818,19 @@ def hostkeys_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
         if want is None and msg in say:
             bad_text.append(f"{page_steps[i]}: shows {msg!r}, want no group text")
     text_ok = not bad_text
-    text_ev = (f"a key of an absent command showed the text of its group ({groups.get('audio')!r} for U, {groups.get('files')!r} for Cmd+E, 'the host owns this' for Cmd+S and Cmd+W, "
+    text_ev = (f"a key of an absent command showed the text of its group ({groups.get('audio')!r} for C, {groups.get('files')!r} for Cmd+E, 'the host owns this' for Cmd+S and Cmd+W, "
                f"also with a field in focus); the page keys, the keys of no command and a letter typed into the field showed none" if text_ok else
                f"the text of the key of an absent command is missing or wrong: {bad_text}")
     # --- field: no key reaches the host, the field takes its characters (also Option+L, Option+5, Option+6 of a German layout) and undoes
     field_steps = [t[0] for t in HK_TABLE if t[0].startswith("field-")]
     in_host = hk_step_keys(krec, *field_steps)
     val = {st: (by_step.get(st) or {}).get("value") for st in field_steps}
-    want_val = {"field-letter": "u", "field-space": "u ", "field-option-at": "u @", "field-option-lbracket": "u @[", "field-option-rbracket": "u @[]", "field-delete": "u @["}
+    want_val = {"field-letter": "c", "field-space": "c ", "field-option-at": "c @", "field-option-lbracket": "c @[", "field-option-rbracket": "c @[]", "field-delete": "c @["}
     off = {st: (val.get(st), w) for st, w in want_val.items() if val.get(st) != w}
-    undone = val.get("field-undo") is not None and val.get("field-undo") != "u @["
+    undone = val.get("field-undo") is not None and val.get("field-undo") != "c @["
     field_ok = not in_host and not off and undone and rep.get("host_mode") is True
     field_ev = (f"with a text field of the page in focus {len(field_steps)} keys were posted (letter, space, Cmd+E, Cmd+J, Option+L, Option+5, Option+6, Delete, Cmd+Z): the field took its characters "
-                f"('u', 'u ', 'u @', 'u @[', 'u @[]'), Delete took the last one, Cmd+Z undid the typing (value {val.get('field-undo')!r}); 0 key events reached the host" if field_ok else
+                f"('c', 'c ', 'c @', 'c @[', 'c @[]'), Delete took the last one, Cmd+Z undid the typing (value {val.get('field-undo')!r}); 0 key events reached the host" if field_ok else
                 f"with a text field in focus a key reached the host or the field did not behave: {len(in_host)} host events ({'; '.join(hk_show(k) for k in in_host[:4])}), "
                 f"values off (got, want) {off}, Cmd+Z {'undid' if undone else 'did not undo'} the typing (value {val.get('field-undo')!r})")
     # --- focus: a REAL click outside gives the keys to the host (its views refuse the first responder), a real click in the page takes them back

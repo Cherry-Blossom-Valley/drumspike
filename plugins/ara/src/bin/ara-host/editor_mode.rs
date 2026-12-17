@@ -352,7 +352,7 @@ fn hostkeys_steps() -> Vec<Action> {
         HkRepeat("space-repeat", K_SPACE, " ", " ", 0),
         Hk("page-key", 5, "g", "g", 0),
         Hk("page-add-hit", 4, "h", "h", 0),
-        Hk("absent-key", 32, "u", "u", 0),
+        Hk("absent-key", 8, "c", "c", 0), // C = the click: absent in a DAW (U plays a hit on Tab since #740)
         // Export (Cmd+E) is a command of the DAW page since #560; Export Again (Option+Cmd+E) is still absent in host mode
         Hk("absent-key-cmd", 14, "\u{b4}", "e", FLAG_COMMAND | FLAG_OPTION),
         // Q has no command in any preset (Y is the review key since #697)
@@ -371,7 +371,7 @@ fn hostkeys_steps() -> Vec<Action> {
         HkSlow("slow-delete", 51, "\u{7f}", "\u{7f}", FLAG_OPTION),
         HkSlow("slow-move", 123, "\u{f702}", "\u{f702}", FLAG_OPTION),
         Hk("marker-field-on", K_F13, "\u{f710}", "\u{f710}", 0),
-        Hk("field-letter", 32, "u", "u", 0),
+        Hk("field-letter", 8, "c", "c", 0),
         Hk("field-space", K_SPACE, " ", " ", 0),
         Hk("field-cmd-absent", 14, "\u{b4}", "e", FLAG_COMMAND | FLAG_OPTION),
         Hk("field-cmd-none", 38, "j", "j", FLAG_COMMAND),
