@@ -63,7 +63,7 @@
     page().innerHTML =
       `<div id="helpShortcuts">
         <h2>Shortcuts</h2>
-        <p class="hint">${hostMode() ? "The keys of the page, by menu name. The keys without Cmd, Control or Option work when no text field has the focus."
+        <p class="hint">${hostMode() ? "The keys of the page, by menu name. The keys without Cmd, Control or Option work when no text field has the focus. A key that is not in this list goes to the DAW."
           : "Every command of the app, by menu. The keys without Cmd, Control or Option work when no text field has the focus; the menu does not show them (it would take them from the text fields)."}</p>
         <p class="hint" id="keymapPreset"></p>
         <table class="keymap" id="keymapTable"></table>

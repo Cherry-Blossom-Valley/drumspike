@@ -182,6 +182,7 @@
     var tr = window.__DS_TRANSPORT__ || { delivered: 0, calls: [] };
     function sleepMs(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     function msgText() { var el = document.getElementById("stMsg"); return el ? String(el.textContent || "") : null; }
+    window.__DS_KEYS_EXTRA__ = ["F12", "F13", "F14"];   // #726: the markers are keys of the page here, they must not go on to the host
     var field = document.createElement("input");
     field.type = "text"; field.id = "dsTestField";
     field.spellcheck = false; field.setAttribute("autocorrect", "off"); field.setAttribute("autocapitalize", "off"); field.autocomplete = "off";   // the system must not change what the stage types
@@ -203,7 +204,7 @@
     }, true);
     function report() {
       post({ kind: "hostkeys", visibility: document.visibilityState, hasFocus: document.hasFocus(), keys: keys, shown: K.shown,
-        calls: tr.calls, field_value: field.value, host_mode: !!B.hostMode,
+        calls: tr.calls, posted: (K.posted && K.posted.sent) || [], field_value: field.value, host_mode: !!B.hostMode,
         groups: (function () { try { return HOST_ABSENT.map(function (g) { return { group: g.group, say: g.say }; }); } catch (e) { return []; } })() });
     }
     for (var i = 0; i < 150 && !(tr.delivered >= 1 && tr.offer); i++) await sleepMs(100);
