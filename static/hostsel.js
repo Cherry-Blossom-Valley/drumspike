@@ -21,7 +21,7 @@
 "use strict";
 
 const HS = { ready: false, follow: true, state: null, n: 0, applied: "", pending: null, actionSig: "", timer: 0,
-  pointer: false, pointerAt: 0, keyDown: false, keyAt: -1e9, ranges: [], band: null, note: null, hiddenKey: "" };
+  pointer: false, pointerAt: 0, keyDown: false, keyAt: -1e9, ranges: [], band: null, btn: null, note: null, hiddenKey: "" };
 const HS_KEY_TAIL_MS = 300;    // a key action ends this long after its key up (the command it started may still be running)
 const HS_STUCK_MS = 20000;     // a pointer or key that was never released (the window lost the up event) stops counting
 
@@ -191,9 +191,19 @@ function hostSelReapply() {
   hostSelApply(HS.state, !HS.applied, false);
 }
 
+/* #743: the top bar icon shows the follow state. The state lives in HS.follow only; the icon and the menu row (View > Follow the DAW Selection) both read it. */
+function hostSelIcon() {
+  const b = HS.btn;
+  if (!b) return;
+  b.classList.toggle("on", HS.follow);
+  b.setAttribute("aria-pressed", String(HS.follow));
+  b.title = `View > Follow the DAW Selection (${HS.follow ? "on" : "off"}): the page takes the track and the time range that the DAW has selected. A click turns it ${HS.follow ? "off" : "on"}.`;
+}
+
 function hostSelSetFollow(on) {
   if (!hostMode()) return;
   HS.follow = !!on;
+  hostSelIcon();
   try { window.localStorage.setItem("dsHostFollowSel", on ? "1" : "0"); } catch (e) { /* no storage: the choice lasts for this page */ }
   if (!on) { hostSelClear(); setMsg("the page no longer follows the selection of the DAW"); return; }
   HS.applied = "";
@@ -217,6 +227,14 @@ function hostSelZoom() {
 function hostSelInit() {
   if (!hostMode() || HS.band) return;
   try { HS.follow = window.localStorage.getItem("dsHostFollowSel") !== "0"; } catch (e) { /* no storage */ }
+  const btn = document.createElement("button");   // #743: host mode only; the standalone page has no such element
+  btn.id = "hostFollowSelBtn"; btn.type = "button"; btn.className = "btn icon tgl";
+  btn.innerHTML = '<svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><rect x="0.75" y="0.75" width="14.5" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2"/><path d="M5 4v6.5l1.8-1.6 1.4 2.6 1.2-.6-1.4-2.5H10.5z" fill="currentColor"/></svg>';
+  const menuBtn = document.getElementById("hostMenuBtn"), top = document.getElementById("topbar");
+  top.insertBefore(btn, menuBtn ? menuBtn.nextSibling : top.firstChild);
+  btn.onclick = () => hostSelSetFollow(!HS.follow);
+  HS.btn = btn;
+  hostSelIcon();
   const band = document.createElement("div");
   band.id = "hostRange"; band.title = "The time range that the DAW has selected (not the selection of this page)";
   band.setAttribute("aria-label", "DAW time range");
