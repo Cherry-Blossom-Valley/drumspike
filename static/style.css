@@ -46,6 +46,7 @@ body {
 body:not(.host) .zoomBtns { display: none; }   /* #688: the Zoom select is the one zoom control of the standalone page; the buttons are for host mode, where #689 hides the select */
 .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px;
+  font-family: inherit; line-height: 14px;   /* #730: the page font stack, not the UA form-control font; a fixed line box, so the row height does not depend on the host's font metrics */
   transition: box-shadow .3s, border-color .3s; }
 @keyframes btnflash { 0% { box-shadow: 0 0 0 4px rgba(77,163,255,0.55); border-color: var(--accent); } 100% { box-shadow: 0 0 0 0 rgba(77,163,255,0); } }
 .btn.flash { animation: btnflash .45s ease-out; }
@@ -404,7 +405,12 @@ body.host.hostLow .empty-state.hostEmpty { padding: 12px 24px; }
 #esRecentClear[hidden] { display: none; }
 
 /* P3-14e: icon toggles, the zoom dropdown, the track header context menu */
-.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; }
+.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; font-family: inherit; line-height: 14px; height: 24px; }
+/* #730: a glyph button (an arrow, an emoji) took its height from the fallback font of the glyph: 30, 32, 28.8 or 27 px by host. These are the heights that the macOS page had, so the top bar row (32 px) is the same on every host. */
+#addTracksBtn, #exportAllBtn { height: 30px; }
+#clickBtn { height: 32px; }
+#snapTgl { height: 28.8px; }
+#followBtn { height: 27px; }
 .btn.tgl { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .btn.tgl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .btn.tgl:has(input:checked), .btn.tgl.on { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
