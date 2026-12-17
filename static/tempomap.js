@@ -16,9 +16,14 @@
    the default map). The rulers are 2D canvases drawn by drawRuler (the same x scale as the time ruler) and move with the
    follow strip like it. Double-click a ruler: add a step or a change (at the nearest beat, or bar), or edit the value in
    place; click a value and press Delete: remove it. */
+function tmColors0() {   /* #717: the tokens with the last literal as the fallback; outside the frame: getComputedStyle is a layout read */
+  const cs = getComputedStyle(document.documentElement), get = (n, d) => cs.getPropertyValue(n).trim() || d;
+  return { bar: get("--grid-bar", "rgba(138,147,163,0.34)"), beat: get("--grid-beat", "rgba(138,147,163,0.14)"), sub: get("--grid-sub", "rgba(138,147,163,0.07)"),
+    text: get("--text", "#cdd3de"), dim: get("--dim", "#7d8593"), accent: get("--accent", "#4da3ff"), line: get("--line", "#2c313c"), marker: get("--marker", "#ff9f43") };
+}
 const TM = { map: null, isDefault: true, host: false, grid: null, gridOn: false, vis: { tempo: false, meter: false, beats: false, markers: false }, cans: null,
   ui: { tempo: null, meter: null, beats: null, markers: null, grid: null }, sel: null, edit: null, chain: Promise.resolve(), pending: 0, mk: {}, widths: new Map(), mctx: null,
-  col: { bar: "rgba(138,147,163,0.34)", beat: "rgba(138,147,163,0.14)", sub: "rgba(138,147,163,0.07)", text: "#cdd3de", dim: "#7d8593", accent: "#4da3ff", line: "#2c313c", marker: "#ff9f43" } };
+  col: tmColors0() };
 const TM_KINDS = ["tempo", "meter", "beats", "markers"], TM_H = 18;
 const TM_SETTING = { tempo: "ruler_tempo", meter: "ruler_meter", beats: "ruler_beats", markers: "ruler_markers", grid: "grid_lines" };
 const TM_NAME = { tempo: "Tempo ruler", meter: "Meter ruler", beats: "Bars|Beats ruler", markers: "Markers ruler", grid: "Bar and beat grid" };
@@ -30,9 +35,7 @@ function tmShown(k) {   // P4-29: no saved choice = shown (the map rulers also w
 function tmBpmText(b) { return String(Math.round(b * 100) / 100); }   // 94.99999208 shows as 95; the map keeps the exact value
 const tmMeterText = m => `${m[0]}/${m[1]}`;
 function tmColors() {   // outside the frame: getComputedStyle is a layout read
-  const cs = getComputedStyle(document.documentElement), get = (n, d) => cs.getPropertyValue(n).trim() || d;
-  TM.col = { bar: get("--grid-bar", TM.col.bar), beat: get("--grid-beat", TM.col.beat), sub: get("--grid-sub", TM.col.sub), text: get("--text", TM.col.text), dim: get("--dim", TM.col.dim),
-    accent: get("--accent", TM.col.accent), line: get("--line", TM.col.line), marker: get("--marker", TM.col.marker) };
+  TM.col = tmColors0();
 }
 function tmInit() {   // at boot: the canvases and the events of the rulers
   if (TM.cans) return;
@@ -240,6 +243,7 @@ function drawMarkerRuler(kind, c) {
   for (const it of mk) {
     const x = Math.round(tToX(it.t, W)) + 0.5;
     if (x > W) break;
+    if (x < 0) continue;   // #707: a marker left of the view has no line to show and its label would be cut at the edge: the carry label below says its value
     const on = it.id === selId;
     ctx.strokeStyle = on ? col.accent : (kind === "markers" ? col.marker : col.dim);
     ctx.fillStyle = on ? col.accent : col.text;
@@ -247,7 +251,7 @@ function drawMarkerRuler(kind, c) {
     if (kind === "markers") {   // a flag: the marker's note, or its number
       ctx.beginPath(); ctx.moveTo(x, 2); ctx.lineTo(x + 5, 2); ctx.stroke();
     }
-    ctx.fillText(it.text, x + 4, H / 2);
+    if (x + 4 + tmTextW(it.text) <= W) ctx.fillText(it.text, x + 4, H / 2);   // #707: no label cut by the right edge
   }
   /* #150: the value in force at the left edge of each view the canvas draws. One view: the label at x 3. Under the
      follow strip the canvas holds two views (spApply, SP.drawing): a label only at x 3 would glide off-screen with
@@ -295,7 +299,7 @@ function drawBeatsRuler(c) {
   ctx.strokeStyle = col.dim; ctx.beginPath();
   for (const x of bigs) { ctx.moveTo(x, 2); ctx.lineTo(x, H); }
   ctx.stroke();
-  for (const [x, text, dim] of labels) { ctx.fillStyle = dim ? col.dim : col.text; ctx.fillText(text, x + 4, H / 2); }
+  for (const [x, text, dim] of labels) { if (x < 0 || x + 4 + tmTextW(text) > W) continue; ctx.fillStyle = dim ? col.dim : col.text; ctx.fillText(text, x + 4, H / 2); }   // #707: a label cut by an edge is not drawn
   const x1 = Math.round(tToX(g.bars[0], W)) + 0.5;   // P4-39d: the bar-1 marker (drag it, or double-click it for its time)
   if (x1 >= 0 && x1 <= W) { ctx.strokeStyle = col.accent; ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, H); ctx.stroke(); }
 }

@@ -4,6 +4,10 @@
    shell.js and before app.js. The names stay top-level bindings (page globals): the e2e tests read MT. */
 "use strict";
 
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const MX_CSS = getComputedStyle(document.documentElement);
+const MX_WARN = MX_CSS.getPropertyValue("--warn").trim() || "#e8c547";
+
 /* ---------------- mixer: volume, pan and meters per track; master fader and meter (P3-16) ----------------
    Pro Tools style. Volume -inf to +12 dB (the fader position follows VOL_TAPER: 0 dB at 3/4), pan -1 (left) to
    +1 (right); both are kept in the project (track_set_mix, marks it dirty). The master volume is kept in the app
@@ -185,7 +189,7 @@ function meterGrad(m) {   // the level gradient of the CSS look, as an offscreen
   const w = m.w, h = m.horizontal ? Math.max(1, Math.floor(m.h / 2)) : m.h;
   off.width = Math.max(1, w); off.height = Math.max(1, h);
   const g = m.horizontal ? ctx.createLinearGradient(0, 0, w, 0) : ctx.createLinearGradient(0, h, 0, 0);
-  g.addColorStop(0, "#2fbf5b"); g.addColorStop(0.7, "#2fbf5b"); g.addColorStop(0.88, "#e8c547"); g.addColorStop(1, "#ff4b4b");
+  g.addColorStop(0, "#2fbf5b"); g.addColorStop(0.7, "#2fbf5b"); g.addColorStop(0.88, MX_WARN); g.addColorStop(1, "#ff4b4b");
   ctx.fillStyle = g; ctx.fillRect(0, 0, off.width, off.height);
   return off;
 }

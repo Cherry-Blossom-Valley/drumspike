@@ -78,7 +78,7 @@ of the commands of the system, which the user expects to work in any app:
 The match is exact: Shift+Cmd+Q (log out) is not on the list and stays in the plugin. Keys that
 the system takes before the application (Cmd+Tab, Cmd+Space, the screenshot keys) never reach the
 plugin and are not a question. Cmd+W (close) is not on the list: it is a command of the host on
-its own windows and sessions, and the page has its own key for it.
+its own windows and sessions, and the page has its own key for it (since #726 it goes to the host, as any key that the page has no command for).
 
 The space bar is NOT on the list. It plays and stops the host through the page: the page takes the
 key (its play command calls `B.hostTransport.play` or `stop` of #554), and the key does not reach
@@ -191,6 +191,34 @@ focus outside the plugin. Not tested: dead keys, the accent menu of a held key, 
 is taken by the plugin while it has the focus. Tab can move the first responder to the host when the host recalculates its
 key view loop: the keys then follow the first responder, which is the host's, and there is no data risk. Option keys that type characters (the German at sign, brackets) go to the text field of
 the page: the stage types Option+L, Option+5 and Option+6 into the field.
+
+## Keys that no command of the page has go to the host (#726)
+
+M1b12 took every key, so a DAW key that the page did not use (record, save, the DAW's undo) was dead until the
+user clicked outside the plugin. #726 changes the rule: while the plugin has the focus, a key goes on to the host when
+no command of the page has it in host mode and no text field or dialog of the page has the focus. A role model (Melodyne)
+works the same way.
+
+The decision is synchronous in the key monitor, so the page tells the plugin in advance (`editor/keys.js`, `publish`):
+POST `/__ds/keys` with `{seq, capture, combos}`. `combos` is the table of host mode (`DSKeys.keysOf` of every command that
+`hostOwned` does not take), with the forms that `DSKeys.find` also tries (Control for Cmd, a numpad key for its main key).
+`capture` is true while a text field (`editable`) has the focus or a dialog (`.modal:not(.hidden)`) is open. The page posts
+when the state changes (focus events, a timer of 250 ms for a preset change or a dialog); posts go one at a time and the
+plugin drops an older `seq`. In `keys.rs` `host_key` decides: a system key, or a key that `page_owns` says the page does not
+own. `page_key_name` writes the event in the notation of `static/keymap.js`. The keys of the page's own navigation (Space,
+Return, Tab, Escape, Delete, Backspace, the arrows, with no Command, Control or Option) stay with the page without a table
+entry; a key with no name in the notation (a function key, `*`) has no command of the page and goes to the host.
+
+The same decision runs in the three places that held the system list: the monitor, `performKeyEquivalent:` of the shield and the
+test for a menu action. The shield also lets a key down of such a key go up the chain (`super keyDown:`), so a host view
+above the plugin gets a plain key. The key up of a passed key follows the old rule (a key up whose down the plugin did not take
+goes to the host).
+
+Safe side: until the page has posted, after the editor closes or opens again, and when the page cannot post, the plugin
+takes every key (the rule of M1b12). Open points: the post is asynchronous, so a key typed in the same millisecond as
+the click into a text field can reach the host; a layout whose Option+letter gives another character than the physical key
+may name the key differently than the page. Cmd+W (close), no longer in the plugin's hands, now goes to the host as any key with no page command.
+The fault run `no-page-keys` turns the new rule off, `no-key-publish` stops the page from posting.
 
 ### The text for an absent command
 

@@ -106,7 +106,7 @@ function rqSelect(p) {   // select a queue item, put the playhead on it and scro
 /* #697: the look and the counter. A doubtful hit that no one confirmed draws dashed with a hollow diamond (wave.js, rqState);
    Y (reviewOk) confirms the selected one and selects the next. #706: a confirmation is the hit's own mark `reviewed` (the service's
    `review` op), so it is saved with the project and the plugin's document data; a move, a velocity edit or a restore takes it off
-   (edit.rs), and the undo's `was` brings it back. It changes no detection result and no exported byte.
+   (edit.rs), and the undo's `was` brings it back. #713: one confirmation is one undo step (edit.js, type "review"). It changes no detection result and no exported byte.
    The ratings come from the same service answer as the queue; a track with unrated hits is asked once from the draw. */
 RQ.busy = {}; RQ.cool = {}; RQ.timer = 0;
 function rqIsOk(n, e) { return e.reviewed === true; }
@@ -156,9 +156,13 @@ async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the n
   const at = cur ? q.findIndex(p => p.e === cur) : -1;
   if (at >= 0) {
     if (trainingOn()) await confirmHit();   // #354: Training Mode also logs the review
-    const trk = q[at].track, id = cur.id;
+    const trk = q[at].track, id = cur.id, t = cur.t;
     if (followerLocked(trk)) return;
-    const done = await edCall(trk, evs => { const j = edIndex(evs, id); return j < 0 ? null : { ops: [{ op: "review", index: j, reviewed: true }], sel: id }; });   // #706: no undo step; the project is dirty
+    const done = await edCall(trk, evs => {
+      const j = edIndex(evs, id);
+      if (j < 0 || evs[j].reviewed) return null;   // #713: a second Y before the first answer makes no second step
+      return { ops: [{ op: "review", index: j, reviewed: true }], sel: id, step: { type: "review", track: trk, id, t } };
+    });
     if (!done) return;
     drawHits(HT.on() ? HT.homeFor(q[at].track) : q[at].track);
     q = await rqQueue();

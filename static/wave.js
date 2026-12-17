@@ -6,6 +6,13 @@
    ?v= of app.js's own script tag at load, and that tag is not in the DOM while this file runs. */
 "use strict";
 
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (a draw never reads a
+   computed style, P3-14d). --well is read again when the token changes on the page (the observer runs outside a frame). */
+const WV_CSS = getComputedStyle(document.documentElement), wvTok = (n, d) => WV_CSS.getPropertyValue(n).trim() || d;
+const WV_DIM = wvTok("--dim", "#7d8593"), WV_LINE = wvTok("--line", "#2c313c"), WV_TEXT = wvTok("--text", "#cdd3de");
+let WV_WELL = wvTok("--well", "#11141a");
+new MutationObserver(() => { WV_WELL = ""; }).observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+
 function pickLevel(p, spp) {
   /* finest pyramid level whose bucket is not coarser than one pixel */
   const levels = Object.keys(p.levels).map(Number).sort((a,b)=>a-b);
@@ -276,7 +283,7 @@ function drawWave(canvas, name) {
   const gen = canvas._gen = (canvas._gen || 0) + 1;   // P4-26: a draw that waits for its samples is dropped when a newer draw of this lane came meanwhile
   ctx.clearRect(0,0,W,H);
   ctx.fillStyle = "#101318"; ctx.fillRect(0,0,W,H);
-  if (!p) { ctx.fillStyle = "#7d8593"; ctx.fillText(S.peakErr[name] ? `cannot draw this track: ${S.peakErr[name]}` : "no peaks — re-analyze", 10, 20); return; }
+  if (!p) { ctx.fillStyle = WV_DIM; ctx.fillText(S.peakErr[name] ? `cannot draw this track: ${S.peakErr[name]}` : "no peaks — re-analyze", 10, 20); return; }
   if (p.tiles) { ensureArrays(name); return; }   // P3-6b: the page holds the tiles in the engine only; the 2D path loads the arrays
   const sr = p.sr, span0 = S.view.t0*sr, spanS = viewDur()*sr, span1 = span0+spanS;   // P4-1b fix: the span of viewDur
   const mid = H/2, color = trackColor(name);
@@ -344,7 +351,7 @@ function drawSpike(canvas, name) {
   const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
   ctx.clearRect(0,0,W,H);
   ctx.fillStyle = trackColor(name) + "0d"; ctx.fillRect(0,0,W,H);
-  ctx.strokeStyle = "#2c313c"; ctx.beginPath(); ctx.moveTo(0,H-0.5); ctx.lineTo(W,H-0.5); ctx.stroke();
+  ctx.strokeStyle = WV_LINE; ctx.beginPath(); ctx.moveTo(0,H-0.5); ctx.lineTo(W,H-0.5); ctx.stroke();
   drawEventLines(canvas, name);
 }
 
@@ -365,6 +372,10 @@ function hitsIn(evs, t0, t1, skip) {
   return out;
 }
 function dragSkip(name) { return hitDrag && hitDrag.track === name ? hitDrag.index : -1; }
+/* #716: the drag of a selected set shows its hits shifted by dt (page time); the stored hits and their order stay as they are until release.
+   {dt, ids: Map source -> Set of hit ids}. The hit search widens by |dt|, so a hit that moves into the view is found. */
+let setDrag = null;
+const sdOff = (src, id) => setDrag && setDrag.ids.has(src) && setDrag.ids.get(src).has(id) ? setDrag.dt : 0;
 /* Event lines drawn through BOTH lanes: handle in spike lane, continuation in wave lane. */
 let DOUBT_COLOR = null;   // #697: read from --warn at the first draw (app.js defines CSS_TOKEN after this file)
 function drawEventLines(canvas, name) {
@@ -386,11 +397,12 @@ function drawEventLines(canvas, name) {
   let unrated = null;
   let sel = null;
   const hv = hsetValid(), setXs = [];   // #698: the hits of a box selection
-  const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad, S.view.t1 + pad, hitDrag)
-    : hitsIn(events, S.view.t0 - pad, S.view.t1 + pad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
+  const sdPad = setDrag ? Math.abs(setDrag.dt) : 0;
+  const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad - sdPad, S.view.t1 + pad + sdPad, hitDrag)
+    : hitsIn(events, S.view.t0 - pad - sdPad, S.view.t1 + pad + sdPad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
   for (const h of refs) {
     const evs = S.events[h.src] || events, ev = evs[h.i], src = h.src, i = h.i;
-    const x = Math.round(tToX(h.t, W)) + 0.5;
+    const x = Math.round(tToX(h.t + sdOff(src, ev.id), W)) + 0.5;
     if (x < -5 || x > W+5) continue;
     const t0 = ev.t;
     const pv = lnPreview(src, ev);   // P4-6c: a threshold drag shows the grey of the live threshold
@@ -402,7 +414,7 @@ function drawEventLines(canvas, name) {
     const lnNot = lnNotOf(src);
     if (rq === "doubt") { doubts.push(x); continue; }
     const notTint = !evGrey && lnNot && lnNot.length && lnNear(lnNot, t0);   // marked "not", still in the output (filter off, or an edited hit)
-    const c = evGrey ? HG_GREY : notTint ? LN_NOT_TINT : (isManual(ev) || ev.edited) ? MANUAL_COLOR : (isSpike ? color : "#cdd3de");   // P4-3: a cut hit is grey; P4-6c: so is a hit the Learn filter took out; a "not" example still in the output is tinted; P4-40f: a hand velocity keeps the manual colour
+    const c = evGrey ? HG_GREY : notTint ? LN_NOT_TINT : (isManual(ev) || ev.edited) ? MANUAL_COLOR : (isSpike ? color : WV_TEXT);   // P4-3: a cut hit is grey; P4-6c: so is a hit the Learn filter took out; a "not" example still in the output is tinted; P4-40f: a hand velocity keeps the manual colour
     (groups.get(c) || groups.set(c, []).get(c)).push(x);
   }
   const gone = clips ? HT.mapTimes(clips, HG.ghosts) : HG.ghosts[name];   // P4-3: while the Sensitivity moves, the hits that go stay as grey lines
@@ -445,7 +457,7 @@ function drawEventLines(canvas, name) {
         ctx.beginPath(); ctx.arc(sel.x, 3.5, 7, 0, 2 * Math.PI); ctx.stroke();
         ctx.font = "9px sans-serif";
         hitLabelPlate(ctx, `${selNo(sel)} · deactivated`, sel.x + 5, 9);
-        ctx.fillStyle = "#cdd3de";
+        ctx.fillStyle = WV_TEXT;
         ctx.fillText(`${selNo(sel)} · deactivated`, sel.x+5, 9);
       }
     } else {
@@ -518,6 +530,6 @@ async function fetchWindow(name, start, end) {
 /* #655: the flag of the selected hit in the lane says the number of the status line (in a DAW: the rule of the DAW track, hitNo), a hit that is in no clip says "-". */
 function hitLabelPlate(ctx, text, x, y) {   // #689: the number of the selected hit sits on a plate in the lane colour, so the line of the next hit does not strike it through
   const w = Math.ceil(ctx.measureText(text).width);
-  ctx.globalAlpha = 1; ctx.fillStyle = "#11141a"; ctx.fillRect(x - 2, y - 9, w + 4, 12);   // the --well colour, a literal: a draw reads no computed style (test_inspector: no layout read in a frame)
+  ctx.globalAlpha = 1; ctx.fillStyle = WV_WELL || (WV_WELL = wvTok("--well", "#11141a")); ctx.fillRect(x - 2, y - 9, w + 4, 12);   // the --well token (#717); the literal is only the fallback
 }
 function selNo(sel) { return sel.no === undefined ? `${sel.i + 1}/${sel.n}` : sel.no === "not in the song" ? "-" : sel.no; }
