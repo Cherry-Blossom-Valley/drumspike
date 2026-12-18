@@ -14,6 +14,8 @@
 //! `--restore-archive <file>` (#568): the host holds the archive and restores it into the
 //! document (after the sources are added, before the editor opens) — the copies of the document
 //! data are set and the apply of the worker races the page of the editor.
+//! `--restore-first` (#767, with `--restore-archive`): the sources are added with no request and the archive is restored at once, as a
+//! DAW opens a saved project: no analysis ran in this process, so what the page shows comes from the archive alone.
 //! `--store-at-edit <file>`: the archive is stored the moment the page's edit report arrives
 //! (modes `edit`, `edit-destroy`, `edit-region`); `edit-destroy` then closes the editor and the
 //! document at once. `edit-region`: after the edit the host trims the region of the edited
@@ -773,6 +775,7 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     // `doc-archive-document-pending`): the copies of the document data are set before the page
     // of the editor boots, so its record races the apply of the worker
     let restore_archive = args_value(rest, "--restore-archive");
+    let restore_first = arg_flag(rest, "--restore-first");
     let no_ara = arg_flag(rest, "--no-ara");
     let late_files = args_list(rest, "--late-files");
     let wait_sync = arg_flag(rest, "--wait-sync");
@@ -988,7 +991,16 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 return 2;
             }
         };
-        if !files.is_empty() && mode != "open-first" {
+        if restore_first && restore_archive.is_some() && !files.is_empty() {
+            // #767: a saved project is opened: the sources are there, the archive is restored, nothing is requested
+            match doc.add_only(files, "editor") {
+                Ok((pairs, _)) => doc.pairs.extend(pairs),
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            }
+        } else if !files.is_empty() && mode != "open-first" {
             if let Err(e) = doc.add_and_analyse(files, "editor") {
                 eprintln!("{e}");
                 return 2;
@@ -1136,13 +1148,15 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         let mut window_visible = false;
         let ready_limit = Duration::from_secs(25);
         // mode `deliver` (M1c3) waits for the first use of the wav kinds, an edit and the files after it: minutes, not one
-        let phase_limit = Duration::from_secs(if mode == "deliver" || mode == "exportrows" || mode == "compare" {
-            300
-        } else if mode == "firstopen" {
-            150
-        } else {
-            60
-        });
+        let phase_limit = Duration::from_secs(
+            if mode == "deliver" || mode == "exportrows" || mode == "compare" || mode == "compare-restore" {
+                300
+            } else if mode == "firstopen" {
+                150
+            } else {
+                60
+            },
+        );
         // #599 (mode deliver, `--arg close`): round 1 is the ordinary driver run; the host then closes the editor, watches the prepared folder until the
         // audio sets are gone, opens the editor again (round 2) and watches until they are back. It prints the rows `prepared_watch`.
         let close_arg = args_value(rest, "--arg");
@@ -1180,7 +1194,7 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             let want_kind: Option<&str> = match mode.as_str() {
                 "keys" | "focus" | "resize" | "measure" | "shell" | "analyse" | "bigpost" | "refuse" | "transport"
                 | "playback" | "hit" | "menu" | "geometry" | "hostkeys" | "delivery" | "selection" | "exportdialog"
-                | "deliver" | "exportrows" | "noara" | "compare" => Some(mode.as_str()),
+                | "deliver" | "exportrows" | "noara" | "compare" | "compare-restore" => Some(mode.as_str()),
                 // the edit mode ends with the event report that follows the edit report
                 "edit" => Some("edit-events"),
                 // #568: the mode ends at the report that the page job was started (the editor
