@@ -93,6 +93,8 @@ function exWait(p) {
   });
 }
 const exPlural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/* audit 7 (#763): the standalone destination field shows the folder name; the full path stays in the tooltip (line 128) */
+const exFolderName = p => { const s = String(p || "").split(/[\\/]/).filter(Boolean); return s.length ? s[s.length - 1] : ""; };
 /* #575: in a DAW the destination row is collapsed: the files go to the cache folder of the document and the user drags them, so the folder is
    rarely the point. One click on the button opens the row (the folder, Choose, Reset). A folder that was chosen, or a note about the folder,
    keeps the row open. Once the user opened the row (the button, Choose or Reset) it stays open until the dialog closes: a Reset
@@ -125,14 +127,17 @@ function exRender() {   // the controls from EX; the Export button and the tiles
   $("#exComp").closest(".exRow").title = cal.length ? `The MIDI notes of ${cal.map(trackLabel).join(", ")} move by the sampler offset (the aligned attack minus the offset)` : "No track has a sampler calibration yet (Inspector > Layer > Calibration MIDI…)";
   for (const id of ["#exModeTrack", "#exModeSingle"]) { $(id).disabled = !EX.midi; $(id).closest(".exRow").classList.toggle("off", !EX.midi); }
   if (hostMode()) exHostModeText();
-  $("#exDest").value = EX.dest; $("#exDest").title = EX.dest;
+  $("#exDest").value = hostMode() ? EX.dest : exFolderName(EX.dest);   // audit 7: the folder name; the full path in the tooltip
+  $("#exDest").title = EX.dest;
   $("#exReset").disabled = EX.dest === EX.def;
   let problem = EX.destNote;
   if (!EX.midi && !EX.spikes) problem = "Choose at least one format.";
   else if (!names.length) problem = problem || "No track to export: every track in this choice is offline or has no hits.";
   $("#exProblem").textContent = problem;
   $("#exReplace").textContent = !names.length || !exFormats().length || !EX.destOk ? "" :
-    EX.replace ? `${exPlural(EX.replace, "file", "files")} will be replaced` : "No file will be replaced.";
+    EX.replace ? `${exPlural(EX.replace, "file", "files")} will be replaced` : hostMode() ? "No file will be replaced." : "";
+  /* audit 7: the notes block shows only when it says something: files will be replaced, a problem, or a result */
+  if (!hostMode()) $("#exNotes").classList.toggle("hidden", !EX.replace && !problem && $("#exResult").classList.contains("hidden"));
   $("#exGo").disabled = EX.busy || !names.length || !exFormats().length || !EX.destOk;
   for (const k of ["midi", "spikes"]) {
     const t = $(k === "midi" ? "#exDragMidi" : "#exDragSpikes");
@@ -141,7 +146,7 @@ function exRender() {   // the controls from EX; the Export button and the tiles
     if (hostMode()) { exHostDragHint(); exHostTile(t, k, names.length); continue; }
     const files = EX.drag[k];
     t.dataset.state = !names.length || !EX.midi && !EX.spikes ? "disabled" : EX.drag.failed ? "error" : files ? "ready" : "preparing";
-    t.querySelector(".exDragN").textContent = t.dataset.state === "preparing" ? "preparing…" : files ? exPlural(files.length, "file", "files") : "";
+    t.querySelector(".exDragN").textContent = t.dataset.state === "preparing" ? "" : files ? exPlural(files.length, "file", "files") : "";   // audit 7: preparing shows the busy icon, no text
     if (hostMode()) {   // #579: a tile that cannot prepare shows the reason; it never stays at "preparing…"
       const why = t.dataset.state === "error" ? `error: ${EX.drag.why || "the files could not be prepared"}` : "";
       if (why) t.querySelector(".exDragN").textContent = why.length > 60 ? why.slice(0, 57) + "…" : why;
