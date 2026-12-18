@@ -100,7 +100,7 @@ def test_the_key_dot_in_a_text_field_does_not_swap_the_counters(app, make_projec
 
 def fields(page):
     return page.evaluate("""() => ({
-      empty: !document.querySelector('#ilEmpty').classList.contains('hidden'),
+      empty: document.querySelector('#ilFields').classList.contains('hidden'),
       track: document.querySelector('#ilTrack').textContent, index: document.querySelector('#ilIndex').textContent,
       time: document.querySelector('#ilTime').textContent, sample: document.querySelector('#ilSample').value,
       vel: document.querySelector('#ilVel').value, origin: document.querySelector('#ilOrigin').textContent,
@@ -110,8 +110,8 @@ def fields(page):
 def test_the_info_line_shows_a_detected_a_moved_and_an_added_hit_and_stays_fixed(app, make_project, tmp_path):
     ev = [{"t": i / SR, "v": 90 + n, "id": f"k{n}"} for n, i in enumerate(IDX)]
     open_project(app, build(make_project, tmp_path, events={"Kick In": ev}))
-    expect(app.locator("#infoLine")).to_be_visible()
-    expect(app.locator("#ilEmpty")).to_contain_text("No hit selected")
+    expect(app.locator("#infoLine")).to_be_attached()
+    assert app.locator("#infoLine").inner_text().strip() == ""      # #762: no selection, no text
     expect(app.locator("#ilFields")).to_be_hidden()
     expect(app.locator("#stSel")).to_have_text("no selection")
     top = app.evaluate("() => [document.querySelector('#lanesScroll').getBoundingClientRect().top, document.querySelector('#infoLine').getBoundingClientRect().height]")
@@ -141,8 +141,8 @@ def test_the_info_line_shows_a_detected_a_moved_and_an_added_hit_and_stays_fixed
     f = fields(app)
     assert (f["index"], f["sample"], f["vel"], f["offset"], f["time"]) == ("4/4", str(3 * SR), "100", "-", "3.000000 s")
     expect(app.locator("#stSel")).to_have_text("Kick In: hit 4/4")
-    app.keyboard.press("Escape")                                    # deselect: the empty text again, same height
-    expect(app.locator("#ilEmpty")).to_be_visible()
+    app.keyboard.press("Escape")                                    # deselect: no text again, same height
+    expect(app.locator("#ilFields")).to_be_hidden()
     assert app.evaluate("() => [document.querySelector('#lanesScroll').getBoundingClientRect().top, document.querySelector('#infoLine').getBoundingClientRect().height]") == top
 
 
@@ -221,24 +221,21 @@ def test_return_applies_escape_cancels_and_a_bad_value_is_refused(app, make_proj
 def test_the_info_line_is_shown_and_hidden_by_menu_and_key_and_the_state_is_kept(app, make_project):
     open_project(app, make_project())
     box = app.locator("#infoLine")
-    expect(box).to_be_visible()
+    shown = re.compile(r"^(?!.*\bhidden\b).*$")                     # #762: the line is in the status bar and empty without a hit, so the class says "shown"
+    expect(box).to_have_class(shown)
     assert state(app)["infoLine"] is True
-    h0 = app.evaluate("() => document.querySelector('#lanesScroll').getBoundingClientRect().height")
     menu(app, "info_line")                                          # the menu item hides it
-    expect(box).to_be_hidden()
+    expect(box).to_have_class(re.compile(r"\bhidden\b"))
     assert state(app)["infoLine"] is False
-    app.wait_for_function("h => document.querySelector('#lanesScroll').getBoundingClientRect().height > h", arg=h0)   # the lanes use the room
-    assert app.evaluate("() => GEO.scH") > h0 - 1                    # and the geometry (ResizeObserver) knows
     app.reload()                                                    # kept in the app settings
     app.wait_for_function("() => typeof S !== 'undefined' && S.loaded > 0")
-    expect(box).to_be_hidden()
+    expect(box).to_have_class(re.compile(r"\bhidden\b"))
     app.keyboard.press("Control+i")                                 # the key (Cmd+I in the app; the page maps Control to Cmd)
-    expect(box).to_be_visible()
+    expect(box).to_have_class(shown)
     assert state(app)["infoLine"] is True
-    app.wait_for_function("h => Math.abs(document.querySelector('#lanesScroll').getBoundingClientRect().height - h) < 1", arg=h0)
     app.reload()
     app.wait_for_function("() => typeof S !== 'undefined' && S.loaded > 0")
-    expect(box).to_be_visible()
+    expect(box).to_have_class(shown)
     assert app.evaluate("() => JSON.parse(localStorage.getItem('dsg_settings')).ui.infoLine") is True
 
 
@@ -276,8 +273,8 @@ def test_an_info_line_with_a_selected_hit_forces_no_layout_in_the_frames(app, ma
 def test_undo_and_redo_keep_the_info_line_on_its_hit(app, make_project, tmp_path):
     open_project(app, build(make_project, tmp_path, events={"Kick In": exact_events()}))
     app.keyboard.press("Tab"); app.keyboard.press("Tab")
-    app.keyboard.press("Delete")                                    # the hit goes: the empty text
-    expect(app.locator("#ilEmpty")).to_be_visible()
+    app.keyboard.press("Delete")                                    # the hit goes: the fields go, nothing takes their place
+    expect(app.locator("#ilFields")).to_be_hidden()
     app.keyboard.press("Control+z")                                 # it comes back and is selected again
     expect(app.locator("#ilFields")).to_be_visible()
     expect(app.locator("#ilIndex")).to_have_text("2/3")

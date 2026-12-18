@@ -70,7 +70,7 @@ def test_standalone_fixed_rows_are_as_before(app, make_project, width):
 
 # measured on main before the change (top bar, info line, status bar), in CSS px
 # #689 round 2: the standalone toolbar is one row down to 900 px (1000 px was two rows, 83; Feedback wrapped alone at 1024) and tighter under 1100 px (45)
-STANDALONE = {1000: (41, 26, 26.390625), 1100: (41, 26, 26.390625), 1500: (45, 26, 26.390625), 1890: (45, 26, 26.390625)}   # #735: the top bar is 4 px shorter: one control height of 28 px (the tallest was 32)
+STANDALONE = {1000: (41, 0, 26.390625), 1100: (41, 0, 26.390625), 1500: (45, 0, 26.390625), 1890: (45, 0, 26.390625)}   # #735: the top bar is 4 px shorter: one control height of 28 px (the tallest was 32); #762: the info line is in the status bar, its own row (26 px) is gone
 
 
 
@@ -93,6 +93,6 @@ def test_the_info_line_shares_the_status_bar_and_shows_the_hit(host_app, make_pr
     host_app.set_viewport_size({"width": 1600, "height": 800})
 
 
-def test_standalone_keeps_the_info_line_in_its_own_row(app, make_project):
-    open_project(app, make_project(tracks=FOUR, seconds=6.0))
-    assert app.evaluate("() => document.querySelector('#infoLine').parentElement === document.body") is True
+def test_standalone_puts_the_info_line_in_the_status_bar_too(app, make_project):
+    open_project(app, make_project(tracks=FOUR, seconds=6.0))   # #762
+    assert app.evaluate("() => document.querySelector('#infoLine').parentElement.id") == "statusbar"

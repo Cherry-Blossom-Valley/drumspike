@@ -138,9 +138,8 @@ function drawInfo() {
   const selText = lnSelText(), selEl = $("#ilSel");   // P4-6a: the range selection and its hit count
   ilSet("ilSel", selText); if (selEl.classList.contains("hidden") === !!selText) selEl.classList.toggle("hidden", !selText);
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
-  const f = $("#ilFields"), empty = $("#ilEmpty");
+  const f = $("#ilFields");   // #762: no hit selected shows nothing (no "No hit selected" row)
   if (f.classList.contains("hidden") !== !e) f.classList.toggle("hidden", !e);
-  if (empty.classList.contains("hidden") !== !!e) empty.classList.toggle("hidden", !!e);
   if (!e) return;
   const tr = S.tracks[S.sel.track], sr = tr.sr, o = hitOrigin(e, sr);
   ilSet("ilTrack", trackLabel(S.sel.track));   // #575: a DAW shows the name of the DAW track
