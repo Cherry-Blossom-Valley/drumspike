@@ -51,6 +51,27 @@
     try { fetch("http://127.0.0.1:9/x").catch(function () {}); } catch (e) { /* refused */ }
   }
 
+  /* #747 (mode noara): the editor of an instance with no ARA document. The page must show the one line with the how-to in its tooltip and no
+     Add Tracks, Analyze or Export control; the report says what the page shows (found false: the page never told it). */
+  async function noaraRun() {
+    var t0 = performance.now(), el = null;
+    while (performance.now() - t0 < 12000) {
+      el = document.getElementById("noAraLine");
+      if (el) break;
+      await new Promise(function (r) { setTimeout(r, 100); });
+    }
+    await new Promise(function (r) { setTimeout(r, 400); });
+    el = document.getElementById("noAraLine");
+    function shown(id) { var e = document.getElementById(id); return !!e && e.getClientRects().length > 0; }
+    var r = el ? el.getBoundingClientRect() : null, tx = el ? el.querySelector(".noAraText") : null;
+    post({ kind: "noara", found: !!el, text: tx ? tx.textContent : "", title: el ? el.title : "", icon: !!(el && el.querySelector("svg")),
+      add: shown("addTracksBtn"), analyze: shown("analyzeAllBtn"), export: shown("exportAllBtn"),
+      inside: !!r && r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight,
+      clipped: !!tx && tx.scrollWidth > tx.clientWidth + 1, hostMode: typeof B !== "undefined" && !!B.hostMode,
+      innerW: window.innerWidth, innerH: window.innerHeight, resources: resources(), violations: violations });
+  }
+  if (T.mode === "noara") noaraRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e) }); });
+
   window.addEventListener("error", function (ev) { post({ kind: "js_error", message: String(ev.message), line: ev.lineno }); });
   whenBooted(async function (loaded) {   // (open-first: the editor opens before any project exists)
     var names = [], rawEvents = {}, n = 0;
