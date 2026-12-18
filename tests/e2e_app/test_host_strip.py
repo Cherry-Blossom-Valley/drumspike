@@ -91,7 +91,7 @@ def test_the_standalone_page_keeps_the_same_controls(app, make_project):
     for sel in HIDDEN:
         assert app.locator(sel).first.is_visible(), sel
     assert app.evaluate("() => document.body.classList.contains('host') || document.body.classList.contains('hostStrip')") is False
-    assert app.locator("#ilEmpty").is_visible() and app.locator("#stSel").text_content() == "no selection" and app.locator("#stSel").is_hidden()   # the texts of the standalone page are as before
+    assert app.locator("#ilFields").is_hidden() and app.locator("#stSel").text_content() == "no selection" and app.locator("#stSel").is_hidden()   # the texts of the standalone page are as before
     assert "(36)" in app.locator('.track[data-name="Kick In"] .tnote').inner_text()
 
 
@@ -126,7 +126,7 @@ def test_the_document_line_is_a_text_of_the_status_bar_and_the_row_texts_are_sho
 
 
 def test_a_selected_hit_shows_hit_time_velocity_and_the_rest_is_the_tooltip(strip):
-    assert strip.locator("#ilEmpty").is_hidden() and strip.locator("#stSel").is_hidden()
+    assert strip.locator("#ilFields").is_hidden() and strip.locator("#stSel").is_hidden()
     strip.evaluate("() => { const n = S.order[0]; S.selTrack = n; S.sel = { track: n, index: 1 }; updateStatus(); }")
     settle(strip)
     assert strip.locator("#stSel").is_hidden(), "the Hit field says it; no second text for the same hit"

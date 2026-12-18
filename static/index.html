@@ -57,23 +57,6 @@
   <button id="feedbackBtn" class="btn" title="Send Feedback (#164): report a bug, an improvement or anything else to the Cherry Blossom Valley feedback gateway. The preview shows exactly what is sent; counts only, never a path.">Feedback</button>
 </header>
 
-<div id="infoLine" class="infoLine" role="group" aria-label="Info line">
-  <span id="ilEmpty" class="ilEmpty" title="Tab: next hit, or click a hit in a spike lane">No hit selected</span>
-  <span id="ilFields" class="ilFields hidden">
-    <span class="ilf"><i>Track</i><b id="ilTrack"></b></span>
-    <span class="ilf"><i>Hit</i><b id="ilIndex"></b></span>
-    <span class="ilf"><i>Time</i><b id="ilTime"></b></span>
-    <label class="ilf"><i>Sample</i><input id="ilSample" class="ilIn" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" title="Sample of the hit. Return: apply (one undo step). Escape: cancel."></label>
-    <label class="ilf"><i>Velocity</i><input id="ilVel" class="ilIn ilInV" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" title="Velocity 1 to 127. Return: apply (one undo step). Escape: cancel."></label>
-    <span class="ilf"><i>Origin</i><b id="ilOrigin"></b></span>
-    <span class="ilf"><i>Offset</i><b id="ilOffset" title="Distance from the detected position, in samples"></b></span>
-    <span class="ilf hidden" id="ilLearnF"><i>Learn</i><b id="ilLearn" title="This hit is an example of the track's Learn marks"></b></span>
-    <span class="ilf hidden" id="ilDoubtF"><i>Doubt</i><b id="ilDoubt" title="Why the review queue (Hits > Next Doubtful Hit, D) counts this hit as doubtful: its confidence (0 to 1, doubtful under 0.5) and the reasons"></b></span>
-    <span class="ilf hidden" id="ilMatchF"><i>Match</i><b id="ilMatch" title="How well the layer's one-shot matches the close mic at this hit (0 to 1, Layer > Measure); uncertain under 0.5; flip: this hit matches better inverted"></b></span>
-  </span>
-  <span id="ilSel" class="ilSel hidden" title="The range selection (drag in a wave lane): K Learn This, Shift+K Not This, Escape clears it"></span>
-</div>
-
 <div id="overviewWrap">
   <canvas id="overview" title="Overview: drag the window to pan, double-click to jump, wheel to zoom"></canvas>
 </div>
@@ -237,8 +220,8 @@
     </div>
     <div class="modal-actions exActions">
       <div id="exDrags" class="exDrags">
-        <div id="exDragMidi" class="exDrag hidden" data-kind="midi" data-state="disabled" title="Drag the exported MIDI into your DAW"><span class="exIcon">♪</span><span class="exDragLbl">Drag MIDI</span><span class="exDragN"></span><span class="exDragW hidden" title="No tempo set: the drag writes the default 120 BPM">120 BPM</span></div>
-        <div id="exDragSpikes" class="exDrag hidden" data-kind="spikes" data-state="disabled" title="Drag the spike WAV files into your DAW"><span class="exIcon">〰</span><span class="exDragLbl">Drag Spikes</span><span class="exDragN"></span></div>
+        <div id="exDragMidi" class="exDrag hidden" data-kind="midi" data-state="disabled" title="Drag the exported MIDI into your DAW"><span class="exIcon">♪</span><span class="exDragLbl">Drag MIDI</span><span class="exDragN"></span><span class="exBusy" aria-hidden="true"></span><span class="exDragW hidden" title="No tempo set: the drag writes the default 120 BPM">120 BPM</span></div>
+        <div id="exDragSpikes" class="exDrag hidden" data-kind="spikes" data-state="disabled" title="Drag the spike WAV files into your DAW"><span class="exIcon">〰</span><span class="exDragLbl">Drag Spikes</span><span class="exDragN"></span><span class="exBusy" aria-hidden="true"></span></div>
       </div>
       <button id="exCancel" class="btn">Cancel</button>
       <button id="exGo" class="btn primary">Export</button>
@@ -435,12 +418,27 @@
   <span id="stSpeed" class="hidden" title="Half-speed playback (Shift+Space): one octave down; Space or Shift+Space stops">half speed</span>
   <span id="stTraining" class="hidden" title="View > Training Mode: every hit move, add, delete and Learn mark is logged with its audio context"></span>
   <span id="stReview" class="hidden" title="Doubtful hits reviewed / found. Y confirms the selected one and goes to the next; D and Shift+D step"></span>   <!-- #697 -->
+  <div id="infoLine" class="infoLine" role="group" aria-label="Info line">   <!-- #762: in the status bar; empty while no hit is selected -->
+  <span id="ilFields" class="ilFields hidden">
+    <span class="ilf"><i>Track</i><b id="ilTrack"></b></span>
+    <span class="ilf ilKeep"><i>Hit</i><b id="ilIndex"></b></span>   <!-- #689, #762: Hit, Time and Velocity stay in a DAW and in a narrow window (style.css hides the others there) -->
+    <span class="ilf ilKeep"><i>Time</i><b id="ilTime"></b></span>
+    <label class="ilf ilEdit"><i>Sample</i><input id="ilSample" tabindex="-1"class="ilIn" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" title="Sample of the hit. Return: apply (one undo step). Escape: cancel."></label>
+    <label class="ilf ilKeep"><i>Velocity</i><input id="ilVel" tabindex="-1"class="ilIn ilInV" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" title="Velocity 1 to 127. Return: apply (one undo step). Escape: cancel."></label>
+    <span class="ilf"><i>Origin</i><b id="ilOrigin"></b></span>
+    <span class="ilf"><i>Offset</i><b id="ilOffset" title="Distance from the detected position, in samples"></b></span>
+    <span class="ilf hidden" id="ilLearnF"><i>Learn</i><b id="ilLearn" title="This hit is an example of the track's Learn marks"></b></span>
+    <span class="ilf hidden" id="ilDoubtF"><i>Doubt</i><b id="ilDoubt" title="Why the review queue (Hits > Next Doubtful Hit, D) counts this hit as doubtful: its confidence (0 to 1, doubtful under 0.5) and the reasons"></b></span>
+    <span class="ilf hidden" id="ilMatchF"><i>Match</i><b id="ilMatch" title="How well the layer's one-shot matches the close mic at this hit (0 to 1, Layer > Measure); uncertain under 0.5; flip: this hit matches better inverted"></b></span>
+  </span>
+  <span id="ilSel" class="ilSel hidden" title="The range selection (drag in a wave lane): K Learn This, Shift+K Not This, Escape clears it"></span>
+  </div>
   <span class="spacer"></span>
   <span id="stDet"></span>
   <span id="stMsg"></span>
   <span id="stStale" class="hidden" title="The project file changed on disk since Drum Spike read it (another app, a sync tool or a restored backup)"><button id="stReload" class="btn mini" title="Close the project without saving and open the file from disk">Reload from disk</button><button id="stSaveAnyway" class="btn mini" title="Write the open project over the file on disk (the file on disk goes to Backups/)">Save anyway</button></span>   <!-- #121 -->
   <span id="stEvFail" class="hidden" title="The edited hits did not reach the project: the step that needed them did not run. Retry sends them again, Discard drops them."><button id="stEvRetry" class="btn mini" title="Send the edited hits to the project again">Retry</button><button id="stEvDiscard" class="btn mini" title="Drop the edited hits (the project keeps the hits it has stored)">Discard</button></span>   <!-- #249 R02: a refused event write -->
-  <div id="progressWrap" class="hidden"><div id="progressTrack"><div id="progressBar"></div></div><span id="progressText"></span><button id="progressCancel" class="btn mini hidden" title="Stop the job. Nothing is changed.">Cancel</button></div>   <!-- the job progress sits in the status bar, not over the ruler -->
+  <div id="progressWrap" class="hidden"><svg id="progressDone" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.3 7.2l2 2 3.5-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg><div id="progressTrack"><div id="progressBar"></div></div><span id="progressText"></span><button id="progressCancel" class="btn mini hidden" title="Stop the job. Nothing is changed.">Cancel</button></div>   <!-- the job progress sits in the status bar, not over the ruler -->
 </footer>
 
 <script src="/state.js?v=5"></script>

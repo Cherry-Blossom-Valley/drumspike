@@ -70,7 +70,7 @@ def test_analyze_all_gives_events_and_the_detector(app, make_project):
     app.click("#analyzeAllBtn")
     wait_analysis(app)
     det = app.evaluate("() => document.querySelector('#stDet').textContent")
-    assert det.startswith("Built-in") and len(det.split()) <= 3, det   # #688: a short state, the sentence is the tooltip
+    assert det == "", det   # #762: the built-in detector is the normal state and shows no text; the sentence is the tooltip
     assert app.evaluate("() => document.querySelector('#stDet').title").startswith("detector: Built-in")
     # #411: the built-in detector is named like the Inspector's select (the API value stays rust-dsp)
     assert app.evaluate("() => S.events['Kick In'].length") >= 1       # the synthetic kicks; the snare track may stay empty

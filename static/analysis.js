@@ -23,7 +23,7 @@ function flashBtn(el) {   // brief highlight on the button a keyboard shortcut t
   el._flashT = setTimeout(() => el.classList.remove("flash"), 500);
 }
 function showProgress(pct, text, cancelable) {   // pct 0..100, or -1 = indeterminate; cancelable: the button stops the running job (P3-4d)
-  const w = $("#progressWrap"); w.classList.remove("hidden");
+  const w = $("#progressWrap"); w.classList.remove("hidden", "done"); w.removeAttribute("title");
   w.classList.toggle("cancelable", !!cancelable);
   const cb = $("#progressCancel"); cb.classList.toggle("hidden", !cancelable);
   if (!cancelable) cb.disabled = false;
@@ -33,6 +33,10 @@ function showProgress(pct, text, cancelable) {   // pct 0..100, or -1 = indeterm
   if (pct > 0) bar.style.width = pct + "%";
   NOTE.base = trackText(text || "");   // #575
   $("#progressText").textContent = NOTE.base + (NOTE.until > Date.now() ? ` · ${NOTE.text}` : "");
+}
+function showProgressDone(text) {   // #762: a job that finished well is a check icon, its sentence the tooltip; the caller clears the bar soon after
+  showProgress(100, text);
+  const w = $("#progressWrap"); w.classList.add("done"); w.title = text;
 }
 const NOTE = { base: "", text: "", until: 0 };   // a refusal while a job runs: the status message is hidden then, so the progress text carries it for a few seconds
 function jobNote(text) {
@@ -215,7 +219,8 @@ function pollJob() {
       showDetector(st.tracks, st.bleed);
       const bad = failedTracks(st.tracks), total = Object.keys(st.tracks || {}).length;
       const kept = pendingKeep; pendingKeep = false;
-      showProgress(100, bad.length ? `analysis done: ${bad.length} of ${total} failed` : "analysis done");
+      if (bad.length) showProgress(100, `analysis done: ${bad.length} of ${total} failed`);   // a failure keeps its words
+      else showProgressDone("analysis done");
       setTimeout(hideProgress, bad.length ? 8000 : 1500);
       loadEventsOnly().then(() => refreshTrackMeta()).then(() => {   // P3-18: the params the retry changed, the follows
         if (kept) setMsgBg("Analysis done — edited hits kept");
@@ -259,7 +264,7 @@ function showDetector(tracks, bleed) {
   if (!parts.length) return;
   // #688: the status bar shows a short state (the detector, or "N failed"); the sentence is the tooltip
   const brief = bad.length ? `${bad.length} failed` : (names.length ? names.join(", ") : (bleed && bleed.rule ? (bleed.on ? "bleed rule" : "bleed rule off") : "")) + (notes.length ? " ⚠" : "");
-  el.textContent = brief;
+  el.textContent = !bad.length && !notes.length && names.length && names.every(n => n === detectorLabel("rust-dsp")) ? "" : brief;   // #762: the built-in detector is the normal state: no text (the sentence stays the tooltip)
   el.classList.toggle("warn", notes.length > 0);
   el.classList.toggle("err", bad.length > 0);
   const detail = bad.length ? bad.map(([n, m, d]) => `${trackLabel(n)}: ${m}` + (d ? `\n  (${d})` : "")).join("\n") : notes.join("\n");

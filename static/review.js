@@ -143,8 +143,8 @@ function rqCountSoon() {   // debounced: the counter in the status bar, "3 / 12"
     RQ.timer = 0;
     const el = document.getElementById("stReview"); if (!el) return;
     const c = S.sid ? rqCount() : { done: 0, total: 0 };
-    el.classList.toggle("hidden", !c.total);
-    el.classList.toggle("done", c.total > 0 && c.done === c.total);
+    el.classList.toggle("hidden", !c.total || c.done === c.total);   // #762: shown only while doubtful hits are open
+    el.classList.remove("done");
     el.textContent = c.total ? `${c.done} / ${c.total}` : "";
   }, 120);
 }
