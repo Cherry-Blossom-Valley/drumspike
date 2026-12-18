@@ -58,6 +58,7 @@ function setAnalysisButtons(disabled) {
   else if (ab.dataset.title) ab.title = ab.dataset.title;
   $("#analyzeAllBtn").classList.toggle("running", disabled);   // 0.9.3: the accent colour while an analysis runs
   document.querySelectorAll(".bReanalyze").forEach(b => b.disabled = disabled);
+  if (typeof hostStateRefresh === "function") hostStateRefresh();   // #744
   const rm = document.querySelector("#ctxMenu [data-act=reanalyze]"); if (rm) rm.disabled = disabled;
 }
 
@@ -130,6 +131,18 @@ function raApplyOp(op, reverse) {   // applyOp: the undo and redo of a Re-analyz
 /* ---------------- analysis ---------------- */
 let pollTimer = null;
 let analysisRunning = false;
+const HOST_ANALYSED = new Set();   // #744: tracks whose analysis this page saw finish (the project file does not say "analysed with no hits")
+/* #744: the state of the Analyze All button as an icon (host mode only): busy while a job runs, done when every track has hits or a finished run,
+   else idle. The reason is the tooltip; the badge is style.css (data-state). */
+function hostAnalyzeIcon() {
+  const ab = document.getElementById("analyzeAllBtn");
+  if (!ab || !hostMode()) { if (ab && ab.dataset.state) { delete ab.dataset.state; if (ab.dataset.base) ab.title = ab.dataset.base; } return; }
+  if (!ab.dataset.base) ab.dataset.base = ab.title;
+  const st = analysisRunning ? "busy" : S.order.length && S.order.every(n => hostLaneState(n) === "ready" || hostLaneState(n) === "empty") ? "done" : "idle";
+  ab.dataset.state = st;
+  ab.title = st === "busy" ? "Analyze All: an analysis is running. Wait for it, or stop it with Cancel in the status bar."
+    : st === "done" ? `${ab.dataset.base} (every track is analysed; a press detects the hits again)` : `${ab.dataset.base} (not every track is analysed yet)`;
+}
 let pendingKeep = false;   // B4, P4-9: the analysis keeps the edited hits (the service merges them); only for the message
 function startAnalysisGo(tracks) {
   if (!S.order.length) { setMsg("No tracks"); return; }
@@ -195,7 +208,9 @@ function pollJob() {
       pollTimer = setTimeout(pollJob, 800);
       return;
     }
-    analysisRunning = false; setAnalysisButtons(false);
+    analysisRunning = false;
+    if (st.state === "done") for (const n of Object.keys(st.tracks || {})) if ((st.tracks[n].state || "") === "done") HOST_ANALYSED.add(n);   // #744: a track that the job finished: no hits then means none found
+    setAnalysisButtons(false);
     if (st.state === "done") {
       showDetector(st.tracks, st.bleed);
       const bad = failedTracks(st.tracks), total = Object.keys(st.tracks || {}).length;

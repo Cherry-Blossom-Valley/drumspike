@@ -1,7 +1,7 @@
 """#674: the status line and the Inspector show short texts; the explanations are tooltips.
 
 1. The empty status line reads "No hit selected" in both modes; the key hint is its tooltip.
-2. In a DAW the first-open step is a chip "Step N of 5" at the right end of the status line. The full sentence is its tooltip, a press
+2. In a DAW the first-open step is an icon chip (#744, data-step N of 5) at the right end of the status line. The full sentence is its tooltip, a press
    opens the help at the DAW steps, and it goes away with the first action.
 3. A DAW track with two audio files shows a badge "×2" next to the role (#688; was an info icon with "2 audio files"); the full sentence is the tooltip and the
    aria-label, and no paragraph shows.
@@ -80,7 +80,7 @@ def chip_with(page, setup):
     return page.evaluate("""async setup => { document.getElementById('hostIntro')?.remove(); await B.appSettingsSet('host_intro_done', false);
         const keep = [S.order, S.events]; let out;
         try { new Function(setup)(); await hostIntroInit(); const el = document.getElementById('hostIntro');
-          out = [el.tagName, el.textContent, el.title, el.getAttribute('aria-label')]; el.remove(); }
+          out = [el.tagName, el.dataset.step + '|' + el.textContent.trim(), el.title, el.getAttribute('aria-label')]; el.remove(); }
         finally { [S.order, S.events] = keep; }
         return out; }""", setup)
 
@@ -89,7 +89,7 @@ def chip_with(page, setup):
 def test_the_step_is_a_chip_with_the_full_sentence_as_its_tooltip(host, n):
     assert host.locator("#hostIntro").count() == 0
     tag, text, title, aria = chip_with(host, STEP_STATE[n])
-    assert tag == "BUTTON" and text == f"Step {n} of 5"
+    assert tag == "BUTTON" and text == f"{n}|", "#744: an icon with no text; data-step says the step"
     assert title.startswith(f"Step {n} of 5: ") and title.endswith("Help shows all five steps."), title
     assert all(w in title for w in STEP_WORDS[n]), title
     assert aria == title
@@ -98,7 +98,7 @@ def test_the_step_is_a_chip_with_the_full_sentence_as_its_tooltip(host, n):
 def test_the_chip_sits_at_the_right_end_of_the_status_line_and_follows_the_tracks(host):
     host.evaluate("async () => { await B.appSettingsSet('host_intro_done', false); await hostIntroInit(); }")
     chip = host.locator("#hostIntro")
-    assert chip.is_visible() and chip.inner_text() == "Step 3 of 5", "the tracks of the fixture have hits"
+    assert chip.is_visible() and chip.inner_text() == "" and chip.locator("svg").count() == 1 and chip.get_attribute("data-step") == "3", "the tracks of the fixture have hits"
     box = host.evaluate("""() => { const c = document.getElementById('hostIntro').getBoundingClientRect(), bar = document.getElementById('statusbar');
         const others = [...bar.children].filter(e => e.id !== 'hostIntro' && e.getBoundingClientRect().width > 0).map(e => e.getBoundingClientRect().right);
         return { right: c.right, bar: bar.getBoundingClientRect().right, others: Math.max(...others), last: bar.lastElementChild.id, h: c.height, barH: bar.getBoundingClientRect().height }; }""")
@@ -107,11 +107,11 @@ def test_the_chip_sits_at_the_right_end_of_the_status_line_and_follows_the_track
     assert "Step" not in host.inner_text("#stMsg") and "five steps" not in host.inner_text("#statusbar"), "the sentence is no visible text"
     host.evaluate("() => { window.__keep = [S.order, S.events]; S.events = {}; updateStatus(); }")   # the hits go: step 2, no reload
     try:
-        host.wait_for_function("() => document.getElementById('hostIntro').textContent === 'Step 2 of 5'")
+        host.wait_for_function("() => document.getElementById('hostIntro').dataset.step === '2'")
         assert "wait for the analysis" in chip.get_attribute("title")
     finally:
         host.evaluate("() => { [S.order, S.events] = window.__keep; updateStatus(); }")
-    host.wait_for_function("() => document.getElementById('hostIntro').textContent === 'Step 3 of 5'")
+    host.wait_for_function("() => document.getElementById('hostIntro').dataset.step === '3'")
 
 
 def test_a_press_on_the_chip_opens_the_help_at_the_daw_steps_and_the_chip_goes(host):

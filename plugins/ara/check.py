@@ -5550,9 +5550,59 @@ def stage_editor_open() -> bool:
     return ok
 
 
+def stage_editor_data() -> bool:
+    """#747: the row `editor-data` alone, in one open of the CLAP: the page of an editor with a document has the tracks and the events
+    byte for byte (the fault run of `editor-fault` makes it fail with no ARA document)."""
+    ref = _reference()
+    if ref is None or not HOST.exists() or not CLAP.exists():
+        return pass_fail("editor-data", False, "no reference, host or bundle: run the earlier stages and check.sh build")
+    rc, summary, rows = editor_run("editor-data", "ready", CLAP, 1)
+    parts = open_parts(rc, summary, rows, 1, ref, "DrumSpikeAra.clap/Contents/Resources/page")
+    return print_parts("", parts, only=["editor-ready", "editor-data"])
+
+
 def fault_part(stage: str, parts: dict, name: str, what: str) -> bool:
     good, ev = parts.get(name, (True, "part missing"))
     return pass_fail(stage, not good, f"the fault run ({what}) makes {name} fail: {ev}")
+
+
+def noara_parts(rc: int, rows: list) -> dict:
+    """#747: an editor with no ARA document says so at once: one short line with an icon, the how-to per DAW in the tooltip, and no
+    Add Tracks, Analyze or Export control."""
+    reps = page_reports(rows, "noara")
+    r = reps[0] if reps else {}
+    howto = [d for d in ("LUNA", "Pro Tools", "Studio One", "Logic", "REAPER", "Cubase") if d in r.get("title", "")]
+    bad = []
+    if not r.get("found"):
+        bad.append("no line")
+    else:
+        if r.get("text") != "No ARA: insert as ARA extension":
+            bad.append(f"text {r.get('text')!r}")
+        if not r.get("icon"):
+            bad.append("no icon")
+        if len(howto) != 6:
+            bad.append(f"the tooltip names {howto}")
+        if r.get("add") or r.get("analyze") or r.get("export"):
+            bad.append(f"controls shown (add {r.get('add')}, analyze {r.get('analyze')}, export {r.get('export')})")
+        if not r.get("inside") or r.get("clipped"):
+            bad.append(f"line outside the window or cut (inside {r.get('inside')}, clipped {r.get('clipped')})")
+    foreign = [x for x in r.get("resources", []) if not x.startswith("dspage://")]
+    if foreign or r.get("violations"):
+        bad.append("foreign request or CSP violation")
+    return {"editor-no-ara": (
+        rc == 0 and bool(reps) and not bad and bool(r.get("hostMode")),
+        f"{len(reps)} report(s): the line {r.get('text')!r} with an icon and the how-to of {len(howto)} DAWs in the tooltip, "
+        f"Add Tracks, Analyze and Export hidden, the line inside the window ({r.get('innerW')} x {r.get('innerH')}); problems: {bad or 'none'}")}
+
+
+def stage_editor_no_ara() -> bool:
+    rc, summary, rows = editor_run("editor-no-ara", "noara", CLAP, 1, {}, ["--no-ara"], timeout=600)
+    return print_parts("", noara_parts(rc, rows))
+
+
+def stage_editor_no_ara_fault() -> bool:
+    rc, summary, rows = editor_run("editor-fault-no-ara", "noara", CLAP, 1, {"DS_ARA_EDITOR_FAULT": "no-unbound-state"}, ["--no-ara"], timeout=600)
+    return fault_part("editor-no-ara-fault", noara_parts(rc, rows), "editor-no-ara", "the page gets no mode of an unbound editor")
 
 
 def stage_editor_fault() -> bool:
@@ -12032,6 +12082,9 @@ STAGES = {
     "editor-page-copy-fault": stage_editor_page_copy_fault,
     "editor-vst3-view": stage_editor_vst3_view,
     "editor-vst3-view-fault": stage_editor_vst3_view_fault,
+    "editor-data": stage_editor_data,
+    "editor-no-ara": stage_editor_no_ara,
+    "editor-no-ara-fault": stage_editor_no_ara_fault,
     "editor-edit-sync": stage_editor_edit_sync,
     "editor-edit-sync-fault": stage_editor_edit_sync_fault,
     "editor-edit-destroy": stage_editor_edit_destroy,
@@ -12142,7 +12195,7 @@ ORDER = [
     "no-request-files", "no-request-files-fault", "state", "state-fault",
     "editor-open", "editor-fault", "editor-gui", "editor-gui-fault", "editor-shell", "editor-shell-fault",
     "editor-edit", "editor-edit-fault", "editor-threads", "editor-threads-fault",
-    "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault",
+    "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault", "editor-data", "editor-no-ara", "editor-no-ara-fault",
     "editor-edit-sync", "editor-edit-sync-fault", "editor-edit-destroy", "editor-edit-destroy-fault", "editor-late-job", "editor-late-job-fault", "editor-regions-keep", "editor-regions-keep-fault", "editor-race-destroy", "editor-race-destroy-fault", "editor-shell-functions", "editor-shell-functions-fault", "editor-shell-report", "editor-shell-report-fault", "editor-no-request", "editor-no-request-fault",
     "transport-handover", "transport-handover-fault", "editor-transport", "editor-transport-fault",
     "editor-transport-measure", "editor-transport-measure-fault", "editor-transport-none", "editor-transport-none-fault",

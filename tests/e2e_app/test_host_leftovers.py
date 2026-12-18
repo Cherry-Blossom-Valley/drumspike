@@ -308,12 +308,12 @@ def test_the_first_open_line_follows_the_tracks_without_a_reload(host):
     try:
         assert host.evaluate(text).startswith("Step 1 of 5")
         host.evaluate("() => { S.order = window.__keep[0]; S.events = {}; updateStatus(); }")   # a track arrives, no hit yet
-        host.wait_for_function("() => document.getElementById('hostIntro').textContent.startsWith('Step 2 of 5')")
+        host.wait_for_function("() => document.getElementById('hostIntro').dataset.step === '2'")
         assert "analysis" in host.evaluate(text)
         host.evaluate("() => { S.events = { [S.order[0]]: [{ t: 1, v: 100 }] }; updateStatus(); }")   # the analysis ends
-        host.wait_for_function("() => document.getElementById('hostIntro').textContent.startsWith('Step 3 of 5')")
+        host.wait_for_function("() => document.getElementById('hostIntro').dataset.step === '3'")
         host.evaluate("() => { S.order = []; S.events = {}; updateStatus(); }")   # and back: no track
-        host.wait_for_function("() => document.getElementById('hostIntro').textContent.startsWith('Step 1 of 5')")
+        host.wait_for_function("() => document.getElementById('hostIntro').dataset.step === '1'")
     finally:
         host.evaluate("() => { [S.order, S.events, S.sel] = window.__keep; document.getElementById('hostIntro')?.remove(); updateStatus(); }")
 
@@ -332,7 +332,7 @@ def test_the_first_open_line_names_the_first_step_and_goes_after_the_first_actio
     host.evaluate("async () => { const keep = [S.order, S.events]; S.order = []; try { await hostIntroInit(); } finally { [S.order, S.events] = keep; } }")
     line = host.locator("#hostIntro")
     tip = line.get_attribute("title")
-    assert line.count() == 1 and line.inner_text() == "Step 1 of 5" and "Step 1 of 5" in tip and "plugin" in tip and "drum clips" in tip
+    assert line.count() == 1 and line.get_attribute("data-step") == "1" and "Step 1 of 5" in tip and "plugin" in tip and "drum clips" in tip
     assert "select one in your DAW" in tip, "#578 (R6): the line says that the page shows the tracks that have the plugin"
     assert host.evaluate("() => document.querySelectorAll('#hostIntro').length") == 1
     host.keyboard.press("ArrowRight")

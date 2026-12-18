@@ -62,6 +62,7 @@ function updateStatus() {   // P3-14b: the status bar is short; the info line ha
   const nSet = hsetCount();   // #698: a box selection says how many hits on how many tracks
   $("#stSel").textContent = nSet ? `${nSet} hits on ${HSET.m.size} ${HSET.m.size === 1 ? "track" : "tracks"}` : e ? `${trackLabel(S.sel.track)}: hit ${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}` : hostMode() ? "" : "no selection";   // #689: a DAW strip says nothing without a selection
   ensureSelTrack();   // P4-39c
+  hostStateRefresh();   // #744: the icons of the Analyze button and of the lanes
   hostIntroRefresh();   // #644: the first-open line names the step of the tracks as they are now (host mode only)
   drawInfo();
   syncInspector();   // P3-14a: the Inspector follows the selected track

@@ -2537,13 +2537,24 @@ fn backend_of(plugin: &Plugin) -> Backend {
                 export_regions: Arc::new(crate::deliver::ExportRegions::default),
                 selection: Arc::new(|| Value::Null),
                 rows: Arc::new(|| Value::Null),
-                states: Arc::new(|| crate::firstopen::States::default().to_json(0, "unbound")),
+                states: Arc::new(unbound_states),
                 retry: Arc::new(|_| json!({"ok": false, "started": [], "refused": []})),
                 export_folders: Arc::new(|| None),
                 audition: Arc::new(|_, _, _, _| Err("no-source")),
             }
         }
     }
+}
+
+/// #747: the states of an editor whose plugin instance has no ARA document: the empty states of the first open and the
+/// mode `no-ara`, so the page says at once that the DAW loaded the plugin as a plain effect.
+/// (`DS_ARA_EDITOR_FAULT=no-unbound-state`: the page gets the states with no mode, the way before.)
+fn unbound_states() -> Value {
+    let mut v = crate::firstopen::States::default().to_json(0, "unbound");
+    if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() != Ok("no-unbound-state") {
+        v["mode"] = json!("no-ara");
+    }
+    v
 }
 
 /// F7: a gui entry that touches the web view runs on the host's main thread only; anywhere else
