@@ -1293,7 +1293,9 @@ impl DocShared {
             let ev = svc
                 .events_get(sid, &track)
                 .map_err(|e| format!("events_get {track}: {e}"))?;
-            all.insert(track, ev["events"].clone());
+            // #745: while Compare shows the detected hits, the archive and the notes keep the hits of the user
+            let mine = self.page.compare_stash(&track).unwrap_or_else(|| ev["events"].clone());
+            all.insert(track, mine);
         }
         // F5 (#572): the notes are made first (they take no lock of the events), then the events, the settings and
         // the notes are set under the locks of a store (events, then settings): a store never sees new events

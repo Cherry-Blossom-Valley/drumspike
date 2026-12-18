@@ -348,6 +348,9 @@ function shellMethods(invoke, T) {
     /* #740: hear a hit in a DAW: o = {track, start, end} (the time of the audio file, seconds); answers {played, reason, seconds}. The plugin mixes the
        window into its output once, unless the DAW plays. The test bridge has no host: not played. */
     hostAudition: o => (bridge() ? Promise.resolve({ played: false, reason: "no-source", seconds: 0 }) : invoke("plugin_host_audition", o)),
+    /* #745: the Compare switch of the plugin page: hostCompare() asks, hostCompare(true or false) switches. Answers {available, on, tracks, edits, reason}.
+       The test bridge has no plugin: not available. */
+    hostCompare: on => (bridge() ? Promise.resolve({ available: false, on: false, tracks: 0, edits: 0, reason: "no-plugin" }) : invoke("plugin_host_compare", typeof on === "boolean" ? { on } : {})),
     hostStates: () => invoke("plugin_host_states"),   // #578: the states of the first open (the plugin only)
     hostRetry: rows => invoke("plugin_host_retry", { rows }),
     /* #577: the user defaults and presets of the plugin (the plugin owns the files; the test bridge and the standalone app have none: defaultsGet answers none). */

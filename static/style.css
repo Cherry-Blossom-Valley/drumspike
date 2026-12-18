@@ -43,7 +43,7 @@ body {
 .spacer { flex: 1; }
 .sep { width: 1px; height: 22px; background: var(--line); }
 .tgroup { display: flex; gap: 2px; }
-body:not(.host) .zoomBtns { display: none; }   /* #688: the Zoom select is the one zoom control of the standalone page; the buttons are for host mode, where #689 hides the select */
+.zoomBtns { display: none; }   /* #688: the Zoom select is the one zoom control of the standalone page. #745: in host mode the Compare switch takes the place of the zoom buttons (8 controls at most); zoom stays in View > Zoom In/Out and on T/R, + and - */
 .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px;
   font-family: inherit; line-height: 14px;   /* #730: the page font stack, not the UA form-control font; a fixed line box, so the row height does not depend on the host's font metrics */

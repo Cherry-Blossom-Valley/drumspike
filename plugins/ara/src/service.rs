@@ -650,9 +650,210 @@ pub struct PageHandle {
     list_changed: std::sync::Mutex<std::collections::HashMap<String, u64>>,
     list_read: std::sync::Mutex<std::collections::HashMap<String, u64>>,
     ended: std::sync::Mutex<Vec<PageJob>>,
+    /// #745: the Compare view (see [`CompareState`]) and whether a round of the plugin runs (a swap waits for it).
+    compare: std::sync::Mutex<CompareState>,
+    round_active: std::sync::atomic::AtomicBool,
     /// The events of the service (`project-dirty`, `track-layer`) as a numbered log; the page
     /// reads them with its own number, so an editor that opens later misses none it needs.
     pub log: std::sync::Arc<drumspike_app::bridge::EventLog>,
+}
+
+/// #745: marks a round of the plugin as running for as long as it lives.
+struct RoundGuard(std::sync::Arc<PageHandle>);
+
+impl RoundGuard {
+    fn new(page: &std::sync::Arc<PageHandle>) -> RoundGuard {
+        page.round(true);
+        RoundGuard(std::sync::Arc::clone(page))
+    }
+}
+
+impl Drop for RoundGuard {
+    fn drop(&mut self) {
+        self.0.round(false);
+    }
+}
+
+/// #745: the Compare switch of the page (as in Melodyne). `detected` holds, per track, the hits as the last round or job of the page
+/// gave them (the hits the user placed by hand are not in it); `stash` holds the hits of the user while the service shows the
+/// detected ones. While `on`, the service answers with the detected hits, so the lanes, the files of the delivery and the exports follow;
+/// the archive and the notes read the stash (`compare_stash`), so a save never takes the detected hits for the work of the user.
+#[derive(Default)]
+pub struct CompareState {
+    on: bool,
+    detected: HashMap<String, Vec<Value>>,
+    stash: HashMap<String, Value>,
+}
+
+/// The value of the fault switch of the Compare view (`DS_ARA_COMPARE_FAULT`), empty when none.
+#[must_use]
+pub fn compare_fault() -> String {
+    switch("DS_ARA_COMPARE_FAULT").unwrap_or_default()
+}
+
+/// A hit that the user placed or kept by hand is not a detected hit.
+fn is_hand_hit(e: &Value) -> bool {
+    e.as_object().is_some_and(drumspike_app::edit::is_kept)
+}
+
+impl PageHandle {
+    /// #745: the detected hits of a track after a round or a job of the page. `range`: only the hits inside it are new (a re-analysis
+    /// of a selection); the rest of the old list stays.
+    pub fn set_detected(&self, track: &str, events: &[Value], range: Option<(f64, f64)>) {
+        let new: Vec<Value> = events.iter().filter(|e| !is_hand_hit(e)).cloned().collect();
+        let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        let list = match (range, c.detected.get(track)) {
+            (Some((a, b)), Some(old)) => {
+                let inside = |e: &Value| e.get("t").and_then(Value::as_f64).is_some_and(|t| t >= a && t <= b);
+                let mut l: Vec<Value> = old.iter().filter(|e| !inside(e)).cloned().collect();
+                l.extend(new.into_iter().filter(|e| inside(e)));
+                l.sort_by(|x, y| {
+                    let t = |e: &Value| e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+                    t(x).total_cmp(&t(y))
+                });
+                l
+            }
+            _ => new,
+        };
+        c.detected.insert(track.to_string(), list);
+    }
+
+    /// #745: the track has no detected copy any more (its source is gone, or its round ended with an error).
+    pub fn forget_detected(&self, track: &str) {
+        let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        c.detected.remove(track);
+        c.stash.remove(track);
+    }
+
+    /// #745: true while the page shows the detected hits.
+    #[must_use]
+    pub fn compare_on(&self) -> bool {
+        self.compare.lock().unwrap_or_else(|e| e.into_inner()).on
+    }
+
+    /// #745: the hits of the user of a track while Compare shows the detected ones (`None`: Compare is off, or the track was not swapped).
+    /// The archive and the notes read them in place of the service.
+    #[must_use]
+    pub fn compare_stash(&self, track: &str) -> Option<Value> {
+        let c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        if c.on {
+            c.stash.get(track).cloned()
+        } else {
+            None
+        }
+    }
+
+    /// #745: a round of the plugin starts (`true`) or ends: a swap does not start while one runs.
+    pub(crate) fn round(&self, active: bool) {
+        self.round_active.store(active, Ordering::SeqCst);
+    }
+
+    /// The state of the Compare view as the page reads it: `available` (some track has a detected copy), `on`, how many tracks the
+    /// hand edits differ on (`edits`) and why the switch does nothing (`reason`).
+    #[must_use]
+    pub fn compare_json(&self, reason: &str) -> Value {
+        let c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        let edits = c
+            .stash
+            .iter()
+            .filter(|(t, mine)| c.detected.get(*t).is_none_or(|d| mine.as_array() != Some(d)))
+            .count();
+        json!({"available": !c.detected.is_empty(), "on": c.on, "tracks": c.detected.len(), "edits": edits, "reason": reason})
+    }
+
+    /// #745: switch the Compare view. On: every track with a detected copy swaps its hits for the detected ones (the hits of the user
+    /// wait in the stash). Off: the stash goes back. Nothing is lost: an error on the way puts back what was swapped.
+    ///
+    /// # Errors
+    ///
+    /// `(status, text)`: 409 while a round or a job runs, 503 after the document closed, 500 when the service refuses a swap.
+    pub fn compare_set(&self, on: bool) -> Result<Value, (u16, String)> {
+        let (Some(svc), Some(sid)) = (self.service(), self.sid()) else {
+            return Err((503, "the document of this editor is closed".into()));
+        };
+        let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        if c.on == on {
+            drop(c);
+            return Ok(self.compare_json(""));
+        }
+        if on {
+            if self.round_active.load(Ordering::SeqCst) || self.job_running() {
+                drop(c);
+                return Ok(self.compare_json("busy"));
+            }
+            if c.detected.is_empty() {
+                drop(c);
+                return Ok(self.compare_json("no-detected"));
+            }
+            let names: Vec<String> = c.detected.keys().cloned().collect();
+            let mut done: Vec<(String, Value)> = Vec::new();
+            for name in names {
+                let step = (|| -> Result<Option<Value>, String> {
+                    let Ok(ev) = svc.events_get(&sid, &name) else {
+                        return Ok(None);
+                    }; // a track the project no longer has
+                    let mine = ev["events"].clone();
+                    if compare_fault() != "no-swap" {
+                        let shown = Value::Array(c.detected[&name].clone());
+                        retry_busy(|| svc.events_set(&sid, &name, &shown)).map_err(err)?;
+                    }
+                    Ok(Some(mine))
+                })();
+                match step {
+                    Ok(Some(mine)) => done.push((name, mine)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        for (n, mine) in done.into_iter().rev() {
+                            let _ = retry_busy(|| svc.events_set(&sid, &n, &mine));
+                        }
+                        return Err((500, format!("Compare could not show the detected hits: {e}")));
+                    }
+                }
+            }
+            c.stash = done.into_iter().collect();
+            c.on = true;
+            let names: Vec<String> = c.stash.keys().cloned().collect();
+            drop(c);
+            self.mark_lists_changed(&names);
+        } else {
+            let names = self.compare_end_locked(&mut c, &svc, &sid);
+            drop(c);
+            self.mark_lists_changed(&names);
+        }
+        Ok(self.compare_json(""))
+    }
+
+    /// Put the hits of the user back (the lock of the state is held). Returns the tracks that were swapped. A track that is gone
+    /// has nothing to put back. (`DS_ARA_COMPARE_FAULT=no-stash`: the hits of the user are not put back.)
+    fn compare_end_locked(&self, c: &mut CompareState, svc: &Service, sid: &str) -> Vec<String> {
+        let stash = std::mem::take(&mut c.stash);
+        c.on = false;
+        let mut names = Vec::new();
+        for (name, mine) in stash {
+            if compare_fault() != "no-stash" {
+                let _ = retry_busy(|| svc.events_set(sid, &name, &mine));
+            }
+            names.push(name);
+        }
+        names
+    }
+
+    /// #745: the Compare view ends because the plugin changes the hits (a round starts, a restore): the hits of the user come back first,
+    /// then the page is told. Does nothing while Compare is off.
+    pub fn compare_end(&self, why: &str) {
+        let (Some(svc), Some(sid)) = (self.service(), self.sid()) else {
+            return;
+        };
+        let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        if !c.on {
+            return;
+        }
+        let names = self.compare_end_locked(&mut c, &svc, &sid);
+        drop(c);
+        self.mark_lists_changed(&names);
+        self.log.push("plugin-compare", self.compare_json(why));
+        self.log.push("plugin-reload", json!({"doc": "", "audio": []}));
+    }
 }
 
 impl PageHandle {
@@ -1173,6 +1374,10 @@ impl DocService {
     /// takes them again.
     pub fn analyse(&mut self, snaps: &[SourceSnapshot], force: bool) -> Result<JobResult, String> {
         let started = std::time::Instant::now();
+        // #745: a round reads the hits of the user from the service and publishes them, so the Compare view ends first: the hits of the
+        // user are back in the service, and a Compare switch of the page waits until the round is over
+        let _round = RoundGuard::new(&self.page);
+        self.page.compare_end("a round of the plugin started: Compare is off");
         // M1d4: a Retry names the sources it is for; the other tracks are not analysed again (the fault run `retry-all-tracks` ignores it)
         let only = self
             .only
@@ -1524,6 +1729,7 @@ impl DocService {
                     continue;
                 };
                 if errors.iter().any(|(n, _)| n == name) {
+                    self.page.forget_detected(name); // #745: its detected hits are those of other audio
                     continue;
                 }
                 if records["tracks"][name.as_str()]["follows"]
@@ -1531,10 +1737,13 @@ impl DocService {
                     .is_some_and(|f| !f.is_empty())
                 {
                     self.detected.remove(&seq);
+                    self.page.forget_detected(name);
                     continue;
                 }
                 let ev = svc.events_get(&sid, name).map_err(err)?;
                 let round: Vec<Value> = ev["events"].as_array().cloned().unwrap_or_default();
+                // #745: the hits as detected (the hits the user placed are not among them) for the Compare view
+                self.page.set_detected(name, &round, None);
                 let mut detected = times_of(&round);
                 if let (true, Some(before), Some(user)) = (keep, self.detected.get(&seq), user.get(name)) {
                     let deletes = deletes_of(before, user);
@@ -1646,6 +1855,20 @@ impl DocService {
                 continue;
             }
             let ev = svc.events_get(&sid, &name).map_err(err)?;
+            // #745: the hits of the new analysis are the detected ones of the Compare view (a selection: inside its range only)
+            self.page.set_detected(
+                &name,
+                ev["events"].as_array().map_or(&[][..], Vec::as_slice),
+                if mine.iter().any(|j| j.range.is_none()) {
+                    None
+                } else {
+                    mine.iter()
+                        .filter_map(|j| j.range)
+                        .fold(None, |acc: Option<(f64, f64)>, (a, b)| {
+                            Some(acc.map_or((a, b), |(x, y)| (x.min(a), y.max(b))))
+                        })
+                },
+            );
             let now = times_of(ev["events"].as_array().map_or(&[][..], Vec::as_slice));
             let mut list: Vec<f64> = if mine.iter().any(|j| j.range.is_none()) {
                 now
@@ -1683,7 +1906,9 @@ impl DocService {
             let ev = svc
                 .events_get(&sid, name)
                 .map_err(|e| format!("events_get {name}: {e}"))?;
-            all.insert(name.clone(), ev["events"].clone());
+            // #745: while Compare shows the detected hits, the archive and the notes keep the hits of the user
+            let mine = self.page.compare_stash(name).unwrap_or_else(|| ev["events"].clone());
+            all.insert(name.clone(), mine);
         }
         let mut saved = false;
         if svc.project_get(&sid).is_ok_and(|p| p["dirty"] == true) {
@@ -1716,6 +1941,7 @@ impl DocService {
         self.tracks.retain(|(n, _)| n != name);
         self.snaps.remove(&seq);
         self.detected.remove(&seq);
+        self.page.forget_detected(name); // #745
         self.events.shift_remove(name);
     }
 
@@ -1742,6 +1968,7 @@ impl DocService {
         self.tracks.retain(|(n, _)| *n != name);
         self.snaps.remove(&seq);
         self.detected.remove(&seq);
+        self.page.forget_detected(&name); // #745
         self.dirty = true;
         self.events.shift_remove(&name);
         Ok(self.track_names())
@@ -1798,6 +2025,7 @@ impl DocService {
     ///
     /// As [`DocService::restore`].
     pub fn restore_after(&mut self, tracks: &[RestoredTrack], merge: bool) -> Result<RestoreResult, String> {
+        self.page.compare_end("the document was restored: Compare is off"); // #745: the restore reads and writes the hits of the user
         let ignore_round = switch("DS_ARA_RESTORE_FAULT").as_deref() == Some("ignore-round");
         if merge || (!self.tracks.is_empty() && !ignore_round) {
             self.restore_merge(tracks)
@@ -2600,6 +2828,47 @@ pub fn events_line(events: &serde_json::Map<String, Value>) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// #745: the detected copy of a track keeps no hit the user placed, a re-analysis of a selection replaces only the part inside its range,
+    /// and a track that is forgotten has no copy.
+    #[test]
+    fn the_detected_copy_has_no_hand_hits_and_a_selection_job_changes_only_its_range() {
+        let page = PageHandle::default();
+        let hit = |t: f64| json!({"t": t, "v": 90});
+        page.set_detected(
+            "kick",
+            &[
+                hit(1.0),
+                hit(2.0),
+                json!({"t": 2.5, "v": 100, "added": true, "edited": true}),
+                hit(3.0),
+            ],
+            None,
+        );
+        let c = page.compare.lock().unwrap();
+        assert_eq!(
+            times_of(&c.detected["kick"]),
+            [1.0, 2.0, 3.0],
+            "an edited hit is not a detected one"
+        );
+        drop(c);
+        page.set_detected("kick", &[hit(1.5), hit(2.2), hit(2.4), hit(9.0)], Some((2.1, 2.5)));
+        let c = page.compare.lock().unwrap();
+        assert_eq!(
+            times_of(&c.detected["kick"]),
+            [1.0, 2.0, 2.2, 2.4, 3.0],
+            "inside 2.1 to 2.5 the new hits, the rest as it was"
+        );
+        drop(c);
+        let j = page.compare_json("");
+        assert_eq!(
+            (j["available"].as_bool(), j["on"].as_bool(), j["tracks"].as_u64()),
+            (Some(true), Some(false), Some(1))
+        );
+        page.forget_detected("kick");
+        assert_eq!(page.compare_json("no-detected")["available"], json!(false));
+        assert!(page.compare_stash("kick").is_none() && !page.compare_on());
+    }
+
     use super::*;
 
     #[test]
