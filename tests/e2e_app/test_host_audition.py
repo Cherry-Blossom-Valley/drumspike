@@ -73,7 +73,7 @@ def test_audition_on_tab_plays_the_hit_that_tab_steps_to_but_not_while_the_daw_p
 
 
 def test_the_audition_controls_are_in_the_page_in_a_daw_and_the_tooltip_has_no_settings_entry(host):
-    assert host.locator("#auditionTabBtn").is_visible()
+    assert host.locator("#auditionTabBtn").is_hidden(), "#744: the strip keeps 8 controls; Audition on Tab is in the host menu and on U"
     title = host.get_attribute("#auditionTabBtn", "title")
     assert "Settings" not in title and "plugin" in title
     assert host.evaluate("() => HOST_ABSENT.flatMap(g => g.menu).includes('audition') || HOST_ABSENT.flatMap(g => g.menu).includes('audition_tab')") is False
