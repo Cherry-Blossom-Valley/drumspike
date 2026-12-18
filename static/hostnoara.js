@@ -7,7 +7,11 @@
 "use strict";
 
 const NOA = { on: false, line: null, watch: null, style: null };
-const NOA_LABEL = "No ARA: insert as ARA extension";
+/* The commands that need tracks (ids of static/keymap.js). In the mode the panel does not list them, and their keys and menu events say the line
+   instead of calling the service (noaraRefuses). */
+const NOA_REFUSED = ["analyze_all", "analyze_track", "reanalyze_selection", "export", "export_again", "export_selected",
+  "learn_this", "learn_not", "learn_forget_this", "learn_filter", "learn_forget", "review_next", "review_prev"];
+const NOA_LABEL ="No ARA: insert as ARA extension";
 const NOA_HOWTO = [
   "The DAW loaded Drum Spike as a plain effect. Drum Spike needs ARA to read your audio clips, so it has nothing to show here.",
   "Load it as the ARA plugin of an audio track or clip:",
@@ -65,6 +69,15 @@ NOA.set = function (on) {
     if (NOA.style) { NOA.style.remove(); NOA.style = null; }
   }
 };
+
+/* True when the page is in the no-ARA mode and the command needs tracks (the panel then drops the item). */
+function noaraHides(id) { return NOA.on && NOA_REFUSED.includes(id); }
+/* A key or a menu event of such a command: the status line shows the line text and the caller returns, no command runs. */
+function noaraRefuses(id) {
+  if (!noaraHides(id)) return false;
+  setMsg(NOA_LABEL);
+  return true;
+}
 
 if (typeof HST !== "undefined") {
   const take = HST.take;
