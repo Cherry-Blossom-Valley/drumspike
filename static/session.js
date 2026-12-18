@@ -48,8 +48,7 @@ async function renderRecentList() {   // the Open Recent list of the empty page 
     row.className = "sbRecent";
     row.title = r.folder;
     const nm = document.createElement("div"); nm.className = "sbProjName"; nm.textContent = r.name;
-    const sub = document.createElement("div"); sub.className = "sbProjSub"; sub.textContent = r.folder;
-    row.append(nm, sub);
+    row.append(nm);   // #759: the folder is the tooltip only
     row.onclick = () => openProjectPath(r.folder);
     box.appendChild(row);
   }
