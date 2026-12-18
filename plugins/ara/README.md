@@ -83,6 +83,8 @@ service of the ARA document. The design, the threads and the measured results ar
   a changed detection setting) resets the list to its result, and a content update or a Retry with the same samples keeps it
   (#692). The editor refuses an edit by index on a hit list that a round or a restore changed after the page read it (409,
   the page reads the list again). The design notes are `docs/design/daw-plugin/m678-deletes.md` and `m692-page-deletes.md`.
+- The gate on a host with late timers (which time limits are not judged there, and what still
+  fails): `docs/design/daw-plugin/m683-gate-intel-host.md`.
 - A round of the plugin keeps the hits the user placed in the page (the app's "keep my edits"),
   and after a round the page loads its project again (the event `plugin-reload`). The host owns
   the track set and the project files: the editor answers 403 for the commands that change them,

@@ -5464,12 +5464,60 @@ def open_parts(rc: int, summary: dict, rows: list, cycles: int, ref: bytes, bund
     return parts
 
 
+# #683: the timers of the host of this run. The plugin's transport poll looks every 8 ms; on a host that gives every
+# process of the gate late timers (an Intel Mac whose gate runs below a launchd job: an 8 ms sleep took 64 ms, p50, in
+# every process, also a plain script, at the lowest and at the normal priority) the page gets 14 messages a second
+# instead of 22 to 24 and each time limit of the transport is missed by the stretch. No part of the plugin is wrong then
+# and no limit is: the host cannot measure. A part whose result is None (everything it checks holds, only its time
+# limit is missed) is not judged on such a host and says so; on a host with exact timers it fails.
+TIMER_ASK_MS = 8.0
+TIMER_LATE_MS = 16.0   # the median of the sleeps: twice the asked time (exact timers give 8 to 10 ms)
+# The most that the system adds to one sleep (no sleep of 8 ms took more than 72.1 ms in 2 000 on that host). One timer
+# lies on the way of a transport message (the look of the poll): a follow error beyond the limit plus this stretch is a
+# defect on every host and fails. The way of a command of the page has more waits than can be added up (the audio loop
+# of the test host, the idle look of the poll, the next tick, the slew of the page): there the step of the driver is the
+# bound: a position or a state that does not come back inside its step fails on every host.
+TIMER_STRETCH_MAX_MS = 64.0
+_TIMERS: list = []
+
+
+def late_only(ms: float, limit_ms: float, stretch_ms: float | None = None) -> bool | None:
+    """The result of a time limit when everything else of the part holds: True within the limit, else None (the time
+    limit only, see print_parts); with `stretch_ms`, False when the miss is more than that."""
+    if ms <= limit_ms:
+        return True
+    return False if stretch_ms is not None and ms > limit_ms + stretch_ms else None
+
+
+def timer_sleep_ms() -> float:
+    """The median length of 25 sleeps of 8 ms in this process, measured once for the run."""
+    if not _TIMERS:
+        took = []
+        for _ in range(25):
+            t = time.perf_counter()
+            time.sleep(TIMER_ASK_MS / 1000.0)
+            took.append((time.perf_counter() - t) * 1000.0)
+        _TIMERS.append(sorted(took)[len(took) // 2])
+        print(f"timers: a sleep of {TIMER_ASK_MS:.0f} ms takes {_TIMERS[0]:.1f} ms on this host (median of {len(took)}); "
+              + (f"more than {TIMER_LATE_MS:.0f} ms, so the time limits cannot be measured here" if _TIMERS[0] > TIMER_LATE_MS else "the time limits are judged"))
+    return _TIMERS[0]
+
+
+def time_limit_only(good: bool | None, sleep_ms: float) -> bool:
+    """Is this part not judged: only its time limit is missed (None) and the host stretches its timers?"""
+    return good is None and sleep_ms > TIMER_LATE_MS
+
+
 def print_parts(prefix: str, parts: dict, only: list | None = None) -> bool:
     ok = True
     for name, (good, ev) in parts.items():
         if only and name not in only:
             continue
-        ok = pass_fail(f"{name}{prefix}", good, ev) and ok
+        if good is None and time_limit_only(good, timer_sleep_ms()):
+            print(f"skip {name}{prefix}: only the time limit is missed, and this host stretches timers (a sleep of {TIMER_ASK_MS:.0f} ms takes "
+                  f"{timer_sleep_ms():.1f} ms), so the limit is not judged here: {ev}")
+            continue
+        ok = pass_fail(f"{name}{prefix}", bool(good), ev) and ok
     return ok
 
 
@@ -6406,7 +6454,8 @@ def transport_parts(rc: int, rows: list, script: dict) -> dict:
     if moved < 0.8:
         follow = (False, f"playhead did not move: the page time went {pts[0][1]} -> {pts[2][1]} s over 1 s of host play ({len(samples)} samples)")
     else:
-        follow = (max(pt_err) <= TRANSPORT_ERR_MS and worst <= TRANSPORT_ERR_MS,
+        # the playhead moves with the host: a miss is a miss of the time limit only (None, see print_parts)
+        follow = (late_only(max(*pt_err, worst), TRANSPORT_ERR_MS, TIMER_STRETCH_MAX_MS),
                   f"the page follows the host during play: error at the three sample points {[round(e, 1) for e in pt_err]} ms, over all "
                   f"{len(every)} samples of the stable part (from {STABLE_FROM_S} s after a start or locate to 0.1 s before the next change) of three play stretches max {worst:.1f} ms, mean {mean:.1f} ms (limit {TRANSPORT_ERR_MS:.0f} ms); "
                   f"the page time moved {moved:.2f} s in 1 s" if max(pt_err) <= TRANSPORT_ERR_MS and worst <= TRANSPORT_ERR_MS else
@@ -6426,7 +6475,7 @@ def transport_parts(rc: int, rows: list, script: dict) -> dict:
     before, after = at(5, -0.05), at(5, 0.5)
     jump_err = max(err_ms(5, x) for x in samples if 0.3 <= (x[0] - segs[5]["wall_ms"]) / 1000.0 < 1.1)
     step = abs((after[1] or 0.0) - (before[1] or 0.0))
-    jump = (step > 1.0 and jump_err <= TRANSPORT_ERR_MS,
+    jump = (late_only(jump_err, TRANSPORT_ERR_MS, TIMER_STRETCH_MAX_MS) if step > 1.0 else False,
             f"a locate of the playing host (song 3.2+ -> 2.2): the page time stepped {step:.2f} s and is then within {jump_err:.1f} ms (limit {TRANSPORT_ERR_MS:.0f} ms)")
     log = r.get("log", [])
 
@@ -6437,6 +6486,10 @@ def transport_parts(rc: int, rows: list, script: dict) -> dict:
     rate = msgs_between(pa, pb) / ((pb - pa) / 1000.0)
     still = msgs_between(segs[3]["wall_ms"] + 600.0, segs[4]["wall_ms"] - 100.0) + msgs_between(segs[7]["wall_ms"] + 600.0, segs[8]["wall_ms"] - 100.0)
     rate_ok = TRANSPORT_RATE[0] <= rate <= TRANSPORT_RATE[1] and still == 0
+    # the slowest rate that a stretched poll explains: a message every 40 ms tick + 8 ms look + the stretch of that look
+    slowest = 1000.0 / (48.0 + TIMER_STRETCH_MAX_MS)
+    if not rate_ok and still == 0 and slowest <= rate < TRANSPORT_RATE[0]:
+        rate_ok = None   # messages come, too slowly: the time limit only (see print_parts); below `slowest` it is a defect on every host
     rate_ev = (f"{rate:.1f} messages a second while the host plays (want {TRANSPORT_RATE[0]:.0f} to {TRANSPORT_RATE[1]:.0f}), {still} while it is stopped and unchanged (want 0)"
                if rate_ok else
                (f"too many updates: {rate:.1f} messages a second while the host plays (limit {TRANSPORT_RATE[1]:.0f})" if rate > TRANSPORT_RATE[1]
@@ -6492,6 +6545,15 @@ def stage_editor_transport_fault() -> bool:
             good, ev = transport_parts(rc, cut, script)["editor-transport-own-audio"]
             ok = pass_fail("editor-transport-fault-noclose", (not good) and "no editor_close row" in ev and "ran" not in ev,
                            f"a run with no editor_close row fails editor-transport-own-audio for its own reason: {ev}") and ok
+    # #683: the rule for a host with late timers can fire and hides no defect. A missed time limit fails on a host with
+    # exact timers; on a host that stretches them only a miss that the stretch explains is not judged; a part that fails
+    # for another reason, and a miss beyond the stretch, fail on every host.
+    late = late_only(TRANSPORT_ERR_MS + 10.0, TRANSPORT_ERR_MS, TIMER_STRETCH_MAX_MS)
+    far = late_only(TRANSPORT_ERR_MS + TIMER_STRETCH_MAX_MS + 1.0, TRANSPORT_ERR_MS, TIMER_STRETCH_MAX_MS)
+    judged = (time_limit_only(late, 9.0), time_limit_only(late, 64.0), time_limit_only(False, 64.0), time_limit_only(far, 64.0), time_limit_only(True, 64.0))
+    ok = pass_fail("editor-transport-fault-timers", judged == (False, True, False, False, False),
+                   f"a time limit missed by 10 ms: judged (FAIL) with a sleep of 9 ms, not judged with one of 64 ms; a part that fails for another reason, a miss "
+                   f"beyond the stretch ({TIMER_STRETCH_MAX_MS:.0f} ms) and a part that passes are judged with a sleep of 64 ms: not judged = {list(judged)}") and ok
     return ok
 
 
@@ -6730,9 +6792,10 @@ def playback_parts(rc: int, rows: list, rec: dict) -> dict:
         c = calls[play_i]
         x = pb_first(samples, c["at"], lambda s: s[2] == 1)
         ms = (x[0] - c["at"]) if x else None
-        play_ok = reqs[play_i]["playing_after"] is True and steps[play_i]["playing_after"] is True and ms is not None and ms <= PB_LOOP_MS
+        play_ok = reqs[play_i]["playing_after"] is True and steps[play_i]["playing_after"] is True and ms is not None and late_only(ms, PB_LOOP_MS)
         play_ev = (f"play from the page: the host got requestStartPlayback and plays (host record playing={reqs[play_i]['playing_after']}), the page shows playing "
                    f"{ms:.0f} ms after the call (limit {PB_LOOP_MS:.0f} ms), host plays from {reqs[play_i]['landed_song']} s" if play_ok else
+                   f"play from the page is late: the host got requestStartPlayback and plays, the page shows playing {ms:.0f} ms after the call (limit {PB_LOOP_MS:.0f} ms)" if play_ok is None else
                    f"the host got no play request or did not start: kinds {kinds}, host playing={reqs[play_i]['playing_after']}, page playing={steps[play_i]['playing_after']}, "
                    f"page shows playing after {ms} ms")
     elif not any(k == "play" for k in kinds):
@@ -6746,9 +6809,10 @@ def playback_parts(rc: int, rows: list, rec: dict) -> dict:
         last = [x for x in samples if steps[stop_i]["at"] <= x[0] <= steps[stop_i]["end"] - 60.0][-1]
         x = pb_first(samples, c["at"], lambda s: s[2] == 0 and abs((s[1] or 1e9) - exp) <= 0.003)
         ms = (x[0] - c["at"]) if x else None
-        stop_ok = (reqs[stop_i]["playing_after"] is False and last[2] == 0 and abs((last[1] or 1e9) - exp) <= 0.003 and ms is not None and ms <= PB_LOOP_MS)
+        stop_ok = (reqs[stop_i]["playing_after"] is False and last[2] == 0 and abs((last[1] or 1e9) - exp) <= 0.003 and ms is not None and late_only(ms, PB_LOOP_MS))
         stop_ev = (f"stop from the page: the host got requestStopPlayback and stands at {landed} s; the page shows stopped at page time {last[1]} s (host: {exp:.4f} s) "
                    f"{ms:.0f} ms after the call (limit {PB_LOOP_MS:.0f} ms)" if stop_ok else
+                   f"stop from the page is late: the host got requestStopPlayback and stands at {landed} s, the page shows stopped there {ms:.0f} ms after the call (limit {PB_LOOP_MS:.0f} ms)" if stop_ok is None else
                    f"stop did not land: host playing={reqs[stop_i]['playing_after']}, page {last[1]} s playing={last[2]} (host position {exp:.4f} s), converged after {ms} ms")
     elif "stop" not in kinds:
         stop_ev = f"the host got no stop request: {seq_ev}"
@@ -6774,17 +6838,31 @@ def playback_parts(rc: int, rows: list, rec: dict) -> dict:
         c, name, t = calls[i], PB_STEPS[i][0], PB_STEPS[i][2]
         landed, w = reqs[i]["landed_song"], reqs[i]["wall_ms"]
         playing = steps[i]["playing_before"]
+        wide = None
         if playing:
-            x = pb_first(samples, c["at"], lambda s: s[2] == 1 and abs((s[1] or 1e9) - page_of(landed + (s[0] - w) / 1000.0)) <= 0.02)
+            def near(tol: float) -> list | None:
+                return pb_first(samples, c["at"], lambda s: s[2] == 1 and abs((s[1] or 1e9) - page_of(landed + (s[0] - w) / 1000.0)) <= tol)
+            x = near(0.02)
+            # #683: the 20 ms are a follow error. With late timers the page follows the new position with a larger steady error
+            # and never comes this near: the same look with the stretch of one timer added tells that from a position that
+            # did not come back. It counts as a miss of the time limit only (None).
+            wide = None if x else near(0.02 + TIMER_STRETCH_MAX_MS / 1000.0)
         else:
             x = pb_first(samples, c["at"], lambda s: s[2] == 0 and abs((s[1] or 1e9) - page_of(landed)) <= 0.002)
+        if wide:
+            loop_ok = None if loop_ok else loop_ok
+            parts.append(f"{name}: the page follows the host position again {wide[0] - c['at']:.0f} ms after the call to the host, within "
+                         f"{20 + TIMER_STRETCH_MAX_MS:.0f} ms of it and never within 20 ms")
+            continue
         own = [s for s in samples if c["at"] <= s[0] and (x is None or s[0] < x[0]) and abs((s[1] or 1e9) - t) <= 0.002]
         ms = (x[0] - c["at"]) if x else None
         click_ms = (x[0] - steps[i]["at"]) if x else None
-        loop_ok = loop_ok and x is not None and ms <= PB_LOOP_MS
+        # False stays False; a late step makes a good loop None (the time limit only, see print_parts)
+        loop_ok = False if loop_ok is False or x is None else (loop_ok if ms <= PB_LOOP_MS else None)
         parts.append(f"{name}: " + (f"the page showed its own click ({t} s) in {len(own)} frames after the call, then the host position {page_of(landed):.3f} s {ms:.0f} ms after the call to the host ({click_ms:.0f} ms after the click)"
                                      if x else f"the host position did not come back to the page: it stayed at {steps[i]['pos_after']} s (host {page_of(landed):.3f} s)"))
     loop_ev = ("page locate -> host position -> page playhead within " + f"{PB_LOOP_MS:.0f} ms: " if loop_ok else
+               f"the loop closes, later than {PB_LOOP_MS:.0f} ms: " if loop_ok is None else
                "the loop is not closed: ") + "; ".join(parts)
     # --- thread: every call to the host on the main thread
     closes = [x for x in rows if x.get("event") == "editor_close"]
@@ -12193,7 +12271,9 @@ def front_app() -> str:
             capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    m = re.match(r'\s*"([^"]+)" ASN', out)
+    # two forms of the answer (#683): `"<name>" ASN:...` and `"LSDisplayName"="<name>"` (seen on macOS 15.8). With only the first
+    # form the name was '' on such a host, and the skip for a refused activation could not fire.
+    m = re.match(r'\s*"([^"]+)" ASN', out) or re.match(r'\s*"(?:LSDisplayName|name)"\s*=\s*"([^"]+)"', out)
     name = m.group(1) if m else ""
     return "" if not name or "ara-host" in name else name
 

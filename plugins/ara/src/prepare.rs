@@ -3692,6 +3692,10 @@ mod tests {
         let _serial = serial();
         let (svc, sid, root) = many_tracks("quickpoll", 5, 3.5, 5);
         let prep = prep_many(&svc, &sid, &root, 5, 3.5);
+        // no worker thread (#683): the test makes every pass itself. The export below with no kind in use finds the sets off and wakes the worker; a
+        // worker thread would run its own pass next to the `cycle(true, true)` after it and race for the temporary file of a set ("t2_spike.wav.tmp: No
+        // such file or directory", 5 of 5 runs of the whole lib on the Intel host)
+        prep.lock().started = true;
         prep.cycle(true, true);
         prep.lock().used = [true, false];
         prep.cycle(true, false); // the spike sets are wanted and not made
