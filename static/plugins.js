@@ -49,7 +49,7 @@ function setDetectorNote(name, id) {   // the sensitivity slider only judges the
   const on = !!id;
   sens.disabled = on;
   row.classList.toggle("hidden", !on);
-  if (on) note.textContent = `${id}: the hits come from the plug-in; the Sensitivity slider applies to the built-in detector`;
+  if (on) note.textContent = `${id}: the hits come from the plug-in; the Sensitivity slider applies to the built-in method`;
 }
 let plPending = null;   // the plugin waiting for its licence answer: {name, id, sel}
 async function plAskLicence(name, id, sel) {   // the licence dialog before the first use
@@ -159,9 +159,11 @@ function renderAudioOutput(a) {
   const note = $("#setOutputNote"); note.textContent = a.note || ""; note.classList.toggle("hidden", !a.note);
 }
 function refreshAudioOutput() {
+  if (hostMode()) return Promise.resolve();   // #539: the host owns the audio output
   return B.audioDevices().then(renderAudioOutput).catch(e => setMsg(`audio devices: ${e.message}`));
 }
 function chooseAudioOutput(name) {
+  if (hostAbsent("audio")) return Promise.resolve();
   return appCmd(() => B.audioOutput(name || null)).then(a => {
     renderAudioOutput(a);
     setMsg(a.note || `audio output: ${name || "system default"}`);

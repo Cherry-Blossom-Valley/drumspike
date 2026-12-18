@@ -244,7 +244,7 @@ def test_a_bar_has_a_tooltip_with_its_count(app, hist):
     box = wrap.bounding_box()
     app.mouse.move(box["x"] + (b + 0.5) * s["width"] / 80, box["y"] + 10)
     n = s["sb"][b]
-    wait_until(lambda: wrap.get_attribute("title").startswith(f"{n} candidate"), msg="the bar tooltip", timeout=30)
+    wait_until(lambda: wrap.get_attribute("title").startswith(f"{n} possible hit"), msg="the bar tooltip", timeout=30)
     assert f"here: {n} on, 0 off\n" in wrap.get_attribute("title")
 
 

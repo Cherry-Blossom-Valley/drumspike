@@ -12,15 +12,18 @@ var _msgSeq = 0;   // var, not let: setMsg may run before this line; counts stat
 var MSG_HOLD = 5000;   // ms an error keeps the status line
 var _msgLevel = "info";   // the level of the message now shown
 var _msgHoldUntil = 0;   // performance.now() until which a background info must wait
-function setMsgLvl(m, lvl, bg) {
+function setMsgLvl(m, lvl, bg, ms) {
   const now = performance.now();
   if (bg && _msgLevel === "error" && now < _msgHoldUntil) return;   // a held error stays readable
   _msgSeq++;
-  $("#stMsg").textContent = m;
+  const text = trackText(m);   // #575: a DAW shows the DAW track name, never the key
+  $("#stMsg").textContent = text;
+  $("#stMsg").title = text;   // #631: a long line is cut by the bar; the tooltip has all of it (setMsgDetail may replace it with the core's text)
   _msgLevel = lvl;
   _msgHoldUntil = lvl === "error" ? now + MSG_HOLD : 0;
+  if (ms > 0) { const seq = _msgSeq; setTimeout(() => { if (seq === _msgSeq) { $("#stMsg").textContent = ""; $("#stMsg").title = ""; } }, ms); }   // #691: a short feedback (Undid, Redid) leaves the line after ms, unless a newer message took it
 }
-function setMsg(m, lvl) { setMsgLvl(m, lvl || "info", false); }   // direct (user action): replaces everything
+function setMsg(m, lvl, ms) { setMsgLvl(m, lvl || "info", false, ms); }   // direct (user action): replaces everything; ms (optional): the line empties again after that time
 function setMsgBg(m, lvl) { setMsgLvl(m, lvl || "info", true); }   // background writer: yields to a held error
 /* A rejected promise or a thrown error that no handler caught would end in the console only: the user clicks and sees
    nothing. One message to the status line, the full error to the console. A failure inside the report is not reported
@@ -31,7 +34,7 @@ function reportPageError(err) {
   _reporting = true;
   try {
     console.error("drumspike: unhandled", err);
-    setMsg(`unexpected error: ${errText(err)}`, "error");
+    setMsg(`Unexpected error: ${errText(err)}`, "error");
   } catch (e) { /* the console line above is all that is left */ }
   finally { _reporting = false; }
 }
@@ -45,24 +48,38 @@ function selShellSync() {   // #158 (rank 9): Delete, the nudge items and Auditi
   const sel = !!(S.sel || LN.sel);
   if (sel !== selSynced) { selSynced = sel; if (window.DSShell) DSShell.sync(); }
 }
+/* "22/119": the number of the selected hit and the count. In a DAW (#652) the rule is one for the page: the hits of the DAW track in song order (HT.rowHits), not
+   the hits of one audio file; a hit that lies in no clip is not played in the song and has no number. */
+function hitNo(track, index) {
+  if (hostMode() && HT.on()) { const h = HT.number(track, index); if (h) return `${h.n}/${h.of}`; if (HT.rowHits(track)) return "not in the song"; }
+  return `${index + 1}/${S.events[track].length}`;
+}
 function updateStatus() {   // P3-14b: the status bar is short; the info line has the details
+  rqCountSoon();   // #697: the review counter follows the hits
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
-  $("#stSel").textContent = e ? `${S.sel.track}: hit ${S.sel.index + 1}/${S.events[S.sel.track].length}${cut ? " · deactivated" : ""}` : "no selection";
+  $("#stSel").classList.remove("live");   // #688: the selection text is the info line's; #stSel shows only the live text of a drag (class live)
+  const nSet = hsetCount();   // #698: a box selection says how many hits on how many tracks
+  $("#stSel").textContent = nSet ? `${nSet} hits on ${HSET.m.size} ${HSET.m.size === 1 ? "track" : "tracks"}` : e ? `${trackLabel(S.sel.track)}: hit ${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}` : hostMode() ? "" : "no selection";   // #689: a DAW strip says nothing without a selection
   ensureSelTrack();   // P4-39c
+  hostStateRefresh();   // #744: the icons of the Analyze button and of the lanes
+  hostIntroRefresh();   // #644: the first-open line names the step of the tracks as they are now (host mode only)
   drawInfo();
   syncInspector();   // P3-14a: the Inspector follows the selected track
   lnInspector();   // P4-6a: the Learn row (buttons follow the selection)
   mxRefresh();   // #157: the other mics of the selected hit
   selShellSync();   // #158 (rank 9): the selection-dependent menu items follow the selection
   trainingSync();   // #343
+  if (hostMode()) { HT.paintCounts(); if (INS.name) insCounts(); }   // #652: the counts of a DAW track follow the edits and the clips
+  HT.noteOutside();   // #555: the hits that no clip of a DAW track shows (nothing with the mode off)
+  lnRowNote();   // #587: a file of a DAW track that does not follow its Learn marks yet (nothing with the mode off)
 }
 
 /* #343: View > Training Mode. A page setting (SETTINGS().ui.training, off by default, saved with saveSettings): with it
    on, every hit edit and Learn mark request carries training: true and the service logs one record per hit affected.
    The status bar shows "training: N records" while the mode is on (N from training_status). */
 const TRN = { sid: null, records: 0 };
-function trainingOn() { return !!SETTINGS().ui.training; }
+function trainingOn() { return !hostMode() && !!SETTINGS().ui.training; }   // #539: no Training Mode in host mode, whatever the saved setting says
 function drawTraining() {
   const el = $("#stTraining"), on = trainingOn();
   el.classList.toggle("hidden", !on);
@@ -72,25 +89,27 @@ function trainingRefresh() {   // the service's count for the open project (it a
   const sid = S.sid;
   if (!sid || !trainingOn()) { drawTraining(); return Promise.resolve(); }
   return B.trainingStatus(sid, true).then(r => { if (sid === S.sid) { TRN.sid = sid; TRN.records = r.records; drawTraining(); } },
-    e => setMsg(`training: ${errText(e)}`, "error"));
+    e => setMsg(`Training: ${errText(e)}`, "error"));
 }
 function trainingSync() {   // after a project switch: ask for its count once
   drawTraining();
   if (trainingOn() && S.sid && TRN.sid !== S.sid) { TRN.sid = S.sid; trainingRefresh(); }
 }
 function trainingNote(r) {   // the answer of a call that asked for a log
-  if (r && r.training_error) setMsg(`training log failed: ${r.training_error}`, "error");
+  if (r && r.training_error) setMsg(`Training log failed: ${r.training_error}`, "error");
   trainingRefresh();
 }
 function setTraining(on) {
+  if (hostAbsent("agent")) return;
   SETTINGS().ui.training = !!on; saveSettings();
   if (S.sid) B.trainingStatus(S.sid, !!on).catch(() => {});   // the service reports the state (agents read it)
   TRN.sid = null; trainingSync();
   DSShell.sync();
 }
 function toggleTraining() {
+  if (hostAbsent("agent")) return;
   setTraining(!trainingOn());
-  setMsg(`training mode: ${trainingOn() ? "on - every hit edit and Learn mark is logged with its audio" : "off"}`);
+  setMsg(`Training mode: ${trainingOn() ? "on - every hit edit and Learn mark is logged with its audio" : "off"}`);
 }
 
 /* ---------------- info line (P3-14b, Cubase model) ----------------
@@ -124,10 +143,11 @@ function drawInfo() {
   if (empty.classList.contains("hidden") !== !!e) empty.classList.toggle("hidden", !!e);
   if (!e) return;
   const tr = S.tracks[S.sel.track], sr = tr.sr, o = hitOrigin(e, sr);
-  ilSet("ilTrack", S.sel.track);
+  ilSet("ilTrack", trackLabel(S.sel.track));   // #575: a DAW shows the name of the DAW track
   const cut = hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e));   // #175: a deactivated hit says so
-  ilSet("ilIndex", `${S.sel.index + 1}/${S.events[S.sel.track].length}${cut ? " · deactivated" : ""}`);
-  ilSet("ilTime", `${fmt(e.t, 6)} s`);
+  ilSet("ilIndex", `${hitNo(S.sel.track, S.sel.index)}${cut ? " · deactivated" : ""}`);
+  if (hostMode()) HT.drawInfo(S.sel.track, e);   // #652: in a DAW the song position first, then the position in the file
+  else ilSet("ilTime", `${fmt(e.t, 6)} s`);
   if (document.activeElement !== $("#ilSample")) ilSet("ilSample", String(Math.round(e.t * sr)), "value");
   if (document.activeElement !== $("#ilVel")) ilSet("ilVel", String(e.v), "value");
   ilSet("ilOrigin", o.origin);
@@ -146,6 +166,7 @@ function drawInfo() {
   const lm = lyLayer(S.sel.track) ? lyMatchOf(S.sel.track, e.t) : null, mf = $("#ilMatchF");   // P4-7b: the layer match of the hit
   ilSet("ilMatch", lm ? `${lm.match === null ? "-" : lm.match.toFixed(2)}${lm.uncertain ? " uncertain" : ""}${lm.sign !== null && LY.align[S.sel.track] && lm.sign !== (LY.align[S.sel.track].polarity === "inverted" ? -1 : 1) ? " flip" : ""}` : "");
   if (mf.classList.contains("hidden") === !!lm) mf.classList.toggle("hidden", !lm);
+  if (hostMode()) HT.infoTip();   // #689: in a DAW the strip shows Hit, Time and Velocity; the other fields are the tooltip
 }
 function setInfoLine(on) {   // View > Show Info Line
   SETTINGS().ui.infoLine = !!on; saveSettings();
@@ -161,11 +182,11 @@ function infoFieldApply(which) {   // Return in a field: the value is applied as
   const n = parseInt(text, 10), trk = S.sel.track, t = S.tracks[trk];
   if (which === "sample") {
     const last = (t.n_samples || Infinity) - 1, smp = Math.min(n, last);
-    if (smp !== n) setMsg(`sample ${n} is after the end of ${trk}: set to ${smp}`);
+    if (smp !== n) setMsg(`Sample ${n} is after the end of ${trackLabel(trk)}: set to ${smp}`);
     setHitTime(trk, S.sel.index, smp / t.sr);
   } else {
     const v = Math.max(1, Math.min(127, n));
-    if (v !== n) setMsg(`velocity ${n} is outside 1 to 127: set to ${v}`);
+    if (v !== n) setMsg(`Velocity ${n} is outside 1 to 127: set to ${v}`);
     if (followerLocked(trk)) { back(); updateStatus(); return true; }   // P3-18
     const id = e.id;
     edCall(trk, evs => {   // events_edit velocity, one undo step
@@ -188,11 +209,8 @@ function setupInfoLine() {
   }
   $("#timeDisplay").addEventListener("click", () => exchangeCounters());
   $("#timeDisplay").style.cursor = "pointer";
-  const ns = $("#nudgeSel");   // P3-20a: the list of nudge values; focus goes back to the page so the keys work
-  for (const k of NUDGE_ORDER) ns.add(new Option(`Nudge ${NUDGE_VALUES[k].label}`, k));
-  ns.value = S.nudgeValue;
-  ns.addEventListener("change", () => { chooseNudgeValue(ns.value); ns.blur(); });
+  // #688: the nudge value is chosen in Edit > Nudge Value (the select left the transport); the keys read S.nudgeValue
   DSKeys.live.nudge_earlier = DSKeys.live.nudge_later = () => `now ${NUDGE_VALUES[S.nudgeValue].label}`;
-  $("#timeDisplay").title = `Main counter (${SETTINGS().ui.counter}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
+  $("#timeDisplay").title = `Main counter (${counterMode()}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
   drawInfo();
 }

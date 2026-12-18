@@ -141,7 +141,7 @@ def test_check_items_follow_the_toolbar_and_the_keys(app, make_project):
     assert app.locator("#followBtn").get_attribute("data-mode") == "smooth" and state(app)["follow"] == "smooth"
     # Metronome Click: the 🎵 button, the menu item, C and the Settings box
     app.click("#clickBtn")
-    assert state(app)["click"] is False and not app.locator("#setClickOn").is_checked()
+    assert state(app)["click"] is False and app.locator("#setClickOn").count() == 0
     menu(app, "click")
     assert state(app)["click"] is True
     expect(app.locator("#clickBtn")).to_have_class(re.compile(r"\bon\b"))
@@ -257,9 +257,9 @@ def test_edit_items_delete_add_and_nudge_hits(app, make_project):
     app.evaluate("() => { S.sel = null; S.playhead = 2.25; }")
     select_track(app, None)
     menu(app, "delete_hit")
-    expect(app.locator("#stMsg")).to_have_text("no hit selected")
+    expect(app.locator("#stMsg")).to_have_text("No hit selected")
     menu(app, "nudge_later")
-    expect(app.locator("#stMsg")).to_have_text("no hit selected")
+    expect(app.locator("#stMsg")).to_have_text("No hit selected")
     assert app.evaluate("() => S.selTrack") == "Kick In"                   # P4-39c: a track is always selected, Add Hit has its track
     menu(app, "add_hit")                                                   # at the playhead, snapped to a sample
     assert app.evaluate("() => S.events['Kick In'].map(e => e.t)") == [0.5, 1.5, 2.25]
@@ -330,7 +330,7 @@ def test_settings_sheet_and_shortcuts_panel(app, make_project):
     open_project(app, make_project())
     menu(app, "settings")
     expect(app.locator("#settingsModal")).to_be_visible()
-    for sel in ("#setClickOn", "#setClickVol", "#setPitches input"):
+    for sel in ("#setClickVol", "#setPitches input"):   # #688: the Click checkbox left Settings (the toolbar button stays)
         assert app.locator(sel).count() >= 1, sel
     assert app.locator("#setPitches input").count() == 6
     app.keyboard.press("Escape")

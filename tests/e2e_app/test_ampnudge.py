@@ -74,10 +74,10 @@ def test_the_amplitude_zoom_steps_from_1x_to_64x_and_the_lane_follows(project):
         assert label(app) == [f"Amp {want}x", False]
         seen.append(lane(app)["n"])
     assert seen[1] > seen[0] and seen[2] > seen[1]                         # the wave grows with the zoom, then it clips
-    expect(app.locator("#stMsg")).to_have_text("amplitude zoom: 64x")
+    expect(app.locator("#stMsg")).to_have_text("Amplitude zoom: 64x")
     app.keyboard.press("Alt+Meta+]")                                      # the largest: nothing changes, the message says so
     assert amp(app) == 64
-    expect(app.locator("#stMsg")).to_have_text("amplitude zoom: 64x is the largest")
+    expect(app.locator("#stMsg")).to_have_text("Amplitude zoom: 64x is the largest")
     for want in (32, 16, 8, 4, 2, 1):
         assert menu(app, "amp_out") is True                               # the menu item does the same as the key
         assert amp(app) == want
@@ -85,7 +85,7 @@ def test_the_amplitude_zoom_steps_from_1x_to_64x_and_the_lane_follows(project):
     assert lane(app) == base                                              # 1x again: the same pixels as before
     app.keyboard.press("Alt+Meta+[")                                      # no zoom below 1x
     assert amp(app) == 1
-    expect(app.locator("#stMsg")).to_have_text("amplitude zoom: 1x is the smallest")
+    expect(app.locator("#stMsg")).to_have_text("Amplitude zoom: 1x is the smallest")
     assert menu(app, "amp_in") is True and amp(app) == 2
     wait_until(lambda: js(app, "() => window.__DS_MENU_STATE__.ampZoom") == 2, msg="the menu state")
     # a text field keeps the keys
@@ -150,13 +150,13 @@ def test_the_nudge_value_sets_the_step_of_the_nudge_keys(make_project, app):
     app.keyboard.press("Tab")
     t = lambda: (edits_done(app), round(js(app, "() => S.events['Kick In'][S.sel.index].t") * SR))[1]   # P4-9 stage 2: the stored hits are shown after the edit
     assert js(app, "() => S.nudgeValue") == "1smp"
-    assert js(app, "() => document.querySelector('#nudgeSel').selectedOptions[0].textContent") == "Nudge 1 smp"
+    assert js(app, "() => document.querySelector('#nudgeSel')") is None   # #688: the select left the transport; Edit > Nudge Value stays
     at = SR
     for key, smp, text in (("1smp", 1, "Nudge 1 smp"), ("10smp", 10, "Nudge 10 smp"), ("100smp", 100, "Nudge 100 smp"),
                            ("1ms", 48, "Nudge 1 ms"), ("10ms", 480, "Nudge 10 ms")):
         assert menu(app, f"nudge_val_{key}") is True                      # Edit > Nudge Value > ... (a check item)
         assert js(app, "() => S.nudgeValue") == key
-        assert js(app, "() => document.querySelector('#nudgeSel').selectedOptions[0].textContent") == text
+        assert js(app, "() => NUDGE_VALUES[S.nudgeValue].label") == text.replace("Nudge ", "")
         wait_until(lambda: js(app, "() => window.__DS_MENU_STATE__.nudgeValue") == key, msg="the radio item state")
         app.keyboard.press(".")                                           # later by the value
         at += smp
@@ -179,22 +179,21 @@ def test_the_nudge_value_sets_the_step_of_the_nudge_keys(make_project, app):
     assert js(app, "() => S.nudgeValue") == "10ms"
     app.keyboard.press("Alt+Meta+NumpadAdd")
     assert js(app, "() => S.nudgeValue") == "10ms"
-    expect(app.locator("#stMsg")).to_have_text("nudge value: 10 ms is the largest")
+    expect(app.locator("#stMsg")).to_have_text("Nudge value: 10 ms is the largest")
     for want in ("1ms", "100smp", "10smp", "1smp"):
         app.keyboard.press("Alt+Meta+NumpadSubtract")
         assert js(app, "() => S.nudgeValue") == want
     app.keyboard.press("Alt+Meta+NumpadSubtract")
     assert js(app, "() => S.nudgeValue") == "1smp"
-    expect(app.locator("#stMsg")).to_have_text("nudge value: 1 smp is the smallest")
+    expect(app.locator("#stMsg")).to_have_text("Nudge value: 1 smp is the smallest")
     app.keyboard.press("Alt+Meta+NumpadAdd")
     assert js(app, "() => S.nudgeValue") == "10smp"
     app.keyboard.press("NumpadAdd")                                       # numpad plus is the nudge key, the modifiers are the step keys
     assert t() == at + 10
     app.keyboard.press("NumpadSubtract")
-    # a click on the value opens the list (a select): the choice sets the value and the page keeps its keys
-    app.select_option("#nudgeSel", "100smp")
+    # #688: the value is chosen in the menu (the transport select is gone)
+    assert menu(app, "nudge_val_100smp") is True
     assert js(app, "() => S.nudgeValue") == "100smp"
-    assert js(app, "() => document.activeElement.id") != "nudgeSel"
     app.keyboard.press(".")
     assert t() == at + 100
     # the help panel names the value
@@ -242,7 +241,7 @@ def test_both_view_settings_are_app_settings_read_at_boot(project):
     app.wait_for_function("() => typeof S !== 'undefined' && S.loaded > 0 && GEO.ok")
     assert amp(app) == 4 and label(app) == ["Amp 4x", False]
     assert js(app, "() => S.nudgeValue") == "10ms"
-    assert js(app, "() => document.querySelector('#nudgeSel').selectedOptions[0].textContent") == "Nudge 10 ms"
+    assert js(app, "() => NUDGE_VALUES[S.nudgeValue].label") == "10 ms"
     wait_until(lambda: js(app, "() => window.__DS_MENU_STATE__.nudgeValue") == "10ms", msg="the radio item state after the reload")
     assert lane(app)["top"] == 0                                          # the lane is drawn with the saved zoom
     app.keyboard.press("Control+Alt+Meta+[")

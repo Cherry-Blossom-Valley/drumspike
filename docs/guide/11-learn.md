@@ -34,7 +34,7 @@ track (chapter 12) has no marks of its own: a mark on it goes to its source trac
    bleed as well. The near-marks gate applies only while the track has no Learn This
    examples, and the example scores feed the filter. Add a Learn This example when a
    Forget This does not reach far enough.
-4. Open the Inspector and the Learn section. The Similarity histogram shows every
+4. Open the Inspector and the Learn section; with Filter on, the row Scores in the fold Advanced shows. The Similarity histogram shows every
    candidate of the track against your examples, with two draggable lines: **Match**, the
    strictness of the filter (drag it for more or fewer hits out), and **Add**, the line of
    the rule below. The line under the histogram says the counts: the hits, how many the

@@ -4,6 +4,10 @@
    shell.js and before app.js. The names stay top-level bindings (page globals): the e2e tests read MT. */
 "use strict";
 
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const MX_CSS = getComputedStyle(document.documentElement);
+const MX_WARN = MX_CSS.getPropertyValue("--warn").trim() || "#e8c547";
+
 /* ---------------- mixer: volume, pan and meters per track; master fader and meter (P3-16) ----------------
    Pro Tools style. Volume -inf to +12 dB (the fader position follows VOL_TAPER: 0 dB at 3/4), pan -1 (left) to
    +1 (right); both are kept in the project (track_set_mix, marks it dirty). The master volume is kept in the app
@@ -82,6 +86,7 @@ function bindMixSlider(el, o) {
 /* Sends: one call in flight per target; a change during the call sends the latest value after it. */
 const _mixQ = {};
 function mixSend(key, call, onDone) {
+  if (hostMode()) return;   // #539: the host mixes; no volume, pan or master call
   const q = _mixQ[key] || (_mixQ[key] = { busy: false, again: false });
   if (q.busy) { q.again = true; return; }
   q.busy = true; q.again = false;
@@ -128,8 +133,9 @@ function markTrackChannels(names, channels) {
   });
 }
 function resetSelectedMix() {   // Track > Reset Volume and Pan
+  if (hostAbsent("audio")) return;
   const n = needTrack(); if (!n) return;
-  setTrackMix(n, 0, 0); setMsg(`${n}: volume 0 dB, pan centre`);
+  setTrackMix(n, 0, 0); setMsg(`${trackLabel(n)}: volume 0 dB, pan centre`);
 }
 function setMasterDb(db, send) {
   S.masterDb = Math.round(Math.max(-120, Math.min(12, db)) * 10) / 10;
@@ -142,7 +148,7 @@ function setupMaster() {
     reset: () => setMasterDb(0, true), toPos: volPos, fromPos: posVol, fmt: fmtDb });
   MT.master = newMeter($("#masterMeter"), true);
   $("#masterMeter .mclip").addEventListener("click", () => clearClip(MT.master));
-  B.transportStatus().then(st => { if (st && typeof st.master_db === "number") setMasterDb(st.master_db, false); }).catch(() => {});
+  if (!hostMode()) B.transportStatus().then(st => { if (st && typeof st.master_db === "number") setMasterDb(st.master_db, false); }).catch(() => {});   // #539: no master in host mode
 }
 /* meters. P4-40h: the bars and the hold lines are drawn on ONE canvas per meter (a style write of any meter
    element triggers the Blink style/prepaint lifecycle of the whole 30-track page in every frame, measured at
@@ -183,7 +189,7 @@ function meterGrad(m) {   // the level gradient of the CSS look, as an offscreen
   const w = m.w, h = m.horizontal ? Math.max(1, Math.floor(m.h / 2)) : m.h;
   off.width = Math.max(1, w); off.height = Math.max(1, h);
   const g = m.horizontal ? ctx.createLinearGradient(0, 0, w, 0) : ctx.createLinearGradient(0, h, 0, 0);
-  g.addColorStop(0, "#2fbf5b"); g.addColorStop(0.7, "#2fbf5b"); g.addColorStop(0.88, "#e8c547"); g.addColorStop(1, "#ff4b4b");
+  g.addColorStop(0, "#2fbf5b"); g.addColorStop(0.7, "#2fbf5b"); g.addColorStop(0.88, MX_WARN); g.addColorStop(1, "#ff4b4b");
   ctx.fillStyle = g; ctx.fillRect(0, 0, off.width, off.height);
   return off;
 }
@@ -272,6 +278,7 @@ function meterFallSoon() {
 }
 let _clicksTimer = null;
 function appClicksSoon() {   // settings sliders fire often: one call per 100 ms
+  if (hostMode()) return;   // #539: no click in host mode; a saved setting must not reach the app transport
   clearTimeout(_clicksTimer);
   _clicksTimer = setTimeout(() => { const c = SETTINGS().click; appCmd(() => B.transportClicks(c.enabled, c.volume, c.pitches)).catch(e => setMsg(`clicks failed: ${e.message}`, "error")); }, 100);
 }

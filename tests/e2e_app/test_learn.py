@@ -243,14 +243,14 @@ def test_a_range_with_no_hit_takes_the_strongest_rise_and_a_range_with_nothing_m
     mark(page)
     m = learn_of(page, sid)["marks"][0]
     assert len(m["at"]) == 1 and 3.49 < m["at"][0] < 3.56, m
-    assert "added 1 hit" in msg(page)   # P4-38b: the rise range is no hit yet: K adds it
+    assert "Added 1 hit" in msg(page)   # P4-38b: the rise range is no hit yet: K adds it
     # P4-38b: a stretch of silence is no longer refused for K: the hit at the range centre (#81) is
     # added (learned) and the example stored; Shift+K keeps today's no-mark answer
     select(page, "Kick In", 4.4, 4.9)
     mark(page)
     marks = learn_of(page, sid)["marks"]
     assert len(marks) == 2
-    assert "added 1 hit" in msg(page)
+    assert "Added 1 hit" in msg(page)
     evs = invoke(page, "events_get", sid=sid, name="Kick In")["events"]
     added = [e for e in evs if e.get("learned")]
     assert len(added) == 2 and 3.49 <= added[0]["t"] <= 3.56 and 4.64 <= added[1]["t"] <= 4.66  # the rise range adds too
@@ -265,7 +265,7 @@ def test_a_range_with_no_hit_takes_the_strongest_rise_and_a_range_with_nothing_m
 def test_k_without_a_range_or_a_hit_says_so(lrn):
     page, sid, _ = lrn
     page.keyboard.press("K")
-    assert "select a range or a hit first" in msg(page)
+    assert "Select a range or a hit first" in msg(page)
     assert learn_of(page, sid) is None
 
 
@@ -381,7 +381,7 @@ def test_a_follower_marks_its_source_track(lrn):
     assert learn_of(page, sid, "Kick Sub") is None
     m = learn_of(page, sid, "Kick In")["marks"][0]
     assert len(m["at"]) == 2
-    assert "learned on Kick In (Kick Sub follows it)" in msg(page)
+    assert "Learned on Kick In (Kick Sub follows it)" in msg(page)
     ins = inspect_track(page, "Kick Sub")
     expect(ins.locator(".lnCount")).to_contain_text("on Kick In: ✓ 2")
     # undo goes to the source too
@@ -479,10 +479,14 @@ def test_the_inspector_learn_row_has_the_buttons_the_list_and_forget(lrn):
     ins = inspect_track(page, "Kick In")
     expect(ins.locator(".lnCount")).to_have_text("Select hits you want and press K")
     expect(ins.locator(".lnThis")).to_be_disabled()
+    expect(ins.locator(".lnThis")).to_be_hidden()   # #688: Learn This and Forget This show with a selected range
+    expect(ins.locator(".lnNot")).to_be_hidden()
     expect(ins.locator(".lnForget")).to_be_disabled()
     expect(ins.locator(".lnFilterBox")).to_be_disabled()
     select(page, "Kick In", 0.95, 1.05)
     expect(ins.locator(".lnThis")).to_be_enabled()
+    expect(ins.locator(".lnThis")).to_be_visible()
+    expect(ins.locator(".lnNot")).to_be_visible()
     ins.locator(".lnThis").click()
     settled(page)
     expect(ins.locator(".lnCount")).to_contain_text("✓ 1  ✗ 0")
@@ -694,9 +698,9 @@ def test_a_k_add_keeps_the_filter_off_and_the_status_says_what_the_add_rule_does
     settled(page)
     assert learn_of(page, sid)["on"] is False              # planted fault: the old switch turns it on
     text = msg(page)
-    assert text.startswith("Kick In: added 1 hit at ") and "and learned it (1 learn, 0 forget)" in text, text
+    assert text.startswith("Kick In: Added 1 hit at ") and "and learned it" in text, text
     assert "Learn filter on" not in text and "Learn filter off" not in text, text
-    assert "Learn adds " in text and "(Add 0.85) - drag the Add line for more or fewer" in text, text
+    assert "Learn adds " in text and "(Add 0.85)" in text and "drag the Add line" not in text, text
     # a second K-add keeps it off and says the same
     js(page, "() => { LN.sel = { track: 'Kick In', t0: 4.7, t1: 4.75 }; S.sel = null; learnMark('this'); }")
     settled(page)
@@ -713,4 +717,4 @@ def test_a_k_on_a_detected_hit_then_a_k_add_keep_the_filter_off(lrn):
     settled(page)
     assert learn_of(page, sid)["on"] is False              # planted fault: the old switch turns it on
     text = msg(page)
-    assert "(2 learn, 0 forget)" in text and "Learn filter on" not in text and "Learn adds " in text, text
+    assert "Learn filter on" not in text and "Learn adds " in text, text

@@ -15,7 +15,7 @@ found, files out.
      25 % of the largest of the first three). The snippet ends on a zero crossing, at most
      60 ms. A kick gives about 15 to 25 ms, a snare about 5 to 10 ms.
    - Both: a synthetic spike and an audio spike.
-4. Pick the destination folder and export.
+4. Pick the destination folder (the button **Folder…**) and export.
 5. **File > Export Again** (`Option+Cmd+E`) repeats the last export with the same settings. This
    is handy after an edit: export again and the DAW gets the new files. The spike files are
    written in blocks, so an export of a long track does not hold the whole file in memory.
@@ -53,6 +53,17 @@ More in the Export dialog:
   Set Tempo…, Export anyway and Cancel.
 - An export of one spike type also rewrites the older spike file of the other type in the
   same folder, from the same hits.
+
+In a DAW the plugin page makes the files in the background and has no Export dialog step for
+them. The top bar has one drag handle with the name of a kind: MIDI, Merged MIDI, Spikes or
+Audio spikes. Drag it into the DAW to deliver that kind for all DAW tracks. The arrow next to
+it opens the menu of the kinds; Merged MIDI shows with two or more DAW tracks, and the page
+remembers your choice. A dot shows the state: green when ready, a ring while the files are made,
+a dashed ring when a press starts the work, red for an error. Each track header has three icon
+handles (MIDI, spike, audio spike) that deliver that track alone. A press on a handle that is
+not ready starts the work. While you drag, a banner says "Drop at the session start": the files
+begin at the start of the session, so drop them there, not at the clip. Hover a handle for its
+full text. The drag needs the mouse; with the keyboard use the Export dialog.
 
 To export the selected track only, use **Track > Export Selected Tracks…** (`Shift+Cmd+E`);
 it opens the Export dialog with that track.

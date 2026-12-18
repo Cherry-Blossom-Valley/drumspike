@@ -86,6 +86,46 @@ Every Mac that acts as the signing runner (the default one or a second one) need
    unset, the workflow uses the default signing runner (`arm64-mac`). No file changes are needed
    for either direction.
 
+## The plugin installer (#511)
+
+A release can carry a third file, `Drum-Spike-Plugin_<version>.pkg`: one signed and notarized
+installer for the DAW plugin (VST3, universal). It installs the bundle `DrumSpikeAra.vst3` in
+`/Library/Audio/Plug-Ins/VST3` and nothing else. It writes nothing into the app, and the app works
+without it (the standalone rule). The plugin has the version of the app: `tools/release/cut.py bump`
+sets `plugins/ara/Cargo.toml` and `plugins/ara/Cargo.lock` together with the four app files.
+
+Needs, once, on the signing Mac: a "Developer ID Installer" certificate (next to the "Developer ID
+Application" one) and the third-party parts of `plugins/ara/check.sh deps`. Then
+`release.sh` reads one more name:
+
+```sh
+DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
+```
+
+- Order: `release.sh` builds, notarizes and checks both `.dmg` files first. Then it runs
+  `tools/release/build_plugin_pkg.sh --build`: `plugins/ara/check.sh build`, then it signs the CLAP
+  inside and the VST3 (hardened runtime, secure timestamp), makes the package with `pkgbuild` and
+  `productbuild`, signs it, notarizes, staples and runs the strict check.
+- At publish the package must pass `tools/release/check_plugin_pkg.sh --version <version>`; it then
+  goes into `SHA256SUMS` and the release. After the upload, `release.sh --draft` downloads the
+  package and `SHA256SUMS` from the draft and checks them again (checksum, signature, staple, version).
+- A failing plugin build or check prints a `WARNING` and the release goes on with the app files
+  only. It never fails the app release. A draft check that fails prints the command that deletes the
+  package from the draft.
+- The one switch: `DRUMSPIKE_PLUGIN_PKG=off` (also `0`, `no`, `false`) builds and ships no package.
+  Without `DRUMSPIKE_INSTALLER_IDENTITY` the plugin step is skipped with a message.
+- `tools/release/check_plugin_pkg.sh [--unsigned-ok] [--version X.Y.Z] [--sums SHA256SUMS] <pkg>`
+  expands the package into a temp folder and never installs. It checks: the install location, a
+  payload of the bundle only, no install script, a not relocatable bundle; the Developer ID Installer
+  certificate (`pkgutil --check-signature`), `spctl -a -t install`, `stapler validate`, the Developer ID
+  Application signature of the bundle; `codesign --verify --deep --strict`; `lipo` names arm64 and
+  x86_64; the version of package, VST3, CLAP and app are the same. `--unsigned-ok` skips ONLY the
+  signature checks and says so; use it on a dev machine. A package built without the signing names
+  (`build_plugin_pkg.sh` alone) passes only with that flag.
+- Workflow: `release.yml` must upload and download the package between the `build` and the `publish`
+  job. The change is a proposal for the owner: `docs/release-plugin-pkg-workflow.diff` (maintainers
+  only change `.github/workflows`).
+
 ## Before the first manual run (once)
 
 1. The keychain holds a "Developer ID Application" certificate with its private key:

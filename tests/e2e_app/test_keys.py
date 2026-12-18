@@ -58,7 +58,7 @@ def test_the_key_table_has_no_key_in_two_commands_and_finds_a_planted_one(app):
 def test_every_menu_item_has_one_row_and_menu_rs_has_no_keys_of_its_own(app):
     rows = js(app, "() => DSKeys.COMMANDS.filter(c => c.menu).map(c => c.menu)")
     assert rows == spec_ids()                                             # the same 103 items, in the menu's order
-    assert js(app, "() => DSKeys.COMMANDS.length") == 121                 # #354: Confirm Hit; #343: Training Mode; #255: Drum Spike Help; #265: Re-analyze Selection; #242: Toggle Hit Active; #240: Audition on Tab; plus 6 keys without a menu item (#169: Show Overview, Add Current, Organize have rows; #157: Other Mics Under Hit has a menu item; P4-wf10: Suspend Follow when Editing, no key; #436: Stop Returns to Start; #158 gave Set Marker at Selection, Next Marker, Previous Marker, Audition Hit, Zoom Toggle and the track steps menu items; the rest: the nudge x10 aliases, Nudge Value Up/Down, Keep the Zoom, Deselect; #150 and P4-31: 98 items; P4-40f: Velocity Lane; P4-40a: 88 items; P4-39a and P4-39d: 85 items; 74 items since P3-20a, 75 since P3-20b, 81 since P4-8, 85 since P4-6a, 82 since P4-30; #468: Set Bar 1 at Audio Start; #149: Bars|Beats and Timecode (30 fps) have menu items; #175: Tab Skips Deactivated Hits, All Found Hits have rows)
+    assert js(app, "() => DSKeys.COMMANDS.length") == 123                # #354: Confirm Hit; #343: Training Mode; #255: Drum Spike Help; #265: Re-analyze Selection; #242: Toggle Hit Active; #240: Audition on Tab; plus 6 keys without a menu item (#169: Show Overview, Add Current, Organize have rows; #157: Other Mics Under Hit has a menu item; P4-wf10: Suspend Follow when Editing, no key; #436: Stop Returns to Start; #158 gave Set Marker at Selection, Next Marker, Previous Marker, Audition Hit, Zoom Toggle and the track steps menu items; the rest: the nudge x10 aliases, Nudge Value Up/Down, Keep the Zoom, Deselect; #150 and P4-31: 98 items; P4-40f: Velocity Lane; P4-40a: 88 items; P4-39a and P4-39d: 85 items; 74 items since P3-20a, 75 since P3-20b, 81 since P4-8, 85 since P4-6a, 82 since P4-30; #468: Set Bar 1 at Audio Start; #149: Bars|Beats and Timecode (30 fps) have menu items; #175: Tab Skips Deactivated Hits, All Found Hits have rows)
     assert js(app, "() => DSKeys.menuKeys().length") == 75                 # #300: every item with a key shows it (42 of them with Cmd, Control or Option; the rest are shown by the menu while no text field has the focus); #169: Show Overview; P3-19: Open Most Recent, Keyboard Shortcuts; P3-20a: Waveform Zoom In, Out, Reset; P4-31: Export Again; #158: Next Marker, Previous Marker; #207: Export Selected Tracks, Undo History
     handlers = set(js(app, "() => Object.keys(DSShell.handlers)"))
     assert set(rows) == handlers - {"recent", "recent_clear", "project", "follow", "zoom_own"}   # P3-18: the Follow Hits Of entries; #169: the own zoom presets; #441: Clear Recent
@@ -77,7 +77,7 @@ def test_the_help_panel_lists_every_command_of_the_table(app, make_project):
     expect(app.locator("#helpModal")).to_be_visible()
     rows = js(app, """() => [...document.querySelectorAll('#keymapTable tr[data-cmd]')]
         .map(r => [r.dataset.cmd, r.children[0].textContent, r.children[1].textContent])""")
-    table = js(app, "() => DSKeys.COMMANDS.map(c => [c.id, DSKeys.keysOf(c, 'default').map(DSKeys.display), c.title])")
+    table = js(app, "() => DSKeys.COMMANDS.filter(c => !c.host_only).map(c => [c.id, DSKeys.keysOf(c, 'default').map(DSKeys.display), c.title])")   # #724: a host_only row is in the help of host mode only
     assert [r[0] for r in rows] == [t[0] for t in table]
     for (cid, keys, where), (_, want, title) in zip(rows, table):
         assert title in where, cid
@@ -242,3 +242,24 @@ def test_key_notation_of_the_page(app):
     assert js(app, "() => runKey('no_such_command')") is False
     assert js(app, "() => { runKey('shortcuts'); return !document.querySelector('#helpModal').classList.contains('hidden'); }") is True
     app.click("#helpDone")
+
+
+def test_every_tab_stop_of_the_top_bar_shows_a_focus_ring(app):
+    """#687: Tab through the top bar. Every stop (button, select, input, slider) has a drawn outline, never `none`."""
+    app.evaluate("() => { document.activeElement && document.activeElement.blur(); document.getElementById('topbar').querySelector('button, select, input').focus(); }")
+    seen = []
+    for _ in range(60):
+        info = app.evaluate("""() => {
+            const a = document.activeElement;
+            if (!a || !a.closest('#topbar')) return null;
+            const c = getComputedStyle(a);
+            return {id: a.id || a.tagName + ':' + (a.title || a.textContent || '').trim().slice(0, 24),
+                    style: c.outlineStyle, width: parseFloat(c.outlineWidth), focusVisible: a.matches(':focus-visible')};
+        }""")
+        if info is None:
+            break
+        seen.append(info)
+        app.keyboard.press("Tab")
+    assert len(seen) >= 8, f"the walk left the top bar early: {seen}"
+    bad = [i for i in seen if not (i["focusVisible"] and i["style"] != "none" and i["width"] >= 2)]
+    assert bad == [], f"stops without a focus ring: {bad}"

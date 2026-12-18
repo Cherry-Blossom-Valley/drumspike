@@ -16,11 +16,15 @@
    ceiling handles of the velocity map and the 20 to 127 ramp over it; the velocities follow live (velOfDb, the core's
    velocity_of_db) and are stored when the handle is let go (one undo step, as Recompute Velocities). A follower shows
    its loudness histogram only. Both canvases draw only on a change: new data, a control, a resize; nothing per frame. */
-const HG = { name: null, p: null, el: null, d: null, lv: new Map(), gen: 0, ghosts: {}, refresh: 0, ro: null, kept: null, draws: 0,
+const HG = { rowBusy: 0, name: null, p: null, el: null, d: null, lv: new Map(), gen: 0, ghosts: {}, refresh: 0, ro: null, kept: null, draws: 0,
   sens: { base: null, want: null, busy: false, n: null, weak: null },   // base: the events and params at the drag start
   vel: { base: null, drag: null } };
 const HG_THUMB = 12;   // px: the slider thumb (style.css .hgRange); the bars sit on the thumb's travel
 const HG_GREY = "#4a505c";
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const HG_CSS = getComputedStyle(document.documentElement);
+const HG_ACCENT = HG_CSS.getPropertyValue("--accent").trim() || "#4da3ff", HG_DIM = HG_CSS.getPropertyValue("--dim").trim() || "#7d8593",
+  HG_TEXT = HG_CSS.getPropertyValue("--text").trim() || "#cdd3de", HG_MARKER = HG_CSS.getPropertyValue("--marker").trim() || "#ff9f43";
 function pyRound(x) { return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x); }   // Python round: ties to even
 function velOfDb(d, lo, hi) {   // crates/core/src/velocity.rs velocity_of_db, the same doubles
   const denom = Math.max(hi - lo, 1e-6), vv = 20 + pyRound((d - lo) / denom * 107);
@@ -39,8 +43,7 @@ function hgAttach(div, name, p) {   // buildParamsPanel: the controls of this tr
   HG.sens = { base: null, want: null, busy: false, n: null, weak: null }; HG.vel = { base: null, drag: null };
   HG.el = { sens: div.querySelector(".pSens"), sensCanvas: div.querySelector(".hgSensCanvas"), sensWrap: div.querySelector(".hgSensWrap"),
     count: div.querySelector(".hgSensCount"), gapBtn: div.querySelector(".hgGapBtn"), loud: div.querySelector(".hgLoudCanvas"),
-    loudInfo: div.querySelector(".hgLoudInfo"), vlo: div.querySelector(".pVLo"), vhi: div.querySelector(".pVHi"), vcut: div.querySelector(".pVCut"),
-    hint: div.querySelector(".pactions .phint") };
+    loudInfo: div.querySelector(".hgLoudInfo"), vlo: div.querySelector(".pVLo"), vhi: div.querySelector(".pVHi"), vcut: div.querySelector(".pVCut") };
   hgRememberParams(p);
   HG.el.gapBtn.onclick = () => hgSetInGap();
   HG.el.sensWrap.onpointermove = hgSensHover; HG.tip = "";
@@ -106,7 +109,7 @@ function hgSensState() {   // the counts the bars show, per slider value and per
     ...hgBarHeights(sb, HG.el.sensCanvas.clientHeight) };
 }
 function hgStrX(f, W, nb) { return (f * (nb - 1) + 0.5) * (W / nb); }   // the x of a fraction of the strength axis (the bin centres)
-const HG_SENS_TIP = "Every candidate hit of this track by its strength (log scale): the strongest at the left, weak ones and bleed at the right. Coloured = detected at this setting, grey = filtered out. The line is the Sensitivity threshold: drag the slider below. The triangle marks the largest gap between two clusters (Massey DRT: mind the gap); click it to snap the slider into the gap.";
+const HG_SENS_TIP = "Every possible hit of this track by its strength: the strongest at the left, weak ones and crosstalk at the right. Coloured: found at this setting. Grey: filtered out. The line is the Sensitivity threshold: drag the slider. The triangle marks the largest gap: click it to snap the slider into the gap.";
 function hgSensTitle(bar) {   // the tooltip of the canvas: the explanation, the counts and the thresholds; over a bar that bar's count
   const w = HG.el && HG.el.sensWrap; if (!w) return;
   w.title = (bar || "") + (bar ? "\n" : "") + HG_SENS_TIP + (HG.tip ? `\n${HG.tip}` : "");
@@ -116,7 +119,7 @@ function hgSensHover(ev) {
   const r = HG.el.sensCanvas.getBoundingClientRect();
   const b = Math.max(0, Math.min(s.nb - 1, Math.floor((ev.clientX - r.left) / Math.max(1, r.width) * s.nb)));
   const n = s.sb[b], on = s.son[b];
-  hgSensTitle(n ? `${n} ${n === 1 ? "candidate" : "candidates"} here: ${on} on, ${n - on} off` : "no candidate here");
+  hgSensTitle(n ? `${n} ${n === 1 ? "possible hit" : "possible hits"} here: ${on} on, ${n - on} off` : "no possible hit here");
 }
 function hgDrawSens() {
   const el = HG.el, d = hgDetection(), t = S.tracks[HG.name];
@@ -125,12 +128,13 @@ function hgDrawSens() {
   el.gapBtn.classList.toggle("hidden", !d || !d.gap);
   const [ctx, W, H] = hgCanvas(el.sensCanvas);
   if (!d) {
-    if (el.hint && st !== "follows" && !(t && t.follows)) el.hint.textContent = "detection changes apply on the next re-analyze";
     el.count.textContent = st === "follows" ? "" : st === "no_model" ? "the slider applies on the next re-analyze"
-      : st === "missing" ? "re-analyze once to see the candidates; until then the slider applies on the next re-analyze" : "";
+      : st === "missing" ? "no hits listed yet" : "";
+    // #630: the short text fits the line; the whole reason is the tooltip (a long text was cut off at the edge of the panel)
+    el.count.title = st === "missing" ? "The possible hits of this track are not stored yet. Re-analyze once to see them; until then the slider applies on the next re-analyze." : "";
     return;
   }
-  const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || "#4da3ff";
+  const s = hgSensState(), bw = W / s.nb, color = (t && t.color) || HG_ACCENT;
   for (let b = 0; b < s.nb; b++) {
     const h = s.heights[b]; if (!h) continue;
     const n = s.sb[b], onH = s.son[b] ? Math.max(1, Math.round(h * s.son[b] / n)) : 0, x = b * bw + 0.5, w = Math.max(1, bw - 1);
@@ -139,7 +143,7 @@ function hgDrawSens() {
   }
   if (s.lineF !== null) {   // the threshold: between the weakest candidate that is on and the strongest that is off
     const x = s.lineF === 0 ? 0.5 : s.lineF === 1 ? W - 0.5 : Math.round(hgStrX(s.lineF, W, s.nb)) + 0.5;   // all on: at the left edge; none on: at the right
-    ctx.strokeStyle = LN_CSS.getPropertyValue("--accent").trim() || "#4da3ff"; ctx.lineWidth = 1;
+    ctx.strokeStyle = HG_ACCENT; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
   }
   // the marker under the canvas: in the middle of the largest gap; a click snaps the slider into it
@@ -151,6 +155,7 @@ function hgDrawSens() {
   }
   const hits = HG.sens.n !== null ? HG.sens.n : (S.events[HG.name] || []).filter(e => !isManual(e)).length;
   let weak = 0; if (g) for (let v = g.from + 1; v <= Math.min(s.cur, s.max); v++) weak += s.bins[v];   // active candidates beyond the gap
+  el.count.title = "";
   el.count.textContent = `${hits} hits` + (weak ? ` · ${weak} weak` : "");
   HG.tip = `${s.active} of ${s.total} candidates on` + (HG.sens.weak && HG.sens.weak.to != null ? `, retry at ${HG.sens.weak.to}` : "") + `\n${sensReadout(s.cur)}`;
   hgSensTitle();
@@ -230,18 +235,55 @@ function hgStored(name, r, params) {
   if (r.weak_signal && r.weak_signal.to != null) {   // the retry of a 0-hit pick: the params the service stored
     p.thresholds = r.weak_signal.thresholds; p.sensitivity = r.weak_signal.to; p.weak_signal = r.weak_signal;
   } else if (r.weak_signal) p.weak_signal = r.weak_signal;
-  pushUndo({ type: "repick", track: name,
+  const homeOp = { type: "repick", track: name,
     before: { events: base.events, thresholds: base.thresholds, sensitivity: base.sensitivity },
-    after: { events: after.map(e => ({ ...e })), thresholds: (p.thresholds || []).slice(), sensitivity: p.sensitivity } });
+    after: { events: after.map(e => ({ ...e })), thresholds: (p.thresholds || []).slice(), sensitivity: p.sensitivity } };
+  const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the other sources of the DAW track get the same sensitivity, in the same undo step
+  if (others.length) rowRepick(homeOp, others, { thresholds: (p.thresholds || []).slice(), sensitivity: p.sensitivity });
+  else pushUndo(homeOp);
   s.base = null; s.n = null; s.weak = null;
   if (S.sel && S.sel.track === name) S.sel = null;
   setDirtyState(true);   // the service stored the merged hits
   invalidateHits(name); refreshCounts(name); updateStatus();
   const fol = r.entry && Array.isArray(r.entry.followers) ? r.entry.followers : [];
   if (fol.length) reloadFollowers(fol);
-  setMsg(`${name}: ${r.n_events} ${r.n_events === 1 ? "hit" : "hits"} at sensitivity ${p.sensitivity}` + (r.weak_signal ? ` (${weakSignalText(r.weak_signal)})` : ""));   // #411: singular for one hit
+  setMsg(`${trackLabel(name)}: ${r.n_events} ${r.n_events === 1 ? "hit" : "hits"} at sensitivity ${p.sensitivity}` + (r.weak_signal ? ` (${weakSignalText(r.weak_signal)})` : ""));   // #411: singular for one hit
   if (t === S.tracks[name] && INS.name === name) { hgRememberParams(p); insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
   hgLoad();
+}
+const ROW_TRIES = 5, ROW_BACKOFF_MS = 150;   // #623: 150, 300, 450, 600 ms: the other write of the project is a store of a few hundred ms
+async function rowRetry(call, sid) {   // the project store guard answers 409 "another write ... in progress" to the later of two stores: try again, then give up
+  for (let i = 1; ; i++) {
+    try { return await call(); }
+    catch (e) {
+      if (!(e && e.status === 409 && /another write of the project/.test(e.message || "")) || i >= ROW_TRIES || sid !== S.sid) throw e;
+      await new Promise(r => setTimeout(r, ROW_BACKOFF_MS * i));
+    }
+  }
+}
+async function rowRepick(homeOp, others, params) {   // #555: the same stored re-pick for the other sources of a DAW track; one undo step for all
+  const steps = [homeOp], sid = S.sid;
+  HG.rowBusy++;
+  try {
+  for (const o of others) {
+    try {
+      await edIdle(); await settleEvents(o);
+      const t = S.tracks[o]; if (!t) continue;
+      t.params = t.params || defaultParams(t.role);
+      const bev = (S.events[o] || []).map(e => ({ ...e })), bthr = (t.params.thresholds || []).slice(), bsens = t.params.sensitivity;
+      const r = await rowRetry(() => B.repick(sid, o, { ...params, thresholds: params.thresholds.slice() }, true), sid);   // #623: a store that meets another write of the project tries again
+      if (sid !== S.sid || !S.tracks[o]) continue;
+      const after = adoptEvents(r.events, bev);
+      S.events[o] = after; EDGEN[o] = (EDGEN[o] || 0) + 1;
+      t.params.thresholds = params.thresholds.slice(); t.params.sensitivity = params.sensitivity;
+      steps.push({ type: "repick", track: o, before: { events: bev, thresholds: bthr, sensitivity: bsens },
+        after: { events: after.map(e => ({ ...e })), thresholds: params.thresholds.slice(), sensitivity: params.sensitivity } });
+      markDirty(o); invalidateHits(o); refreshCounts(o);
+    } catch (e) { setMsg(`re-pick of ${HT.on() ? lnFileText(o) : trackLabel(o)}: ${errText(e)}`, "error"); }   // #623: held, so a later line does not hide that this file kept its hits
+  }
+  pushGroup("Re-pick Hits", steps);
+  } finally { HG.rowBusy--; }
+  updateStatus();
 }
 function insSensRefresh(p) {   // the slider, its readout and the note after a stored re-pick (the same as buildParamsPanel sets at build)
   const div = $("#insParams"), sens = div.querySelector(".pSens"); if (!sens) return;
@@ -271,12 +313,13 @@ function hgSetInGap() {
    reach the service in the order they were made */
 function hgSerial(track, call) {
   const q = HG.queue || (HG.queue = {});
-  const next = (q[track] || Promise.resolve()).then(call).catch(e => setMsg(`${track}: ${errText(e)}`));
+  const next = (q[track] || Promise.resolve()).then(call).catch(e => setMsg(`${trackLabel(track)}: ${errText(e)}`));
   q[track] = next;
   return next;
 }
-function hgRepickBusy() { return HG.sens.busy || !!HG.sens.want || !!HG.sens.base; }   // a re-pick (or its store) is on its way
+function hgRepickBusy() { return HG.sens.busy || !!HG.sens.want || !!HG.sens.base || HG.rowBusy > 0; }   // #555: also while the other sources of a DAW track are being re-picked or mapped (no newer step lands before the group)   // a re-pick (or its store) is on its way
 function hgUndoWaits(op) {   // round 2: undo and redo of a re-pick step wait while a re-pick is on its way
+  if (op && op.type === "group") return op.steps.some(hgUndoWaits);   // #555
   if (!op || (op.type !== "repick" && op.type !== "shift") || !hgRepickBusy()) return false;
   setMsg("a re-pick is being stored: undo and redo wait for it");
   return true;
@@ -313,7 +356,7 @@ async function shiftApply(name, nv) {   // true when the service shifted the tra
 async function shiftApplyOp(op, reverse) {   // applyOp: undo and redo of a shift (runs in the queue)
   const to = reverse ? op.from : op.to;
   const ok = await hgSerial(op.track, () => shiftApply(op.track, to));
-  if (ok) setMsg(`${reverse ? "undo" : "redo"}: shift of ${op.track} to ${to} samples`);
+  if (ok) setMsg(`${reverse ? "undo" : "redo"}: shift of ${trackLabel(op.track)} to ${to} samples`);
   return !!ok;
 }
 function hgApplyRepickOp(op, reverse) {   // applyOp: undo and redo of a stored re-pick
@@ -335,6 +378,22 @@ function hgApplyRepickOp(op, reverse) {   // applyOp: undo and redo of a stored 
 const PARAM_FIELD_DEFAULTS = { refine_lo_ms: -2, refine_hi_ms: 12 };   // the shown defaults (RefineWindow::DEFAULT)
 function paramsFieldCommit(name, key, value) {
   const t = S.tracks[name]; if (!t) return value;
+  const srcs = HT.srcsOf(name);   // #587: the refine window is a setting of the DAW track: every audio file of the row takes it, as one undo step ([name] outside a DAW)
+  if (srcs.length > 1) {
+    const steps = [];
+    for (const n of srcs) {
+      const tn = S.tracks[n]; if (!tn) continue;
+      const before = JSON.parse(JSON.stringify(tn.params || {}));
+      if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];
+      tn.params = tn.params || defaultParams(tn.role);
+      tn.params[key] = value;
+      steps.push({ type: "params", label: "Detection setting", sid: S.sid, track: n, before: { params: before }, after: { params: JSON.parse(JSON.stringify(tn.params)) } });
+    }
+    pushGroup("Detection setting", steps);
+    const sid = S.sid;
+    for (const n of srcs) if (S.tracks[n]) hgSerial(n, () => B.paramsSet(sid, n, JSON.parse(JSON.stringify(S.tracks[n].params)))).then(() => setDirtyState(true));
+    return value;
+  }
   const before = JSON.parse(JSON.stringify(t.params || {}));
   if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];   // the shown default is the undo's before
   t.params = t.params || defaultParams(t.role);
@@ -389,12 +448,26 @@ function hgLoudState() {
   });
   return { range: r, bins, cutBins, n: HG.d.loudness.levels.length, nCut, floor: HG.p.vel_lo_db, ceiling: HG.p.vel_hi_db, cut };
 }
+function hgHandleLabels(ctx, W, hs) {   // #689: each handle label beside its handle, inside the canvas, clear of every handle line, of the other labels and of the ramp (one row above them)
+  ctx.font = "9px sans-serif"; ctx.fillStyle = HG_DIM; ctx.textAlign = "left";
+  const placed = [];
+  for (const [x, lab] of hs) {
+    if (!lab) continue;
+    const w = Math.ceil(ctx.measureText(lab).width);
+    const free = ([l, y]) => l >= 2 && l + w <= W - 2 && !hs.some(([hx]) => l - 2 < hx + 2 && l + w + 2 > hx - 2) && !placed.some(q => q.y === y && l < q.r + 3 && l + w > q.l - 3);
+    const cands = [[x + 7, 9], [x - 7 - w, 9]];   // one row above the bars and the ramp
+    const at = cands.find(free);
+    if (!at) continue;   // handles closer than a label: no room that no line crosses; the line under the histogram names the three values
+    placed.push({ l: at[0], r: at[0] + w, y: at[1] });
+    ctx.fillText(lab, at[0], at[1]);
+  }
+}
 function hgDrawLoud() {
   const c = HG.el.loud, st = hgLoudState(), t = S.tracks[HG.name];
   const [ctx, W, H] = hgCanvas(c);
   if (!st) { HG.el.loudInfo.textContent = ""; return; }
   const { range: r, bins, cutBins } = st, top = Math.max(1, ...bins), bw = Math.max(1, (W - 12) / bins.length);
-  const color = (t && t.color) || "#4da3ff";
+  const color = (t && t.color) || HG_ACCENT;
   for (let i = 0; i < bins.length; i++) {
     if (!bins[i]) continue;
     const h = Math.max(2, Math.round(Math.sqrt(bins[i] / top) * (H - 12))), x = hgLoudX(r.lo + i, W, r);
@@ -402,19 +475,18 @@ function hgDrawLoud() {
     ctx.fillStyle = color; ctx.fillRect(x, H - h, bw, h - hc);
     if (hc) { ctx.fillStyle = HG_GREY; ctx.fillRect(x, H - hc, bw, hc); }
   }
-  const yv = v => H - 2 - (v / 127) * (H - 12);
+  const yv = v => H - 2 - (v / 127) * (H - 24);   // #689: the ramp stays under the label band (one row of 9 px text at the top)
   const xf = hgLoudX(st.floor, W, r), xc = hgLoudX(st.ceiling, W, r);
-  ctx.strokeStyle = "#cdd3de"; ctx.lineWidth = 1.5; ctx.beginPath();   // the velocity ramp 20 .. 127
+  ctx.strokeStyle = HG_TEXT; ctx.lineWidth = 1.5; ctx.beginPath();   // the velocity ramp 20 .. 127
   ctx.moveTo(6, yv(20)); ctx.lineTo(xf, yv(20)); ctx.lineTo(xc, yv(127)); ctx.lineTo(W - 6, yv(127)); ctx.stroke();
-  const handle = (x, lab, col) => {
-    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = "#7d8593"; ctx.font = "9px sans-serif"; ctx.fillText(lab, Math.min(W - 18, x + 4), 9);
-  };
-  handle(xf, "20", "#4da3ff"); handle(xc, "127", "#4da3ff");
   const xcut = hgLoudX(st.cut === null ? r.lo : st.cut, W, r);
   if (st.cut !== null) { ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(6, 0, xcut - 6, H); }   // the cut region
-  handle(xcut, st.cut === null ? "cut" : "", "#ff9f43");
+  const hs = [[xf, "20", HG_ACCENT], [xc, "127", HG_ACCENT], [xcut, st.cut === null ? "cut" : "", HG_MARKER]];
+  for (const [x, , col] of hs) {
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H); ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
+  }
+  hgHandleLabels(ctx, W, hs);
   HG.el.loudInfo.textContent = `${st.n} hits · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
     (st.cut === null ? "no cut" : `${st.nCut} cut below ${st.cut} dB`) + ` · axis ${r.lo} to 0 dBFS`;
 }
@@ -488,9 +560,11 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
         const b = base.v.get(o.id) || [o.v, !!o.cut];
         op.before.hits[o.id] = b; op.after.hits[o.id] = [e.v, !!e.cut];
       });
-      hgApplyLoudOp(op, false, true); pushUndo(op);
+      hgApplyLoudOp(op, false, true);
+      const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other sources of the DAW track, in the same undo step
+      if (others.length) await rowLoud(op, others, lo, hi, cut); else pushUndo(op);
     }
-    setMsg(`${name}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
+    setMsg(`${trackLabel(name)}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
   } catch (e) {
     setMsg(`velocities: ${errText(e)}`);
     // round 2: nothing was stored: the floor, ceiling and cut, the fields and the live velocities go back
@@ -505,6 +579,32 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
     invalidateHits(name); updateStatus();
   }
   if (HG.name === name) hgDrawLoud();
+}
+async function rowLoud(homeOp, others, lo, hi, cut) {   // #555: one undo step for the loudness range of all sources of a DAW track
+  const steps = [homeOp];
+  HG.rowBusy++;
+  try {
+  for (const o of others) {
+    try {
+      const t = S.tracks[o]; if (!t) continue;
+      t.params = t.params || defaultParams(t.role);
+      const base = hgLoudBase(o), sent = S.events[o] || [];
+      t.params.vel_lo_db = lo; t.params.vel_hi_db = hi;
+      if (cut === null) delete t.params.vel_cut_db; else t.params.vel_cut_db = cut;
+      const r = await B.velocitySet(S.sid, o, lo, hi, cut, sent.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) })));
+      if (r.follows) { S.events[o] = normEvents(r.events); invalidateHits(o); refreshCounts(o); continue; }
+      const op = { type: "loud", track: o, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
+      r.events.forEach((e, i) => {
+        const s0 = sent[i];
+        if (!s0 || s0.id !== e.id) return;
+        const b = base.v.get(s0.id) || [s0.v, !!s0.cut];
+        op.before.hits[s0.id] = b; op.after.hits[s0.id] = [e.v, !!e.cut];
+      });
+      hgApplyLoudOp(op, false, true); steps.push(op);
+    } catch (e) { setMsg(`velocities of ${trackLabel(o)}: ${errText(e)}`); }
+  }
+  pushGroup("Set Loudness Range", steps);
+  } finally { HG.rowBusy--; }
 }
 function hgApplyLoudOp(op, reverse, initial) {   // applyOp of a "loud" step: the floor, ceiling and cut, the velocities and cut marks
   const st = reverse ? op.before : op.after, t = S.tracks[op.track];

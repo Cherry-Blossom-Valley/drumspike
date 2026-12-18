@@ -42,7 +42,7 @@ def test_k_on_an_empty_range_adds_a_learned_hit_and_the_example(lrf):
     assert len(added) == 1 and 5.0 <= added[0]["t"] <= 5.4
     assert added[0].get("added") is True
     assert len(learn_of(page, sid)["marks"]) == 1          # the example is stored
-    assert "added 1 hit" in page.locator("#stMsg").inner_text()
+    assert "Added 1 hit" in page.locator("#stMsg").inner_text()
 
 
 def test_remove_example_takes_the_added_hits_away(lrf):

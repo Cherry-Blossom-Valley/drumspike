@@ -158,4 +158,61 @@ module.exports.tests = {
     assert.equal(env.get("EDGEN.kick"), 2);
     assert.deepEqual(voided, ["kick"]);   // the drag's own commit does not void itself
   },
+
+  /* #691: an undo and a redo say what they did, "Undid: <step>" / "Redid: <step>", with the label the Undo History
+     shows (stepText), and ask the status bar for 2 s. */
+  async "undo and redo show Undid and Redid with the Undo History label for 2 s"(env) {
+    const S = freshEditEnv(env);
+    const rec = stubService(env);
+    const said = [];
+    env.sandbox.setMsg = (m, lvl, ms) => said.push({ m, lvl, ms });
+    env.sandbox.trackLabel = (n) => n;
+    env.sandbox.HT = { on: () => false, homeFor: (n) => n };
+    env.get("editInit")({ pushEvents: () => Promise.resolve(), voidHitDrag() {} });
+    S.events.kick = [{ t: 1, v: 90, id: "h1" }];
+    env.get("pushUndo")({ type: "move", track: "kick", id: "h1", from: 1, to: 2, label: "Nudge Hit", where: { track: "kick", t: 2 } });
+    const row = env.get("undoHistoryRows")()[0];
+    const label = env.get("stepText")(row.op, true);   // what Edit > Undo History lists (app.js writes stepText of the row)
+    rec.stored.push([{ t: 1, v: 90 }]);
+    await env.get("undoRedo")(true);
+    assert.deepEqual(plain(said.at(-1)), { m: `Undid: ${label}`, lvl: "info", ms: 2000 });
+    rec.stored.push([{ t: 2, v: 90 }]);
+    await env.get("undoRedo")(false);
+    assert.equal(said.at(-1).m, `Redid: ${env.get("stepText")(env.get("S.undo")[0], false)}`);
+    assert.equal(said.at(-1).ms, 2000);
+  },
+
+  /* #721: in a DAW the text of an undo step names the song time of the hit, as the info line does
+     (HT.drawInfo); a hit in no clip of its DAW track keeps the time in the file. */
+  async "in a DAW the undo and redo texts name the song time of the hit"(env) {
+    const S = freshEditEnv(env);
+    stubService(env);
+    env.sandbox.trackLabel = (n) => n;
+    env.sandbox.HT = { on: () => true, homeFor: (n) => n, songTime: (src, t) => (t >= 10 ? t + 5 : null) };
+    env.get("editInit")({ pushEvents: () => Promise.resolve(), voidHitDrag() {} });
+    S.events.kick = [{ t: 12, v: 90, id: "h1" }, { t: 1, v: 90, id: "h2" }];
+    env.get("pushUndo")({ type: "move", track: "kick", id: "h1", from: 12, to: 13 });
+    const st = env.get("stepText");
+    assert.equal(st(S.undo[0], true), "Move Hit (kick, 17.000 s)");   // the undo names where the hit goes back to: the song time, not 12 s in the file
+    assert.equal(st(S.undo[0], false), "Move Hit (kick, 18.000 s)");   // the redo names where the step moves it: 13 s in the file is 18 s in the song
+    env.get("S").undo.length = 0;
+    env.get("pushUndo")({ type: "del", track: "kick", id: "h2", t: 1 });
+    assert.equal(st(S.undo[0], true), "Delete Hit (kick, 1.000 s)", "a hit in no clip keeps the time in the file");
+  },
+
+  /* #691: the status line empties after the time, but a newer message is never taken away. Loads the real status.js. */
+  async "a timed status message leaves after its time and never removes a newer one"(env) {
+    Object.assign(env.sandbox, { trackText: (t) => t, hostMode: () => false });
+    env.sandbox.window.addEventListener = () => {};
+    env.sandbox.$ = (sel) => (env.els[sel] = env.els[sel] || { textContent: "", title: "", classList: { toggle() {}, add() {}, remove() {} } });
+    env.load("status.js");
+    const msg = () => env.els["#stMsg"].textContent;
+    env.get("setMsg")("Undid: Delete Hit", "info", 2000);
+    assert.equal(msg(), "Undid: Delete Hit");
+    env.clock.tick(1999); assert.equal(msg(), "Undid: Delete Hit");
+    env.clock.tick(2); assert.equal(msg(), "");
+    env.get("setMsg")("Redid: Delete Hit", "info", 2000);
+    env.clock.tick(1000); env.get("setMsg")("Saved");
+    env.clock.tick(5000); assert.equal(msg(), "Saved");   // the older timer found a newer message and left it
+  },
 };

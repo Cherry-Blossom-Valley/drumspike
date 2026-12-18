@@ -19,12 +19,22 @@ function noteFromName(s){
   return base + (m[2]==="#"?1:m[2]==="b"?-1:0) + 12*(parseInt(m[3])+2);
 }
 /* ---------------- in-page confirm (replaces window.confirm for project prompts) ---------------- */
+/* #691: one button order in every dialog: Cancel on the left, the other choices in the middle, the primary choice on the
+   right. The callers list their buttons in any order; the order is made here, so no dialog can differ. A destructive
+   primary (a cls "danger", or an act that deletes, removes or discards) is red. */
+const CONFIRM_DESTRUCTIVE = /^(delete|remove|discard|drop|erase)/;
+function confirmButtonOrder(buttons) {
+  const rank = b => b.act === "cancel" ? 0 : /\bprimary\b/.test(b.cls || "") ? 2 : 1;
+  return buttons.map((b, i) => ({ b, i })).sort((x, y) => rank(x.b) - rank(y.b) || x.i - y.i).map(x => x.b);
+}
+function confirmIsDanger(b) { return /\bdanger\b/.test(b.cls || "") || (/\bprimary\b/.test(b.cls || "") && CONFIRM_DESTRUCTIVE.test(b.act || "")); }
 function askConfirm(o) {
   return new Promise(resolve => {
     const m = $("#confirmModal"); $("#confirmTitle").textContent = o.title || "Confirm"; $("#confirmMsg").textContent = o.msg || "";
     const acts = $("#confirmActions"); acts.innerHTML = "";
-    for (const b of o.buttons) {
+    for (const b of confirmButtonOrder(o.buttons)) {
       const btn = document.createElement("button"); btn.className = "btn" + (b.cls ? " " + b.cls : ""); btn.textContent = b.label; btn.dataset.act = b.act;
+      if (confirmIsDanger(b)) { btn.dataset.danger = "1"; btn.style.cssText = "background:var(--danger);border-color:var(--danger);color:#fff"; }   // style.css is not edited here (#691): the colour is the page's own --red
       btn.onclick = () => { m.classList.add("hidden"); resolve(b.act); };
       acts.appendChild(btn);
     }

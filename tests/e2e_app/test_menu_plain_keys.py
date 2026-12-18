@@ -42,7 +42,7 @@ def test_plain_keys_are_text_in_a_field_and_commands_outside_it(app, make_projec
         app.evaluate("sel => document.querySelector(sel).blur()", sel)
         wait_until(lambda: typing(app) is False, msg=f"{sel}: the page reports the focus out of the field")
     # a number field takes no letters: the keys still run nothing
-    app.locator('#inspector .insSec[data-sec="timing"] .insSecHead').click()
+    app.locator('#inspector .insSec[data-sec="advanced"] .insSecHead').click()
     num = app.locator("#inspector input.pShift")
     num.focus()
     wait_until(lambda: typing(app) is True, msg="a number field")

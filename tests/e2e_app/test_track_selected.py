@@ -24,9 +24,9 @@ def test_the_first_track_is_selected_after_open_and_the_inspector_shows_it(app, 
     expect(app.locator("#insBody")).to_be_visible()
     expect(app.locator(".track[data-name='Kick In']")).to_have_class(re.compile(r"selTrack"))
     # a second click on the selected header keeps it; a click on another header moves it
-    app.locator(".track[data-name='Kick In'] .thead .tnote").click()
+    app.locator(".track[data-name='Kick In'] .thead .tname").click()
     assert app.evaluate("() => S.selTrack") == "Kick In"
-    app.locator(".track[data-name='Snare Top'] .thead .tnote").click()
+    app.locator(".track[data-name='Snare Top'] .thead .tname").click()
     app.wait_for_function("() => S.selTrack === 'Snare Top'")
     # an analysis or a reload of the lanes keeps the selection; a new project selects its first track
     with_hits(app, sid, {"Snare Top": [1.0, 2.0]})
@@ -69,7 +69,7 @@ def test_a_selected_track_that_leaves_passes_the_selection_on(app, make_project)
         """The track leaves the project the way a removal or a hide leaves the page: tracks and order lose it."""
         app.evaluate("n => { delete S.tracks[n]; S.order = S.order.filter(x => x !== n); updateStatus(); }", name)
 
-    app.locator(".track[data-name='Snare Top'] .thead .tnote").click()
+    app.locator(".track[data-name='Snare Top'] .thead .tname").click()
     app.wait_for_function("() => S.selTrack === 'Snare Top'")
     leave("Snare Top")
     app.wait_for_function("() => S.selTrack === 'Tom 1' && document.querySelector('#insName').value === 'Tom 1'")   # the next in order

@@ -28,9 +28,21 @@ const F = { VIEW: 1, HEAD: 2, PH: 4, GL: 8, SIZE: 16, NEAR: 32, METER: 64 };
 const FR = { flags: 0, tracks: new Set(), raf: 0, inFrame: false, sel: "", sized: "", head: ["", "", "", ""],
   last: 0, n: { frames: 0, view: 0, tracks: 0, head: 0, gl: 0, size: 0, meter: 0, skipped: 0 } };   // counters: the tests and the self-test read them
 function requestFrame() { if (!FR.raf) FR.raf = requestAnimationFrame(onFrame); }
+/* #540 test switch: hold every requestAnimationFrame callback for N milliseconds, to simulate a
+   loaded host where the frame draw lags one or more frames behind the page state. Default 0:
+   the page is unchanged (the pixel tests stay green). Only tests/e2e_app sets it, per test,
+   and back to 0 afterwards. */
+window.__DS_TEST_RAF_DELAY_MS = 0;
+{
+  const __dsRaf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = function (cb) {
+    const ms = window.__DS_TEST_RAF_DELAY_MS;
+    return ms > 0 ? setTimeout(function () { __dsRaf(cb); }, ms) : __dsRaf(cb);
+  };
+}
 function invalidate(flags) { FR.flags |= flags; requestFrame(); }
 function invalidateHits(track) {   // no track: every track (new events from an analysis, velocities)
-  for (const n of track ? [track] : S.order) FR.tracks.add(n);
+  for (const n of track ? [HT.homeFor(track)] : S.order) FR.tracks.add(n);   // #555: the lane of the DAW track that shows the source
   requestFrame();
 }
 /* P4-40c: the 60 Hz cap. On a 120 Hz display a scrub or a hit drag asked for a redraw in every animation frame.
@@ -53,6 +65,7 @@ function flushFrame(t) {
     if (FR.sel) FR.tracks.add(FR.sel.split("\u0000")[0]);
     if (S.sel) FR.tracks.add(S.sel.track);
     FR.sel = sk;
+    hsetSync(FR.tracks);   // #698: a box selection ends when the selected hit moves on (Tab, a click)
   }
   if (SP.on && ((FR.flags & (F.VIEW | F.SIZE | F.NEAR | F.GL)) || FR.tracks.size)) spLeave("draw");   // P4-1: back to the frame path
   let f = FR.flags;
@@ -93,6 +106,7 @@ function measureGeo() {
   GEO.ovX = $("#overview").getBoundingClientRect().left; GEO.rulerX = $("#rulerClip").getBoundingClientRect().left;
   const rows = {}, y0 = GEO.top - GEO.scY;
   sc.querySelectorAll(".track").forEach(row => {   // P4-1: the lane box, not the canvas, which a strip moves by a transform
+    if (row.classList.contains("hostHidden") || row.classList.contains("hostMerged")) { const t = row.getBoundingClientRect().top + y0; rows[row.dataset.name] = { top: t, bottom: t, wave: t, waveH: 0 }; return; }   // #562: a row that the DAW hides has no size, and must not set the lane heights of the others
     const r = row.getBoundingClientRect(), w = row.querySelector("canvas.wave"), s = row.querySelector("canvas.spike");
     const tr = row.querySelector(".tlanes").getBoundingClientRect(), wt = tr.top + w.offsetTop;
     rows[row.dataset.name] = { top: r.top + y0, bottom: r.bottom + y0, wave: wt + y0, waveH: w.clientHeight };   // P4-27: a row can be taller than the others (waveH of its own)
@@ -101,10 +115,14 @@ function measureGeo() {
   });
   GEO.rows = rows; GEO.dpr = window.devicePixelRatio || 1; GEO.ok = true; GEO.n++;
 }
-function sizeKey() { return [GEO.laneW, GEO.rulerW, GEO.ovW, GEO.ovH, GEO.waveH, GEO.spikeH, GEO.dpr, rowHKey(), VL.on ? VL.h : 0].join(","); }   // P3-14c: the lane heights too; P4-27: the rows with their own height; #208: the velocity lane's
+/* #559: the measured wave height of each row is part of the key. A row with its own height (the Zoom Toggle, a drag of the row)
+   is laid out after the page wrote the new store sizes: the first draw used the old height (the lines spanned 120 px of a 180 px lane)
+   and the key did not change when the observer measured the new one, so nothing drew the lines again. */
+function sizeKey() { return [GEO.laneW, GEO.rulerW, GEO.ovW, GEO.ovH, GEO.waveH, GEO.spikeH, GEO.dpr, rowHKey(), VL.on ? VL.h : 0, Object.values(GEO.rows).map(g => g.waveH).join("/")].join(","); }   // P3-14c: the lane heights too; P4-27: the rows with their own height; #208: the velocity lane's
 let _geoLanes = "";
 function onGeo() {   // the GL lanes are drawn again only when the lanes area or a row moved (not when, say, the status line wrapped)
   measureGeo();
+  if (hostMode() && HT.fill()) measureGeo();   // #652: the rows of a DAW fill the panel; the heights changed, so measure again
   const lanes = [GEO.scL, GEO.scT, GEO.scW, GEO.scH, GEO.waveX, GEO.top, ...Object.entries(GEO.rows).map(([n, g]) => n + g.wave)].join(",");
   const moved = lanes !== _geoLanes, sized = sizeKey() !== FR.sized;
   _geoLanes = lanes;

@@ -94,14 +94,14 @@ def test_menu_import_old_session_picks_the_folder_lists_it_and_imports(app, tmp_
     app.locator("#importList .imRow button").click()
     app.wait_for_function("() => S.name === 'Song: Take 2' && S.loaded > 0")
     expect(app.locator("#importModal")).to_be_hidden()
-    expect(msg(app)).to_contain_text("imported Song: Take 2 into ")
+    expect(msg(app)).to_contain_text("Imported Song: Take 2 into ")
     check_folder(invoke(app, "project_get", sid=app.evaluate("() => S.sid"))["folder"], sdir)
 
 
 def test_menu_import_old_session_says_cancelled_empty_and_clear_errors(app, tmp_path):
     app.evaluate("() => { window.__DS_PICK__ = null; }")
     menu(app, "import_old")
-    expect(msg(app)).to_have_text("import cancelled")
+    expect(msg(app)).to_have_text("Import cancelled")
     expect(app.locator("#importModal")).to_be_hidden()
     (tmp_path / "empty").mkdir()
     app.evaluate("p => { window.__DS_PICK__ = p; }", str(tmp_path / "empty"))
@@ -111,7 +111,7 @@ def test_menu_import_old_session_says_cancelled_empty_and_clear_errors(app, tmp_
     app.click("#importCancel")
     app.evaluate("p => { window.__DS_PICK__ = p; }", str(tmp_path / "gone"))
     menu(app, "import_old")
-    expect(msg(app)).to_contain_text("import failed: ")
+    expect(msg(app)).to_contain_text("Import failed: ")
     assert no_status_code(app), "the status code stays out of the message"
     expect(app.locator("#importModal")).to_be_hidden()
 

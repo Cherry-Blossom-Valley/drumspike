@@ -2,7 +2,16 @@
   --grid-bar: rgba(138,147,163,0.34); --grid-beat: rgba(138,147,163,0.14); --grid-sub: rgba(138,147,163,0.07);   /* P4-8: the bar and beat lines in the lanes; #469: the 8th and 16th lines */
   --bg: #14161a; --panel: #1c1f26; --panel2: #22262f; --line: #2c313c;
   --learn-this: #4cc38a; --learn-not: #e5534b;   /* P4-6a: Learn marks (not the role colours) */
-  --text: #cdd3de; --dim: #7d8593; --accent: #4da3ff; --orange: #ff9f43;
+  --text: #cdd3de; --dim: #7d8593; --muted: #8a93a6; --accent: #4da3ff;
+  /* #687: one colour language, one meaning per token. Warning is its own yellow: it no longer shares the orange of the playhead and solo. */
+  --playhead: #ff9f43;   /* the playhead and the time readout (the playhead position) */
+  --solo: #ff9f43; --mute: #ff9f43; --marker: #ff9f43; --dirty: #ff9f43;   /* the lit S and M buttons and the soloed row */
+  --warn: #e8c547; --warn-bg: #3a2d12;   /* a warning or a state that needs a look: a hint, the unsaved dot, half speed */
+  --danger: #e5534b; --danger-bg: #7a2e2e; --danger-dim: #3a1d1d;   /* an error, an offline file, a lit clip lamp (-dim: the unlit lamp) */
+  --edited: #ff4fd8;   /* a hit that the user moved or added */
+  --host: #36c5a0;   /* the DAW's selection and ready states (host mode) */
+  --on-fill: #fff; --ink: #0d1015;   /* the text on a coloured fill: light on the dark fills, dark on the accent banner */
+  --hover: #2b303b; --panel-sel: #20252f; --panel-pop: #1a1f28; --panel-open: #232832; --well: #11141a; --scrim: #000c;
   --thead-w: 230px;
 }
 * { box-sizing: border-box; }
@@ -14,6 +23,8 @@ input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=range]
 .selectable * { -webkit-user-select: text; user-select: text; cursor: text; }
 button, select, input[type=checkbox], input[type=radio], input[type=range] { cursor: default; }
 :focus:not(:focus-visible) { outline: none; }
+/* #687: one keyboard focus ring for every control. The dark panels hid the default ring; the accent ring shows on all of them. */
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, .btn.tgl:has(input:focus-visible), [tabindex]:not([tabindex="-1"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 13px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -32,28 +43,29 @@ body {
 .spacer { flex: 1; }
 .sep { width: 1px; height: 22px; background: var(--line); }
 .tgroup { display: flex; gap: 2px; }
+.zoomBtns { display: none; }   /* #688: the Zoom select is the one zoom control of the standalone page. #745: in host mode the Compare switch takes the place of the zoom buttons (8 controls at most); zoom stays in View > Zoom In/Out and on T/R, + and - */
 .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px;
+  font-family: inherit; line-height: 14px;   /* #730: the page font stack, not the UA form-control font; a fixed line box, so the row height does not depend on the host's font metrics */
   transition: box-shadow .3s, border-color .3s; }
 @keyframes btnflash { 0% { box-shadow: 0 0 0 4px rgba(77,163,255,0.55); border-color: var(--accent); } 100% { box-shadow: 0 0 0 0 rgba(77,163,255,0); } }
 .btn.flash { animation: btnflash .45s ease-out; }
-.btn:hover { background: #2b303b; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-fill); }
 .btn.icon { width: 32px; text-align: center; padding: 5px 0; }
 .btn.icon svg { display: block; margin: 0 auto; }   /* 0.9.3: an inline-SVG icon centres like a glyph */
 #analyzeAllBtn.running { color: var(--accent); }   /* 0.9.3: the accent colour while an analysis runs */
 #analyzeAllBtn.running svg { filter: drop-shadow(0 0 3px var(--accent)); }
 .btn.mini { font-size: 10px; padding: 2px 6px; }
-.btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.stale::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--warn); vertical-align: middle; }   /* #688: a dot, for a state that needs a look (Re-analyze after a changed setting) */
+.btn.active { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
 .btn:disabled { opacity: .5; cursor: default; }
 .session-box select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 .transport { display: flex; align-items: center; gap: 6px; }
 .timebox { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; }
-.time { font-variant-numeric: tabular-nums; color: var(--orange); font-weight: 700; font-size: 15px; min-width: 112px; text-align: right; }
+.time { font-variant-numeric: tabular-nums; color: var(--playhead); font-weight: 700; font-size: 15px; min-width: 112px; text-align: right; }
 .samplenote { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.nudgeSel { background: transparent; color: var(--dim); border: 0; border-radius: 4px; padding: 0; font-size: 10px; cursor: pointer; font-variant-numeric: tabular-nums; }   /* P3-20a */
-.nudgeSel:hover { color: var(--text); }
-.ampLbl { font-size: 11px; color: var(--accent, #ffe066); font-variant-numeric: tabular-nums; padding: 0 4px; }   /* P3-20a: hidden at 1x */
+.ampLbl { font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; padding: 0 4px; }   /* P3-20a: hidden at 1x */
 .followToggle { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); cursor: pointer; }
 
 /* P3-14b: the info line has a fixed height, so a selected hit never moves the lanes */
@@ -66,9 +78,9 @@ body {
 .ilf b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .ilIn { width: 84px; height: 20px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px;
   padding: 0 5px; font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
-.ilIn:focus { outline: none; border-color: var(--accent); }
+.ilIn:focus { border-color: var(--accent); }
 .ilInV { width: 46px; }
-#ilOrigin[data-o="moved"], #ilOrigin[data-o="added"] { color: #ff4fd8; }
+#ilOrigin[data-o="moved"], #ilOrigin[data-o="added"] { color: var(--edited); }
 #overviewWrap { position: relative; height: 52px; background: var(--panel); border-bottom: 1px solid var(--line); contain: strict; }
 #overview { width: 100%; height: 100%; display: block; cursor: crosshair; }
 #overviewWrap.hidden { display: none; }   /* #169: View > Show Overview; the lanes take its 52 px */
@@ -76,7 +88,7 @@ body {
 #presetBody .presetRow input { flex: 1; min-width: 0; }
 
 .track.dragging { opacity: 0.92; position: relative; z-index: 5;
-  box-shadow: 0 8px 28px rgba(0,0,0,0.55); background: #1a1f28; }
+  box-shadow: 0 8px 28px rgba(0,0,0,0.55); background: var(--panel-pop); }
 #progressWrap { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 60%; }   /* in the status bar */
 #statusbar:has(#progressWrap:not(.hidden)) #stMsg { display: none; }   /* a running job shows its own text */
 #progressWrap.hidden { display: none; }
@@ -89,7 +101,7 @@ body {
 body.draggingTrack, body.draggingTrack * { user-select: none !important; cursor: grabbing !important; }
 .thead { cursor: default; user-select: none; }
 
-.track.selTrack .thead { background: #20252f; }
+.track.selTrack .thead { background: var(--panel-sel); }
 .track.selTrack .thead::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: var(--accent); }   /* P3-14c: the accent line next to the colour strip */
 .track.selTrack .tname { color: var(--accent); }
 .track.selTrack { outline: 1px solid rgba(77,163,255,0.35); }
@@ -97,25 +109,25 @@ body.draggingTrack, body.draggingTrack * { user-select: none !important; cursor:
 #editor { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }   /* P3-14a: min-width 0, so the editor gives the Inspector its width (a flex item does not shrink under its content by default) */
 #playheadOverlay {   /* in #editor, over the ruler and the lanes; positionPlayhead keeps its x inside the lane area (P3-14a) */
   position: absolute; top: 0; bottom: 0; left: 0; width: 1px;
-  background: #ff9f43; z-index: 30; pointer-events: none;
+  background: var(--playhead); z-index: 30; pointer-events: none;
   box-shadow: 0 0 4px rgba(255,159,67,0.7); will-change: transform;   /* P3-14d: moved by the compositor */
 }
 #playheadOverlay::before {
   content: ""; position: absolute; top: 0; left: -3px;
   border-left: 4px solid transparent; border-right: 4px solid transparent;
-  border-top: 7px solid #ff9f43;
+  border-top: 7px solid var(--playhead);
 }
 #rulerRow { display: flex; border-bottom: 1px solid var(--line); background: var(--panel); contain: layout paint; }
 #rulerRow .thead { width: var(--thead-w); flex: none; padding: 4px 8px; font-size: 10px; color: var(--dim); }
 #rulerClip { flex: 1; min-width: 0; overflow: hidden; position: relative; }   /* P4-1: clips the ruler strip (two views wide) at the lane area */
 #ruler { display: block; height: 22px; cursor: crosshair; image-rendering: pixelated; }   /* P3-17: a canvas without a CSS height takes the 2:1 box of its 300 x 150 backing store, 685 px at 1600 px width, until the first resizeCanvases; P4-1: the width comes from sizeCanvases (a strip: two views) */
-#lanesScroll { flex: 1; overflow: hidden auto; position: relative; z-index: 1; contain: layout paint; }   /* P3-14d: a change inside lays out only the lanes */
+#lanesScroll { flex: 1; overflow: hidden auto; position: relative; z-index: 1; contain: layout paint; padding-bottom: 5px; }   /* #655: room below the last row for the grab zone of its lower edge (4 px below the row) */   /* P3-14d: a change inside lays out only the lanes */
 /* #157: the other mics under the selected hit: one small lane per track, under the lanes (View > Other Mics Under Hit) */
-#micsPanel { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 6px 12px; background: var(--panel); border-top: 1px solid var(--line, #2a2f38); }
+#micsPanel { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 6px 12px; background: var(--panel); border-top: 1px solid var(--line); }
 .mxRow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mxHead { display: flex; justify-content: space-between; gap: 8px; }
-.mxName { font-size: 11px; color: var(--muted, #8a93a3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mxGain { font-size: 10px; color: var(--muted, #8a93a3); white-space: nowrap; }
+.mxName { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mxGain { font-size: 10px; color: var(--muted); white-space: nowrap; }
 canvas.mxCan { width: 240px; height: 40px; display: block; border-radius: 3px; }
 #lanesGL { position: absolute; z-index: 0; pointer-events: none; width: 0; height: 0; }   /* P3-6a: the WebGL2 wave lanes under the 2D lanes; P3-17: 0 x 0 until the first size */
 /* P4-1: the GL strip (two views of wave lanes as two bitmaps from the tile worker) over #lanesGL and under the 2D lanes,
@@ -137,6 +149,7 @@ canvas.mxCan { width: 240px; height: 40px; display: block; border-radius: 3px; }
 .tstrip { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
 .tname { font-weight: 600; font-size: 12px; line-height: 16px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
 .tname .tnm { overflow: hidden; text-overflow: ellipsis; }
+.tname .dawColour { flex: none; width: 8px; height: 8px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .25); }   /* #725: the DAW track colour (host mode only) */
 /* 0.9.3: the role icon of the track header (inline SVG, no image files, no external fonts).
    #9: an instrument drawing right-aligned in the header's free area, sized with the track
    height (--tart-size, set in setTrackHeight); hidden at Small. A role change swaps it
@@ -151,7 +164,8 @@ canvas.mxCan { width: 240px; height: 40px; display: block; border-radius: 3px; }
 .tnote { color: var(--dim); font-size: 10px; line-height: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tctl { display: grid; grid-template-columns: 20px 20px minmax(0, 1fr) 44px; gap: 2px 4px; align-items: center; margin-top: 3px; }
 .tctl .mini { font-size: 10px; padding: 0; height: 16px; line-height: 14px; width: 20px; }
-.tctl .mini.on { background: var(--orange); color: #fff; border-color: var(--orange); }
+.tctl .bSolo.on { background: var(--solo); color: var(--on-fill); border-color: var(--solo); }
+.tctl .bMute.on { background: var(--mute); color: var(--on-fill); border-color: var(--mute); }
 .tctl .mslider { width: auto; }
 .tctl .mval { width: auto; text-align: left; line-height: 10px; }
 .tctl .mval[data-for="vol"] { grid-column: 3; }
@@ -169,6 +183,12 @@ canvas.lane.vel.onStalk { cursor: pointer; }
    the lane's scale text. */
 .velWrap { position: relative; }
 .velLabel { position: absolute; left: 4px; top: 5px; font: 10px sans-serif; color: rgba(138,147,163,0.9); pointer-events: auto; }
+/* #723: the name tag of a clip in the wave lane of a DAW row. A DOM span (like the velocity label), not canvas text: a
+   long name is cut with an ellipsis and the full name is its title. The layer never takes a click (pointer-events: none);
+   only the tags do, so the lane keeps its gestures. */
+.clipTags { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.clipTags .clipTag { position: absolute; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: 9px sans-serif; line-height: 12px; color: var(--dim); background: var(--well); padding: 0 2px; pointer-events: auto; }
 /* P4-40b: the lane cursor says what a click does. Select: the arrow over a hit (ew-resize: it drags), crosshair on the lane; Option: a plus (add);
    Option+Shift over a hit: an eraser cross (delete). The classes come from app.js (curApply). */
 canvas.spike.onHit { cursor: ew-resize; }
@@ -177,10 +197,10 @@ canvas.spike.onHit { cursor: ew-resize; }
 #mapRulers canvas.onMarker { cursor: ew-resize; }   /* the bar-1 marker of the Bars|Beats ruler, a tempo step marker */
 .track.muted .tlanes { opacity: .35; }
 .rowResize { position: absolute; left: 0; right: 0; bottom: 0; height: 7px; cursor: ns-resize; z-index: 4; }   /* #167: the drag handle on the lower border of a row */
-.track.solo .thead { outline: 1px solid var(--orange); }
+.track.solo .thead { outline: 1px solid var(--solo); }
 
 /* P3-16 mixer: volume and pan per track, the track meter, the master fader and meter */
-.mslider { position: relative; height: 12px; background: #11141a; border: 1px solid var(--line); border-radius: 6px; cursor: ew-resize; flex: none; }
+.mslider { position: relative; height: 12px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; cursor: ew-resize; flex: none; }
 .mslider.vol { width: 86px; }
 .mslider.pan { width: 40px; }
 .mslider .mfill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(77,163,255,0.35); border-radius: 6px; pointer-events: none; }
@@ -189,8 +209,8 @@ canvas.spike.onHit { cursor: ew-resize; }
 .mval { font-size: 9px; color: var(--dim); font-variant-numeric: tabular-nums; width: 30px; text-align: right; }
 .mval.mvalPan { width: 24px; text-align: left; }
 .meter { position: absolute; right: 5px; top: 5px; bottom: 5px; width: 11px; display: flex; flex-direction: column; gap: 2px; cursor: default; }
-.meter .mclip { height: 5px; flex: none; background: #3a1d1d; border-radius: 1px; cursor: pointer; }
-.mclip.on { background: #ff3b3b; box-shadow: 0 0 4px #ff3b3b; }
+.meter .mclip { height: 5px; flex: none; background: var(--danger-dim); border-radius: 1px; cursor: pointer; }
+.mclip.on { background: var(--danger); box-shadow: 0 0 4px var(--danger); }
 /* P4-40h: the bars and the hold lines are painted on one canvas per meter (app.js drawMeter); the slots, the
    gradient fill and the 1 px hold lines are drawn there, so the old .mbar/.mlvl/.mhold elements are gone. */
 .meter .mbars { flex: 1; display: flex; min-height: 0; overflow: hidden; }   /* min-height 0: the canvas intrinsic height must not pin the box, or the stale attribute never shrinks */
@@ -199,8 +219,8 @@ canvas.spike.onHit { cursor: ew-resize; }
 .master .mlab { font-size: 10px; color: var(--dim); }
 .mmeter { display: flex; align-items: center; gap: 3px; }
 .mmeter .mhbars { display: flex; flex-direction: column; width: 90px; height: 10px; min-width: 0; overflow: hidden; }   /* the two 4 px bars and the 2 px gap of the old markup; min-width 0 against the canvas intrinsic width */
-.mmeter .mclip { width: 6px; height: 10px; background: #3a1d1d; border-radius: 1px; cursor: pointer; }
-#mixTip { position: fixed; z-index: 60; background: #000c; color: #fff; font-size: 10px; padding: 2px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; }
+.mmeter .mclip { width: 6px; height: 10px; background: var(--danger-dim); border-radius: 1px; cursor: pointer; }
+#mixTip { position: fixed; z-index: 60; background: var(--scrim); color: var(--on-fill); font-size: 10px; padding: 2px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; }
 
 /* P3-14a: the Inspector (left zone, Cubase model) replaced the params drawer under the lane. #work holds the
    Inspector and the editor side by side; the editor (and so the lanes) shrinks by the Inspector's width, which
@@ -211,25 +231,27 @@ canvas.spike.onHit { cursor: ew-resize; }
 #inspector.hidden { display: none !important; }
 .insHead { display: flex; align-items: center; justify-content: space-between; font-size: 10px; font-weight: 600; letter-spacing: .08em;
   text-transform: uppercase; color: var(--dim); margin: 2px 0 8px; }
-.insClose { background: none; border: 0; color: var(--dim); cursor: pointer; font: inherit; font-size: 15px; line-height: 1; padding: 0 2px; }
-.insClose:hover { color: var(--text); }
 .insEmpty { color: var(--dim); font-size: 11px; padding: 10px 0; }
 .insName { display: flex; align-items: center; gap: 6px; }
 .insName .tdot { flex: none; }
 #insName { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px;
   padding: 2px 4px; font: inherit; font-size: 13px; font-weight: 600; }
 #insName:hover { border-color: var(--line); }
-#insName:focus { border-color: var(--accent); outline: none; background: var(--panel2); }
+#insName:focus { border-color: var(--accent); background: var(--panel2); }
 #insRole { margin: 2px 0 0 19px; }
 .insRow { display: flex; align-items: center; gap: 6px; padding: 2px 0; min-width: 0; }
 .insLab { color: var(--dim); width: 56px; flex: none; }
 .insVal { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.insVal.offline { color: #ff6b6b; }
+.insVal.offline { color: var(--danger); }
 #inspector { overflow-x: hidden; }
 #inspector .prow { grid-template-columns: 1fr; gap: 2px; padding: 3px 0; }
 #inspector .pctl input[type=number], #inspector .pctl input[type=text] { width: 70px; }
 #inspector .pactions { flex-wrap: wrap; }
 #inspector .insMix { margin-top: 4px; }
+#inspector .insMixRow { display: flex; align-items: center; gap: 5px; }   /* #689: Level and Pan have a label */
+#inspector .insMixRow .mlab { font-size: 10px; color: var(--dim); }
+#inspector .insMixRow .mslider.vol { width: 80px; }
+#inspector .insMixRow .mval { width: 34px; }
 /* P4-25: collapsible sections, the width handle */
 .insSec { border-top: 1px solid var(--line); margin: 0 -10px; padding: 0 10px; }
 .insSec:first-of-type { margin-top: 8px; }
@@ -262,7 +284,7 @@ canvas.spike.onHit { cursor: ew-resize; }
   justify-content: center; opacity: .7; flex: none; font-style: normal; }
 .pinfo:hover { opacity: 1; }
 .phint { font-size: 9px; color: var(--dim); }
-.phint.lyWarn { color: var(--orange); font-weight: 600; }
+.phint.lyWarn { color: var(--warn); font-weight: 600; }
 /* 0.9.1: the role select of the Inspector, dark like the other selects; the hint line under it */
 #insRoleSel { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; font-size: 11px; max-width: 220px; }
 .insRoleHint { padding-left: 62px; white-space: normal; }
@@ -271,7 +293,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 .pctl input[type=number], .pctl input[type=text] {
   width: 90px; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 4px; padding: 3px 6px; font-size: 12px; }
-.pctl input[type=number]:focus, .pctl input[type=text]:focus { border-color: var(--accent); outline: none; }
+.pctl input[type=number]:focus, .pctl input[type=text]:focus { border-color: var(--accent); }
 .pctl input[type=checkbox] { accent-color: var(--accent); width: 13px; height: 13px; }
 .pctlWide { flex: 1; }
 .pctlWide input[type=range] { flex: 1; accent-color: var(--accent); }
@@ -280,9 +302,10 @@ canvas.spike.onHit { cursor: ew-resize; }
 .pctl select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; font-size: 11px; max-width: 220px; }
 .pSensNote { color: var(--accent); }
 .tfollow { color: var(--accent); }
+body:not(.host) .thead .tnote { display: none; }   /* #688: the role is the icon; note and follow are in the tooltip of the header (headTip) */
 .ufollowWrap { font-size: 10px; color: var(--accent); display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .ufollowWrap input { accent-color: var(--accent); margin: 0; }
-.btn.on { background: var(--accent); color: #0d1015; border-color: var(--accent); }
+.btn.on { background: var(--accent); color: var(--ink); border-color: var(--accent); }
 
 /* ---------------- the recent list of the empty page; the settings sheet (P3-13a: Drum Spike > Settings) ---------------- */
 .sbProjName { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -291,7 +314,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 /* P3-16: Settings > Audio output */
 #setOutput { width: 100%; }
 #setOutputNow { margin: 2px 0 0 152px; }
-.setWarn { color: #ff6b6b; font-size: 10px; margin: 4px 0 0 152px; }
+.setWarn { color: var(--danger); font-size: 10px; margin: 4px 0 0 152px; }
 #settingsModal .modal-box { width: 860px; max-width: calc(100vw - 40px); height: 78vh; display: flex; flex-direction: column; padding: 14px; }
 #settingsModal .setHead { display: flex; align-items: center; }
 #settingsModal .setHead h3 { margin: 0; flex: 1; }
@@ -300,7 +323,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 #settingsModal .setCatBtn { text-align: left; font: inherit; font-size: 12px; color: var(--text); background: none;
   border: 0; border-radius: 4px; padding: 5px 8px; cursor: pointer; }
 #settingsModal .setCatBtn:hover { background: var(--panel); }
-#settingsModal .setCatBtn.active { background: var(--accent); color: #fff; }
+#settingsModal .setCatBtn.active { background: var(--accent); color: var(--on-fill); }
 #settingsModal #setPage { flex: 1; min-width: 0; overflow: auto; padding: 0 4px 0 12px; }
 #settingsModal .setCat { display: none; }
 #settingsModal .setCat.active { display: block; }
@@ -322,13 +345,15 @@ canvas.spike.onHit { cursor: ew-resize; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; contain: layout paint;   /* P3-14d: one line, so a long text does not move the lanes */
 }
+body:not(.host) #statusbar { min-height: 26.4px; }   /* #688: #stSel is hidden; the bar keeps its height with an empty message, so the lanes never move */
 #statusbar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#stSel { color: var(--text); }
-#stSpeed { color: var(--orange); font-weight: 600; }   /* P3-20b: shown while the transport plays at half speed */
-#stDet.warn { color: var(--orange); font-weight: 600; }
-#stDet.err { color: #e5484d; font-weight: 600; }
+#stSel { color: var(--text); display: none; }   /* #688: the info line says the selection; the status bar shows only the live text of a drag */
+#stSel.live { display: inline; }
+#stSpeed { color: var(--warn); font-weight: 600; }   /* P3-20b: shown while the transport plays at half speed */
+#stDet.warn { color: var(--warn); font-weight: 600; }
+#stDet.err { color: var(--danger); font-weight: 600; }
 #stStale { display: inline-flex; gap: 6px; }   /* #121: Reload from disk, Save anyway */
-.terrmark { color: #e5484d; font-size: 11px; font-weight: 600; margin-top: 2px; word-break: break-word; }
+.terrmark { color: var(--danger); font-size: 11px; font-weight: 600; margin-top: 2px; word-break: break-word; }
 
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .modal-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: 600px; max-height: 80vh; overflow: auto; }
@@ -353,15 +378,16 @@ canvas.spike.onHit { cursor: ew-resize; }
 .progress { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 4px; }
 .progress > div { height: 100%; background: var(--accent); width: 0%; transition: width .3s; }
 .empty-state { padding: 60px; text-align: center; color: var(--dim); }
+.empty-state .esIcon { font-size: 28px; line-height: 1.2; margin-bottom: 6px; }   /* #688 */
 
 /* ---------------- dirty dot, track badges (P0-8) ---------------- */
 #confirmModal, #importModal { z-index: 130; }   /* above the other dialogs (a prompt of a menu item) */
-.dirtyDot { color: var(--orange); margin-right: 4px; font-size: 12px; }
+.dirtyDot { color: var(--dirty); margin-right: 4px; font-size: 12px; }
 .dirEmpty { color: var(--dim); font-size: 11px; padding: 8px; }
 .urowBar { display: flex; gap: 10px; align-items: center; }
 .urow .fname.ref::before { content: "🔗 "; }
 .tlink { font-size: 11px; cursor: help; }
-.tOffline { background: #7a2e2e; border-color: #a33; color: #fff; font-size: 10px; padding: 1px 6px; }
+.tOffline { background: var(--danger-bg); border-color: var(--danger); color: var(--on-fill); font-size: 10px; padding: 1px 6px; }
 .track.offline .tlanes { opacity: .4; }
 .imRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; }
 .imRow .imName { font-weight: 600; font-size: 12px; }
@@ -371,20 +397,24 @@ canvas.spike.onHit { cursor: ew-resize; }
 .sbRecent .sbProjSub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty-state.noProject .esActs { display: flex; gap: 8px; justify-content: center; margin: 14px 0 18px; }
 .empty-state.noProject .ptitle { text-align: center; }
+body.host .empty-state.hostEmpty { padding: 28px 24px; font-size: 14px; line-height: 1.5; }   /* #539: host mode only; the text of the empty state asks for a track in the DAW */
+body.host.hostLow .empty-state.hostEmpty { padding: 12px 24px; }
 #esRecentList { max-width: 460px; margin: 0 auto; text-align: left; }
 /* #441: the Clear Recent control of the start screen, under the list */
 #esRecentClear { display: block; margin: 10px auto 0; font-size: 10px; padding: 3px 10px; }
 #esRecentClear[hidden] { display: none; }
 
 /* P3-14e: icon toggles, the zoom dropdown, the track header context menu */
-.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; }
+.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; font-family: inherit; line-height: 14px; }
+/* #735: every button and the Zoom select of the top bar have one height. #730 had pinned the five glyph buttons to 27 to 32 px (the heights the macOS page happened to have), which left the row uneven. */
+#topbar .btn, #topbar .zoomSel { box-sizing: border-box; height: 28px; padding-top: 0; padding-bottom: 0; }
 .btn.tgl { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .btn.tgl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.btn.tgl:has(input:checked), .btn.tgl.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.tgl:has(input:checked), .btn.tgl.on { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
 .btn.tgl[data-mode="off"] { opacity: .6; }
 #ctxMenu { position: fixed; z-index: 80; min-width: 150px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0,0,0,.5); font-size: 12px; }
 #ctxMenu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 5px 12px; cursor: pointer; font: inherit; }
-#ctxMenu button:hover:not(:disabled) { background: var(--accent); color: #fff; }
+#ctxMenu button:hover:not(:disabled) { background: var(--accent); color: var(--on-fill); }
 #ctxMenu button:disabled { opacity: .45; cursor: default; }
 /* P4-3: the histograms of the Inspector. The Sensitivity slider runs over its histogram (Massey DRT): the range input
    lies on the canvas with a transparent track and a thin tall thumb; app.js draws the bars on the thumb's travel
@@ -401,8 +431,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 input.hgRange::-webkit-slider-runnable-track { height: 2px; background: var(--line); border: 0; margin: 6px 0; }
 input.hgRange::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -5px; border: 0; border-radius: 50%;
   background: var(--accent); }
-input.hgRange:focus { outline: none; }
-input.hgRange:focus-visible::-webkit-slider-thumb { background: #fff; }
+input.hgRange:focus-visible::-webkit-slider-thumb { background: var(--on-fill); }
 input.hgRange:disabled { cursor: default; opacity: .5; }
 .hgLine { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 18px; }
 .hgHead { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
@@ -425,17 +454,17 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 #mapRulers .mclip { flex: 1; min-width: 0; overflow: hidden; position: relative; }
 #mapRulers .mcan { display: block; height: 18px; image-rendering: pixelated; }   /* P3-17: a canvas without a CSS height takes its backing-store box */
 #mapEdit { position: absolute; z-index: 5; width: 64px; height: 16px; padding: 0 4px; font: 11px -apple-system, sans-serif; color: var(--text);
-  background: var(--bg); border: 1px solid var(--accent); border-radius: 3px; outline: none; }
+  background: var(--bg); border: 1px solid var(--accent); border-radius: 3px; }
 #tempoBody p { margin: 4px 0; }
 #tempoBody .tdim { color: var(--dim); }
-#tempoBody .twarn { color: var(--orange); }
+#tempoBody .twarn { color: var(--warn); }
 #tempoBody table { border-collapse: collapse; margin: 4px 0; }
 #tempoBody td { padding: 1px 12px 1px 0; }
 /* Hotfix 0.9.10: the own-tempo row of the Detect Tempo dialog */
 .tempoOwnRow { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .tempoOwnRow label { color: var(--dim); }
 #tempoOwn { width: 72px; height: 24px; padding: 0 6px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
-  border-radius: 4px; outline: none; font: inherit; font-variant-numeric: tabular-nums; }
+  border-radius: 4px; font: inherit; font-variant-numeric: tabular-nums; }
 #tempoOwn:focus { border-color: var(--accent); }
 
 /* P4-6a: the Learn row of the Inspector, the range selection in the info line */
@@ -453,11 +482,11 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 .lyFile { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .lyZone:not(.set) .lyFile { color: var(--dim); }
 .lyBtns { display: flex; gap: 4px; flex: none; }
-.smZone { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 8px; border: 1px dashed var(--line); border-radius: 6px; }
+.smZone { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; padding: 8px; border: 1px dashed var(--line); border-radius: 6px; }
 .smZone.set { border-style: solid; }
 .smFile { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.smZone:not(.set) .smFile { color: var(--dim); white-space: normal; }   /* #243: the placeholder wraps instead of clipping at the default Inspector width */
-.smBtns { display: flex; gap: 4px; flex: none; }
+.smZone:not(.set) .smFile { color: var(--dim); }   /* #243: the placeholder wraps instead of clipping at the default Inspector width */
+.smBtns { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }   /* #689: the text above, the buttons below (the text wrapped into two lines next to two buttons) */
 .lnBtns .btn:disabled { opacity: .4; cursor: default; }
 .lnFilter { font-size: 10px; color: var(--dim); display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; }
 .lnList summary { font-size: 10px; color: var(--dim); cursor: pointer; }
@@ -475,7 +504,7 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 .stepper input[type=number], .stepper input[type=text] { border-radius: 0; text-align: center; }
 .stepBtn { width: 22px; min-height: 22px; padding: 0; background: var(--panel2); color: var(--text); border: 1px solid var(--line); cursor: pointer; font: inherit; font-size: 13px; line-height: 1; }
 .stepDn { border-radius: 4px 0 0 4px; border-right: 0; } .stepUp { border-radius: 0 4px 4px 0; border-left: 0; }
-.stepBtn:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+.stepBtn:hover { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
 .stepBtn:active { filter: brightness(1.15); }
 
 /* P4-28: the Rename Project dialog */
@@ -490,6 +519,27 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 
 /* P4-30: the Export dialog (scoped to #exportModal) */
 #exportModal .modal-box { width: 460px; }
+#exportModal .exActions { position: sticky; bottom: -18px; margin: 8px -18px -18px; padding: 8px 18px; background: var(--panel2); border-top: 1px solid var(--line); }   /* #631: the buttons stay in a small view (the body scrolls) */
+body.host #exportModal .modal-box { max-height: 96vh; }
+/* #644 finding 8: a DAW panel is wide and low (1890 x 380, 1100 x 300). From 900 px the dialog lays out in three columns (tracks and folder | formats | note) so the note,
+   the line "No file will be replaced.", the buttons and the drop hint show with no scroll. The sizes are for body.host only; the standalone dialog is not touched. */
+@media (min-width: 900px) {
+  body.host #exportModal .modal-box { width: min(1040px, calc(100vw - 24px)); box-sizing: border-box; padding: 8px 12px; max-height: calc(100vh - 8px);
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.4fr); column-gap: 16px; grid-template-rows: auto auto 1fr auto; align-items: start; }
+  body.host #exportModal h3 { grid-column: 1; grid-row: 1; margin: 0 0 2px; font-size: 14px; }
+  body.host #exportModal #exSecTracks { grid-column: 1; grid-row: 2; }
+  body.host #exportModal #exDestSec { grid-column: 1; grid-row: 3; }
+  body.host #exportModal #exSecFormats { grid-column: 2; grid-row: 1 / 4; }
+  body.host #exportModal #exNotes { grid-column: 3; grid-row: 1 / 4; padding-top: 2px; }
+  body.host #exportModal .exActions { grid-column: 1 / -1; grid-row: 4; position: static; margin: 4px 0 0; padding: 6px 0 0; }
+  body.host #exportModal .exSec { margin: 3px 0; }
+  body.host #exportModal .exLbl { margin-bottom: 1px; }
+  body.host #exportModal .exRow { padding: 0; font-size: 12px; }
+  body.host #exportModal .exSub { margin-left: 20px; }
+  body.host #exportModal #exNotes p { margin: 0 0 4px; font-size: 12px; }
+  body.host #exportModal .exResult { margin: 2px 0; }
+  body.host #exportModal .exDragHint { margin: 0; }
+}
 #exportModal .exSec { margin: 8px 0; }
 #exportModal .exLbl { font-size: 11px; color: var(--dim); margin-bottom: 3px; text-transform: uppercase; letter-spacing: .04em; }
 #exportModal .exRow { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
@@ -497,7 +547,9 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 #exportModal .exSub { margin: 0 0 2px 22px; }
 #exportModal .exDest { display: flex; gap: 6px; align-items: center; }
 #exportModal #exDest { flex: 1; min-width: 0; box-sizing: border-box; font: inherit; font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; user-select: text; -webkit-user-select: text; text-overflow: ellipsis; }
-#exportModal .exWarn { color: var(--orange); min-height: 0; margin: 2px 0; }
+/* #575: host mode only (the class exFold is set by static/export.js only with the mode on): the destination row is collapsed until one click */
+#exportModal .exFold:not(.open) .exDest, #exportModal .exFold:not(.open) .exLbl { display: none; }
+#exportModal .exWarn { color: var(--warn); min-height: 0; margin: 2px 0; }
 #exportModal .exWarn:empty, #exportModal #exReplace:empty { display: none; }
 #exportModal .exResult { font-size: 12px; margin: 6px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 #exportModal .exResult.hidden { display: none; }
@@ -509,12 +561,12 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 #exportModal .exDrag[data-state="preparing"] { cursor: progress; opacity: .7; }
 #exportModal .exDrag[data-state="disabled"], #exportModal .exDrag[data-state="error"] { cursor: default; opacity: .4; }
 #exportModal .exDragN { color: var(--dim); }
-#exportModal .exDragW { color: #c28a1f; font-weight: 600; }   /* #151: the visible 120 BPM warning on the Drag MIDI tile */
-.lnRow .lnHintMsg { display: block; color: var(--orange); margin-top: 2px; }
+#exportModal .exDragW { color: var(--warn); font-weight: 600; }   /* #151: the visible 120 BPM warning on the Drag MIDI tile */
+.lnRow .lnHintMsg { display: block; color: var(--warn); margin-top: 2px; }
 /* #387: the licence text of a detector plugin (the modal of the first use and the Settings view) */
 #pluginLicenceModal .plText { max-height: 40vh; overflow: auto; font-size: 11px; line-height: 1.4;
-  white-space: pre-wrap; background: var(--bg, #16181d); border: 1px solid var(--border, #2a2d33);
-  border-radius: 4px; padding: 8px; color: var(--fg, #c8ccd2); }
+  white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: 8px; color: var(--text); }
 /* #255: the manual (Help > Drum Spike Help). A chapter list on the left, the chapter on the right;
    the Shortcuts section renders the keymap table of the active preset. Light on dark: the guide
    screenshots sit on the app's own panels. */
@@ -528,9 +580,9 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 #helpModal .helpChapter { text-align: left; font: inherit; font-size: 12px; color: var(--text); background: none;
   border: 0; border-radius: 4px; padding: 5px 8px; cursor: pointer; }
 #helpModal .helpChapter:hover { background: var(--panel); }
-#helpModal .helpChapter.active { background: var(--accent); color: #fff; }
+#helpModal .helpChapter.active { background: var(--accent); color: var(--on-fill); }
 #helpModal #helpPage { flex: 1; min-width: 0; overflow: auto; padding: 0 4px 0 12px; font-size: 13px; line-height: 1.5; }
-#helpModal #helpPage h1, #helpModal #helpPage h2, #helpModal #helpPage h3, #helpModal #helpPage h4 { margin: 14px 0 6px; line-height: 1.25; }
+#helpModal #helpPage h1, #helpModal #helpPage h2, #helpModal #helpPage h3, #helpModal #helpPage h4 { margin: 14px 0 6px; line-height: 1.15; }
 #helpModal #helpPage h1 { font-size: 17px; margin-top: 0; }
 #helpModal #helpPage h2 { font-size: 14px; }
 #helpModal #helpPage p { margin: 6px 0; }
@@ -540,3 +592,224 @@ input.hgRange:disabled { cursor: default; opacity: .5; }
 #helpModal #helpPage code { font-size: 11px; }
 #helpModal #helpPage a { color: var(--accent); cursor: pointer; }
 #helpModal #helpPage a.ext::after { content: " \\2197"; font-size: 10px; }   /* the arrow says: opens in the browser */
+
+/* #559: the menu of the page in host mode (static/hostmenu.js). The button and the panel exist only while the mode is on. */
+.hostMenu { position: fixed; z-index: 60; min-width: 280px; max-width: calc(100vw - 8px); overflow-y: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+.hostMenu.hidden { display: none; }
+.hmItem { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; color: var(--text); font: inherit; font-size: 13px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+body.host .hmItem { padding: 2px 8px; line-height: 1.15; }   /* #657: a DAW strip is low: the rows are tighter */
+.hmItem:hover, .hmItem:focus { background: var(--hover); outline: none; }
+.hmItem:focus-visible { box-shadow: 0 0 0 2px var(--accent) inset; }
+.hmItem[aria-disabled="true"] { opacity: .45; cursor: default; }
+.hmItem .hmMark { width: 14px; flex: none; color: var(--accent); }
+.hmItem .hmTitle { flex: 1; }
+.hmItem .hmKeys { margin-left: auto; opacity: .65; font-size: 12px; white-space: nowrap; }
+.hmGroup .hmKeys { margin-left: auto; }
+.hmGroup { justify-content: space-between; }
+.hmBack { font-weight: 600; border-bottom: 1px solid var(--line); border-radius: 5px 5px 0 0; margin-bottom: 2px; }
+.hmHead { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; opacity: .6; padding: 8px 8px 2px; }
+.hmFold .hmKeys { opacity: .65; }
+.hmFold[aria-expanded="true"] { background: var(--panel-open); }
+.hmFoldBody { margin: 0 0 2px 12px; padding-left: 6px; border-left: 1px solid var(--line); }
+body.host .hmApart { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; padding-top: 5px; }
+.hmDirect { font-weight: 500; }
+
+/* #562 (DAW plugin M1b13): the page follows the selection of the DAW. Host mode only: the classes are set by static/hostsel.js and nothing sets them with the mode off. */
+#hostRange { display: none; position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 29; pointer-events: none; }   /* the bands of the range of the host: one .hostBand for each part */
+#hostRange .hostBand { position: absolute; top: 0; bottom: 0; width: 0; background: rgba(54, 197, 160, 0.16); border-left: 1px dashed var(--host); border-right: 1px dashed var(--host); }   /* teal, never the accent colour of the page's own selection */
+body.host .track.hostSel { outline: 1px dashed var(--host); }   /* the other tracks that the DAW selected */
+body.host .track.hostSel .tname::after { content: " ·"; color: var(--host); }
+body.host .track.hostHidden, body.host .track.hostMerged { display: none; }   /* #555: the DOM rows of the other sources of a DAW track */
+#hostHiddenNote { color: var(--host); }
+#hostIntro { color: var(--accent); }   /* #575: the first-open line of the host mode */
+
+/* #576 (DAW plugin M1c3): the drag handles of the DAW. Host mode only: static/deliver.js makes the elements, nothing makes them with the mode off. */
+.tdel { position: absolute; left: 12px; right: 22px; bottom: 4px; display: flex; gap: 3px; align-items: center; z-index: 2; }
+/* #592: the strip ends before the role drawing. #673: a handle of a row header is an icon of 26 x 22 px with a state dot, no text; the state is the colour,
+   the border and the dot. The collapsed form (one handle and a menu button) has no text either. */
+#lanesScroll:not([data-height="small"]) .thead:not(.tart-hidden) .tdel { right: calc(30px + var(--tart-size, 54px)); }
+.dlvH.dlvTile { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 26px; width: 26px; height: 22px; box-sizing: border-box; padding: 0; max-width: none; }
+.dlvTile .dlvI { display: block; width: 15px; height: 14px; color: var(--dim); }
+.dlvTile .dlvI svg { display: block; width: 100%; height: 100%; }
+.dlvD { position: absolute; top: 2px; right: 2px; width: 5px; height: 5px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--dim); background: transparent; }
+.dlvTile[data-state="ready"] .dlvI { color: var(--accent); }
+.dlvH[data-state="ready"] .dlvD { background: var(--host); border-color: var(--host); }
+.dlvH[data-state="preparing"] .dlvD { border-color: var(--accent); border-top-color: transparent; }
+.dlvH[data-state="error"] .dlvD { background: var(--danger); border-color: var(--danger); border-radius: 1px; }
+.dlvTile[data-state="error"] .dlvI { color: var(--danger); }
+.dlvH[data-state="none"] .dlvD { display: none; }
+.dlvTile[data-state="off"] { border-style: dashed; }
+.tdel.collapsed .dlvH { flex: 0 0 26px; }
+.dlvH { display: inline-flex; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2);
+  font-size: 10px; line-height: 12px; cursor: grab; user-select: none; color: var(--dim); max-width: 120px; overflow: hidden; white-space: nowrap; }
+.dlvH[data-state="ready"] { border-color: var(--accent); }
+.dlvH[data-state="preparing"], .dlvH[data-state="off"], .dlvH[data-state="none"] { cursor: default; opacity: 0.8; }
+.dlvH[data-state="off"] { cursor: pointer; }
+.dlvH[data-state="error"] { border-color: var(--danger); }
+/* #673: the one handle of the top bar: grip, the name of the chosen kind, a state dot; the chevron button is joined to it and opens the menu of the kinds. */
+.dlvBar { display: inline-flex; align-items: center; margin-left: 6px; }
+.dlvBar .dlvTop { align-items: center; gap: 6px; max-width: none; border-radius: 4px 0 0 4px; }
+body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px; min-height: 28px; box-sizing: border-box; }
+.dlvTop .dlvG { display: block; width: 8px; height: 12px; color: var(--dim); }
+.dlvTop .dlvG svg { display: block; width: 100%; height: 100%; }
+.dlvTop .dlvL { font-weight: 600; color: var(--text); }
+.dlvTop .dlvD { position: static; flex: 0 0 8px; width: 8px; height: 8px; }
+.dlvTop[data-state="ready"] .dlvG { color: var(--accent); }
+.dlvC, .dlvM { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--panel2); color: var(--dim); cursor: pointer; padding: 0; }
+.dlvC { align-self: stretch; width: 22px; border-left: 0; border-radius: 0 4px 4px 0; }
+.dlvC svg, .dlvM svg { display: block; width: 10px; height: 10px; }
+.dlvC:hover, .dlvM:hover { color: var(--text); }
+.dlvM { width: 20px; height: 22px; border-radius: 4px; margin-left: 2px; }
+.dlvC:focus-visible, .dlvM:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dlvBar .dlvTop[data-state="ready"] + .dlvC { border-color: var(--accent); }
+.dlvBar .dlvTop[data-state="error"] + .dlvC { border-color: var(--danger); }
+/* #673: the drop hint is a banner over the lanes (it moves none), only while a ready handle is pressed or dragged. Accent background: hard to miss (#589 R12). */
+.dlvDrop { position: fixed; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 6px;
+  background: var(--accent); color: var(--ink); font-size: 15px; font-weight: 700; line-height: 18px; white-space: nowrap; pointer-events: none; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
+.dlvDropI { display: block; width: 16px; height: 16px; }
+.dlvDropI svg { display: block; width: 100%; height: 100%; }
+.dlvHint { font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }   /* R12 (#589): the note of the Export dialog (exDragHint) */
+#exportModal .exDragHint { white-space: normal; margin: 4px 0 0; }
+.dlvH[data-state="error"] { cursor: pointer; }
+.dlvH:focus-visible, .dlvItem:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dlvMenu { position: fixed; z-index: 50; min-width: 180px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 2px; display: flex; flex-direction: column; gap: 1px; }
+.dlvItem { padding: 4px 8px; font-size: 11px; color: var(--text); cursor: grab; user-select: none; border-radius: 3px; white-space: nowrap; }
+.dlvItem:hover { background: var(--panel2); }
+.dlvItem[data-state="preparing"], .dlvItem[data-state="none"] { opacity: 0.6; cursor: default; }
+.dlvItem[data-state="off"], .dlvItem[data-state="error"] { cursor: pointer; }
+.dlvKinds { min-width: 150px; }
+.dlvKind { padding: 5px 10px 5px 26px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; border-radius: 3px; white-space: nowrap; position: relative; }
+.dlvKind:hover, .dlvKind:focus-visible { background: var(--panel2); outline: none; }
+.dlvKind[aria-checked="true"]::before { content: "\2713"; position: absolute; left: 9px; color: var(--accent); }
+/* #689 round 2: the standalone toolbar is one row down to 900 px (Feedback wrapped alone to a second row at 1024). The gaps, the padding and the Master group shrink in two steps;
+   no control is hidden. The host mode has its own rules below. */
+@media (max-width: 1100px) {
+  body:not(.host) #topbar { gap: 4px; padding: 6px 8px; }
+  body:not(.host) .master { margin-left: 2px; gap: 4px; }
+  body:not(.host) .mslider.vol { width: 56px; }
+  body:not(.host) #feedbackBtn { padding: 5px 7px; }
+}
+@media (max-width: 960px) {
+  body:not(.host) #topbar { gap: 3px; padding: 4px 6px; }
+  body:not(.host) #topbar > .sep { display: none; }   /* the gaps part the groups; the 1 px lines are room that the 900 px row needs */
+  body:not(.host) .brandIcon { width: 24px; height: 24px; margin: 0; }
+  body:not(.host) .transport { gap: 3px; }
+  body:not(.host) .mslider.vol { width: 44px; }
+  body:not(.host) .zoomSel { width: 66px; }   /* 'Zoom' and the arrow: 56 px cut the word */
+}
+/* #644 finding 4: the top bar of a DAW panel is one row down to 1000 px. Under 1500 px the handle shows its label over its state text (two lines of 12 px = 28 px, the target
+   stays above 24 px) and the drop hint (owner rule: hard to miss, never hidden) breaks into two lines of the same height. The sizes are for body.host only. */
+body.host #topbar { padding: 2px 8px; gap: 4px; }
+@media (max-width: 1500px) {
+  body.host .time { min-width: 0; font-size: 13px; }
+  body.host .btn.icon { width: 26px; }
+  body.host #topbar { padding: 2px 6px; gap: 3px; }
+  body.host #topbar > .sep { display: none; }   /* the gaps part the groups; the 1 px lines are room that the 1000 px row needs */
+  body.host .brandIcon { width: 24px; height: 24px; margin: 0; }
+  body.host .transport { gap: 3px; }
+  body.host .zoomSel { width: 50px; }
+}
+/* #644 finding 5: the info line shares the status bar (hostPlaceInfoLine in state.js): top bar, then lanes, then one slim row. The info line shrinks first; the message keeps 200 px. */
+body.host #statusbar { align-items: center; gap: 12px; padding: 2px 12px; line-height: 16px; }
+body.host #statusbar #infoLine { flex: 0 1 auto; width: auto; height: 18px; padding: 0; background: none; border: 0; contain: none; min-width: 0; line-height: 18px; }
+body.host #statusbar #infoLine .ilIn { height: 18px; }
+body.host #statusbar #stMsg { flex: 1 0 200px; text-align: right; }
+body.host #statusbar #stMsg:empty { flex-basis: 0; }   /* #707: no message, no reserved 200 px: at 640 px the info line (Hit, Time, Velocity) and the note keep their words */
+body.host #statusbar .spacer { flex: 0 0 0; }
+/* #578: the states of the first open (host mode only; the elements are made by static/hoststate.js, so the standalone page has none) */
+body.host .hstLine { display: flex; align-items: center; gap: 10px; padding: 4px 12px; font-size: 12px; color: var(--text); background: rgba(54, 197, 160, .10); border-bottom: 1px solid rgba(54, 197, 160, .35); }
+body.host .hstLine[data-state="attention"], body.host .hstLine[data-state="error"] { background: rgba(224, 96, 80, .14); border-bottom-color: rgba(224, 96, 80, .5); }
+body.host .hstLine.hstQuiet { display: none; }
+body.host .hostState { font-size: 11px; line-height: 1.35; padding: 2px 6px; margin-top: 3px; border-left: 3px solid var(--host); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+body.host .hostState[data-state="failed"], body.host .hostState[data-state="offline"] { border-left-color: var(--danger); }
+/* #751: the strip of a row header is an icon (the sentence is the tooltip; the text stays for a screen reader, clipped out of the layout) */
+body.host .hostState { position: relative; }
+body.host .hostState .hstRowText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+body.host .hostState .hstIcon { flex: none; display: inline-flex; width: 14px; height: 14px; color: var(--host); cursor: help; }
+body.host .hostState[data-state="failed"] .hstIcon, body.host .hostState[data-state="offline"] .hstIcon { color: var(--danger); }
+body.host .hostState[data-state="done"] .hstIcon { opacity: .6; }
+body.host .hstCards { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+body.host .hostCard { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; font-size: 13px; line-height: 1.4; border: 1px solid rgba(255, 255, 255, .14); border-left: 4px solid var(--host); border-radius: 4px; }
+body.host .hostCard[data-state="failed"], body.host .hostCard[data-state="offline"] { border-left-color: var(--danger); }
+body.host .hstRetry, body.host .hstRetryAll { flex: 0 0 auto; }
+/* #652 finding 3: the role line of a row header opens role and note (host mode only) */
+body.host .thead .tnote { cursor: pointer; }
+body.host .thead .tnote:hover { color: var(--text); text-decoration: underline; }
+/* #652 finding 6: the count of hits in the row header; the line "The track is ready: N hits" leaves the layout once the track is ready (it stays in the page for a screen reader and for the plugin check) */
+body.host .hostCount { margin-left: 8px; color: var(--dim); font-size: 10px; white-space: nowrap; }
+
+/* #655: the lower edge of a row is also a grab zone below the row (the row border and 4 px under it): a drag from 1 px below the edge did nothing, 2 px above it worked.
+   The zone is a child of the row (the lanes clip their own children); under the last row it lies in the padding of the list. */
+.track { position: relative; }
+.rowEdge { position: absolute; left: 0; right: 0; bottom: -4px; height: 5px; cursor: ns-resize; z-index: 4; }
+
+/* #674: short texts in the status line and the Inspector (one block; the elements of the DAW are made by state.js, tracks.js and hostdefaults.js in host mode only).
+   The step chip at the right end of the status line; the info icon with "N audio files" next to the role; the menu of the button Defaults. */
+body.host #statusbar #hostIntro { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--accent); cursor: pointer; }   /* #744: an icon; the step is its tooltip */
+body.host #statusbar #hostIntro:hover { background: var(--accent); color: var(--on-fill); }
+body.host .spin { transform-box: fill-box; transform-origin: 50% 50%; animation: hostSpin 1.2s linear infinite; }
+@keyframes hostSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { body.host .spin { animation: none !important; } }
+#insRowNote { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--dim); cursor: help; white-space: nowrap; vertical-align: middle; }
+#hdInsBox { position: relative; }
+#hdMenu { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); font-size: 11px; }
+#hdMenu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 5px 10px; cursor: pointer; font: inherit; white-space: normal; }
+#hdMenu button:hover:not(:disabled), #hdMenu button:focus-visible { background: var(--accent); color: var(--on-fill); outline: none; }
+#hdMenu button:disabled { opacity: .45; cursor: default; }
+
+/* #689: a calm strip in a DAW (host mode only; the standalone page has none of these rules). The DAW owns the transport, the counters and the zoom, so the strip
+   does not repeat them: play, stop, follow, the counters, the nudge value, snap, the zoom list, the brand icon and the dirty dot. Each stays reachable: the
+   menu button (Transport, View, Edit, Hits) and the keys (Space, F, J, 1 to 6). Below the low-height limit the Inspector toggle goes too (the Inspector is off there). */
+body.host .transport, body.host #playBtn, body.host #stopBtn, body.host #followBtn, body.host #snapTgl, body.host #zoomSel, body.host .timebox,
+body.host .logo, body.host #dirtyDot { display: none !important; }
+body.host.hostLow #inspectorBtn { display: none; }
+body.host #auditionTabBtn { display: none; }   /* #744: the strip keeps 8 controls; Audition on Tab stays in the host menu and on U */
+/* the document line sits in the status bar (hostLineInit in state.js moves it): one slim text, no row of its own; the zero-track state shows the text of the lanes instead */
+body.host #statusbar .hstLine { flex: 0 1 auto; min-width: 0; padding: 0; background: none; border: 0; font-size: inherit; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; gap: 8px; }
+body.host #statusbar .hstLine .hstText { overflow: hidden; text-overflow: ellipsis; }
+body.host #statusbar .hstLine[data-state="attention"], body.host #statusbar .hstLine[data-state="error"] { background: none; color: var(--danger); }
+body.host #statusbar .hstLine[data-state="nocip"] { display: none; }
+body.host #statusbar .hstLine .hstRetryAll { flex: none; }
+/* no empty texts in a DAW: "no selection" and "No hit selected" say nothing; the hit info is Hit, Time and Velocity, the rest is its tooltip (HT.infoTip) */
+body.host #ilEmpty { display: none; }
+body.host #stSel { display: none; }   /* the Hit field of the info line says it; the track name is in its tooltip */
+body.host #ilFields > .ilf:not(.ilKeep) { display: none; }
+/* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
+body.host .hostCount { display: none; }
+/* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */
+body.host.hostStrip .hostState { margin-top: 0; padding: 1px 6px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.host.hostStrip #topbar { padding: 1px 6px; }
+body.host.hostStrip #topbar .btn.icon { height: 26px; }
+
+/* #700 */
+body.host .thead .roleOpen { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 0; margin: 0 4px 0 0; vertical-align: -2px; border: 0; background: none; color: var(--warn); cursor: pointer; }
+body.host .thead .roleOpen svg { width: 12px; height: 12px; display: block; }
+body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { color: var(--text); }
+.dlvFirst { position: fixed; z-index: 55; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; background: var(--accent); color: var(--ink); font-size: 12px; font-weight: 700; line-height: 16px; white-space: nowrap; pointer-events: none; box-shadow: 0 3px 10px rgba(0, 0, 0, .4); }
+.dlvFirst .dlvDropI { width: 14px; height: 14px; }
+/* #699 */
+.insAdvTitle { margin: 8px 0 2px; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+.insAdvSlot:empty { display: none; }
+#insParams .pVelRow .pctl { flex-wrap: wrap; }
+#insParams .pVelRow .stepper input[type=number] { width: 56px; }
+#insParams .insMixSlot .insMix { margin: 0; }
+
+/* #697 */
+#stReview { flex: none; font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--warn); border-radius: 9px; color: var(--warn); font-variant-numeric: tabular-nums; }
+#stReview.done { border-color: var(--learn-this); color: var(--learn-this); }
+/* #698 */
+#hitBox { position: fixed; z-index: 30; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(255, 224, 102, 0.9); background: rgba(255, 224, 102, 0.1); }
+/* #704: the notes of the status line in a DAW start with no separator; a dot before a note shows only when a visible text precedes it (the live text of #stSel, or the note before) */
+#stSel.live ~ #hostOutsideNote::before, #stSel.live ~ #hostLearnNote::before, #hostOutsideNote ~ #hostLearnNote::before { content: " · "; }
+
+/* #744: states as icons (host mode only). The Analyze button gets a badge, each lane a small icon at its left edge; the reason is the tooltip */
+body.host #analyzeAllBtn { position: relative; }
+body.host #analyzeAllBtn[data-state]::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; }
+body.host #analyzeAllBtn[data-state="idle"]::after { border: 1.5px dashed var(--dim); }
+body.host #analyzeAllBtn[data-state="busy"]::after { border: 1.5px solid var(--accent); border-top-color: transparent; animation: hostSpin 1s linear infinite; }
+body.host #analyzeAllBtn[data-state="done"]::after { background: var(--accent); }
+body.host .laneState { position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; pointer-events: none; color: var(--dim); opacity: .75; z-index: 2; }
+body.host .laneState svg { display: block; }
+body.host .laneState[data-state="ready"] { opacity: .35; }
+body.host .laneState[data-state="busy"] { color: var(--accent); }
+body.host .laneState[data-state="empty"] { color: var(--warn); }

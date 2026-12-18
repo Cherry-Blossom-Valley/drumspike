@@ -425,8 +425,7 @@ def guide_pictures(page, work, out, wanted):
     # 07: the snare hit at the 5 ms zoom, nudged one sample earlier (Edit > Nudge Value: 1 Sample)
     page.evaluate("([n, t]) => { S.snap = false; S.selTrack = n; S.sel = { track: n, index: 3 }; "
                   "setView(t - 0.001, t + 0.004); }", [SNARE, t])
-    page.evaluate("() => { const s = document.querySelector('#nudgeSel'); "
-                  "s.value = '1smp'; s.dispatchEvent(new Event('change')); }")
+    page.evaluate("() => chooseNudgeValue('1smp')")   # #688: the nudge select left the transport; the menu item runs this
     before = page.evaluate("n => S.events[n][3].t", SNARE)
     page.keyboard.press("ArrowLeft")
     page.wait_for_function("([n, b]) => S.events[n][3].t < b", arg=[SNARE, before], timeout=15000)

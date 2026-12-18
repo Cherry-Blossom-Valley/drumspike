@@ -21,6 +21,10 @@ def src_text(app):
     return app.locator("#insRoleSrc").inner_text()
 
 
+def src_tip(app):
+    return app.locator("#insRoleSrc").get_attribute("title")
+
+
 def expect_src(app, text):
     # setTrackRole paints the hint after trReload, so S.tracks changes before the hint does: wait on the hint itself
     expect(app.locator("#insRoleSrc")).to_have_text(text)
@@ -46,7 +50,8 @@ def show(app, make_project, tracks=(("Clap_01", "other", 36), ("Kick In", "kick"
 def test_an_unmatched_name_warns(app, make_project):
     show(app, make_project)
     assert role_sel(app).input_value() == "other"
-    assert src_text(app) == "not recognised from the name: choose the role"
+    assert src_text(app) == "choose the role"   # #674: three words or fewer; the reason is the tooltip
+    assert src_tip(app) == "The name gave no role: choose the role."
     expect(app.locator("#insRoleSrc")).to_have_class("phint insRoleHint lyWarn")
 
 
@@ -59,7 +64,8 @@ def test_a_matched_name_tells_the_words(app, make_project):
     app.evaluate("() => { INSSEC.open.track = true; insSecApply(); }")
     app.wait_for_function(
         "() => document.querySelector('#insRoleSel') && document.querySelector('#insRoleSel').value === 'kick'")
-    assert src_text(app) == "from the name (kick = kick)"
+    assert src_text(app) == "from the name"   # #674: the matched words are the tooltip
+    assert src_tip(app) == "The role comes from the name: kick = kick."
     expect(app.locator("#insRoleSrc")).to_have_class("phint insRoleHint")
 
 
@@ -71,12 +77,13 @@ def test_undo_restores_the_matched_name_hint(app, make_project):
     app.evaluate("() => { INSSEC.open.track = true; insSecApply(); }")
     app.wait_for_function(
         "() => document.querySelector('#insRoleSel') && document.querySelector('#insRoleSel').value === 'kick'")
-    assert src_text(app) == "from the name (kick = kick)"
+    assert src_tip(app) == "The role comes from the name: kick = kick."
     role_sel(app).select_option("snare")
     expect_src(app, "set by you")
     assert app.evaluate("() => S.tracks['Kick In'].role") == "snare"
     menu(app, "undo")
-    expect_src(app, "from the name (kick = kick)")
+    expect(app.locator("#insRoleSrc")).to_have_attribute("title", "The role comes from the name: kick = kick.")
+    expect_src(app, "from the name")
     assert app.evaluate("() => S.tracks['Kick In'].role") == "kick"
 
 

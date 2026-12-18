@@ -42,7 +42,7 @@ def test_new_project_from_the_file_menu_uses_the_save_dialog(app, tmp_path):
     assert got["folder"] == os.path.realpath(target) or got["folder"] == str(target)
     assert got["dirty"] is False and got["order"] == []
     assert app.evaluate("() => S.order.length") == 0
-    expect(app.locator("#lanesScroll")).to_contain_text("No tracks yet")
+    expect(app.locator("#lanesScroll")).to_contain_text("Drop audio files here")   # #688: was "No tracks yet - drop audio files or a folder here ..."
     assert app.evaluate("() => document.querySelector('#dirtyDot').classList.contains('hidden')") is True
     assert "project_new" in app.invokes
     # the folder is in Open Recent now
@@ -51,7 +51,7 @@ def test_new_project_from_the_file_menu_uses_the_save_dialog(app, tmp_path):
     # the same name again: 409 from the service, shown as a message, the open project stays
     app.evaluate("() => { window.__DS_SAVE__ = window.__DS_SAVE__; }")
     menu(app, "new")
-    expect(app.locator("#stMsg")).to_contain_text("new project failed: 409")
+    expect(app.locator("#stMsg")).to_contain_text("New project failed: 409")
     assert app.evaluate("() => S.sid") == sid
 
 
@@ -274,7 +274,7 @@ def test_a_file_changed_on_disk_is_not_overwritten_and_the_status_line_offers_re
     expect(app.locator("#stMsg")).to_contain_text("the project file changed on disk", timeout=30000)
     assert sha(doc) == outside, "the autosave never writes the document"
     app.keyboard.press("Control+s")
-    expect(app.locator("#stMsg")).to_contain_text("save failed: 409", timeout=30000)
+    expect(app.locator("#stMsg")).to_contain_text("Save failed: 409", timeout=30000)
     expect(app.locator("#stMsg")).to_contain_text("Reload from disk, or Save anyway", timeout=30000)
     assert sha(doc) == outside, "the refused save leaves the outside content"
     assert project_get(app, sid)["dirty"] is True
@@ -289,11 +289,11 @@ def test_a_file_changed_on_disk_is_not_overwritten_and_the_status_line_offers_re
     wait_until(lambda: app.evaluate("() => S.dirty"), msg="dirty again")
     outside = write_outside(doc, 52)
     app.keyboard.press("Control+s")
-    expect(app.locator("#stMsg")).to_contain_text("save failed: 409", timeout=30000)
+    expect(app.locator("#stMsg")).to_contain_text("Save failed: 409", timeout=30000)
     expect(stale).not_to_have_class(re.compile(r"\bhidden\b"), timeout=30000)
     assert sha(doc) == outside
     app.click("#stReload")
-    expect(app.locator("#stMsg")).to_contain_text("reloaded", timeout=30000)
+    expect(app.locator("#stMsg")).to_contain_text("Reloaded", timeout=30000)
     expect(stale).to_have_class(re.compile(r"\bhidden\b"), timeout=30000)
     assert sha(doc) == outside, "a reload writes nothing"
     new_sid = app.evaluate("() => S.sid")
@@ -348,7 +348,7 @@ def test_a_failed_backup_cleanup_is_a_warning_on_the_status_line(app, make_proje
     assert stuck.is_dir()
 
 
-STALE_CHOICES = ["Save anyway", "Reload from disk", "{} without saving", "Cancel"]
+STALE_CHOICES = ["Cancel", "Reload from disk", "{} without saving", "Save anyway"]   # #691: Cancel left, the primary right
 
 
 def stale_prompt(app, leave):
@@ -417,7 +417,7 @@ def test_quit_and_close_of_a_background_project_changed_on_disk_offer_the_choice
     stale_prompt(app, "Quit")
     answer("reload")
     assert app.evaluate("async () => await window.__q") is False and quits() == before + 1
-    expect(app.locator("#stMsg")).to_contain_text("reloaded")
+    expect(app.locator("#stMsg")).to_contain_text("Reloaded")
     assert sha(doc) == outside, "a reload writes nothing"
     assert project_get(app, sid).get("code") == 404
     (new,) = [s for s in invoke(app, "project_list") if Path(s["folder"]).resolve() == Path(folder).resolve()]

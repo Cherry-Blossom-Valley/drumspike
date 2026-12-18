@@ -21,6 +21,7 @@
                 The menu accelerator of the row in this preset is the FIRST key of the list that has Cmd,
                 Control or Option; the other keys are page keys (menuKeyOf here, accel_of in menu/keymap.rs).
      note       a short line for the help panel, or null
+     host_only  optional, true: the command exists in host mode only (#724); menu/keymap.rs ignores the field
    Key notation: modifiers in the macOS order Control, Option, Shift, Cmd, then one key, joined with "+":
    "Shift+Cmd+S", "Control+Option+Tab". Keys: A to Z, 0 to 9, the characters [ ] , . = _ / ; ' ` \, and the
    names Plus, Minus, Space, Tab, Return, Delete, Backspace, Escape, Left, Right, Up, Down, NumpadMinus,
@@ -48,7 +49,7 @@
     {"id": "undo", "menu": "undo", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Undo", "menu_key": "Cmd+Z", "page_keys": ["Z"], "cubase": ["Cmd+Z"], "note": null},
     {"id": "redo", "menu": "redo", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Redo", "menu_key": "Shift+Cmd+Z", "page_keys": ["Shift+Z", "Cmd+Y"], "cubase": ["Shift+Cmd+Z", "Cmd+Y"], "note": null},
     {"id": "undo_history", "menu": "undo_history", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Undo History…", "menu_key": "Option+Cmd+Z", "page_keys": [], "cubase": null, "note": "lists the last steps, newest first (the redo steps above, grey); a click undoes or redoes back to that step"},
-    {"id": "delete_hit", "menu": "delete_hit", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Delete Hit", "menu_key": null, "page_keys": ["Delete", "Backspace"], "cubase": null, "note": "or right-click the hit"},
+    {"id": "delete_hit", "menu": "delete_hit", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Delete Hit", "menu_key": null, "page_keys": ["Delete", "Backspace"], "cubase": null, "note": "or right-click the hit; Shift-drag over the spike lanes draws a box of hits (also across tracks), Shift-click adds or removes one: Delete, the nudge keys and the velocity lane act on all of them"},
     {"id": "add_hit", "menu": "add_hit", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Add Hit at Playhead", "menu_key": null, "page_keys": ["H"], "cubase": [], "note": "on the selected track; double-click or Option-click a lane adds a hit there (H is a Pro Tools preset key only: the Cubase preset zooms in with H)"},
     {"id": "markers_set", "menu": "markers_set", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Set Marker at Selection", "menu_key": null, "page_keys": ["M"], "cubase": [], "note": "P4-40g: sets a marker at the selected hit or the playhead; a double-click on the marker in the Markers ruler takes its optional note (M is the Cubase mute key, so the preset has none)"},
     {"id": "nudge_earlier", "menu": "nudge_earlier", "path": "Edit", "needs_project": true, "kind": "plain", "title": "Nudge Hit Earlier", "menu_key": null, "page_keys": ["Left", "NumpadMinus", ","], "cubase": ["Cmd+Left"], "note": "by the nudge value (Edit > Nudge Value); no hit selected: the key pans the view"},
@@ -149,7 +150,9 @@
     {"id": "nudge_value_up", "menu": null, "path": null, "title": "Nudge Value Up", "menu_key": null, "page_keys": ["Option+Cmd+NumpadPlus"], "cubase": [], "note": "the next larger value: 1, 10, 100 samples, 1 ms, 10 ms"},
     {"id": "nudge_value_down", "menu": null, "path": null, "title": "Nudge Value Down", "menu_key": null, "page_keys": ["Option+Cmd+NumpadMinus"], "cubase": [], "note": "the next smaller value"},
     {"id": "zoom_keep", "menu": null, "path": null, "title": "Keep the Zoom", "menu_key": null, "page_keys": ["Option+Shift+E"], "cubase": [], "note": "forget the zoom that E stored; the view stays"},
-    {"id": "deselect", "menu": null, "path": null, "title": "Deselect the Hit", "menu_key": null, "page_keys": ["Escape"], "cubase": null, "note": null}
+    {"id": "deselect", "menu": null, "path": null, "title": "Deselect the Hit", "menu_key": null, "page_keys": ["Escape"], "cubase": null, "note": null},
+    {"id": "review_ok", "menu": null, "path": null, "title": "Confirm Doubtful Hit and Go to the Next", "menu_key": null, "page_keys": ["Y"], "cubase": null, "note": "#697: the selected doubtful hit counts as reviewed (its doubtful look goes, the counter in the status bar counts it) and the next doubtful hit is selected; the hit and the detection stay as they are; Y is free in both presets"},
+    {"id": "host_zoom_selection", "menu": null, "path": null, "host_only": true, "title": "Zoom to DAW Selection", "menu_key": null, "page_keys": ["W"], "cubase": null, "note": "#724: host mode only: the view takes the time range that the DAW has selected, with a small margin; no range: the view stays and the status line says why"}
   ]/*KEYMAP-END*/;
 
   /* The mouse gestures of the help panel (no commands, no keys). */
@@ -167,6 +170,11 @@
     ["right-click a selection or a Learn mark bar", "Learn This, Forget This, Clear Selection; Remove Example, Change to Forget This (or This)"],
     ["offline", "Track header: the file is missing or changed; click the badge to relink (the Inspector shows the source and its state)"],
   ];
+
+  /* #539: the gestures of host mode: null leaves the row out (the host owns the track order and the files), a text replaces
+     the one that names an absent command (Mute, Solo, Export Selected Tracks). */
+  const HOST_GESTURES = { "drag track header": null, "offline": null,
+    "click track header": "Select the track: the Inspector shows it; Tab and Analyze Selected Track use it" };
 
   const MODS = ["Control", "Option", "Shift", "Cmd"];
   const NAMES = ["Plus", "Minus", "Space", "Tab", "Return", "Delete", "Backspace", "Escape", "Left", "Right", "Up", "Down",
@@ -281,6 +289,9 @@
     return out;
   }
 
+  /* #724: a row with "host_only": true exists in host mode only (the standalone app has no such command: no key, no help row). */
+  const absent = c => !!c.host_only && !hostMode();
+
   /* key -> {cmd, menu}: menu = the key is the command's menu accelerator (the native menu runs it in the app) */
   const tables = {};
   function table(preset) {
@@ -290,7 +301,7 @@
     if (tables[cacheKey]) return tables[cacheKey];
     const t = new Map();
     for (const c of COMMANDS) {
-      if (host && hostOwned(c.id)) continue;
+      if ((host && hostOwned(c.id)) || absent(c)) continue;
       for (const k of keysOf(c, p)) if (!t.has(k)) t.set(k, { cmd: c, menu: k === menuKeyOf(c, p) });
     }
     return (tables[cacheKey] = t);
@@ -354,7 +365,7 @@
     };
     let group = undefined, n = 0;
     for (const c of COMMANDS) {
-      if (hostOwned(c.id)) continue;   // #509: absent from the keys, absent from the panel
+      if (hostOwned(c.id) || absent(c)) continue;   // #509: absent from the keys, absent from the panel; #724: a host-only row is absent in the standalone app
       const g = c.path ? c.path.split(" > ")[0] : "Keys without a menu item";
       if (g !== group) { group = g; row("kmGroup", null, g); }
       const keys = keysOf(c, DSKeys.preset).map(display).join(", ");
@@ -364,7 +375,11 @@
       n++;
     }
     row("kmGroup", null, "Mouse");
-    for (const [a, b] of GESTURES) row("", a, b);
+    for (const [a, b] of GESTURES) {
+      if (!hostMode()) { row("", a, b); continue; }
+      const own = HOST_GESTURES[a];   // #539: in host mode a gesture that names an absent command is left out or says it for the host
+      if (own !== null) row("", a, own === undefined ? b : own);
+    }
     return n;
   }
 

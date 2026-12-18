@@ -1,10 +1,10 @@
 
 /* P3-4c: the confirm list of Add Tracks */
 .urow input.uuse { width: auto; }
-.urow.noguess .fname { color: var(--muted, #8a93a6); font-style: italic; }
-.urow .ufromaudio { color: var(--muted, #8a93a6); font-size: 11px; white-space: nowrap; }   /* #225: the role is the audio's suggestion */
+.urow.noguess .fname { color: var(--muted); font-style: italic; }
+.urow .ufromaudio { color: var(--muted); font-size: 11px; white-space: nowrap; }   /* #225: the role is the audio's suggestion */
 #tracksRows { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; max-height: 45vh; overflow: auto; }
-#tracksRejected { margin: 6px 0; font-size: 12px; color: #e0a13c; }
+#tracksRejected { margin: 6px 0; font-size: 12px; color: var(--warn); }
 #tracksRejected .rejrow { padding: 2px 0; }
 .urowBar .tcopy { margin-left: auto; display: flex; gap: 4px; align-items: center; }
 #tracksPreset { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; max-width: 220px; }
@@ -12,20 +12,20 @@
 /* P3-4d: the cancel button of a copy job, the offer to find moved audio, its result list */
 #progressCancel { position: absolute; top: 3px; right: 12px; }
 #progressWrap.cancelable #progressText { right: 84px; }
-#relinkBar { display: flex; gap: 8px; align-items: center; padding: 4px 12px; background: #3a2d12; color: #f0c674; font-size: 12px; border-bottom: 1px solid var(--line); }
+#relinkBar { display: flex; gap: 8px; align-items: center; padding: 4px 12px; background: var(--warn-bg); color: var(--warn); font-size: 12px; border-bottom: 1px solid var(--line); }
 #relinkBar.hidden { display: none; }
 #relinkBar #relinkText { flex: 1; }
 #relinkAmbiguous, #relinkMissing { margin: 8px 0; font-size: 12px; }
 #relinkAmbiguous .rlRow, #relinkMissing .rlRow { padding: 4px 0; border-bottom: 1px solid var(--line); }
 #relinkAmbiguous .rlName, #relinkMissing .rlName { font-weight: 600; }
 #relinkAmbiguous button.rlPick { display: block; margin: 3px 0 0 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-#relinkMissing .rlDiff { color: #e0a13c; margin-left: 12px; }
+#relinkMissing .rlDiff { color: var(--warn); margin-left: 12px; }
 
 /* #164 (part 2 of #153): the Feedback button and its form */
 #feedbackBtn { margin-left: auto; flex: none; }
 .fbBox { width: 620px; max-width: 92vw; max-height: 92vh; overflow-y: auto; }
 .fbBox .fbField { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }
-.fbBox .fbField label { font-size: 11px; color: var(--muted, #8a93a6); }
+.fbBox .fbField label { font-size: 11px; color: var(--muted); }
 .fbBox .fbField input, .fbBox .fbField textarea, .fbBox #fbKind { background: var(--bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px; font: inherit; }
 .fbBox .fbField textarea { resize: vertical; }
@@ -33,4 +33,4 @@
 .fbBox #fbPreview { background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
   padding: 8px; max-height: 140px; overflow: auto; font-size: 11px; white-space: pre-wrap; }
 .fbBox #fbMsg { min-height: 16px; }
-.fbBox #fbMsg:not(:empty) { color: #e0a13c; }
+.fbBox #fbMsg:not(:empty) { color: var(--warn); }

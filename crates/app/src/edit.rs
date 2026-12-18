@@ -125,7 +125,7 @@ fn apply_was(e: &mut serde_json::Map<String, Value>, was: Option<&Value>) {
                 }
             }
             "edited" | "cut" | "bleed" | "filtered" | "learned" | "roll" | "flam" | "rescue" | "keep"
-            | "deactivated" => {
+            | "deactivated" | "reviewed" => {
                 if v.as_bool() == Some(true) {
                     e.insert(k.clone(), json!(true));
                 } else {
@@ -213,6 +213,7 @@ pub fn apply_ops(
                         counts[4] += 1;
                     }
                     e.insert("edited".into(), Value::Bool(true));
+                    clear(e, Mark::Reviewed); // #706: an edit of the hit makes it doubtful again (`was` of the undo brings it back)
                     apply_was(e, o.get("was")); // R05: the undo of a restore brings the marks and the edited flag back as they were
                 } else if kind == "move" {
                     let to = on_grid(num(o, "t")?, sr).max(0.0);
@@ -223,11 +224,13 @@ pub fn apply_ops(
                             e.insert("orig".into(), json!(from));
                         }
                         e.insert("t".into(), json!(to));
+                        clear(e, Mark::Reviewed); // #706
                         apply_was(e, o.get("was"));
                         counts[2] += 1;
                     }
                 } else {
                     e.insert("v".into(), json!(velocity(o, None)?));
+                    clear(e, Mark::Reviewed); // #706
                     // P4-40f: a hand velocity is an edit (`edited: true`, the document's reserved flag): it keeps the manual
                     // colour and survives Recompute Velocities (velocities_recompute keeps its `v`) and a re-pick
                     // (merge_edited) through `is_kept`. Without the flag the op stays as it was (the agent API's default).
@@ -261,6 +264,26 @@ pub fn apply_ops(
                     }
                 }
                 apply_was(e, o.get("was"));
+                counts[5] += 1;
+            }
+            "review" => {
+                // #706: the engineer's confirmation of a doubtful hit (key Y): `reviewed: true` sets the mark, `false`
+                // takes it off. No other field of the hit changes, so no export byte depends on it. Counted as toggled.
+                // #713: the page's undo of a confirmation sends `false`, its redo `true`.
+                let i = hit_index(o, n)?;
+                let slot = list[i]
+                    .as_mut()
+                    .ok_or_else(|| AppError::bad(format!("hit {i} was deleted by an earlier op")))?;
+                let e = slot
+                    .as_object_mut()
+                    .ok_or_else(|| AppError::bad("every event must be an object"))?;
+                match o.get("reviewed") {
+                    Some(Value::Bool(true)) => mark(e, Mark::Reviewed),
+                    Some(Value::Bool(false)) => {
+                        clear(e, Mark::Reviewed);
+                    }
+                    _ => return Err(AppError::bad("`reviewed` must be a boolean")),
+                }
                 counts[5] += 1;
             }
             other => {
@@ -335,7 +358,7 @@ impl Service {
     /// `{op:"add", t, v?, added?, orig?, snap?}` (velocity 100; `added: false` with `orig` puts back a detected or moved hit; `keep` {..} gives back its other fields;
     /// #144: `snap: true` puts the hit on the attack within [`SNAP_S`] of `t` with the velocity of the audio there), `{op:"delete", index}`, `{op:"move", index, t}` and
     /// `{op:"velocity", index, v, edited?: true}` (a hand velocity marks the hit `edited`, P4-40f), `{op:"restore", index}` (P4-14: the hit loses its tom bleed mark and goes back
-    /// into the output) and `{op:"toggle", index, keep, deactivated}` (#242: the user's per-hit state — `true` sets the flag, `false` takes it
+    /// into the output) and `{op:"review", index, reviewed}` (#706: the confirmation of a doubtful hit; a move, velocity or restore takes it off) and `{op:"toggle", index, keep, deactivated}` (#242: the user's per-hit state — `true` sets the flag, `false` takes it
     /// off; the page's undo sends the state before as `was`). #354: `{op:"confirm", index}` writes the Training Mode log
     /// only ([`Service::events_edit_training`]; refused without `training: true`, the document stays as it is). R05: `move`, `velocity`, `restore` and `toggle` ops may carry `was` {..}, the field
     /// presence the hit had before the edit (bool flags, `orig` as a number or null); the page's

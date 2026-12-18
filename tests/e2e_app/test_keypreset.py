@@ -91,7 +91,7 @@ def test_cubase_keys_work_and_the_pro_tools_ones_do_not_and_the_reverse(preset_h
     press("N")                                                                  # the page alias: next hit on all tracks
     assert sel(app) == ["Snare Top", 0]
     press("Alt+Tab")                                                            # previous on the selected track
-    app.evaluate("() => { S.sel = {track: 'Kick In', index: 0}; S.playhead = 0.5; setView(2, 10); }")
+    app.evaluate("() => { S.sel = {track: 'Kick In', index: 0}; S.playhead = 0.7; setView(2, 10); }")   # 0.7 s: a free sample (#637: a sample holds one hit)
     press("H")                                                                  # #207: add_hit here: a hit at the playhead on the selected track (the Cubase preset zooms in with H)
     edits_done(app)
     assert js(app, "() => S.events['Kick In'].length") == 4
@@ -196,7 +196,7 @@ def test_cubase_keys_work_and_the_pro_tools_ones_do_not_and_the_reverse(preset_h
     # --- back to Pro Tools: the reverse
     choose(app, "default")
     select_track(app, "Kick In")
-    app.evaluate("() => { S.sel = {track: 'Kick In', index: 0}; S.playhead = 0.5; updateStatus(); setView(2, 10); }")
+    app.evaluate("() => { S.sel = {track: 'Kick In', index: 0}; S.playhead = 0.7; updateStatus(); setView(2, 10); }")
     press("Alt+N")
     press("Meta+ArrowRight")
     press("H")                                                                  # #207: add_hit here: a hit at the playhead (the Cubase preset zooms in with H)
@@ -301,7 +301,7 @@ def test_the_help_panel_shows_the_active_preset(preset_home, make_project):
     assert r["mute_track"] == "M" and r["solo_track"] == "S"
     assert r["go_start"] == "numpad ., Return" and r["stop_return"] == "numpad 0"
     assert r["save"] == "Cmd+S" and r["go_end"] == "Option+Return" and r["snap"] == "J"   # rows without a Cubase list
-    assert len(r) == 121                                                                  # every command is still listed (#354: Confirm Hit; #343: Training Mode; #255: Drum Spike Help; #265: Re-analyze Selection; #242: Toggle Hit Active; #240: Audition on Tab; #169: Show Overview, Add Current, Organize; #157: Other Mics Under Hit; P4-wf10: Suspend Follow when Editing; #436: Stop Returns to Start; #150: Next/Previous Doubtful Hit; P4-31: Export Again; P4-40f: Velocity Lane; P4-40g: Set Marker at Selection, Next Marker, Previous Marker; P4-40d: Audition Hit; P4-6a: four Learn items; P4-36: Forget This; P4-39d: Set Bar 1; P4-39a: Remove Track; P4-40a: Undo History; #468: Set Bar 1 at Audio Start; #149: Bars|Beats and Timecode (30 fps) have rows)
+    assert len(r) == 122                                                                  # every command is still listed (#354: Confirm Hit; #343: Training Mode; #255: Drum Spike Help; #265: Re-analyze Selection; #242: Toggle Hit Active; #240: Audition on Tab; #169: Show Overview, Add Current, Organize; #157: Other Mics Under Hit; P4-wf10: Suspend Follow when Editing; #436: Stop Returns to Start; #150: Next/Previous Doubtful Hit; P4-31: Export Again; P4-40f: Velocity Lane; P4-40g: Set Marker at Selection, Next Marker, Previous Marker; P4-40d: Audition Hit; P4-6a: four Learn items; P4-36: Forget This; P4-39d: Set Bar 1; P4-39a: Remove Track; P4-40a: Undo History; #468: Set Bar 1 at Audio Start; #149: Bars|Beats and Timecode (30 fps) have rows)
     app.click("#helpDone")
     # the panel follows a change while it is closed, and a reload
     reload(app)

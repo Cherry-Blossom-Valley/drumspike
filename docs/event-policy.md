@@ -19,6 +19,7 @@ two sides cannot drift.
 | `roll`, `rescue`, `stage8` | older projects; carried in `extra` | carried, no output effect; confidence cap (confidence.rs) |
 | `keep` | Hits > Toggle Hit Active on a deactivated hit (edit.rs `toggle` op, #242) | the user's per-hit override: the hit stays in the output whatever the rules marked |
 | `deactivated` | Hits > Toggle Hit Active on an active hit (edit.rs `toggle` op, #242) | the user's per-hit override: the hit leaves the output |
+| `reviewed` | Y on a doubtful hit (edit.rs `review` op, #706) | the engineer confirmed it; no gate reads it, no export byte depends on it; a move, velocity edit or restore takes it off |
 
 ## The policy
 

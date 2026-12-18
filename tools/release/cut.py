@@ -14,8 +14,9 @@ run. It prints "skip: no user-visible change" when there is nothing to release.
 `notes` writes docs/release-notes/release-notes-<next>.md as a draft, one line per ticket, grouped
 by path (playback, tempo, detection, export, UI, general).
 `bump` sets the version in the four files release.yml checks (Cargo.toml workspace,
-tauri.conf.json, apps/desktop/package.json, apps/desktop/selftest/shell.json), moves the two
-lock files (the Cargo.lock workspace members, apps/desktop/package-lock.json) with them, and
+tauri.conf.json, apps/desktop/package.json, apps/desktop/selftest/shell.json) and in the plugin
+crate (plugins/ara/Cargo.toml, #511: the plugin has the version of the app), moves the lock files
+(the Cargo.lock workspace members, apps/desktop/package-lock.json, plugins/ara/Cargo.lock) with them, and
 prints the diff. It refuses a dirty tree and a lock file that is not at the current version:
 release.sh runs `cargo metadata --locked`, and a stale Cargo.lock failed the v0.9.14 build.
 `status <tag>` prints the release.yml run of the tag with each job's duration and the draft's
@@ -46,6 +47,9 @@ VERSION_FILES = [
     ("apps/desktop/src-tauri/tauri.conf.json", re.compile(r'(^  "version": ")([^"]+)(",)', re.M)),
     ("apps/desktop/package.json", re.compile(r'(^  "version": ")([^"]+)(",)', re.M)),
     ("apps/desktop/selftest/shell.json", re.compile(r'("expect": \{[^}]*"version": ")([^"]+)(")', re.S)),
+    # #511: the plugin has the version of the app (one number, one bump); the package check
+    # compares the two
+    ("plugins/ara/Cargo.toml", re.compile(r'(\[package\][^[]*?^version = ")([^"]+)(")', re.M | re.S)),
 ]
 
 # The lock files move with the version (v0.9.14: release.sh runs `cargo metadata --locked`, and a
@@ -58,6 +62,8 @@ LOCK_FILES = [
     ("Cargo.lock", r'(^name = "[^"]+"\nversion = ")%s("\n)(?!source = )', 0),
     ("apps/desktop/package-lock.json", r'(^  "version": ")%s(",)', 1),
     ("apps/desktop/package-lock.json", r'(^      "version": ")%s(",)', 1),
+    # the plugin crate is no workspace member: its own lock file names it once
+    ("plugins/ara/Cargo.lock", r'(^name = "drumspike-ara"\nversion = ")%s("\n)', 1),
 ]
 
 # Groups of the notes, checked against the title and the changed paths; first match wins.
@@ -374,7 +380,7 @@ def cmd_notes(args):
 # ---------------------------------------------------------------- bump
 
 def bump_files(root, version):
-    """Set the version in the four files; returns the changed paths."""
+    """Set the version in the version files; returns the changed paths."""
     changed = []
     for name, rx in VERSION_FILES:
         p = root / name

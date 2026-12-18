@@ -205,11 +205,12 @@ async function applyAddFollows(pick, r) {
     const src = f.src || (f.srcStem ? byPath[pick.paths[pick.stems.indexOf(f.srcStem)]] : null);
     if (!src || src === name) continue;
     try { await B.setFollow(S.sid, name, src); out.push([name, src]); }
-    catch (e) { setMsg(`${name}: follow failed: ${errText(e)}`, "error"); }
+    catch (e) { setMsg(`${trackLabel(name)}: follow failed: ${errText(e)}`, "error"); }
   }
   return out;
 }
 async function addTracksDialog() {   // File > Add Tracks and the toolbar button: the native file dialog
+  if (hostAbsent("tracks")) return;   // #539: the host owns the track set
   const files = await B.pickAudioFiles();
   if (files && files.length) await addTracksFlow(files);
 }

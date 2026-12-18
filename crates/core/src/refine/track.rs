@@ -7,6 +7,7 @@ use super::reach::{ReachStep, refine_reach};
 use super::reference::{RefineWindow, refine_sr};
 use super::walk::{BackStep, BackTune, FM_PEAK_DB, FootTune, back_track};
 use crate::velocity::{VelocityMap, velocity_map};
+use rayon::prelude::*;
 
 /// The refinement rule of an analysis (P4-12). The analysis records its version, so a project
 /// analysed before keeps its hit times until the engineer analyses it again.
@@ -213,23 +214,6 @@ pub fn refine_track_rule(x: &[f32], sr: u32, coarse: &[f64], win: RefineWindow, 
     refine_track_rule_peak(x, sr, coarse, win, rule, FM_PEAK_DB)
 }
 
-/// [`refine_track_rule`] with the back-track peak margin `peak_db` (P4-31).
-#[must_use]
-pub(crate) fn refine_track_rule_peak(
-    x: &[f32],
-    sr: u32,
-    coarse: &[f64],
-    win: RefineWindow,
-    rule: RefineRule,
-    peak_db: f64,
-) -> Vec<Refined> {
-    coarse
-        .iter()
-        .enumerate()
-        .map(|(i, &t)| refine_rule_peak(x, t, sr, &neighbours(coarse, i), win, rule, peak_db))
-        .collect()
-}
-
 /// The previous and the next coarse hit of hit `i`.
 fn neighbours(coarse: &[f64], i: usize) -> Vec<f64> {
     let mut nb = Vec::with_capacity(2);
@@ -240,6 +224,60 @@ fn neighbours(coarse: &[f64], i: usize) -> Vec<f64> {
         nb.push(coarse[i + 1]);
     }
     nb
+}
+
+/// A track with fewer coarse hits than this refines on the calling thread (#616). The split costs a hand-over to the
+/// rayon pool, which is only a gain on a dense track, and on a small one it moves the timing of every re-pick by
+/// milliseconds: the page's row re-pick (one store per audio file) then raced its own second store, and a stored
+/// re-pick of a peer file was refused with the 409 "another write is in progress" (page tests of #587/#607).
+pub(crate) const PARALLEL_MIN_HITS: usize = 256;
+
+/// True when `n` coarse hits are enough for the rayon split ([`PARALLEL_MIN_HITS`]).
+pub(crate) fn runs_parallel(n: usize) -> bool {
+    n >= PARALLEL_MIN_HITS
+}
+
+/// [`refine_track_rule`] with the back-track peak margin `peak_db` (P4-31).
+#[must_use]
+pub(crate) fn refine_track_rule_peak(
+    x: &[f32],
+    sr: u32,
+    coarse: &[f64],
+    win: RefineWindow,
+    rule: RefineRule,
+    peak_db: f64,
+) -> Vec<Refined> {
+    // #616: the refinements of the hits are independent, so they run on all cores (rayon). The split does not enter
+    // the arithmetic: each hit sees only its own window and its two neighbours, and `collect` keeps the order, so
+    // the bytes are the serial ones. `DRUMSPIKE_REFINE_SERIAL` keeps the one-by-one path: the test switch of #616
+    // (the serial bytes are the bytes of main, for the byte test and the before time of the dense-row measure).
+    let parallel = std::env::var_os("DRUMSPIKE_REFINE_SERIAL").is_none() && runs_parallel(coarse.len());
+    refine_hits(x, sr, coarse, win, rule, peak_db, parallel)
+}
+
+/// The refinement of every coarse hit, one by one (`parallel` false) or on the rayon pool (true): the same values in
+/// the same order.
+pub(crate) fn refine_hits(
+    x: &[f32],
+    sr: u32,
+    coarse: &[f64],
+    win: RefineWindow,
+    rule: RefineRule,
+    peak_db: f64,
+    parallel: bool,
+) -> Vec<Refined> {
+    if !parallel {
+        return coarse
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| refine_rule_peak(x, t, sr, &neighbours(coarse, i), win, rule, peak_db))
+            .collect();
+    }
+    coarse
+        .par_iter()
+        .enumerate()
+        .map(|(i, &t)| refine_rule_peak(x, t, sr, &neighbours(coarse, i), win, rule, peak_db))
+        .collect()
 }
 
 /// Refine every coarse hit of a track the way `engine.analyze_track` does: the previous and

@@ -20,8 +20,8 @@ function lyHTML() {
   return `
       <div class="prow">
         <div class="pctl pctlWide lyCol">
-          <div class="lyZone" title="Drop one WAV or AIFF one-shot here, or choose one. The app plays it at every hit of this track, with its onset on the hit, and renders it as Exports/&lt;track&gt;_layer.wav.">
-            <span class="lyFile">no one-shot</span>
+          <div class="lyZone" title="Drop a WAV or AIFF sample (one short sound) here. It plays at every hit of this track, onset on the hit.">
+            <span class="lyFile">no sample</span>
             <span class="lyBtns"><button type="button" class="btn mini lyChoose">Choose…</button><button type="button" class="btn mini lyRemove" title="Remove the layer of this track">Remove</button></span>
           </div>
           <span class="phint lyInfo"></span>
@@ -31,45 +31,45 @@ function lyHTML() {
         <div class="pctl pctlWide lyCol">
           <div class="lyViewHead">
             <span class="lyViewTitle">Onset</span>
-            <span class="lyBtns"><button type="button" class="btn mini lyPlay" title="Hear the one-shot once from its first sample (the close mic sounds underneath, as with the audition key)">Play one-shot</button><button type="button" class="btn mini lyReset" title="Put the onset line back on the measured onset">Reset onset</button></span>
+            <span class="lyBtns"><button type="button" class="btn mini lyPlay" title="Hear the sample once from its first sample">Play sample</button><button type="button" class="btn mini lyReset" title="Put the onset line back on the measured onset">Reset onset</button></span>
           </div>
-          <span class="phint lyViewHint">Drag the line (the handle at its top) to set the moment the one-shot sounds on each hit.</span>
+          <span class="phint lyViewHint">Drag the line (the handle at its top) to set the moment the sample sounds on each hit.</span>
           <span class="phint lyViewInfo"></span>
-          <div class="lyViewWrap" title="The first 200 ms of the one-shot. Drag the line to override the onset the layer places on every hit; drag the wave to pan, wheel to zoom. With a sampler calibration the bounce shows with its offset line.">
+          <div class="lyViewWrap" title="First 200 ms of the sample. Drag the line to set the onset; drag the wave to pan, wheel to zoom.">
             <canvas class="lyView"></canvas>
           </div>
         </div>
       </div>
       <div class="prow lyRow">
-        <label>Play ${info("Hear the one-shot at every hit while the session plays (also at half speed). Overlapping hits sound together; nothing is cut. The render does not depend on it.")}</label>
+        <label>Play ${info("Hear the sample at every hit while the session plays. The render does not depend on it.")}</label>
         <div class="pctl"><input type="checkbox" class="lyOn"></div>
       </div>
       <div class="prow lyRow">
-        <label>Level ${info("The level of the one-shot in dB (-60 to +12), before the velocity curve.")}</label>
+        <label>Level ${info("The level of the sample in dB (-60 to +12), before the velocity curve.")}</label>
         <div class="pctl"><input type="number" class="lyLevel" min="-60" max="12" step="0.5" value="0"><span class="punit">dB</span></div>
       </div>
       <div class="prow lyRow">
-        <label>Polarity ${info("Normal: the one-shot as it is. Inverted: upside down. Auto (experimental): the polarity that most hits match in the alignment with the close mic (Measure); on the real sessions it picked inverted for printed samples that were normal, so check it by ear.")}</label>
+        <label>Polarity ${info("Normal, inverted, or auto (experimental): the polarity most hits match with the close mic. Check auto by ear.")}</label>
         <div class="pctl"><select class="lyPol"><option value="normal">normal</option><option value="invert">inverted</option><option value="auto">auto (experimental)</option></select></div>
       </div>
       <div class="prow lyRow">
-        <label>Velocity curve ${info("The gain of each hit from its velocity. dB: velocity 127 is the level, lower velocities fall linearly in dB over the range. Linear: the amplitude follows the velocity. Fixed: every hit at the level.")}</label>
+        <label>Velocity curve ${info("Gain from the velocity: dB (falls linearly over the range), linear, or fixed (every hit at the level).")}</label>
         <div class="pctl"><select class="lyCurve"><option value="db">dB</option><option value="linear">linear</option><option value="fixed">fixed</option></select><input type="number" class="lyRange" min="0" max="96" step="1" value="24"><span class="punit lyRangeUnit">dB range</span></div>
       </div>
       <div class="prow lyRow">
-        <label>Align ${info("Place each hit's one-shot where its attack matches the close mic best (cross-correlation of the first 10 ms, within 3 ms, sub-sample in the render). The match (0 to 1) of each hit shows in the info line; a low match marks an uncertain hit.")}</label>
+        <label>Align ${info("Place each sample where its attack best matches the close mic (within 3 ms). Match 0 to 1: info line.")}</label>
         <div class="pctl"><input type="checkbox" class="lyAlign"><button type="button" class="btn mini lyMeasure" title="Measure the alignment of every hit now">Measure</button></div>
       </div>
       <div class="prow lyRow"><label></label><div class="pctl"><span class="phint lyAlignInfo"></span></div></div>
-      <div class="pactions lyRow"><button type="button" class="btn lyRender" title="Save the one-shot at every hit as a WAV file (the save dialog starts in the export folder): the rate, length and session position of the track">Render Layer</button></div>
+      <div class="pactions lyRow"><button type="button" class="btn lyRender" title="Save the sample at every hit as one WAV file, in the rate, length and session position of the track">Render Layer</button></div>
       <div class="prow">
         <div class="pctl pctlWide lyCol">
-          <div class="smZone" title="Sampler calibration (P4-7c): write the calibration MIDI, import it at the session start, bounce the sampler's kit piece for its note, then load the bounce here (or drop it on this zone). The MIDI exports then put each note at the aligned attack minus the sampler offset.">
+          <div class="smZone" title="Sampler calibration: save the calibration MIDI, bounce the sampler for its note, then load the bounce here or drop it on this zone.">
             <span class="smFile">no sampler calibration</span>
-            <span class="smBtns"><button type="button" class="btn mini smCal" title="Save the calibration MIDI: one note (this track's note) on a bar line; the save dialog starts in the export folder">Calibration MIDI…</button><button type="button" class="btn mini smLoad" title="Load the bounce of the calibration note (WAV or AIFF, from the session start)">Load bounce…</button></span>
+            <span class="smBtns"><button type="button" class="btn mini smCal" title="Save the calibration MIDI: one note of this track on a bar line">Calibration MIDI…</button><button type="button" class="btn mini smLoad" title="Load the bounce of the calibration note (WAV or AIFF, from the session start)">Load bounce…</button></span>
           </div>
           <span class="phint smInfo"></span>
-          <span class="smBtns smRow2"><button type="button" class="btn mini smShot" title="Use the loaded bounce as this track's one-shot (with its polarity)">Use as one-shot</button><button type="button" class="btn mini smClear" title="Remove the sampler calibration of this track">Clear</button></span>
+          <span class="smBtns smRow2"><button type="button" class="btn mini smShot" title="Use the loaded bounce as this track's sample (with its polarity)">Use as sample</button><button type="button" class="btn mini smClear" title="Remove the sampler calibration of this track">Clear</button></span>
         </div>
       </div>`;
 }
@@ -88,7 +88,7 @@ function lyShow(name, got) {   // the fields from the track's layer; `got` (an a
   const file = l ? (g && g.file) || String((l.source && (l.source.path || l.source.relative)) || "").split("/").pop() : "";
   // P4-40e: another one-shot resets the view's window and its data
   if (LYV.file[name] !== file) { delete LYV.win[name]; delete LYV.cache[name]; LYV.file[name] = file; }
-  div.querySelector(".lyFile").textContent = l ? file : "no one-shot";
+  div.querySelector(".lyFile").textContent = l ? file : "no sample";
   zone.classList.toggle("set", !!l);
   const st = g && g.status && g.status !== "ok" ? ` · file ${g.status}` : "";
   const eff = l ? (l.onset_set != null ? l.onset_set : l.onset) : 0;
@@ -128,13 +128,13 @@ async function lySet(name, o) {   // one track_layer_set; the answer's layer goe
     if ("path" in o || "polarity" in o || "onset" in o) delete LY.align[name];
     if (seq === LY.seq) lyShow(name, r);
     insSumRefresh(); drawInfo();
-    if (r.transport_error) setMsg(`layer of ${name}: saved, but the playing transport did not take it: ${r.transport_error}`);
+    if (r.transport_error) setMsg(`layer of ${trackLabel(name)}: saved, but the playing transport did not take it: ${r.transport_error}`);
     return r;
-  } catch (e) { setMsg(`layer of ${name}: ${e.message}`); lyShow(name); return null; }
+  } catch (e) { setMsg(`layer of ${trackLabel(name)}: ${e.message}`); lyShow(name); return null; }
 }
 async function lySetFile(name, path) {
   const r = await lySet(name, { path });
-  if (r && r.layer) setMsg(`${name}: layer ${r.file}, onset ${r.onset_ms} ms`);
+  if (r && r.layer) setMsg(`${trackLabel(name)}: layer ${r.file}, onset ${r.onset_ms} ms`);
   return r;
 }
 /* P4-7d: the Layer section's dialogs. A load dialog starts in the folder the last load of its kind used (app settings,
@@ -348,17 +348,18 @@ async function lyMeasure(name) {
     const a = await B.layerAlign(S.sid, name);
     LY.align[name] = a; lyAlignText(name); drawInfo();
     return a;
-  } catch (e) { setMsg(`alignment of ${name}: ${e.message}`); return null; }
+  } catch (e) { setMsg(`alignment of ${trackLabel(name)}: ${e.message}`); return null; }
 }
 async function lyRender(name) {
+  if (hostAbsent("files")) return null;   // #539: the host owns the files; no WAV export
   if (!S.sid) return null;
   const path = await B.pickSaveFile("Render the layer", joinFile(await exportFolder(), `${name} layer.wav`), "wav", "WAV audio");
-  if (!path) { setMsg(`${name}: render cancelled`); return null; }
+  if (!path) { setMsg(`${trackLabel(name)}: render cancelled`); return null; }
   try {
     const r = await B.layerExport(S.sid, name, path);
-    setMsg(`${name}: layer rendered to ${r.path}${r.outside ? ` (${r.outside} hits outside the file)` : ""}`);
+    setMsg(`${trackLabel(name)}: layer rendered to ${r.path}${r.outside ? ` (${r.outside} hits outside the file)` : ""}`);
     return r;
-  } catch (e) { setMsg(`render of ${name}: ${e.message}`); return null; }
+  } catch (e) { setMsg(`render of ${trackLabel(name)}: ${e.message}`); return null; }
 }
 function lyMatchOf(track, t) {   // the match of the hit at t in the last alignment of the track (null: none)
   const a = LY.align[track]; if (!a || !a.hits) return null;
@@ -381,22 +382,25 @@ function smShow(name) {
   const div = $("#insParams"); if (!div || INS.name !== name || !div.querySelector(".smZone")) return;
   const s = smOf(name), zone = div.querySelector(".smZone");
   zone.classList.toggle("set", !!s);
-  div.querySelector(".smFile").textContent = s ? String(s.file || "").split("/").pop() || "bounce" : "no sampler calibration";
+  const smFile = div.querySelector(".smFile");
+  smFile.textContent = s ? String(s.file || "").split("/").pop() || "bounce" : "no sampler calibration";
+  if (s) smFile.title = smFile.textContent; else smFile.removeAttribute("title");   // #689: an ellipsis keeps its full text in the tooltip; the placeholder shows the zone's tooltip
   const cal = SM.last[name];
   div.querySelector(".smInfo").textContent = s ? smText(s) + (s.polarity === "inverted" ? " (the bounce is upside down against the close mic)" : "") :
     cal ? cal.text : "Calibration MIDI…: import it at the session start, bounce the sampler's kit piece for that note, then load the bounce here.";
   div.querySelector(".smRow2").classList.toggle("hidden", !s);
 }
 async function smCalibrate(name) {
+  if (hostAbsent("files")) return null;   // #539: the calibration MIDI is a file in the export folder
   if (!S.sid) return null;
   const path = await B.pickSaveFile("Write the calibration MIDI", joinFile(await exportFolder(), `${name} calibration.mid`), "mid", "MIDI file");
-  if (!path) { setMsg(`${name}: calibration MIDI cancelled`); return null; }
+  if (!path) { setMsg(`${trackLabel(name)}: calibration MIDI cancelled`); return null; }
   try {
     const r = await B.samplerCalibrationMidi(S.sid, name, null, path);
     SM.last[name] = r; smShow(name);
-    setMsg(`${name}: calibration MIDI written to ${r.path}. ${r.text}`);
+    setMsg(`${trackLabel(name)}: calibration MIDI written to ${r.path}. ${r.text}`);
     return r;
-  } catch (e) { setMsg(`calibration MIDI of ${name}: ${errText(e)}`); return null; }
+  } catch (e) { setMsg(`calibration MIDI of ${trackLabel(name)}: ${errText(e)}`); return null; }
 }
 function smAdopt(name, r) {   // an answer of track_sampler_set or track_sampler_get goes into the track
   const t = S.tracks[name]; if (!t) return;
@@ -411,9 +415,9 @@ async function smLoad(name, path, oneShot) {
     smAdopt(name, r);
     if (seq === SM.seq) { delete SM.last[name]; smShow(name); if (r.layer) lyShow(name, r.layer); }
     insSumRefresh(); setDirtyState(true);
-    setMsg(`${name}: ${r.sampler ? smText(r.sampler) : "sampler calibration removed"}${r.layer ? "; the bounce is the layer one-shot" : ""}`);
+    setMsg(`${trackLabel(name)}: ${r.sampler ? smText(r.sampler) : "sampler calibration removed"}${r.layer ? "; the bounce is the layer one-shot" : ""}`);
     return r;
-  } catch (e) { setMsg(`sampler bounce of ${name}: ${errText(e)}`); smShow(name); return null; }
+  } catch (e) { setMsg(`sampler bounce of ${trackLabel(name)}: ${errText(e)}`); smShow(name); return null; }
 }
 async function smChoose(name) {
   const p = await B.pickBounce(await dialogFolder("sampler_bounce_dir"));

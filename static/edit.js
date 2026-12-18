@@ -42,31 +42,34 @@ function undoMeta(op) {
   switch (op.type) {
     case "del": set("Delete Hit", at(op.track, op.t)); break;
     case "toggle": set("Toggle Hit Active", at(op.track, op.t)); break;   // #242
+    case "review": set("Confirm Doubtful Hit", at(op.track, op.t)); break;   // #713
     case "add": set("Add Hit", at(op.track, op.t)); break;
     case "move": set("Move Hit", at(op.track, op.to)); break;
     case "setv": set("Set Velocity", at(op.track, hitT(op.track, op.id))); break;
     case "setv-many": {   // P4-40f: one velocity gesture over several hits, one step
       const n = (op.list || []).length;
-      set(`Set Velocity (${op.track}, ${n} hits)`, at(op.track, n ? hitT(op.track, (op.list)[0].id) : null));
+      set(`Set Velocity (${trackLabel(op.track)}, ${n} hits)`, at(op.track, n ? hitT(op.track, (op.list)[0].id) : null));
       break;
     }
     case "del-many": {   // #151: one Delete over a range selection
       const n = (op.list || []).length;
-      set(`Delete Hits (${op.track}, ${n} hits)`, at(op.track, n ? (op.list)[0].t : null));
+      set(`Delete Hits (${trackLabel(op.track)}, ${n} hits)`, at(op.track, n ? (op.list)[0].t : null));
       break;
     }
     case "move-many": {   // #151: one nudge over a range selection
       const n = (op.list || []).length;
-      set(`Nudge Hits (${op.track}, ${n} hits)`, at(op.track, n ? (op.list)[0].from : null));
+      set(`Nudge Hits (${trackLabel(op.track)}, ${n} hits)`, at(op.track, n ? (op.list)[0].from : null));
       break;
     }
     case "shift": set("Shift Hits", at(op.track, null)); break;
     case "repick": set("Re-pick Hits", at(op.track, null)); break;
-    case "reanalyze": set(`Re-analyze Selection (${op.track}, ${fmt((op.t0), 3)} to ${fmt((op.t1), 3)} s)`, at(op.track, op.t0)); break;   // #265
+    case "reanalyze": set(`Re-analyze Selection (${trackLabel(op.track)}, ${fmt((op.t0), 3)} to ${fmt((op.t1), 3)} s)`, at(op.track, op.t0)); break;   // #265
     case "loud": set("Set Loudness Range", at(op.track, null)); break;
     case "learn": set("Learn Change", at(op.track, null)); break;
-    case "trkdel": set(`Remove Track ${op.name}`, at(op.name, null)); break;
-    case "role": set(`Set Role (${op.track})`, at(op.track, null)); break;
+    case "group": { const f = op.steps[0]; undoMeta(f); set(op.label || f.label || "Edit", f.where); break; }   // #555: one step of a DAW track that holds the steps of its sources
+    case "trkdel": set(`Remove Track ${trackLabel(op.name)}`, at(op.name, null)); break;
+    case "note": set("Set MIDI Note", at(op.track, null)); break;   // #577: a note step of Load Preset (host mode only)
+    case "role": set(`Set Role (${trackLabel(op.track)})`, at(op.track, null)); break;
     case "tempo": set(/^bar 1/.test(op.what || "") ? "Set Bar 1" : op.what ? op.what.charAt(0).toUpperCase() + op.what.slice(1) : "Tempo Map Change", at(null, null)); break;
     case "vel": {
       const name = Object.keys(op.tracks || {})[0], id = name ? Object.keys(op.tracks[name].after)[0] : null;
@@ -77,13 +80,25 @@ function undoMeta(op) {
   }
   return op;
 }
+async function noteApplyOp(op, reverse) {   // #577: the undo and the redo of a note that Load Preset set
+  if (op.sid !== S.sid) { setMsg("That project is not the open one"); return false; }
+  const n = reverse ? op.before : op.after;
+  try { await B.setNote(op.sid, op.track, n); } catch (e) { setMsg(`Note failed: ${errText(e)}`, "error"); return false; }
+  if (S.tracks[op.track]) { S.tracks[op.track].note = n; refreshHeadNote(op.track); if (INS.name === op.track) syncInspector(true); }
+  setDirtyState(true);
+  return true;
+}
 function opWhere(op, isUndo) { return op.type === "move" && isUndo ? { track: op.track, t: op.from } : (op.where || { track: null, t: null }); }
 function stepText(op, isUndo) {   // "Delete Hit (s top, 12.345 s)"
   const w = opWhere(op, isUndo), parts = [];
-  if (w.track) parts.push(w.track);
-  if (w.t !== null && w.t !== undefined) parts.push(`${w.t.toFixed(3)} s`);
+  if (w.track) parts.push(trackLabel(w.track));   // #575
+  if (w.t !== null && w.t !== undefined) {
+    const st = w.track && typeof HT !== "undefined" && HT.on() ? HT.songTime(w.track, w.t) : null;   // #721: in a DAW the text names the song time of the hit, as the info line does; a hit in no clip keeps the time in the file
+    parts.push(`${(st ?? w.t).toFixed(3)} s`);
+  }
   return (op.label || "Edit") + (parts.length ? ` (${parts.join(", ")})` : "");
 }
+const UNDO_FEEDBACK_MS = 2000;   // #691: how long "Undid: ..." / "Redid: ..." stays in the status bar
 function undoTitles() {   // the texts of Edit > Undo and Edit > Redo: the step each one takes, or the plain word
   const u = S.undo[S.undo.length - 1], r = S.redo[S.redo.length - 1];
   return { undoTitle: u ? `Undo ${stepText(u, true)}` : "Undo", redoTitle: r ? `Redo ${stepText(r, false)}` : "Redo" };
@@ -93,21 +108,24 @@ function pushUndo(op) { undoMeta(op); S.undo.push(op); if (S.undo.length>300) S.
 function undoReveal(op, isUndo) {   // after an undo or redo: the track is selected, the hit is selected, the view shows the place
   const w = opWhere(op, isUndo);
   if (!w.track || !S.tracks[w.track]) return;
-  if (S.selTrack !== w.track) setSelTrack(w.track);
+  if (S.selTrack !== HT.homeFor(w.track)) setSelTrack(w.track);
   if (w.t === null || w.t === undefined) return;
   const evs = S.events[w.track] || [];
   let j = op.id ? evs.findIndex(e => e.id === op.id) : -1;
   if (j < 0) { let best = 0.005; evs.forEach((e, i) => { if (Math.abs(e.t - w.t) < best) { best = Math.abs(e.t - w.t); j = i; } }); }
   if (j >= 0) S.sel = { track: w.track, index: j };
-  if (w.t < S.view.t0 || w.t > S.view.t1) centerOn(w.t);
+  const wt = HT.on() ? HT.songTime(w.track, w.t) : w.t;   // #555: the view is song time
+  if (wt !== null && (wt < S.view.t0 || wt > S.view.t1)) centerOn(wt);
   invalidateHits(w.track); updateStatus();
 }
-function applyOp(op, reverse) {   // a step of the service (shift, add, del, move, setv) answers a promise: true when it was applied
+function applyOp(op, reverse, inGroup) {   // a step of the service (shift, add, del, move, setv) answers a promise: true when it was applied
+  if (op.type === "group") return groupApplyOp(op, reverse);   // #555: the steps of the sources of a DAW track, one undo step
   if (op.type === "vel") { DSShell.applyVel(op, reverse); updateStatus(); return; }   // P3-4b: Recompute Velocities, all tracks in one step
-  if (op.type === "learn") { lnApplyOp(op, reverse); return; }   // P4-6a: a Learn mark, removal, flip or Forget
+  if (op.type === "learn") return lnApplyOp(op, reverse, inGroup);   // P4-6a: a Learn mark, removal, flip or Forget; #587: inside a group it answers when the service did (undefined otherwise, as before)
   if (op.type === "tempo") { tmApplyOp(op, reverse); return; }   // P4-8: a change of the tempo and meter map
   if (op.type === "loud") { hgApplyLoudOp(op, reverse); return; }   // P4-3: the loudness histogram (floor, ceiling, cut)
   if (op.type === "trkdel") return trApplyOp(op, reverse);   // P4-39a: Track > Remove Track
+  if (op.type === "note") return noteApplyOp(op, reverse);   // #577: Load Preset (host mode only)
   if (op.type === "role") return roleApplyOp(op, reverse);   // 0.9.1: the role of a track (Inspector)
   if (op.type === "shift") return shiftApplyOp(op, reverse);   // P4-9: the Hitpoint shift
   if (op.type === "params") { hgApplyParamsOp(op, reverse); return; }   // #232: a stored detection setting (the refine window)
@@ -119,7 +137,29 @@ function applyOp(op, reverse) {   // a step of the service (shift, add, del, mov
    undo or redo leaves the stacks as the service is. While a shift or an edit is on its way, an undo or a redo joins the
    same queue and runs after it (it takes the step that is on top then); the other waits (tm, ln, hg) still drop it with a
    message, because their own busy flags have no hook that could run it later. */
-function edOwns(op) { return !!op && (op.type === "trkdel" || op.type === "shift" || op.type === "add" || op.type === "del" || op.type === "move" || op.type === "setv" || op.type === "setv-many" || op.type === "del-many" || op.type === "move-many" || op.type === "toggle"); }
+/* #555: a DAW track with several sources changes a setting of all of them as ONE undo step: the step holds the step of each source. Undo takes them back
+   in the reverse order, redo does them again in order; a refused one stops the group (the stacks stay as the service is). pushGroup makes the entry; with one
+   step (a standalone project, or a row with one source) it is that step itself, so the standalone undo path is the one of today. */
+async function groupApplyOp(op, reverse, apply) {   // all or nothing: a refused step takes the steps before it back, so the stacks stay as the service is
+  const list = reverse ? op.steps.slice().reverse() : op.steps, done = [];
+  const run = async (s, rev) => { try { const r = (apply || applyOp)(s, rev, true); return r === false ? false : r && typeof r.then === "function" ? !!(await r) : true; } catch (e) { return false; } };
+  const nameOf = s => trackLabel(s.track || (s.where && s.where.track) || "");
+  for (const s of list) {
+    if (await run(s, reverse)) { done.push(s); continue; }
+    const gone = typeof lnGoneTake === "function" && lnGoneTake();   // #610: the service no longer holds the Learn copies of this step
+    const stuck = [];   // #587: a step that cannot be taken back is reported, not dropped
+    for (const d of done.reverse()) if (!(await run(d, !reverse))) stuck.push(d);
+    if (gone && !stuck.length) { setMsg(`${reverse ? "Undo" : "Redo"} is not possible: the Learn data is no longer in memory`, "error"); return false; }   // one clear line, nothing lost, the step stays on its stack
+    setMsg(`${reverse ? "Undo" : "Redo"}: a step of ${nameOf(s)} was refused; ${stuck.length ? `${stuck.length === 1 ? "a step" : `${stuck.length} steps`} before it could not be taken back (${stuck.map(nameOf).join(", ")}): check the hits` : "the steps before it were taken back"}`, stuck.length ? "error" : undefined);
+    return false;
+  }
+  return true;
+}
+function pushGroup(label, steps) {
+  if (steps.length === 1 || HT.fault === "no-group") { for (const s of steps) pushUndo(s); return; }   // no-group: the fault run (one entry for each source)
+  pushUndo({ type: "group", label, steps });
+}
+function edOwns(op) { return !!op && (op.type === "group" ? op.steps.some(edOwns) : false) || !!op && (op.type === "trkdel" || op.type === "shift" || op.type === "add" || op.type === "del" || op.type === "move" || op.type === "setv" || op.type === "setv-many" || op.type === "del-many" || op.type === "move-many" || op.type === "toggle" || op.type === "review"); }
 async function undoStep(isUndo) {
   const from = isUndo ? S.undo : S.redo, to = isUndo ? S.redo : S.undo, op = from[from.length - 1];
   if (tmUndoWaits() || lnUndoWaits() || hgUndoWaits(op) || !op) return;
@@ -129,7 +169,7 @@ async function undoStep(isUndo) {
   if (i < 0) return;   // a new edit cleared the redo stack meanwhile
   from.splice(i, 1); to.push(op);
   undoReveal(op, isUndo);
-  setMsg(`${isUndo ? "undid" : "redid"} ${stepText(op, isUndo)}`);
+  setMsg(`${isUndo ? "Undid" : "Redid"}: ${stepText(op, isUndo)}`, "info", UNDO_FEEDBACK_MS);   // #691: the same label as Edit > Undo History, for 2 s
   undoShell(); cleanCheckSoon();
   return true;
 }
@@ -210,25 +250,25 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   const sid = S.sid;
   if (!sid || !S.tracks[name]) return false;
   if (analysisRunning) { jobNote("hit edits are refused while an analysis runs"); return false; }
-  if (hgRepickBusy()) { setMsg("a re-pick is being stored: try the edit again"); return false; }
-  if (LN.busy > 0) { setMsg("a Learn change is being applied: try the edit again"); return false; }   // P4-6c: its answer replaces the hit list; a Learn call that still waits for the edits on their way does not refuse them (they run first)
-  if (hasPendingWrite(name)) { if (before) before(); try { await settleEvents(name); } catch (e) { setMsg(`edit: ${errText(e)}`, "error"); return false; } }   // the 400 ms writes of other steps reach the service first; #249 R02: a refused one refuses the edit
+  if (hgRepickBusy()) { setMsg("Edit not applied: a re-pick is being stored"); return false; }
+  if (LN.busy > 0) { setMsg("Edit not applied: a Learn change is running"); return false; }   // P4-6c: its answer replaces the hit list; a Learn call that still waits for the edits on their way does not refuse them (they run first)
+  if (hasPendingWrite(name)) { if (before) before(); try { await settleEvents(name); } catch (e) { setMsg(`Edit: ${errText(e)}`, "error"); return false; } }   // the 400 ms writes of other steps reach the service first; #249 R02: a refused one refuses the edit
   if (sid !== S.sid || !S.tracks[name]) return false;
   const pl = mk(S.events[name] || []);
   if (!pl) return false;
   let r;
-  const training = trainingOn() && (!!pl.step || !!pl.confirm);   // #343: a plan with an undo step is the owner's correction (a confirm too, #354); an undo or redo (no step) is not
+  const training = trainingOn() && (!!pl.step && pl.step.type !== "review" || !!pl.confirm);   // #343: a plan with an undo step is the owner's correction (a confirm too, #354); an undo or redo (no step) is not; #713: a doubtful-hit confirmation logs through its own `confirm` call
   const view = training ? trainingView(name) : null;   // #353: the view rides with the training flag
   const by = training ? editBy() : null;   // #389: person or agent, read when the call runs
   try { r = await B.eventsEdit(sid, name, pl.ops, training, view, by); }
-  catch (e) { setMsg(`edit: ${errText(e)}`); await edReload(sid, name); return false; }
+  catch (e) { setMsg(`Edit: ${errText(e)}`); await edReload(sid, name); return false; }
   if (training) trainingNote(r);
   if (sid !== S.sid || !S.tracks[name]) return false;
   if (pl.done) pl.done(r);   // #144: the plan reads the answer (where a snapped hit landed)
   const old = S.events[name] || [], cur = S.sel && S.sel.track === name ? (old[S.sel.index] || {}).id : undefined;
   let fresh;
   try { fresh = adoptHits(await B.events(sid, name), old, pl.drop, pl.make); }
-  catch (e) { setMsg(`edit: ${errText(e)}`); return false; }
+  catch (e) { setMsg(`Edit: ${errText(e)}`); return false; }
   if (sid !== S.sid || !S.tracks[name]) return false;
   S.events[name] = fresh; EDGEN[name] = (EDGEN[name] || 0) + 1;
   const want = pl.sel !== undefined ? pl.sel : cur;
@@ -246,6 +286,19 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   return true;
 }
 function edCall(name, mk, before) { return shSerial(() => edNow(name, mk, before)); }
+/* #698: one gesture over the hits of several tracks (a box selection) is ONE undo step. The jobs run one after the other in one queue
+   entry; each job is an edNow call that pushes its own step; the steps of the jobs are then one group step (undo takes them back in the reverse
+   order, all or nothing: groupApplyOp). One job: its step stays as it is. Answers the number of jobs the service applied. */
+function edMany(label, jobs) {
+  return shSerial(async () => {
+    const n0 = S.undo.length; let ok = 0;
+    for (const job of jobs) if (await job()) ok++;
+    const added = S.undo.splice(n0);
+    if (added.length === 1) { S.undo.push(added[0]); undoShell(); }
+    else if (added.length > 1) pushUndo({ type: "group", label, steps: added });
+    return ok;
+  });
+}
 const edIndex = (evs, id) => evs.findIndex(e => e.id === id);
 function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or back (runs in the queue)
   if (op.type === "setv-many") {   // P4-40f: one velocity gesture over several hits
@@ -253,7 +306,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
       const ops = [];
       for (const s of op.list || []) {
         const j = edIndex(evs, s.id);
-        if (j < 0) { setMsg(`${reverse ? "undo" : "redo"}: the hit is not there any more`); return null; }
+        if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
         ops.push({ op: "velocity", index: j, v: reverse ? s.from : s.to, edited: true, ...(reverse && s.was ? { was: s.was } : {}) });   // R05: the undo restores the hit's field presence
       }
       return { ops };
@@ -265,7 +318,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
         const ops = [];
         for (const s of op.list || []) {
           const j = edIndex(evs, s.id);
-          if (j < 0) { setMsg("redo: the hit is not there any more"); return null; }
+          if (j < 0) { setMsg("Redo: the hit is not there any more"); return null; }
           ops.push({ op: "delete", index: j });
         }
         return { ops, drop: (op.list || []).map(s => s.id) };
@@ -279,7 +332,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
       const ops = [];
       for (const s of op.list || []) {
         const j = edIndex(evs, s.id);
-        if (j < 0) { setMsg(`${reverse ? "undo" : "redo"}: the hit is not there any more`); return null; }
+        if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
         ops.push({ op: "move", index: j, t: reverse ? s.from : s.to, ...(reverse && s.was ? { was: s.was } : {}) });   // R05
       }
       return { ops, drop: (op.list || []).map(s => s.id), make: (op.list || []).map(s => [reverse ? s.from : s.to, s.id]) };
@@ -288,12 +341,19 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
   if (op.type === "toggle") {   // #242: Toggle Hit Active: forward to the step's `to`, back to the flags `was` holds
     return edNow(op.track, evs => {
       const j = edIndex(evs, op.id);
-      if (j < 0) { setMsg(`${reverse ? "undo" : "redo"}: the hit is not there any more`); return null; }
+      if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
       if (reverse) return { ops: [{ op: "toggle", index: j, keep: op.was.keep, deactivated: op.was.deactivated, was: op.was }], sel: op.id };
       return { ops: [{ op: "toggle", index: j, keep: op.to.keep, deactivated: op.to.deactivated }], sel: op.id };
     });
   }
-  const id = op.id, label = reverse ? "undo" : "redo";
+  if (op.type === "review") {   // #713: a confirmation (Y): undo takes the mark `reviewed` off, redo sets it; the step only ever starts from "not confirmed"
+    return edNow(op.track, evs => {
+      const j = edIndex(evs, op.id);
+      if (j < 0) { setMsg(`${reverse ? "Undo" : "Redo"}: the hit is not there any more`); return null; }
+      return { ops: [{ op: "review", index: j, reviewed: !reverse }], sel: op.id };
+    });
+  }
+  const id = op.id, label = reverse ? "Undo" : "Redo";
   const mk = evs => {
     const j = edIndex(evs, id);
     if (op.type === "add" && !reverse || op.type === "del" && reverse) {   // the hit comes back and is selected again
@@ -315,7 +375,7 @@ function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or ba
    the hit did not have it. */
 function hitWas(e) {
   return { orig: e.orig === undefined ? null : e.orig, edited: !!e.edited, cut: !!e.cut, bleed: !!e.bleed, filtered: !!e.filtered,
-    learned: !!e.learned, roll: !!e.roll, flam: !!e.flam, rescue: !!e.rescue, keep: !!e.keep, deactivated: !!e.deactivated, rise: e.rise !== undefined };
+    learned: !!e.learned, roll: !!e.roll, flam: !!e.flam, rescue: !!e.rescue, keep: !!e.keep, deactivated: !!e.deactivated, reviewed: !!e.reviewed, rise: e.rise !== undefined };
 }
 function delKeep(raw) {   // P4-40a: the stored fields of a deleted hit besides t, v, orig and added (the page's own list drops some, e.g. rise_db); the undo gives them back. #154: the stored `id` too, so the undo of a delete restores the hit byte-identically
   const out = {};
@@ -342,13 +402,14 @@ function edDelete(trk, id) {   // delete the hit with this id (the key, the righ
    `confirm` op, the service applies nothing — the document, its dirty flag and the undo history stay as they were —
    and logs one record; the status line reads one record more (trainingNote). No undo step: there is nothing to undo. */
 function confirmHit() {
-  if (!S.sel) { setMsg("no hit selected"); return; }
+  if (hostAbsent("agent")) return;   // #539: Confirm Hit is a Training Mode command
+  if (!S.sel) { setMsg("No hit selected"); return; }
   const trk = S.sel.track, id = ((S.events[trk] || [])[(S.sel || {}).index] || {}).id;
   if (followerLocked(trk)) return;   // P3-18
-  if (id === undefined) { setMsg("no hit selected"); return; }
+  if (id === undefined) { setMsg("No hit selected"); return; }
   return edCall(trk, evs => {
     const j = edIndex(evs, id);
-    if (j < 0) { setMsg("the hit is not there any more"); return null; }
+    if (j < 0) { setMsg("The hit is not there any more"); return null; }
     return { ops: [{ op: "confirm", index: j }], confirm: true, sel: id,
       msg: "hit confirmed: logged as reviewed, right where it is" };
   });

@@ -62,10 +62,8 @@ def pick_hit(page, track, index):
 
 
 def set_audition_tab(page, on):
-    page.evaluate("() => openSettings()")
-    page.click("#setCat-audition")   # #387: the Audition and click category
-    page.locator("#setAuditionTab").set_checked(on)
-    page.locator("#settingsDone").click()
+    if page.evaluate("() => !!SETTINGS().ui.auditionTab") is not on:
+        page.locator("#auditionTabBtn").click()   # #688: the toolbar button is the one control (the Settings checkbox is gone)
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
     assert page.evaluate("() => SETTINGS().ui.auditionTab") is on
 
@@ -253,7 +251,7 @@ def audition_tab_state(app):
       saved: JSON.parse(localStorage.getItem('dsg_settings')).ui.auditionTab,
       button: document.querySelector('#auditionTabBtn').classList.contains('on'),
       menu: DSShell.menuState().auditionTab,
-      checkbox: document.querySelector('#setAuditionTab').checked })""")
+      checkbox: document.querySelector('#auditionTabBtn').getAttribute('aria-pressed') === 'true' })""")
 
 
 def test_the_toolbar_button_and_the_shortcut_flip_audition_tab_together(app, song):

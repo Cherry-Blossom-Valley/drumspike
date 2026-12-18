@@ -282,7 +282,7 @@ def inspect_track(page, name):
     does); returns the Inspector locator once it shows that track."""
     page.evaluate("() => { if (!S.inspector) setInspector(true); }")
     if page.evaluate("n => S.selTrack !== n", name):
-        page.locator(f'.track[data-name="{name}"] .thead .tnote').click()   # the role line: never a button (P3-14c: the offline badge follows a short name)
+        page.locator(f'.track[data-name="{name}"] .thead .tname').click()   # the name: never a button (P3-14c: the offline badge follows a short name)
     page.wait_for_function("n => S.selTrack === n && document.querySelector('#insName').value === n", arg=name)
     # P4-25: the controls of a closed section are hidden; tests that drive them see every section open (the stored state stays)
     page.evaluate("() => { for (const k of INS_SEC_ORDER) INSSEC.open[k] = true; insSecApply(); }")

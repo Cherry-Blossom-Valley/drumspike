@@ -70,7 +70,9 @@ def test_analyze_all_gives_events_and_the_detector(app, make_project):
     app.click("#analyzeAllBtn")
     wait_analysis(app)
     det = app.evaluate("() => document.querySelector('#stDet').textContent")
-    assert det.startswith("detector: Built-in"), det                   # #411: the built-in detector is named like the Inspector's select (the API value stays rust-dsp)
+    assert det.startswith("Built-in") and len(det.split()) <= 3, det   # #688: a short state, the sentence is the tooltip
+    assert app.evaluate("() => document.querySelector('#stDet').title").startswith("detector: Built-in")
+    # #411: the built-in detector is named like the Inspector's select (the API value stays rust-dsp)
     assert app.evaluate("() => S.events['Kick In'].length") >= 1       # the synthetic kicks; the snare track may stay empty
     sid = app.evaluate("() => S.sid")
     st = invoke(app, "analyze_status", sid=sid)
@@ -182,7 +184,7 @@ def test_unsupported_sample_rate_gets_the_clear_message(app, make_project):
 def test_open_of_a_wrong_folder_shows_the_error(app, tmp_path):
     app.evaluate("f => { window.__DS_PICK__ = f; setDirtyState(false); }", str(tmp_path / "nothing here"))
     menu(app, "open", wait=False)
-    expect(app.locator("#stMsg")).to_contain_text("open failed: 404")
+    expect(app.locator("#stMsg")).to_contain_text("Open failed: 404")
 
 
 def test_add_tracks_dialog_and_consolidate_have_their_commands(app, make_project):

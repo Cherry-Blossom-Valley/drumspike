@@ -150,6 +150,10 @@ pub const ROLE_TERMS: [(&str, &[&str]); 5] = [
             "sub kick",
             "subkick",
             "foot",
+            "fusstrommel",
+            "fußtrommel",
+            "grosse trommel",
+            "große trommel",
         ],
     ),
     (
@@ -177,6 +181,7 @@ pub const ROLE_TERMS: [(&str, &[&str]); 5] = [
             "side stick",
             "sidestick",
             "rimshot",
+            "kleine trommel",
         ],
     ),
     (
@@ -207,6 +212,9 @@ pub const ROLE_TERMS: [(&str, &[&str]); 5] = [
             "midtom",
             "lotom",
             "lowtom",
+            "standtom",
+            "haengetom",
+            "hängetom",
         ],
     ),
     (
@@ -250,6 +258,8 @@ pub const ROLE_TERMS: [(&str, &[&str]); 5] = [
             "cymbals",
             "stack",
             "ride bell",
+            "becken",
+            "crashbecken",
         ],
     ),
 ];
@@ -454,6 +464,16 @@ pub struct NameGuess {
     pub fuzzy: bool,
 }
 
+/// #690: true when the name says "not a close mic" (a room mic, a bus, a mix, a print: [`EXCLUDED_WORDS`], or the owner's
+/// room prefixes). Such a name gives no role from the table, and a DAW must not ask the audio for one either: the user named
+/// the track after what it holds.
+#[must_use]
+pub fn is_excluded_name(stem: &str) -> bool {
+    let normal = normalize(stem);
+    let w = words(&normal);
+    w.iter().any(|x| EXCLUDED_WORDS.contains(x)) || w.first().is_some_and(|x| EXCLUDED_FIRST_WORDS.contains(x))
+}
+
 /// #285: the role of a name from the term table, else `None`. In order: an export name of #216 and
 /// a name with an excluded word ([`EXCLUDED_WORDS`], a room mic, a bus) give no role; then, word
 /// by word from the left, the first hit decides: a two-word term (`k in`, `bass drum`), `t` plus a
@@ -465,11 +485,11 @@ pub fn guess_name(stem: &str) -> Option<NameGuess> {
     if is_export_name(stem) {
         return None;
     }
-    let normal = normalize(stem);
-    let w = words(&normal);
-    if w.iter().any(|x| EXCLUDED_WORDS.contains(x)) || w.first().is_some_and(|x| EXCLUDED_FIRST_WORDS.contains(x)) {
+    if is_excluded_name(stem) {
         return None;
     }
+    let normal = normalize(stem);
+    let w = words(&normal);
     let hit = |role: &'static str, matched: String, fuzzy: bool| Some(NameGuess { role, matched, fuzzy });
     for (i, word) in w.iter().enumerate() {
         let next = w.get(i + 1).copied();

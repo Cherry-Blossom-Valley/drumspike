@@ -494,3 +494,85 @@ fn snap_onset_finds_the_analysis_onset_of_the_attack_and_nothing_in_a_tail() {
         None
     );
 }
+
+#[test]
+fn a_review_mark_is_set_by_the_review_op_and_an_edit_of_the_hit_takes_it_off() {
+    let list = vec![
+        ev(0.5, 80),
+        ev(1.0, 90),
+        ev(1.5, 100),
+        json!({"t": 2.0, "v": 70, "edited": true}),
+    ];
+    let (marked, c) = apply_ops(
+        list.clone(),
+        &[0, 1, 2, 3].map(|i| json!({"op": "review", "index": i, "reviewed": true})),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(c, [0, 0, 0, 0, 0, 4]);
+    assert!(marked.iter().all(|e| e["reviewed"] == true));
+    // a move, a velocity and a restore make the hit doubtful again; the other hits keep the mark
+    let (out, _) = apply_ops(
+        marked.clone(),
+        &[
+            json!({"op": "move", "index": 0, "t": 0.6}),
+            json!({"op": "velocity", "index": 1, "v": 60}),
+            json!({"op": "restore", "index": 3}),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(out[0].get("reviewed").is_none() && out[1].get("reviewed").is_none() && out[3].get("reviewed").is_none());
+    assert_eq!(out[2]["reviewed"], true);
+    // the undo's `was` puts the mark back: the document is byte-identical
+    let (back, _) = apply_ops(
+        out,
+        &[
+            json!({"op": "move", "index": 0, "t": 0.5, "was": {"orig": null, "reviewed": true}}),
+            json!({"op": "velocity", "index": 1, "v": 90, "was": {"reviewed": true}}),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(back[0], marked[0]);
+    assert_eq!(back[1], marked[1]);
+    // `false` takes it off, a bad value is refused
+    let (off, _) = apply_ops(
+        marked,
+        &[json!({"op": "review", "index": 0, "reviewed": false})],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(off[0], ev(0.5, 80));
+    assert!(apply_ops(list, &[json!({"op": "review", "index": 0})], None, None).is_err());
+}
+
+#[test]
+fn the_undo_and_the_redo_of_a_confirmation_give_the_document_back_byte_for_byte() {
+    let list = vec![ev(0.5, 80), json!({"t": 1.0, "v": 90, "rescue": true})];
+    let review = |l: &[Value], on: bool| {
+        apply_ops(
+            l.to_vec(),
+            &[json!({"op": "review", "index": 1, "reviewed": on})],
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let confirmed = review(&list, true);
+    let undone = review(&confirmed, false);
+    assert_eq!(
+        serde_json::to_string(&undone).unwrap(),
+        serde_json::to_string(&list).unwrap()
+    );
+    let redone = review(&undone, true);
+    assert_eq!(
+        serde_json::to_string(&redone).unwrap(),
+        serde_json::to_string(&confirmed).unwrap()
+    );
+}

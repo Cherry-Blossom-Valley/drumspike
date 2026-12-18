@@ -9,6 +9,12 @@ function allEventsSorted(trackFilter) {
   const out = [];
   for (const name of S.order) {
     if (trackFilter && name !== trackFilter) continue;
+    if (hostHidden(name)) continue;   // #562: Tab does not stop on a hit of a track that the DAW hides (nothing with the mode off)
+    const clips = HT.clips(name);
+    if (clips) {   // #555: a DAW track is one row: the hits of all its sources in the order of the song (a merged source is hidden and is not walked by itself)
+      for (const r of HT.hitRefs(clips, S.events, -Infinity, Infinity)) out.push({t: r.t, track: r.src, index: r.i});
+      continue;
+    }
     const evs = S.events[name] || [];
     for (let i=0;i<evs.length;i++) out.push({t: evs[i].t, track: name, index: i});
   }
@@ -24,10 +30,9 @@ function gotoEvent(dir, forceGlobal) {
   // Ties are ordered by POSITION IN THE SORTED LIST (D1) — matching the sort order,
   // not an alphabetical key that disagrees with it.
   let refT = S.playhead, refPos = -1;
-  if (S.sel && (!trackFilter || S.sel.track === trackFilter)) {
-    const e = (S.events[S.sel.track]||[])[S.sel.index];
-    if (e && Math.abs(e.t - S.playhead) < 1e-9)
-      refPos = all.findIndex(p => p.track === S.sel.track && p.index === S.sel.index);
+  if (S.sel && (!trackFilter || HT.homeFor(S.sel.track) === trackFilter)) {   // #555: a hit of any source of the row
+    const k = all.findIndex(p => p.track === S.sel.track && p.index === S.sel.index);
+    if (k >= 0 && Math.abs(all[k].t - S.playhead) < 1e-9) refPos = k;
   }
   // #175: the "Tab moves to" setting. "all found hits" visits the deactivated hits too; the default
   // ("active hits only") skips them and the grey hits of the Learn filter (P4-6c).
@@ -48,7 +53,7 @@ function gotoEvent(dir, forceGlobal) {
     if (!target) { setMsg(trackFilter ? `start of ${trackFilter} events` : "no previous event"); return; }
   }
   S.sel = {track: target.track, index: target.index};
-  S.playhead = snapSample(target.t, target.track);
+  S.playhead = HT.on() && HT.fault !== "snap-song" ? target.t : snapSample(target.t, target.track);   // snap-song: the fault run (the old rule)   // #555: a song time is not snapped to the grid of one source: the compare above finds the same hit again
   centerOn(S.playhead);
   updateStatus();   // the status bar: "track: hit n/N"; the info line has the rest
   if (SETTINGS().ui.auditionTab && !S.playing) audition(false, { track: target.track, t: target.t });   // P4-40d: Audition on Tab
@@ -73,9 +78,9 @@ async function rqRatings(n) {
 async function rqQueue() {   // [{track, e, c}], lowest confidence first; ties by time, then by track order
   const q = [];
   for (const n of S.order) {
-    if (!S.tracks[n] || S.tracks[n].follows || !(S.events[n] || []).length) continue;   // a follower's hits are its source's
+    if (!S.tracks[n] || S.tracks[n].follows || !(S.events[n] || []).length || hostDawHidden(n)) continue;   // #562: not a hidden track; a follower's hits are its source's; #555: a merged source is walked with its DAW track
     const rs = await rqRatings(n);
-    S.events[n].forEach((e, i) => { if (rs[i] && rs[i].doubt) q.push({ track: n, e, c: rs[i].c }); });
+    S.events[n].forEach((e, i) => { if (rs[i] && rs[i].doubt && !rqIsOk(n, e) && (!HT.on() || HT.songTime(n, e.t) !== null)) q.push({ track: n, e, c: rs[i].c }); });   // #555: a hit in no clip is not in the song
   }
   return q.sort((a, b) => a.c - b.c || a.e.t - b.e.t || S.order.indexOf(a.track) - S.order.indexOf(b.track));
 }
@@ -89,12 +94,83 @@ async function reviewStep(dir) {   // Hits > Next Doubtful Hit (dir 1), Previous
   const i = at < 0 ? (dir > 0 ? 0 : q.length - 1) : at + dir;
   if (i >= q.length) { setMsg("no more doubtful hits"); return; }
   if (i < 0) { setMsg("no earlier doubtful hits"); return; }
-  const p = q[i];
+  rqSelect(q[i]);
+  setMsg(`doubtful hit ${i + 1} of ${q.length}`);
+}
+function rqSelect(p) {   // select a queue item, put the playhead on it and scroll to it
   S.sel = { track: p.track, index: S.events[p.track].indexOf(p.e) };
-  S.playhead = snapSample(p.e.t, p.track);
+  S.playhead = HT.on() ? HT.songTime(p.track, p.e.t) : snapSample(p.e.t, p.track);   // #555: the playhead is song time, not snapped
   centerOn(S.playhead);
   updateStatus();
-  setMsg(`doubtful hit ${i + 1} of ${q.length}`);
+}
+/* #697: the look and the counter. A doubtful hit that no one confirmed draws dashed with a hollow diamond (wave.js, rqState);
+   Y (reviewOk) confirms the selected one and selects the next. #706: a confirmation is the hit's own mark `reviewed` (the service's
+   `review` op), so it is saved with the project and the plugin's document data; a move, a velocity edit or a restore takes it off
+   (edit.rs), and the undo's `was` brings it back. #713: one confirmation is one undo step (edit.js, type "review"). It changes no detection result and no exported byte.
+   The ratings come from the same service answer as the queue; a track with unrated hits is asked once from the draw. */
+RQ.busy = {}; RQ.cool = {}; RQ.timer = 0;
+function rqIsOk(n, e) { return e.reviewed === true; }
+function rqState(n, e) {   // "doubt" (to review), "ok" (confirmed), "" (sure), null (not rated yet: the draw asks the service)
+  const a = RQ.at.get(e);
+  if (!a || a.key !== rqKey(e)) return null;
+  return a.r && a.r.doubt ? (rqIsOk(n, e) ? "ok" : "doubt") : "";
+}
+function rqPrime(n) {   // rate the hits of a track once, then draw them and count again
+  if (RQ.busy[n] || (RQ.cool[n] || 0) > performance.now() || !S.sid || !B.confidence) return;
+  RQ.busy[n] = true;
+  const sid = S.sid;
+  rqRatings(n).then(() => {
+    if (sid !== S.sid) return;
+    drawHits(HT.on() ? HT.homeFor(n) : n);
+    rqCountSoon();
+  }, () => { RQ.cool[n] = performance.now() + 5000; }).finally(() => { RQ.busy[n] = false; });
+}
+function rqCount() {   // {done, total} of the doubtful hits of the rated tracks (the queue's rules)
+  let done = 0, total = 0;
+  for (const n of S.order) {
+    if (!S.tracks[n] || S.tracks[n].follows || hostDawHidden(n)) continue;
+    for (const e of S.events[n] || []) {
+      if (rqState(n, e) === null) { rqPrime(n); break; }
+      const st = rqState(n, e);
+      if (st && (!HT.on() || HT.songTime(n, e.t) !== null)) { total++; if (st === "ok") done++; }
+    }
+  }
+  return { done, total };
+}
+function rqCountSoon() {   // debounced: the counter in the status bar, "3 / 12"
+  if (RQ.timer) return;
+  RQ.timer = setTimeout(() => {
+    RQ.timer = 0;
+    const el = document.getElementById("stReview"); if (!el) return;
+    const c = S.sid ? rqCount() : { done: 0, total: 0 };
+    el.classList.toggle("hidden", !c.total);
+    el.classList.toggle("done", c.total > 0 && c.done === c.total);
+    el.textContent = c.total ? `${c.done} / ${c.total}` : "";
+  }, 120);
+}
+async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the next doubtful hit is selected (without a doubtful selection: the first)
+  if (!S.sid) return;
+  let q;
+  try { q = await rqQueue(); } catch (err) { setMsg(`review queue: ${errText(err)}`, "error"); return; }
+  const cur = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
+  const at = cur ? q.findIndex(p => p.e === cur) : -1;
+  if (at >= 0) {
+    if (trainingOn()) await confirmHit();   // #354: Training Mode also logs the review
+    const trk = q[at].track, id = cur.id, t = cur.t;
+    if (followerLocked(trk)) return;
+    const done = await edCall(trk, evs => {
+      const j = edIndex(evs, id);
+      if (j < 0 || evs[j].reviewed) return null;   // #713: a second Y before the first answer makes no second step
+      return { ops: [{ op: "review", index: j, reviewed: true }], sel: id, step: { type: "review", track: trk, id, t } };
+    });
+    if (!done) return;
+    drawHits(HT.on() ? HT.homeFor(q[at].track) : q[at].track);
+    q = await rqQueue();
+  }
+  rqCountSoon();
+  const nx = at >= 0 ? (q[at] || q[0]) : q[0];   // the one after the confirmed hit, else the first left
+  if (!nx) { setMsg(at >= 0 ? "all doubtful hits reviewed" : "no doubtful hits"); return; }
+  rqSelect(nx);
 }
 function rqWhy(e) {   // the info line text of a doubtful hit whose rating is current, else ""
   const a = e && RQ.at.get(e);
@@ -130,7 +206,7 @@ function mxRefresh() {   // the panel: one row per other track, filled from the 
     const row = document.createElement("div"), head = document.createElement("span"), label = document.createElement("span"), gain = document.createElement("span"), c = document.createElement("canvas");
     row.className = "mxRow"; row.dataset.name = n;
     head.className = "mxHead";
-    label.className = "mxName"; label.textContent = n;
+    label.className = "mxName"; label.textContent = trackLabel(n);
     gain.className = "mxGain";   // the normalisation gain of the lane, set by mxDraw
     head.append(label, gain);
     c.className = "mxCan"; c.width = MX_W; c.height = MX_H;
@@ -151,7 +227,7 @@ function mxRefresh() {   // the panel: one row per other track, filled from the 
         const db = peak > 1e-6 ? `+${(20 * Math.log10(1 / peak)).toFixed(0)} dB` : "−∞ dB";
         const g = panel.querySelector(`.mxRow[data-name="${CSS.escape(n)}"] .mxGain`);
         if (g) g.textContent = db;
-        mxDraw(c, r, (e.t * sr - r.start) / r.data.length, S.tracks[n].color, peak);
+        mxDraw(c, r, (e.t * sr - r.start) / r.data.length, trackColor(n), peak);
       }
     }, () => {});
   }

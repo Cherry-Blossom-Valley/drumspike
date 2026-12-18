@@ -16,22 +16,26 @@
    the default map). The rulers are 2D canvases drawn by drawRuler (the same x scale as the time ruler) and move with the
    follow strip like it. Double-click a ruler: add a step or a change (at the nearest beat, or bar), or edit the value in
    place; click a value and press Delete: remove it. */
-const TM = { map: null, isDefault: true, grid: null, gridOn: false, vis: { tempo: false, meter: false, beats: false, markers: false }, cans: null,
+function tmColors0() {   /* #717: the tokens with the last literal as the fallback; outside the frame: getComputedStyle is a layout read */
+  const cs = getComputedStyle(document.documentElement), get = (n, d) => cs.getPropertyValue(n).trim() || d;
+  return { bar: get("--grid-bar", "rgba(138,147,163,0.34)"), beat: get("--grid-beat", "rgba(138,147,163,0.14)"), sub: get("--grid-sub", "rgba(138,147,163,0.07)"),
+    text: get("--text", "#cdd3de"), dim: get("--dim", "#7d8593"), accent: get("--accent", "#4da3ff"), line: get("--line", "#2c313c"), marker: get("--marker", "#ff9f43") };
+}
+const TM = { map: null, isDefault: true, host: false, grid: null, gridOn: false, vis: { tempo: false, meter: false, beats: false, markers: false }, cans: null,
   ui: { tempo: null, meter: null, beats: null, markers: null, grid: null }, sel: null, edit: null, chain: Promise.resolve(), pending: 0, mk: {}, widths: new Map(), mctx: null,
-  col: { bar: "rgba(138,147,163,0.34)", beat: "rgba(138,147,163,0.14)", sub: "rgba(138,147,163,0.07)", text: "#cdd3de", dim: "#7d8593", accent: "#4da3ff", line: "#2c313c", orange: "#ff9f43" } };
+  col: tmColors0() };
 const TM_KINDS = ["tempo", "meter", "beats", "markers"], TM_H = 18;
 const TM_SETTING = { tempo: "ruler_tempo", meter: "ruler_meter", beats: "ruler_beats", markers: "ruler_markers", grid: "grid_lines" };
 const TM_NAME = { tempo: "Tempo ruler", meter: "Meter ruler", beats: "Bars|Beats ruler", markers: "Markers ruler", grid: "Bar and beat grid" };
 function tmShown(k) {   // P4-29: no saved choice = shown (the map rulers also with the default map; P4-40g: the markers ruler when the project has markers)
   const v = TM.ui[k];
+  if (v === null && hostMode() && (k === "tempo" || k === "meter")) return false;   // #652: the DAW shows its own tempo and meter: off by default in a DAW; a saved choice (the View menu) wins
   return v === null ? (k === "markers" ? MK.list.length > 0 : !!TM.map) : v;
 }
 function tmBpmText(b) { return String(Math.round(b * 100) / 100); }   // 94.99999208 shows as 95; the map keeps the exact value
 const tmMeterText = m => `${m[0]}/${m[1]}`;
 function tmColors() {   // outside the frame: getComputedStyle is a layout read
-  const cs = getComputedStyle(document.documentElement), get = (n, d) => cs.getPropertyValue(n).trim() || d;
-  TM.col = { bar: get("--grid-bar", TM.col.bar), beat: get("--grid-beat", TM.col.beat), sub: get("--grid-sub", TM.col.sub), text: get("--text", TM.col.text), dim: get("--dim", TM.col.dim),
-    accent: get("--accent", TM.col.accent), line: get("--line", TM.col.line), orange: get("--orange", TM.col.orange) };
+  TM.col = tmColors0();
 }
 function tmInit() {   // at boot: the canvases and the events of the rulers
   if (TM.cans) return;
@@ -66,16 +70,32 @@ function tmInit() {   // at boot: the canvases and the events of the rulers
 }
 async function tmLoad() {   // with the project: the copy of its map, then the rulers and the grid as the settings say
   tmEditEnd(false); TM.sel = null; TM.grid = null; TM.mk = {};
-  TM.map = null; TM.isDefault = true;
+  TM.map = null; TM.isDefault = true; TM.host = false;
   if (hostMode()) {   // #509: the host owns the tempo; the map comes from the host transport
     const host = B.hostTransport;
-    try { if (host && typeof host.tempoMap === "function") { const m = await host.tempoMap(); if (m) { TM.map = m; TM.isDefault = false; } } }
+    try { if (host && typeof host.tempoMap === "function") { const m = await host.tempoMap(); if (m) { TM.map = m; TM.isDefault = false; TM.host = true; } } }
     catch (e) { /* no map from the host: nothing is drawn */ }
   } else if (S.sid && B.tempoMapGet) {
     try { const r = await B.tempoMapGet(S.sid); TM.map = r.map; TM.isDefault = !!r.default; } catch (e) { /* no map: nothing is drawn */ }
   }
   await mkLoad();   // P4-40g: the marker list (also without a map)
   tmApplyUi(true);
+}
+/* #644: the map of the host can come after the page loaded (the plugin shell installs its transport late) and can change while the page is open
+   (a clip moves, the tempo of the song changes): the page reads it again when the rows of the DAW change. Nothing is written; with the mode off this returns at once. */
+async function tmHostRefresh() {
+  if (!hostMode()) return false;
+  const host = B.hostTransport;
+  if (!host || typeof host.tempoMap !== "function") return false;
+  let m = null;
+  try { m = (await host.tempoMap()) || null; } catch (e) { /* no map from the host */ }
+  if (JSON.stringify(m) === JSON.stringify(TM.map)) return false;
+  tmEditEnd(false); TM.sel = null; TM.grid = null; TM.mk = {};
+  TM.map = m; TM.isDefault = !m; TM.host = !!m;
+  FR.head[2] = FR.head[3] = null;
+  tmApplyUi(true);
+  invalidate(F.HEAD);
+  return true;
 }
 function tmApplyUi(resize) {   // the rulers and the grid as tmShown says; draws again
   if (!TM.cans) return;
@@ -223,14 +243,15 @@ function drawMarkerRuler(kind, c) {
   for (const it of mk) {
     const x = Math.round(tToX(it.t, W)) + 0.5;
     if (x > W) break;
+    if (x < 0) continue;   // #707: a marker left of the view has no line to show and its label would be cut at the edge: the carry label below says its value
     const on = it.id === selId;
-    ctx.strokeStyle = on ? col.accent : (kind === "markers" ? col.orange : col.dim);
+    ctx.strokeStyle = on ? col.accent : (kind === "markers" ? col.marker : col.dim);
     ctx.fillStyle = on ? col.accent : col.text;
     ctx.beginPath(); ctx.moveTo(x, 2); ctx.lineTo(x, H); ctx.stroke();
     if (kind === "markers") {   // a flag: the marker's note, or its number
       ctx.beginPath(); ctx.moveTo(x, 2); ctx.lineTo(x + 5, 2); ctx.stroke();
     }
-    ctx.fillText(it.text, x + 4, H / 2);
+    if (x + 4 + tmTextW(it.text) <= W) ctx.fillText(it.text, x + 4, H / 2);   // #707: no label cut by the right edge
   }
   /* #150: the value in force at the left edge of each view the canvas draws. One view: the label at x 3. Under the
      follow strip the canvas holds two views (spApply, SP.drawing): a label only at x 3 would glide off-screen with
@@ -278,11 +299,22 @@ function drawBeatsRuler(c) {
   ctx.strokeStyle = col.dim; ctx.beginPath();
   for (const x of bigs) { ctx.moveTo(x, 2); ctx.lineTo(x, H); }
   ctx.stroke();
-  for (const [x, text, dim] of labels) { ctx.fillStyle = dim ? col.dim : col.text; ctx.fillText(text, x + 4, H / 2); }
+  for (const [x, text, dim] of labels) { if (x < 0 || x + 4 + tmTextW(text) > W) continue; ctx.fillStyle = dim ? col.dim : col.text; ctx.fillText(text, x + 4, H / 2); }   // #707: a label cut by an edge is not drawn
   const x1 = Math.round(tToX(g.bars[0], W)) + 0.5;   // P4-39d: the bar-1 marker (drag it, or double-click it for its time)
   if (x1 >= 0 && x1 <= W) { ctx.strokeStyle = col.accent; ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, H); ctx.stroke(); }
 }
 
+/* #575: in a DAW the host owns the tempo. The page draws the map of the host and edits none of it: the typed tempo, the typed meter, the
+   bar-1 field and drag, a step drag, Delete on a step, Set Bar 1 and the commit all stop here with one text. A tempo edit used to write the
+   map of the service and the page then drew the map of the host again, so the edit looked lost. When the host gives no tempo there is no map
+   (nothing is drawn, no edit starts) and the text says so. The markers ruler is not part of the tempo and stays. With the mode off this
+   returns false at once and the page is as before. */
+function tmHostLocked() {
+  if (!hostMode()) return false;
+  setMsg(TM.map ? "The DAW gives the tempo: change it in the DAW. The rulers only show it."
+    : "The DAW gives no tempo: the rulers stay empty and the MIDI file has the tempo the export dialog names.");
+  return true;
+}
 /* Selecting, adding, editing and deleting. */
 function tmDown(kind, ev) {
   if (ev.button !== 0) return;
@@ -301,6 +333,7 @@ function tmDown(kind, ev) {
    once (TM.grid and TM.mk cleared, like the bar-1 drag); the drop is one tmCommit, so one undo step.
    The start marker is the tempo in force, not a change: not draggable (as Delete refuses it). */
 function tmTempoDrag(it, ev) {
+  if (tmHostLocked()) return;
   const orig = TM.map, i = it.i, cx0 = ev.clientX, px0 = rulerXOf(ev), gap = 0.001;
   let t = it.t, moved = false, copy = null;
   const lo = i > 0 ? orig.steps[i - 1].t + gap : gap, hi = i + 1 < orig.steps.length ? orig.steps[i + 1].t - gap : Infinity;
@@ -348,6 +381,7 @@ function tmDouble(kind, ev) {
   if (it) tmEditStart(kind, it);
 }
 function tmEditStart(kind, it) {
+  if (kind !== "markers" && tmHostLocked()) return;
   tmEditEnd(false);
   spLeave("map");   // a strip would move the markers away from the field
   const inp = $("#mapEdit"), row = document.querySelector(`#mapRulers .mrow[data-ruler="${kind}"]`);
@@ -415,6 +449,7 @@ function tmDeleteSel() {   // Delete (or Edit > Delete Hit) with a marker select
     return true;
   }
   if (!s || !TM.map) return false;
+  if (tmHostLocked()) return true;   // #575
   if (!s.del) { setMsg(`the start ${s.kind === "tempo" ? "tempo" : "meter"} stays: edit its value`); return true; }
   const next = JSON.parse(JSON.stringify(TM.map));
   if (s.kind === "tempo") next.steps.splice(s.i, 1); else next.changes.splice(s.i, 1);
@@ -426,6 +461,7 @@ function tmDeleteSel() {   // Delete (or Edit > Delete Hit) with a marker select
    Bars|Beats ruler (a field with the time in seconds) and a drag of that marker move bar 1 only: the tempo, the steps, the meter
    and the meter changes stay. One undo step through tmCommit, as every tempo map edit. */
 function tmSetBar1(t) {
+  if (tmHostLocked()) return Promise.resolve(false);   // #575
   if (!TM.map || !S.sid) { setMsg("bar 1: open a project first"); return Promise.resolve(false); }
   const next = JSON.parse(JSON.stringify(TM.map));
   next.bar1_s = Math.max(0, t);
@@ -433,6 +469,7 @@ function tmSetBar1(t) {
 }
 function setBar1AtPlayhead() {   // Track > Set Bar 1 at Playhead: the selected hit's time when a hit is selected, else the playhead
   if (!needProject()) return null;
+  if (HT.on()) { setMsg("the tempo map is in the time of the audio of each source: the DAW owns the tempo and the bars"); return null; }   // #555: inert in a DAW (the playhead is song time)
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   return tmSetBar1(e ? e.t : S.playhead);
 }
@@ -449,6 +486,7 @@ function tmBar1Hit(px) {   // true when x (ruler coordinates) is on the bar-1 ma
 function tmBeatsDown(ev) {
   if (ev.button !== 0 || !S.sid || !tmBar1Hit(rulerXOf(ev))) return rulerDown(ev);
   ev.preventDefault();
+  if (hostMode()) { tmHostLocked(); return; }   // #575: no drag of bar 1 in a DAW
   if (TM.edit) tmEditEnd(true);
   const orig = TM.map, x0 = ev.clientX;
   let t = orig.bar1_s, moved = false;
@@ -499,6 +537,7 @@ async function tmCommitStartTempo(next) {
   } catch (e) { return tmCommit(next, `tempo ${tmBpmText(b)} BPM, bar 1 stays: ${errText(e)}`); }
 }
 function tmCommit(next, what) {
+  if (tmHostLocked()) return Promise.resolve(false);   // #575: the net under every path above
   const sid = S.sid;
   return tmQueue(async () => {
     if (sid !== S.sid) return false;

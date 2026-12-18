@@ -61,7 +61,7 @@ def test_export_again_is_greyed_before_the_first_export_and_says_so(app, make_pr
     sid, folder = project_with_hits(app, make_project)
     assert menu_state(app)["exportAgain"] is False                     # greyed: the project keeps no export shape
     assert menu(app, "export_again") is True
-    expect(app.locator("#stMsg")).to_contain_text("nothing exported yet")
+    expect(app.locator("#stMsg")).to_contain_text("Nothing exported yet")
     expect(app.locator("#exportModal")).to_be_hidden()                 # no dialog
     assert exports(folder) == []                                       # and nothing was written
     # the key refuses the same way

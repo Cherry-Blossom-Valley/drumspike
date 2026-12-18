@@ -16,8 +16,9 @@
 const LN_CSS = getComputedStyle(document.documentElement);   // the theme tokens, read once (never in a frame)
 const LN_NOT_TINT = "#b8706c";   // P4-6c: a "not" example that is still in the output (not the filtered grey)
 const LN_THIS = LN_CSS.getPropertyValue("--learn-this").trim() || "#4cc38a", LN_NOT = LN_CSS.getPropertyValue("--learn-not").trim() || "#e5534b", LN_SAME = 0.002, LN_BAR = 3, LN_PULSE_MS = 450;
-const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "" };
-function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; }
+const LN_ACCENT = LN_CSS.getPropertyValue("--accent").trim() || "#4da3ff", LN_ONFILL = LN_CSS.getPropertyValue("--on-fill").trim() || "#fff";   /* #717: the canvas colours that have a token */
+const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {}, gone: false };
+function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; LN.refused = {}; }   // #607: a refusal belongs to the project it was made in
 function lnLearn(name) { const t = S.tracks[name]; return t && t.learn && Array.isArray(t.learn.marks) && t.learn.marks.length ? t.learn : null; }
 function lnTarget(name) { const t = S.tracks[name]; return t && t.follows && S.tracks[t.follows] ? t.follows : name; }   // a follower marks its source
 function lnCounts(learn) {
@@ -65,30 +66,51 @@ function lnSelText() {
 }
 /* the drawing: the band (both lanes, under the hit lines) and the marks (spike lane, over them) */
 function lnDrawBand(ctx, W, H, name) {
-  const s = LN.sel; if (!s || s.track !== name) return;
-  const x0 = Math.max(0, tToX(s.t0, W)), x1 = Math.min(W, tToX(s.t1, W));
+  const s = LN.sel; if (!s) return;
+  const clips = HT.clips(name);
+  if (clips) {   // #555: the range is in the source time of one source; each clip of it that holds a part shows that part at its song time
+    for (const c of clips) {
+      if (c.src !== s.track) continue;
+      const a = Math.max(s.t0, c.a), b = Math.min(s.t1, c.b);
+      if (b > a) lnPaintBand(ctx, W, H, tToX(HT.toSong(c, a), W), tToX(HT.toSong(c, b), W));
+    }
+    return;
+  }
+  if (s.track !== name) return;
+  lnPaintBand(ctx, W, H, tToX(s.t0, W), tToX(s.t1, W));
+}
+function lnPaintBand(ctx, W, H, xa, xb) {
+  const x0 = Math.max(0, xa), x1 = Math.min(W, xb);
   if (x1 < 0 || x0 > W) return;
-  ctx.globalAlpha = 0.2; ctx.fillStyle = "#4da3ff"; ctx.fillRect(x0, 0, Math.max(1, x1 - x0), H);
+  ctx.globalAlpha = 0.2; ctx.fillStyle = LN_ACCENT; ctx.fillRect(x0, 0, Math.max(1, x1 - x0), H);
   ctx.globalAlpha = 0.75; ctx.fillRect(Math.round(x0), 0, 1, H); ctx.fillRect(Math.round(x1) - (x1 - x0 < 1 ? 0 : 1), 0, 1, H);
   ctx.globalAlpha = 1;
 }
-function lnBarSpan(m, W) {   // the x range of a mark bar: at least 6 px (one hit)
-  const a = tToX(m.t0, W), b = tToX(m.t1, W), mid = (a + b) / 2, w = Math.max(6, b - a);
+function lnBarSpan(m, W, c) {   // the x range of a mark bar: at least 6 px (one hit); #555: c = the clip of a DAW track that shows it (song time)
+  const X = t => tToX(c ? HT.toSong(c, Math.max(c.a, Math.min(t, c.b))) : t, W);
+  const a = X(m.t0), b = X(m.t1), mid = (a + b) / 2, w = Math.max(6, b - a);
   return [mid - w / 2, mid + w / 2];
 }
 function lnDrawMarks(ctx, W, H, name) {
+  const clips = HT.clips(name);
+  if (clips) { for (const c of clips) lnDrawMarksOf(ctx, W, H, c.src, c); return; }   // #555: the marks of every source of the DAW track, in its clips
+  lnDrawMarksOf(ctx, W, H, name, null);
+}
+function lnDrawMarksOf(ctx, W, H, name, c) {
   const learn = lnLearn(name); if (!learn) return;
   const dim = learn.on === false, shift = lnTimes(name).shift;
   for (const m of learn.marks) {
-    const [x0, x1] = lnBarSpan(m, W);
+    if (c && (m.t1 < c.a || m.t0 >= c.b)) continue;   // a mark of the source that this clip does not show
+    const [x0, x1] = lnBarSpan(m, W, c);
     if (x1 < -6 || x0 > W + 6) continue;
     const sel = LN.mark && LN.mark.track === name && LN.mark.id === m.id, col = m.kind === "not" ? LN_NOT : LN_THIS;
     const pulse = sel && LN.pulse && performance.now() < LN.pulse.until, r = pulse ? 3.5 : 2;   // the ticks of a selected mark pulse once
     ctx.globalAlpha = dim ? 0.4 : 1; ctx.fillStyle = col;
     ctx.fillRect(x0, 0, x1 - x0, sel ? LN_BAR + 1 : LN_BAR);   // the bar and the ticks stay in the top 4 px (concept 2.4)
-    if (sel) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, 0.5, x1 - x0 - 1, LN_BAR); }
+    if (sel) { ctx.strokeStyle = LN_ONFILL; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, 0.5, x1 - x0 - 1, LN_BAR); }
     for (const a of m.at || []) {
-      const x = Math.round(tToX(a + shift, W)) + 0.5;
+      if (c && (a + shift < c.a || a + shift >= c.b)) continue;
+      const x = Math.round(tToX(c ? HT.toSong(c, a + shift) : a + shift, W)) + 0.5;
       if (x < -4 || x > W + 4) continue;
       if (m.kind === "not") { ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x - r, 2 - r); ctx.lineTo(x + r, 2 + r); ctx.moveTo(x + r, 2 - r); ctx.lineTo(x - r, 2 + r); ctx.stroke(); }
       else { ctx.beginPath(); ctx.arc(x, 2, r, 0, 6.2832); ctx.fill(); }
@@ -97,8 +119,19 @@ function lnDrawMarks(ctx, W, H, name) {
   ctx.globalAlpha = 1; ctx.lineWidth = 1;
 }
 function lnMarkAt(name, px, py) {   // the mark bar under a point of the spike lane (its top 6 px), the last one drawn
-  const learn = lnLearn(name); if (!learn || py > 6) return null;
-  const W = laneWidth(); let hit = null;
+  if (py > 6) return null;
+  const clips = HT.clips(name), W = laneWidth(); let hit = null;
+  if (clips) {   // #555: the marks of every source of the DAW track; the answer says which source holds the mark
+    for (const c of clips) {
+      const learn = lnLearn(c.src); if (!learn) continue;
+      for (const m of learn.marks) {
+        if (m.t1 < c.a || m.t0 >= c.b) continue;
+        const [x0, x1] = lnBarSpan(m, W, c); if (px >= x0 - 1 && px <= x1 + 1) hit = Object.assign({}, m, { src: c.src });
+      }
+    }
+    return hit;
+  }
+  const learn = lnLearn(name); if (!learn) return null;
   for (const m of learn.marks) { const [x0, x1] = lnBarSpan(m, W); if (px >= x0 - 1 && px <= x1 + 1) hit = m; }
   return hit;
 }
@@ -106,18 +139,25 @@ function lnMarkAt(name, px, py) {   // the mark bar under a point of the spike l
 function lnClampT(name, t) { const d = (S.tracks[name] && S.tracks[name].duration) || maxDur(); return Math.max(0, Math.min(t, d)); }
 function lnRangeGesture(ev, name) {
   S.followHold = true;
-  const W = laneWidth(), startCX = ev.clientX, startX = laneXOf(ev), t0 = lnClampT(name, xToT(startX, W));
+  const W = laneWidth(), startCX = ev.clientX, startX = laneXOf(ev);
+  /* #555: in a DAW the range starts in the clip under the pointer and stays in it: it is a range of that source, in source time (a Learn mark is
+     a pattern of one source's audio). A start in no clip is a click: the playhead only. */
+  const clips = HT.clips(name), w0 = clips ? HT.toSource(clips, xToT(startX, W)) : null, c0 = w0 && w0.clip;
+  const src = c0 ? c0.src : name;
+  const tOf = x => c0 ? Math.max(c0.a, Math.min(c0.a + (xToT(x, W) - c0.s) / c0.k, c0.b)) : lnClampT(name, xToT(x, W));
+  const t0 = c0 ? w0.t : tOf(startX);
   let moved = false;
   const mv = ev2 => {
+    if (clips && !c0) return;
     if (!moved && Math.abs(ev2.clientX - startCX) <= 3) return;
     moved = true;
-    lnSetSel(name, t0, lnClampT(name, xToT(laneXOf(ev2), W)));
+    lnSetSel(src, t0, tOf(laneXOf(ev2)));
   };
   const up = () => {
     window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
     if (moved) {
       if (S.selTrack !== name) setSelTrack(name);
-      setMsg(`${name}: ${lnSelText()} (K: Learn This, Shift+K: Forget This)`);
+      setMsg(`${trackLabel(src)}: ${lnSelText()}`);
       return;
     }
     S.playhead = snapPlayhead(xToT(startX, W));
@@ -129,7 +169,7 @@ function lnRangeGesture(ev, name) {
 function lnQueue(fn) {   // the calls run one after the other; an undo waits while one is on its way
   LN.pending++;
   // P4-6c: the hit edits on their way first: a Learn change with the filter on re-picks in the service, keeping them
-  const p = LN.chain.then(async () => { await flushEvents(); LN.busy++; try { return await fn(); } finally { LN.busy--; } }).catch(e => setMsg(`learn failed: ${errText(e)}`, "error")).finally(() => { LN.pending--; lnInspector(); });
+  const p = LN.chain.then(async () => { await flushEvents(); LN.busy++; try { return await fn(); } finally { LN.busy--; } }).catch(e => setMsg(`Learn failed: ${errText(e)}`, "error")).finally(() => { LN.pending--; lnInspector(); });
   LN.chain = p;
   return p;
 }
@@ -148,10 +188,11 @@ function lnApply(track, learn, r) {   // the new learn object of a track from th
   if (window.DSShell && DSShell.sync) DSShell.sync();   // Hits > Learn Filter shows the filter of the selected track
   return before;
 }
-function lnPush(r, before, label, t) {   // P4-6c: one undo step of a Learn change: the learn object and, when the hits changed, their snapshot; P4-40a: its label and place
-  pushUndo({ type: "learn", track: r.track, before, after: r.learn || null, ...(LN.snap || {}),
-    ...(label ? { label, where: { track: r.track, t: Number.isFinite(t) ? t : null } } : {}) });
+function lnStep(r, before, label, t) {   // P4-6c: one undo step of a Learn change: the learn object and, when the hits changed, their snapshot; P4-40a: its label and place
+  return { type: "learn", track: r.track, before, after: r.learn || null, ...(LN.snap || {}),
+    ...(label ? { label, where: { track: r.track, t: Number.isFinite(t) ? t : null } } : {}) };
 }
+function lnPush(r, before, label, t) { pushUndo(lnStep(r, before, label, t)); }
 function lnAdopt(track, f) {   // P4-6c: the service's hits after a Learn change; the page ids and the selected hit stay
   const old = S.events[track] || [], selT = S.sel && S.sel.track === track && old[S.sel.index] ? old[S.sel.index].t : null;
   S.events[track] = adoptHits(f.events, old, [], []);
@@ -177,8 +218,8 @@ function lnSweepLocal(track, learn) {   // P4-38b: the learned+added hits the se
   invalidateHits(track); refreshCounts(track); updateStatus();
   return true;
 }
-const LN_HINT_NOT = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar bleed goes too.";
-const LN_HINT_OFF = "Learn filter off: Shift+K on bleed or tick Filter to use it";
+const LN_HINT_NOT = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar hits go too.";
+const LN_HINT_OFF = "Learn filter off: Shift+K on an unwanted hit or tick Filter to use it";
 function lnHint(learn) {   // P4-6c: the hint of the Learn section: Forget This alone, with the threshold following the examples
   const c = lnCounts(learn);
   return learn && learn.on === true && learn.auto === true && c.this === 0 && c.not > 0 ? LN_HINT_NOT : "";
@@ -196,33 +237,194 @@ function lnGuardLimit(liveBefore) { return Math.max(10, 0.25 * liveBefore); }   
 function lnGuardCuts(r) {   // the number of hits the step takes out beyond the limit lnGuardLimit, else 0
   if (!r || !r.filter || !Number.isFinite(r.learn_out_after) || !Number.isFinite(r.learn_out_before)) return 0;
   const more = r.learn_out_after - r.learn_out_before, liveBefore = (r.hits_before || 0) - r.learn_out_before;
-  return more > lnGuardLimit(liveBefore) ? more : 0;
+  const limit = Number.isFinite(r.guard_limit) && HT.fault !== "own-limit" ? r.guard_limit : lnGuardLimit(liveBefore);   // #607: the limit is the service's number; the formula is the fallback of an answer without it
+  return more > limit ? more : 0;
 }
 function lnGuardAdds(r) {   // P4-38b: the hits the step ADDS beyond max(10, 25 % of the live hits before), else 0
   if (!r || !Number.isFinite(r.hits) || !Number.isFinite(r.hits_before)) return 0;
   const more = r.hits - r.hits_before;
-  return more > Math.max(10, 0.25 * r.hits_before) ? more : 0;
+  const limit = Number.isFinite(r.guard_limit_adds) && HT.fault !== "own-limit" ? r.guard_limit_adds : Math.max(10, 0.25 * r.hits_before);   // #607
+  return more > limit ? more : 0;
 }
-function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins that queue
-  const adds = lnGuardAdds(r);
+function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins that queue. #587: answers "undo" when the user chose Undo, else nothing
+  const adds = lnGuardAdds(r), who = lnFileText(r.track);
   if (!lnGuardCuts(r)) {
-    if (!adds) return;
-    askConfirm({ title: `Learn adds many hits to ${r.track}`,
+    if (!adds) return Promise.resolve();
+    return askConfirm({ title: `Learn adds many hits to ${who}`,
       msg: `Learn now adds ${adds} hits (before: ${r.hits_before}). The examples may be mixed up.`,
       buttons: [{ label: "Keep", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] }).then(async a => {
       if (a !== "undo") return;
       await LN.chain;   // the step is on top of the undo stack once the queue is empty
       undo();
+      return "undo";
     });
-    return;
   }
-  askConfirm({ title: `Learn takes many hits out of ${r.track}`,
+  return askConfirm({ title: `Learn takes many hits out of ${who}`,
     msg: `Learn now takes ${r.learn_out_after} of ${r.hits} hits out (before: ${r.learn_out_before}). The examples may be mixed up.`,
     buttons: [{ label: "Keep", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] }).then(async a => {
     if (a !== "undo") return;
     await LN.chain;   // the step is on top of the undo stack once the queue is empty
     undo();
+    return "undo";
   });
+}
+/* ---------------- #587: a Learn rule acts on the whole DAW track (host mode) ----------------
+   A DAW track can hold clips of several audio files. A mark made in a clip is copied to the other audio files of the track
+   (track_learn_adopt: the service measures its examples on the audio of the file where it was made), so Learn This and Forget This
+   act on the whole track. One action is ONE undo step: the group of the steps of the files. With one file, and in the standalone page,
+   lnPeers is empty and nothing here runs. Design: docs/design/daw-plugin/m1b14-learn-row.md. */
+const LN_RECIPE_LEN = {"patch-2": 191, "mfcc-2": 83};   // #607: the length of a feature vector of each recipe (crates/app/tests/learn_row.rs keeps it equal to the recipes)
+function lnRowCopies(track) { const row = HT.on() && S.tracks[track] && S.tracks[track].learn && S.tracks[track].learn.row; return Array.isArray(row) ? row.reduce((n, x) => n + (Number.isFinite(x.n) ? x.n : Array.isArray(x.fps) ? x.fps.length : 0), 0) : 0; }   // #610: an entry on the wire is light: `n` is its count of vectors
+function lnPeers(track) { return HT.on() ? HT.srcsOf(track).filter(n => n !== track && S.tracks[n] && !S.tracks[n].follows) : []; }   // the other audio files of the DAW track
+function lnFileText(track) {   // the file in the words of a DAW: its place on the DAW track (the key of the file is never shown); the key itself with the mode off
+  const p = HT.place(track);
+  return p && p.of > 1 ? `audio file ${p.n} of ${p.of} of ${trackLabel(track)}` : trackLabel(track);
+}
+function lnRowText(answers) {   // the total and the count per audio file, after one action on a track with several files
+  const out = answers.reduce((n, a) => n + (a.learn_out_after || 0), 0), hits = answers.reduce((n, a) => n + (a.hits || 0), 0);
+  const per = answers.slice().sort((a, b) => HT.place(a.track).n - HT.place(b.track).n)
+    .map(a => `audio file ${HT.place(a.track).n}: ${a.learn_out_after || 0} of ${a.hits || 0}`).join(", ");
+  return `Learn takes ${out} of ${hits} hits out of ${trackLabel(answers[0].track)} (${per})`;
+}
+function lnRefusedLine(file, rr) {   // #607: "audio file 2 of 3 of Drums: would take out x of y hits" for the dialog
+  return rr.unchecked ? `${lnFileText(file)}: could not be checked (${rr.reason})` : rr.would_out >= (rr.would_add || 0) ? `${lnFileText(file)}: would take out ${rr.would_out} of ${rr.would_hits} hits` : `${lnFileText(file)}: would add ${rr.would_add} hits to ${rr.hits_before}`;
+}
+async function lnGuardWithRefused(answers, refused, from, markId, label, at, topEntry) {   // #607: the guard of the own file and the refused files in ONE dialog
+  const own = answers[0], cuts = lnGuardCuts(own), who = lnFileText(own.track);
+  const ownLine = cuts ? `${who}: Learn takes ${own.learn_out_after} of ${own.hits} hits out (before: ${own.learn_out_before})` : `${who}: Learn adds ${lnGuardAdds(own)} hits (before: ${own.hits_before})`;
+  const a = await askConfirm({ title: "Learn changes many hits",
+    msg: `${ownLine}. ${refused.map(x => lnRefusedLine(x.p, x.rr)).join(". ")}. The examples may be mixed up.`,
+    buttons: [{ label: "Keep on all audio files", act: "all" }, { label: "Keep on this audio file only", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] });   // the default (primary) is the same choice as in the dialog of one file: Undo
+  if (a === "undo") { await LN.chain; undo(); return; }
+  if (a === "all") {
+    await lnQueue(async () => {
+      const steps = [], got = [];
+      try {
+        for (const x of refused) {   // exactly the files that this action was refused on, with the marks of this action
+          const rr = await B.learnAdopt(S.sid, x.p, from, [markId], true);
+          const b = lnApply(rr.track, rr.learn, rr);
+          steps.push(lnStep(rr, b, label, at)); got.push(rr); delete LN.refused[`${x.p}|${from}`];
+        }
+      } catch (e) { setMsg(`Apply anyway failed: ${errText(e)}`, "error"); }
+      if (steps.length) {
+        const i = S.undo.length - 1;
+        if (S.undo[i] === topEntry && S.redo.length === 0) {   // still the top of the stack and nothing was undone: the action stays ONE undo step
+          if (topEntry.type === "group") topEntry.steps.push(...steps); else S.undo[i] = { type: "group", label, steps: [topEntry, ...steps] };
+        } else pushGroup("Apply Learn Marks", steps);   // not safe to extend: a step of its own
+        setMsg(`Learn kept on all audio files. ${lnRowText([...answers, ...got])}`);
+      }
+      updateStatus();
+    });
+  }
+  await lnGuardAll(answers.slice(1));
+}
+async function lnGuardAll(answers) { for (const a of answers) if (await lnGuard(a) === "undo") return; }   // the guard of Learn, for each audio file; one Undo takes the whole step back
+function lnRowGaps() {   // the audio files of a DAW track that do not follow the marks of another file of the track yet: [{to, from, ids, why}]; why: joined, removed, flip or refused
+  if (!HT.on()) return [];
+  const gaps = [];
+  for (const e of HT.view) {
+    if (e.srcs.length < 2) continue;
+    for (const to of e.srcs) {
+      const row = (S.tracks[to] && S.tracks[to].learn && S.tracks[to].learn.row) || [];
+      for (const from of e.srcs) {
+        if (from === to || (S.tracks[to] && S.tracks[to].follows)) continue;
+        const ids = (((S.tracks[from] || {}).learn || {}).marks || []).filter(m => !row.some(x => x.from === from && x.id === m.id && x.kind === m.kind)).map(m => m.id);
+        const marks = ((S.tracks[from] || {}).learn || {}).marks || [];
+        const same = (a, b) => (a || []).length === (b || []).length && (a || []).every((v, i) => Math.abs(v - b[i]) < 1e-9);
+        const gone = row.find(x => x.from === from && !marks.some(m => m.id === x.id && m.kind === x.kind && same(m.at, x.at)));   // a copy whose mark the origin has not any more: Apply takes it back
+        if (!ids.length && !gone) continue;
+        let why = gone ? (marks.some(m => m.id === gone.id && m.kind !== gone.kind) ? "flip" : "removed") : "joined";
+        const ref = LN.refused[`${to}|${from}`];
+        if (ref && ids.length && ref.ids.some(id => ids.includes(id))) why = "refused";   // #607: the service refused this copy; the page remembers until the user acts
+        gaps.push({ to, from, ids, why, ref: why === "refused" ? ref : null });
+      }
+    }
+  }
+  return gaps;
+}
+function lnRefusalText(file, rr) {   // #607: one line for a copy that the service did not store: the file and the count (or why it could not be checked)
+  if (rr.unchecked) return `${lnFileText(file)}: not applied, the audio file could not be checked (${rr.reason})`;
+  const why = rr.would_out > 0 && (rr.would_out >= (rr.would_add || 0)) ? `the rule would take out ${rr.would_out} of ${rr.would_hits} hits` : `the rule would add ${rr.would_add} hits to ${rr.hits_before}`;
+  return `${lnFileText(file)}: not applied, ${why}`;
+}
+function lnRowUnused(track) {   // #607: the copy vectors of a file that its recipe cannot use (a vector of another length than the recipe's)
+  const l = HT.on() && S.tracks[track] && S.tracks[track].learn;
+  if (!l || !Array.isArray(l.row)) return 0;
+  const want = LN_RECIPE_LEN[l.method] || LN_RECIPE_LEN["patch-2"];
+  return l.row.reduce((n, x) => n + (Number.isFinite(x.dim) && Number.isFinite(x.n) ? (x.dim !== want ? x.n : 0) : Array.isArray(x.fps) ? x.fps.filter(v => !Array.isArray(v) || v.length !== want).length : 0), 0);   // #610: `dim` is the length of the vectors of a light entry
+}
+function lnGapText(g) {   // #607: the hint of one audio file, by cause (same words as the status line: "audio file", "DAW track")
+  const f = lnFileText(g.to), from = `audio file ${(HT.place(g.from) || {}).n || 1}`;
+  if (g.why === "refused") return g.ref.text;
+  if (g.why === "removed") return `${f} holds a copy of an example removed from ${from}`;
+  if (g.why === "flip") return `${f} holds the old kind of an example of ${from}`;
+  return `${f} has no copy of the Learn marks of this DAW track yet`;
+}
+function lnRowNote() {   // the status line: a file that joined the DAW track later does not follow its marks until the user says so (nothing changes by itself)
+  if (typeof document === "undefined") return;
+  let el = document.getElementById("hostLearnNote");
+  const gaps = lnRowGaps(), plain = gaps.filter(g => g.why !== "refused"), refused = gaps.filter(g => g.why === "refused");
+  const unused = HT.on() ? [...new Set(HT.view.flatMap(e => e.srcs))].filter(n => lnRowUnused(n) > 0) : [];
+  for (const k of Object.keys(LN.refused)) if (!refused.some(g => `${g.to}|${g.from}` === k) && !gaps.some(g => `${g.to}|${g.from}` === k)) delete LN.refused[k];   // the copy is there now
+  if (!plain.length && !refused.length && !unused.length) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("span"); el.id = "hostLearnNote"; el.style.color = "#8a93a3";
+    const st = document.getElementById("hostOutsideNote") || document.getElementById("stSel"); st.parentNode.insertBefore(el, st.nextSibling);
+  }
+  const link = (cls, text, fn) => Object.assign(document.createElement("a"), { href: "#", className: cls, textContent: text, onclick: ev => { ev.preventDefault(); fn(); } });
+  const parts = [], sep = () => parts.length ? " · " : "";   // #704: a separator only between two parts; the one before the first is the CSS of the note
+  const files = new Set(plain.map(g => g.to)).size;
+  if (plain.length) {
+    const text = files === 1 ? lnGapText(plain[0]) : `${files} audio files of this DAW track do not follow its Learn marks yet`;
+    parts.push(document.createTextNode(`${sep()}${text} `), link("hostLearnApply", "Apply", () => lnApplyRow()));
+  }
+  if (refused.length) {
+    parts.push(document.createTextNode(`${sep()}${refused.map(lnGapText).join("; ")} `), link("hostLearnForce", "Apply anyway", () => lnApplyRow(true)));
+  }
+  for (const n of unused) parts.push(document.createTextNode(`${sep()}${lnFileText(n)} holds copies that its recipe cannot use`));
+  el.replaceChildren(...parts);
+  el.title = "A Learn mark is copied to the other audio files of its DAW track when it is made. A file that came to the track later has no copy. Apply copies the marks to it (one undo step). A copy that would take out or add many hits is not applied until you say Apply anyway"
+    + (files > 1 ? ". " + plain.map(lnGapText).join("; ") : "");
+}
+function lnApplyRow(force) {   // the button of the note: copy the marks to the files that lack them, one undo step. Apply anyway (force) acts only on the refused files that the note shows
+  const gaps = lnRowGaps().filter(g => force ? g.why === "refused" : g.why !== "refused");
+  if (!gaps.length) return false;
+  return lnQueue(async () => {
+    const steps = [], answers = [], refusals = [];
+    try {
+      for (const g of gaps) {
+        const ids = force && g.ref ? g.ref.ids : g.ids;   // Apply anyway sends the marks the line showed, no others
+        const rr = await B.learnAdopt(S.sid, g.to, g.from, ids, force);
+        let got = rr;
+        if (rr.refused) {
+          const o = await lnRefuse(g.to, g.from, ids, rr);
+          if (!o.stored) { refusals.push(o.text); continue; }
+          got = o.rr;   // a second ask stored the copy: it is a step of this action
+        }
+        const b = lnApply(got.track, got.learn, got);
+        steps.push(lnStep(got, b, "Apply Learn Marks")); answers.push(got);
+        delete LN.refused[`${g.to}|${g.from}`];
+      }
+    } catch (e) { setMsg(`Apply Learn marks failed: ${errText(e)}`, "error"); }
+    if (!steps.length && !refusals.length) return;
+    if (steps.length) pushGroup("Apply Learn Marks", steps);
+    const done = steps.length ? `Learn marks applied to ${steps.length === 1 ? "one audio file" : `${steps.length} audio files`}. ${lnRowText([...new Map(answers.map(a => [a.track, a])).values()])}` : "";
+    setMsg([done, ...refusals].filter(Boolean).join(". "), refusals.length ? "error" : undefined);
+    updateStatus();
+    lnGuardAll(answers.filter(a => !a.forced));   // a forced copy was the user's decision: no second question
+  });
+}
+async function lnRefuse(to, from, ids, rr) {   // #607: the service refused a copy (rr). Answers {rr, text} for a refusal (rr: the answer of the LAST call, text: its line) or {rr, stored: true} when a second ask stored the copy. It pushes no undo step: the caller puts a stored step into the group of its action
+  const key = `${to}|${from}`, old = LN.refused[key];
+  const all = [...new Set([...(old ? old.ids : []), ...(ids || [])])];
+  if (old && all.some(id => !(ids || []).includes(id)) && HT.fault !== "no-union-ask") {   // a second refused mark for the same file: the count of both together comes from the service (the sum of two counts is not exact when the marks take out the same hits). Not asked again when this call already carried every id
+    const again = await B.learnAdopt(S.sid, to, from, all);
+    if (!again.refused) { delete LN.refused[key]; return { rr: again, stored: true }; }   // both marks together are under the limit: the service stored the copy
+    rr = again;
+  }
+  const text = lnRefusalText(to, rr);
+  if (HT.fault !== "forget-refusal") LN.refused[key] = { ids: all, text };
+  return { rr, text };
 }
 function lnOutCounts(target) {   // owner check 2026-10-15: count only what Learn changes; hits the bleed rules or the loudness cut already took out are not "filtered"
   const evs = S.events[target] || [], other = x => (!!x.cut || !!x.bleed) && !isManual(x);
@@ -230,7 +432,7 @@ function lnOutCounts(target) {   // owner check 2026-10-15: count only what Lear
 }
 function lnWhat(r) {
   const c = r.counts || lnCounts(r.learn), n = r.mark ? r.mark.at.length : 0;
-  const via = r.routed ? ` on ${r.track}` : "";
+  const via = r.routed ? ` on ${trackLabel(r.track)}` : "";
   return { n, c, via };
 }
 function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
@@ -238,42 +440,69 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
   let name, a, hit = null, hitId = null;
   if (LN.sel) { name = LN.sel.track; a = { t0: LN.sel.t0, t1: LN.sel.t1 }; }
   else if (S.sel && (S.events[S.sel.track] || [])[S.sel.index]) { name = S.sel.track; hitId = S.events[name][S.sel.index].id; hit = S.events[name][S.sel.index].t; a = { hit }; }
-  else { setMsg("select a range or a hit first (drag in a wave lane, or click a hit)"); return false; }
+  else { setMsg("Select a range or a hit first"); return false; }
   const track = S.tracks[name], routed = track && track.follows && S.tracks[track.follows] ? track.follows : null;
   return lnQueue(async () => {
     await flushEvents();   // the hit edits on their way first (P4-9 stage 2)
     if (hitId !== null) {   // the time of the hit when the call runs: a nudge asked before it has moved the hit
       const e = (S.events[name] || []).find(x => x.id === hitId);
-      if (!e) { setMsg(`${name}: the hit is not there any more`); return; }
+      if (!e) { setMsg(`${trackLabel(name)}: the hit is not there any more`); return; }
       a = { hit: e.t };
     }
     const training = trainingOn();   // #343
     const r = await B.learnMark(S.sid, name, kind, a.t0, a.t1, a.hit, training);
     if (training) trainingNote(r);
-    if (!r.marked) { setMsg(r.reason === "already marked" ? `${name}: ${hit === null ? "those hits are" : "that hit is"} already ${kind === "this" ? "learned" : "marked not"}` : `${name}: no hit in the selection`); return; }
+    if (!r.marked) { setMsg(r.reason === "already marked" ? `${trackLabel(name)}: ${hit === null ? "those hits are" : "that hit is"} already ${kind === "this" ? "learned" : "marked not"}` : `${trackLabel(name)}: no hit in the selection`); return; }
     // P4-6c (controller 2026-10-13): the first Shift+K of a track whose filter is off turns the filter on in the
     // service (r.filter_on), with the threshold following the examples; K alone never does. One undo step
     // (track_learn_set with the learn before re-picks again)
     const before = lnApply(r.track, r.learn, r);
-    lnPush(r, before, kind === "this" ? "Learn This" : "Forget This", a.hit !== undefined ? a.hit : a.t0); lnGuard(r);
+    const peers = lnPeers(r.track), markId = r.mark && r.mark.id, label = kind === "this" ? "Learn This" : "Forget This", at = a.hit !== undefined ? a.hit : a.t0;
+    let answers = [r], peerErr = "", cur = null;
+    if (peers.length && markId) {   // #587: the other audio files of the DAW track take the mark, all in one undo step
+      const steps = [lnStep(r, before, label, at)], refusals = [], refused = [];
+      try {
+        for (const p of peers) {
+          cur = p;
+          const rr = await B.learnAdopt(S.sid, p, r.track, [markId]);
+          let got = rr;
+          if (rr.refused) {   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
+            const o = await lnRefuse(p, r.track, [markId], rr);
+            if (!o.stored) { refusals.push(o.text); refused.push({ p, rr: o.rr }); continue; }
+            got = o.rr;   // a second ask (both marks of this file together) stored the copy: a step and an answer of this action
+            if (HT.fault === "stored-but-listed") { refusals.push(lnRefusalText(p, rr)); refused.push({ p, rr }); }   // the fault run: the old bug
+          }
+          const b = lnApply(got.track, got.learn, got);
+          steps.push(lnStep(got, b, label, at)); answers.push(got);
+        }
+      } catch (e) { peerErr = `${lnFileText(cur)}: not applied: ${errText(e)}`; }
+      if (refusals.length) peerErr = [peerErr, ...refusals].filter(Boolean).join(". ");
+      pushGroup(label, steps);
+      const topEntry = S.undo[S.undo.length - 1];
+      if (refusals.length) updateStatus();   // #607: the hint of the refused file, with Apply anyway
+      if (refused.length && (lnGuardCuts(r) || lnGuardAdds(r))) lnGuardWithRefused(answers, refused, r.track, markId, label, at, topEntry).catch(e => setMsg(`Learn: ${errText(e)}`, "error"));   // #607: one question for the own file and the refused files
+      else lnGuardAll(answers);
+    } else { lnPush(r, before, label, at); lnGuard(r); }
     lnSetSel(null);
     const w = lnWhat(r), off = !r.learn || r.learn.on !== true;
     const matchHint = kind === "not" && r.learn && r.learn.on && !lnHint(r.learn) ?   // P4-37b: how strict the current Match is (not next to the "Forget This alone" hint)
       `. The current Match takes ${lnOutCounts(r.track).learnOut} similar ${lnOutCounts(r.track).learnOut === 1 ? "hit" : "hits"} out - drag the Match line in the histogram for more or fewer` : "";
-    const pre = routed ? `learned on ${r.track} (${name} follows it): ` : `${name}: `;
+    const pre = routed ? `Learned on ${trackLabel(r.track)} (${trackLabel(name)} follows it): ` : `${trackLabel(name)}: `;
+    const rowTail = (answers.length > 1 ? `. ${lnRowText(answers)}` : "") + (peerErr ? `. ${peerErr}` : "");   // #587: a refused file stays in the message
+    const lvl = peerErr ? "error" : undefined;
     if (r.added_hit != null && r.learn) {   // P4-38b: K on a missed hit added it: the status says what the Add rule does from here (P4-38d: with the filter off too, which a K-add never turns on)
-      const tail = `. Learn adds ${lnAddCount(r.track, lnAddOf(r.track))} similar hits (Add ${lnAddOf(r.track).toFixed(2)}) - drag the Add line for more or fewer`;
-      setMsg(`${pre}added 1 hit at ${r.added_hit.toFixed(3)} s and learned it (${w.c.this} learn, ${w.c.not} forget)${r.filter_error ? ` (the filter applies on the next Re-analyze: ${r.filter_error})` : ""}${tail}`);
+      const tail = `. Learn adds ${lnAddCount(r.track, lnAddOf(r.track))} similar hits (Add ${lnAddOf(r.track).toFixed(2)})`;
+      setMsg(`${pre}Added 1 hit at ${r.added_hit.toFixed(3)} s and learned it${r.filter_error ? ` (the filter applies on the next Re-analyze: ${r.filter_error})` : ""}${tail}${rowTail}`, lvl);
       return;
     }
-    setMsg(`${pre}${kind === "this" ? "learned" : "Forget This on"} ${w.n} ${w.n === 1 ? "hit" : "hits"}${r.flipped ? `, ${r.flipped} changed kind` : ""} (${w.c.this} learn, ${w.c.not} forget)${r.filter_on ? ", Learn filter on" : ""}${lnResult(r)}${off && kind === "this" ? `. ${LN_HINT_OFF}` : ""}${matchHint}`);
+    setMsg(`${pre}${kind === "this" ? "learned" : "Forget This on"} ${w.n} ${w.n === 1 ? "hit" : "hits"}${r.flipped ? `, ${r.flipped} changed kind` : ""} (${w.c.this} learn, ${w.c.not} forget)${r.filter_on ? ", Learn filter on" : ""}${lnResult(r)}${off && kind === "this" ? `. ${LN_HINT_OFF}` : ""}${matchHint}${rowTail}`, lvl);
   });
 }
 function lnTrackFor() { return S.selTrack || (LN.sel && LN.sel.track) || (LN.mark && LN.mark.track) || (S.sel && S.sel.track) || null; }
 function learnForget() {   // Hits > Forget Examples of Track
   if (!needProject()) return false;
   const name = lnTrackFor();
-  if (!name) { setMsg("no track selected: click a track header first"); return false; }
+  if (!name) { setMsg("No track selected: click a track header first"); return false; }
   const target = lnTarget(name);
   if (!lnLearn(target)) { setMsg(`${target}: no Learn examples to forget`); return false; }
   return lnQueue(async () => {
@@ -281,7 +510,7 @@ function learnForget() {   // Hits > Forget Examples of Track
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Forget Examples"); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track) lnSetMark(null);
-    setMsg(`${r.track}: forgot ${r.examples} ${r.examples === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: forgot ${r.examples} ${r.examples === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
   });
 }
 function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the example at the selected range or hit, else the selected mark bar
@@ -296,18 +525,18 @@ function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the e
     await flushEvents();   // the time of the hit when the call runs, as in learnMark
     if (hitId !== null) {
       const e = (S.events[name] || []).find(x => x.id === hitId);
-      if (!e) { setMsg(`${name}: the hit is not there any more`); return; }
+      if (!e) { setMsg(`${trackLabel(name)}: the hit is not there any more`); return; }
       a = { hit: e.t };
     }
     const r = await B.learnForgetAt(S.sid, name, a.t0, a.t1, a.hit);
-    if (!r.removed) { setMsg(`${r.track}: no Learn example ${a.hit === undefined ? "in the selection" : "at that hit"}`); return; }   // nothing changed: no undo step
+    if (!r.removed) { setMsg(`${trackLabel(r.track)}: no Learn example ${a.hit === undefined ? "in the selection" : "at that hit"}`); return; }   // nothing changed: no undo step
     const evBefore = r.swept ? lnSnap(r.track) : null;   // the sweep drops hits: snapshot them for the undo step
     const before = lnApply(r.track, r.learn, r);
     if (evBefore) { lnSweepLocal(r.track, r.learn); LN.snap = { evBefore, evAfter: lnSnap(r.track) }; }
     lnPush(r, before, "Remove Example", a.hit !== undefined ? a.hit : a.t0); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track && !(r.learn && r.learn.marks.some(m => m.id === LN.mark.id))) lnSetMark(null);
     if (a.hit === undefined) lnSetSel(null);
-    setMsg(`${r.track}: forgot ${r.removed} ${r.removed === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: forgot ${r.removed} ${r.removed === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
   });
 }
 function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete with the bar selected
@@ -318,7 +547,7 @@ function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete wit
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Remove Example"); lnGuard(r);
     if (LN.mark && LN.mark.id === id) lnSetMark(null);
-    setMsg(`${r.track}: removed ${r.removed} ${r.removed === 1 ? "example" : "examples"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: removed ${r.removed} ${r.removed === 1 ? "example" : "examples"}${lnResult(r)}`);
   });
 }
 function learnFlip(track, id) {
@@ -327,7 +556,7 @@ function learnFlip(track, id) {
     const r = await B.learnFlip(S.sid, track, id);
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Flip Example"); lnGuard(r);
-    setMsg(`${r.track}: mark ${id} is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: mark ${id} is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`);
   });
 }
 function lnDeleteMark() {   // Delete with a mark bar selected (and no hit): true when it took the key
@@ -438,20 +667,20 @@ function lnHistDraw(name) {   // the Similarity histogram of the Learn row (conc
   const max = Math.max(1, ...bins, ...binsOut), bw = W / NB, barBot = H - 12 * dpr;
   for (let b = 0; b < NB; b++) {
     const h = bins[b] / max * (barBot - labelBand), ho = binsOut[b] / max * (barBot - labelBand);
-    if (bins[b]) { ctx.fillStyle = "#4da3ff"; ctx.fillRect(b * bw + 1, barBot - h, bw - 2, h); }
-    if (binsOut[b]) { ctx.strokeStyle = "#4da3ff"; ctx.strokeRect(b * bw + 1.5, barBot - ho, bw - 3, ho); }
+    if (bins[b]) { ctx.fillStyle = LN_ACCENT; ctx.fillRect(b * bw + 1, barBot - h, bw - 2, h); }
+    if (binsOut[b]) { ctx.strokeStyle = LN_ACCENT; ctx.strokeRect(b * bw + 1.5, barBot - ho, bw - 3, ho); }
   }
-  ctx.strokeStyle = "#e5534b"; ctx.beginPath(); ctx.moveTo(thX, 0); ctx.lineTo(thX, barBot); ctx.stroke();
-  ctx.fillStyle = "#e5534b";   // P4-37b: the strictness label
+  ctx.strokeStyle = LN_NOT; ctx.beginPath(); ctx.moveTo(thX, 0); ctx.lineTo(thX, barBot); ctx.stroke();
+  ctx.fillStyle = LN_NOT;   // P4-37b: the strictness label
   ctx.fillText(lbl, mx, topPad);
   if (add !== null) {
-    ctx.strokeStyle = "#4cc38a"; ctx.beginPath(); ctx.moveTo(add * W, 0); ctx.lineTo(add * W, barBot); ctx.stroke();
-    ctx.fillStyle = "#4cc38a";
+    ctx.strokeStyle = LN_THIS; ctx.beginPath(); ctx.moveTo(add * W, 0); ctx.lineTo(add * W, barBot); ctx.stroke();
+    ctx.fillStyle = LN_THIS;
     ctx.fillText(albl, axx, ay);
   }
-  ctx.fillStyle = "#4cc38a";   // the this ticks
+  ctx.fillStyle = LN_THIS;   // the this ticks
   for (const x of (e.data.examples.this || []).map(x2 => x2[1] * W)) { ctx.fillRect(x - 1.5, H - 10 * dpr, 3, 4 * dpr); }
-  ctx.fillStyle = "#e5534b";   // the not ticks
+  ctx.fillStyle = LN_NOT;   // the not ticks
   for (const x of (e.data.examples.not || []).map(x2 => x2[1] * W)) { ctx.fillRect(x - 1.5, H - 6 * dpr, 3, 4 * dpr); }
 }
 function lnAutoOn(name) { const l = lnLearn(name); return !!(l && l.auto === true); }
@@ -476,7 +705,7 @@ function lnSetLearn(name, change, msg) {   // P4-6c: one change of the learn obj
     const r = await B.learnSet(S.sid, target, next);
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "on" in change ? `Learn Filter ${change.on ? "On" : "Off"}` : "Learn Settings"); if ("on" in change) lnGuard(r);   // filter on or off asks; a threshold or Auto change is an explicit choice
-    setMsg(`${r.track}: ${msg}${lnResult(r)}`);
+    setMsg(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`);
   });
 }
 function lnHistSetThreshold(name, th) {   // the release of a threshold drag: the threshold is the engineer's now (auto off)
@@ -484,18 +713,29 @@ function lnHistSetThreshold(name, th) {   // the release of a threshold drag: th
   return lnSetLearn(name, { threshold: v, auto: false }, `similarity threshold ${v.toFixed(2)}`);
 }
 
-function lnApplyOp(op, reverse) {   // applyOp: undo and redo of a Learn step
+function lnLight(learn) { return !!learn && Array.isArray(learn.row) && learn.row.some(x => x && x.ref && !x.fps); }   // #610: copies shown without vectors (a DAW track only)
+function lnGoneTake() { const g = LN.gone; LN.gone = false; return g; }   // #610: the service no longer holds the copies of the last refused step
+function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn step. #587: with `wait` (a step inside a group) it answers true when the service applied it, so the group can take its steps back. #610: so does a step that holds light copies (a DAW track only): a refused one stays on its stack
   const learn = (reverse ? op.before : op.after) || null, events = reverse ? op.evBefore : op.evAfter;   // P4-6c: the snapshot, exactly
-  lnQueue(async () => {
-    const r = await B.learnSet(S.sid, op.track, learn, events);
+  const light = lnLight(op.before) || lnLight(op.after);
+  const p = lnQueue(async () => {
+    let r;
+    try { r = await B.learnSet(S.sid, op.track, learn, events); }
+    catch (e) {
+      if (!/no longer in memory/.test(errText(e))) throw e;
+      LN.gone = true; setMsg(`${reverse ? "Undo" : "Redo"} is not possible: the Learn data is no longer in memory`, "error");   // #610: nothing was stored; the step stays on its stack
+      return false;
+    }
     lnApply(r.track, r.learn, r);
     if (LN.mark && !lnLearn(op.track)) lnSetMark(null);
-    setMsg(`${reverse ? "undo" : "redo"}: Learn marks of ${op.track}`);
+    setMsg(`${reverse ? "Undo" : "Redo"}: Learn marks of ${trackLabel(op.track)}`);
+    return true;
   });
+  if (wait || light) return p;
 }
 function learnFilter() {   // Hits > Learn Filter (a check item; the shell syncs it): the check box of the Learn row
   const name = lnTrackFor(), learn = name && lnLearn(lnTarget(name));
-  if (!learn || !(learn.marks || []).length) { setMsg("no Learn examples: mark hits with K or Shift+K first"); return false; }
+  if (!learn || !(learn.marks || []).length) { setMsg("No Learn examples yet"); return false; }
   return lnSetLearn(name, { on: learn.on !== true }, `Learn filter ${learn.on !== true ? "on" : "off"}`);
 }
 /* the context menus: right-click inside the selection (Learn This, Forget This, Clear Selection) or on a mark bar */
@@ -520,22 +760,24 @@ function lnInspector() {
   const row = document.querySelector("#insParams .lnRow"); if (!row || !INS.name) return;
   const name = INS.name, tgt = lnTarget(name), learn = lnLearn(tgt), c = lnCounts(learn);
   const can = !!LN.sel || !!(S.sel && (S.events[S.sel.track] || [])[S.sel.index]);
-  const sig = JSON.stringify([name, tgt, learn, can, LN.mark, LN.pending]);
+  const sig = JSON.stringify([name, tgt, learn, can, !!LN.sel, LN.mark, LN.pending]);
   if (sig === LN.sig) return;
   LN.sig = sig; insSumRefresh();
   const follows = tgt !== name;
-  row.querySelector(".lnCount").textContent = learn
+  const copies = lnRowCopies(tgt);   // #587: examples that other audio files of the DAW track made (none outside a DAW)
+  row.querySelector(".lnCount").textContent = (learn
     ? `${follows ? `on ${tgt}: ` : ""}✓ ${c.this}  ✗ ${c.not}${learn.on === false ? "  (filter off)" : ""}${c.this + c.not === 1 ? "  · 1 example: add 2 more for a stable result" : ""}`
-    : follows ? `follows ${tgt}: no examples there` : "Select hits you want and press K";
+    : follows ? `follows ${tgt}: no examples there` : copies ? "" : "Select hits you want and press K") + (copies ? `${learn ? "  · " : ""}${copies} from the other audio files of this track` : "");
   const hintEl = row.querySelector(".lnHintMsg"), hint = lnHint(learn);   // P4-6c: Forget This alone
   if (hintEl) { hintEl.textContent = hint; hintEl.classList.toggle("hidden", !hint); }
   row.querySelector(".lnThis").disabled = !can; row.querySelector(".lnNot").disabled = !can;
+  for (const b of [".lnThis", ".lnNot"]) row.querySelector(b).classList.toggle("hidden", !LN.sel);   // #688: Learn This and Forget This show with a selected range (K and Shift+K work on a hit too)
   row.querySelector(".lnForgetThis").disabled = !learn || !(can || LN.mark);
   row.querySelector(".lnForget").disabled = !learn;
   const box = row.querySelector(".lnFilterBox");   // P4-6c: the checkbox follows the stored state
   if (box) { box.disabled = !learn || !Array.isArray(learn.marks) || !learn.marks.length; box.checked = !!(learn && learn.on === true); }
-  const hist = row.querySelector(".lnHist"), on = lnFilterOn(tgt);   // concept 2.4: filter off, the histogram is hidden
-  if (hist) { hist.classList.toggle("hidden", !on); row.querySelector(".lnHistRow").classList.toggle("hidden", !on); }
+  const hist = document.querySelector("#insParams .lnHist"), on = lnFilterOn(tgt);   // concept 2.4: filter off, the histogram is hidden; #699: it sits in the fold Advanced (the row Scores)
+  if (hist) { hist.classList.toggle("hidden", !on); document.querySelector("#insParams .lnHistRow").classList.toggle("hidden", !on); document.querySelector("#insParams .lnScoreRow").classList.toggle("hidden", !on); }
   if (hist && on && !hist.dataset.dragging) lnHistDraw(name);
   const rows = row.querySelector(".lnRows"); rows.textContent = "";
   for (const m of (learn && learn.marks) || []) {
@@ -547,7 +789,8 @@ function lnInspector() {
     x.onclick = ev => { ev.stopPropagation(); learnRemove(tgt, m.id); };
     d.onclick = () => {   // a click on a row selects the mark and moves the playhead to its first example (concept 2.7)
       lnSetMark(tgt, m.id);
-      const t = ((m.at || [])[0] ?? m.t0) + lnTimes(tgt).shift;
+      const t0s = ((m.at || [])[0] ?? m.t0) + lnTimes(tgt).shift, t = HT.on() ? HT.songTime(tgt, t0s) : t0s;   // #555: the playhead is song time
+      if (t === null) return;
       S.followHold = true; S.playhead = Math.max(0, t);
       if (t < S.view.t0 || t > S.view.t1) centerOn(t);
       invalidate(F.HEAD); updateStatus();
@@ -565,13 +808,13 @@ function lnBuildRow(div, name) {   // buildParamsPanel: the button handlers of t
   box.disabled = !learn || !Array.isArray(learn.marks) || !learn.marks.length;
   box.checked = !!(learn && learn.on === true);
   box.onchange = () => lnSetLearn(name, { on: box.checked }, `Learn filter ${box.checked ? "on" : "off"}`);   // P4-6c: one undo step (the examples stay)
-  const auto = row.querySelector(".lnAuto");
+  const auto = div.querySelector(".lnAuto");   // #699: the Scores row is in the fold Advanced, not in the Learn row
   auto.onclick = ev => {   // the threshold follows the examples again (one undo step)
     ev.preventDefault();
     if (!lnAutoOn(lnTarget(name))) lnSetLearn(name, { auto: true }, "similarity threshold: automatic");
     return false;
   };
-  const hist = row.querySelector(".lnHist");
+  const hist = div.querySelector(".lnHist");
   hist.onmousemove = ev => {   // P4-40b: the resize cursor within 6 px of the Match line or the Add line
     const e = LN_SC[lnTarget(name)], r = hist.getBoundingClientRect(), x = ev.clientX - r.left;
     const ready = !!(e && e.data && e.data.state === "ok");

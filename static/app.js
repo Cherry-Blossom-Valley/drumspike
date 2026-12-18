@@ -23,6 +23,7 @@ function normEvents(d){
     if (e.filtered) o.filtered = true;   // P4-6c: the Learn filter took it out of the output (a grey hit)
     if (e.edited) o.edited = true;   // P4-14 fix round: restored from the bleed mark, kept by a re-pick or Re-analyze
     if (e.keep) o.keep = true;   // #242: the user keeps the hit in the output (Toggle Hit Active)
+    if (e.reviewed) o.reviewed = true;   // #706: the engineer confirmed the doubtful hit (Y); stored with the hit
     if (e.deactivated) o.deactivated = true;   // #242: the user took the hit out of the output (Toggle Hit Active)
     return o; }).sort((a, b) => a.t - b.t);   // P3-14d: hitsIn searches them by time (the service sends them sorted)
 }
@@ -30,7 +31,10 @@ let _eid = 0;
 function newId(){ return "n" + (++_eid); }
 
 /* manual/edited hits: added by hand, or moved away from their detected position */
-const MANUAL_COLOR = "#ff4fd8";
+/* #687: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const CSS_TOKEN = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const MANUAL_COLOR = CSS_TOKEN("--edited", "#ff4fd8"), PLAYHEAD_COLOR = CSS_TOKEN("--playhead", "#ff9f43");
+const ACCENT_COLOR = CSS_TOKEN("--accent", "#4da3ff"), PANEL_COLOR = CSS_TOKEN("--panel", "#1c1f26");   /* #717: the canvas colours that have a token */
 function isManual(e) { return !!e.added || (e.orig !== undefined && Math.abs(e.t - e.orig) > 1e-9); }
 /* a kept hit: manual, a hand velocity or a restored hit (`edited: true`), or one of the user's
    per-hit overrides of #242 (`keep`/`deactivated`) — the page's copy of edit::is_kept
@@ -51,6 +55,7 @@ function positionPlayhead() {   // the overlay lives in #editor; it shows only i
 }
 function drawHead() {   // the playhead and the time display; a text is written only when it changed
   positionPlayhead();
+  hostSelPaint();   // #562: the band of the DAW's time range follows the view (nothing with the mode off)
   const [main, sub] = counterTexts();
   if (FR.head[2] !== main) $("#timeDisplay").textContent = FR.head[2] = main;
   if (FR.head[3] !== sub) $("#sampleDisplay").textContent = FR.head[3] = sub;
@@ -69,23 +74,24 @@ function counterRate() {
 function counterBBText(bar, beat, ticks) {   // #149: the Pro Tools Bars|Beats shape, 960 ticks per beat
   return `${bar}| ${String(beat).padStart(2, " ")}| ${String(ticks).padStart(4, " ")}`;
 }
-function counterBarsBeats() {
+function counterBarsBeats(at) {   // #652: `at` is a time of the page (the playhead when absent)
+  const pos = at === undefined ? S.playhead : at;
   const m = TM.map;
   if (!m) {   // no map: the default one the export uses, 120 BPM 4/4, bar 1 at 0 s
     // quarter-note beats at 120 BPM; the same microsecond snap to the next beat as below, and the
     // ticks are floored (#208: rounding showed 960 -> 0 of the old beat, a beat too early)
-    const total = S.playhead * 2 + 2e-6;
+    const total = pos * 2 + 2e-6;
     return counterBBText(Math.floor(total / 4) + 1, Math.floor(total % 4) + 1, Math.min(959, Math.floor((total % 1) * 960 + 1e-6)));
   }
   const g = tmGrid();
   if (!g || !g.t.length) return counterBBText(1, 1, 0);
-  let i = tmLower(g.t, S.playhead) - 1;   // the beat at or before the playhead (#149)
+  let i = tmLower(g.t, pos) - 1;   // the beat at or before the playhead (#149)
   if (i < 0) return counterBBText(1, 1, 0);   // before bar 1: clamped to 1| 1| 000
   // the grid times accumulate (tmGrid), so a playhead on a beat can sit a hair below its
   // grid time: treat anything within a microsecond of the next beat as that beat (#149)
-  if (i + 1 < g.t.length && g.t[i + 1] - S.playhead * 1 <= 1e-6) i++;
+  if (i + 1 < g.t.length && g.t[i + 1] - pos * 1 <= 1e-6) i++;
   const dt = (i + 1 < g.t.length ? g.t[i + 1] - g.t[i] : 0.5) || 0.5;
-  const ticks = Math.floor((S.playhead - g.t[i]) / dt * 960 + 1e-6);   // floored, never a beat too early (#208)
+  const ticks = Math.floor((pos - g.t[i]) / dt * 960 + 1e-6);   // floored, never a beat too early (#208)
   return counterBBText(g.bar[i], g.beat[i], Math.max(0, Math.min(959, ticks)));
 }
 function counterTimecode() {
@@ -98,21 +104,32 @@ function counterTimecode() {
   const two = n => String(n).padStart(2, "0");
   return `${two(hh)}:${two(mm)}:${two(ss)}:${two(ff)} tc`;
 }
+/* #644: in a DAW the counter shows the bars and beats of the DAW song (the song time of the page, the tempo map of the host) and the seconds as the sub counter,
+   until the user picks a counter himself (ui.counterChosen, set by setCounter in host mode only). Without a map of the host (TM.host: the map came from the host, not from the project), and in the standalone app, the
+   saved choice and the pairs of COUNTER_PAIRS are the only rule. */
+function counterMode() {
+  const u = SETTINGS().ui;
+  return hostMode() && TM.map && TM.host && !u.counterChosen ? "barsbeats" : u.counter;
+}
+function counterPair(mode) {
+  if (hostMode() && TM.map && TM.host && (mode === "barsbeats" || mode === "seconds")) return mode === "barsbeats" ? "seconds" : "barsbeats";
+  return COUNTER_PAIRS[mode];
+}
 function counterTexts() {
   const secs = `${fmt(S.playhead, 6)} s`, smp = `${Math.round(S.playhead * counterRate())} smp`;
   const bb = counterBarsBeats(), tc = counterTimecode();
   const texts = { seconds: secs, samples: smp, barsbeats: bb, timecode: tc };
-  const main = texts[SETTINGS().ui.counter] || secs;
-  return [main, texts[COUNTER_PAIRS[SETTINGS().ui.counter] || "samples"]];
+  const mode = counterMode(), main = texts[mode] || secs;
+  return [main, texts[counterPair(mode) || "samples"]];
 }
 function setCounter(mode) {   // View > Main Counter: "seconds", "samples", "barsbeats" or "timecode" (#149)
   if (!(mode in COUNTER_PAIRS)) return;
-  SETTINGS().ui.counter = mode; saveSettings();
+  SETTINGS().ui.counter = mode; if (hostMode()) SETTINGS().ui.counterChosen = true; saveSettings();
   FR.head[2] = FR.head[3] = null; invalidate(F.HEAD);
   $("#timeDisplay").title = `Main counter (${mode}${mode === "timecode" ? ", 30 fps" : ""}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
   DSShell.sync();
 }
-function exchangeCounters() { setCounter(COUNTER_PAIRS[SETTINGS().ui.counter] || "seconds"); }
+function exchangeCounters() { setCounter(counterPair(counterMode()) || "seconds"); }
 
 /* ---------------- canvas sizing ---------------- */
 function laneWidth() { return GEO.laneW; }
@@ -174,7 +191,7 @@ const viewDur = () => Math.round((S.view.t1 - S.view.t0) * 1e9) / 1e9;
 const spanOf = v => Math.round((v.t1 - v.t0) * 1e9) / 1e9;   // the same for any view
 function tToX(t, w) { return (t - S.view.t0) / viewDur() * w; }
 function xToT(x, w) { return S.view.t0 + x / w * viewDur(); }
-function maxDur() { return Math.max(10, ...S.order.map(n => S.tracks[n].duration)); }
+function maxDur() { return HT.on() ? Math.max(10, HT.songEnd()) : Math.max(10, ...S.order.map(n => S.tracks[n].duration)); }   // #555: in a DAW the timeline is the song
 function snapSample(t, name) { const sr = S.tracks[name].sr; return Math.round(t*sr)/sr; }
 /* #353: the view of a hit edit in Training Mode: the visible span of the waveform in milliseconds and the pixels
    one sample occupies (the waveform canvas width over the samples the span holds on the track). */
@@ -193,6 +210,14 @@ function snapPlayhead(t) {
   const thresh = Math.min(10 * pxTime, 0.030);
   let best = null, bestDt = thresh;
   for (const n of S.order) {   // W6: only the hits within the threshold (binary search)
+    const clips = HT.clips(n);
+    if (clips) {   // #555: song time; the hits of every source of the row
+      for (const r of HT.hitRefs(clips, S.events, t - thresh, t + thresh, hitDrag)) {
+        const dt = Math.abs(r.t - t);
+        if (dt < bestDt) { bestDt = dt; best = r.t; }
+      }
+      continue;
+    }
     const evs = S.events[n] || [];
     for (const i of hitsIn(evs, t - thresh, t + thresh, dragSkip(n))) {
       const dt = Math.abs(evs[i].t - t);
@@ -284,7 +309,7 @@ function drawHits(name) {
 function drawRuler() {
   const c = $("#ruler"), ctx = c.getContext("2d"), W = GEO.rulerW, H = 22;
   ctx.clearRect(0,0,W,H);
-  ctx.fillStyle = "#1c1f26"; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = PANEL_COLOR; ctx.fillRect(0,0,W,H);
   const dur = viewDur();
   const steps = [0.001,0.002,0.005,0.01,0.02,0.05,0.1,0.2,0.5,1,2,5,10,30,60];
   const step = steps.find(s => s*W/dur > 60) || 60;
@@ -293,7 +318,8 @@ function drawRuler() {
   for (let t = Math.ceil(S.view.t0/step)*step; t <= S.view.t1; t += step) {
     const x = Math.round(tToX(t, W)) + 0.5;
     ctx.beginPath(); ctx.moveTo(x, 3); ctx.lineTo(x, H); ctx.stroke();
-    ctx.fillText(step < 1 ? fmt(t,3) : fmt(t,1), x+5, 5);
+    const lab = step < 1 ? fmt(t,3) : fmt(t,1);
+    if (x + 5 + Math.ceil(ctx.measureText(lab).width) <= W) ctx.fillText(lab, x+5, 5);   // #707: a label that would run over the right edge is not drawn (a cut number reads as another time)
     for (let k=1;k<5;k++){ const xx = Math.round(tToX(t + step*k/5, W)) + 0.5; ctx.beginPath(); ctx.moveTo(xx,H-5); ctx.lineTo(xx,H); ctx.stroke(); }
   }
   if (AU.win) {   // P4-40d: the loop of the audition
@@ -301,7 +327,7 @@ function drawRuler() {
     if (x1 > x0) { ctx.fillStyle = "rgba(255, 184, 77, 0.45)"; ctx.fillRect(x0, 0, x1 - x0, H); ctx.fillStyle = "#ffb84d"; ctx.fillRect(x0, H - 3, x1 - x0, 3); }
   }
   if (LN.sel) {   // P4-6a: two small edge marks of the range selection
-    ctx.fillStyle = "#4da3ff";
+    ctx.fillStyle = ACCENT_COLOR;
     for (const t of [LN.sel.t0, LN.sel.t1]) { const x = Math.round(tToX(t, W)); if (x >= -4 && x <= W + 4) { ctx.fillRect(x - 1, 0, 2, H); ctx.beginPath(); ctx.moveTo(x - 4, 0); ctx.lineTo(x + 4, 0); ctx.lineTo(x, 5); ctx.closePath(); ctx.fill(); } }
   }
   drawMapRulers();   // P4-8: the tempo, meter and Bars|Beats rulers share the x scale (and the strip)
@@ -321,7 +347,33 @@ function curOver(del, ev) { CUR.del = del; if (ev) { CUR.alt = !!ev.altKey; CUR.
 for (const t of ["keydown", "keyup", "mousemove"]) window.addEventListener(t, ev => { if (ev.target !== window) curMods(ev); }, { capture: true, passive: true });
 window.addEventListener("blur", () => { CUR.alt = CUR.shift = false; curApply(); });
 
+/* #555: the overview of a DAW: one row for each DAW track, every clip at its song position (the min/max envelope of the slice of its source) */
+function drawOverviewSong(ctx, W, H) {
+  ctx.fillStyle = "#161920"; ctx.fillRect(0, 0, W, H);
+  const maxD = maxDur(), shown = S.order.filter(n => !HT.isMerged(n)), rowH = H / Math.max(1, shown.length);
+  shown.forEach((name, idx) => {
+    const y0 = idx * rowH;
+    ctx.fillStyle = "rgba(255,255,255,0.04)"; ctx.fillRect(0, y0, W, rowH - 1);
+    for (const c of HT.clips(name) || []) {
+      const p = S.peaks[c.src]; if (!p) continue;
+      const bs = p.levels[65536] ? 65536 : p.levels[4096] ? 4096 : 256, L = p.levels[bs]; if (!L) continue;
+      const scale = ((rowH - 4) / 2) / (S.peakAmp[c.src] || 1);
+      ctx.fillStyle = trackColor(name) + "66";
+      const px0 = Math.max(0, Math.floor(c.s / maxD * W)), px1 = Math.min(W, Math.ceil((c.s + HT.songLen(c)) / maxD * W));
+      for (let px = px0; px < px1; px++) {
+        const t0 = Math.max(c.a, c.a + (px / W * maxD - c.s) / c.k), t1 = Math.min(c.b, c.a + ((px + 1) / W * maxD - c.s) / c.k);
+        const b0 = Math.max(0, Math.floor(t0 * p.sr / bs)), b1 = Math.min(L.n, Math.max(b0 + 1, Math.ceil(t1 * p.sr / bs)));
+        let mn = 1, mx = -1;
+        for (let b = b0; b < b1; b++) { mn = Math.min(mn, L.min[b]); mx = Math.max(mx, L.max[b]); }
+        if (mx < mn) continue;
+        const yy0 = y0 + rowH / 2 - mx * scale, yy1 = y0 + rowH / 2 - mn * scale;
+        ctx.fillRect(px, yy0, 1, Math.max(1, yy1 - yy0));
+      }
+    }
+  });
+}
 function drawOverviewTracks(ctx, W, H) {
+  if (HT.on()) { drawOverviewSong(ctx, W, H); return; }
   ctx.fillStyle = "#161920"; ctx.fillRect(0,0,W,H);
   const rowH = H / Math.max(1, S.order.length);
   S.order.forEach((name, idx) => {
@@ -332,7 +384,7 @@ function drawOverviewTracks(ctx, W, H) {
     const amp = S.peakAmp[name] || 1;
     const scale = ((rowH-4)/2) / amp;
     if (Array.isArray(L.rms)) {
-      ctx.fillStyle = S.tracks[name].color;
+      ctx.fillStyle = trackColor(name);
       for (let px=0; px<W; px++) {
         const b0 = Math.floor(px/W*L.n), b1 = Math.max(b0+1, Math.floor((px+1)/W*L.n));
         let r = 0; for (let b=b0;b<Math.min(b1,L.n);b++) r = Math.max(r, L.rms[b]);
@@ -340,7 +392,7 @@ function drawOverviewTracks(ctx, W, H) {
         if (hh>0.3) ctx.fillRect(px, y0+rowH/2-hh, 1, hh*2);
       }
     }
-    ctx.fillStyle = S.tracks[name].color + "66";
+    ctx.fillStyle = trackColor(name) + "66";
     for (let px=0; px<W; px++) {
       const b0 = Math.floor(px/W*L.n), b1 = Math.max(b0+1, Math.floor((px+1)/W*L.n));
       let mn=1, mx=-1;
@@ -357,7 +409,7 @@ function drawOverviewTracks(ctx, W, H) {
 const OV = { key: "", peaks: [], amps: [], canvas: null };
 function overviewTracks(c, W, H) {
   const peaks = S.order.map(n => S.peaks[n]), amps = S.order.map(n => S.peakAmp[n]);
-  const key = `${c.width}x${c.height}|${W}x${H}|${S.order.map(n => n + S.tracks[n].color).join("|")}`;
+  const key = `${c.width}x${c.height}|${W}x${H}|${S.order.map(n => n + trackColor(n)).join("|")}${HT.on() ? "|" + JSON.stringify(HT.view.map(e => [e.home, e.clips])) : ""}`;   // #555: the clips are part of the key
   if (OV.canvas && key === OV.key && peaks.every((p, i) => p === OV.peaks[i]) && amps.every((a, i) => a === OV.amps[i])) return OV.canvas;
   OV.key = key; OV.peaks = peaks; OV.amps = amps;
   if (OV.canvas) { OV.canvas.width = 0; OV.canvas.height = 0; }
@@ -374,13 +426,13 @@ function drawOverview() {
   if (c.width && c.height) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(overviewTracks(c, W, H), 0, 0); ctx.restore(); }
   const x0 = S.view.t0/maxD*W, x1 = S.view.t1/maxD*W;
   ctx.fillStyle = "rgba(77,163,255,0.10)"; ctx.fillRect(x0, 0, x1-x0, H);
-  ctx.strokeStyle = "#4da3ff"; ctx.strokeRect(x0+0.5, 0.5, x1-x0-1, H-1);
-  ctx.fillStyle = "#4da3ff"; ctx.fillRect(x0-1, 0, 3, H); ctx.fillRect(x1-2, 0, 3, H);
+  ctx.strokeStyle = ACCENT_COLOR; ctx.strokeRect(x0+0.5, 0.5, x1-x0-1, H-1);
+  ctx.fillStyle = ACCENT_COLOR; ctx.fillRect(x0-1, 0, 3, H); ctx.fillRect(x1-2, 0, 3, H);
   const px = S.playhead/maxD*W;
-  ctx.strokeStyle = "#ff9f43"; ctx.lineWidth = 1.5;
+  ctx.strokeStyle = PLAYHEAD_COLOR; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(px,0); ctx.lineTo(px,H); ctx.stroke();
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#ff9f43";
+  ctx.fillStyle = PLAYHEAD_COLOR;
   ctx.beginPath(); ctx.moveTo(px-5,0); ctx.lineTo(px+5,0); ctx.lineTo(px,7); ctx.closePath(); ctx.fill();
 }
 
@@ -544,8 +596,7 @@ function setupGlobal() {
   $("#setZoomTall").onchange = ev => setZoomTall(ev.target.checked);   // P4-27
   $("#setTabMode").value = SETTINGS().ui.tabMode === "all" ? "all" : "active";   // #175
   $("#setTabMode").onchange = ev => setTabMode(ev.target.value);
-  $("#setAuditionTab").checked = !!SETTINGS().ui.auditionTab;   // P4-40d
-  $("#setAuditionTab").onchange = ev => setAuditionTab(ev.target.checked);   // #240: one flip for button, checkbox, menu and settings
+  document.querySelectorAll(".zBtn").forEach(b => b.onclick = () => zoomPlayhead(b.dataset.z === "in" ? 0.5 : 2));   // #688: the buttons exist for host mode (the Zoom select is hidden there); the standalone page hides them
   setupMaster();   // P3-16
   $("#tempoDetectBtn").onclick = () => DSShell.menu({id: "detect_tempo"});   // owner 2026-10-14: the same as Track > Detect Tempo
   setupInspector();   // P3-14a
@@ -555,9 +606,7 @@ function setupGlobal() {
   $("#importCancel").onclick = () => $("#importModal").classList.add("hidden");
   // global settings bindings
   const st = SETTINGS();
-  $("#setClickOn").checked = st.click.enabled;
   $("#setClickVol").value = Math.round(st.click.volume*100);
-  $("#setClickOn").onchange = ev => setClick(ev.target.checked);
   $("#setClickVol").oninput = ev => { st.click.volume = ev.target.value/100; saveSettings(); };
   const pitchBox = $("#setPitches");
   for (const role of ["kick","snare","tom","hat","cymbal","other"]) {
@@ -580,7 +629,6 @@ function setupGlobal() {
   $("#raKeep").onclick = () => { if (pendingRA) { const l = pendingRA; pendingRA = null; runAnalysis(l, true); } if (pendingRASel) { const s = pendingRASel; pendingRASel = null; runReanalyzeSelection(s, true); } };
   $("#raDiscard").onclick = () => { if (pendingRA) { const l = pendingRA; pendingRA = null; runAnalysis(l, false); } if (pendingRASel) { const s = pendingRASel; pendingRASel = null; runReanalyzeSelection(s, false); } };
   $("#raCancel").onclick = () => { $("#reanalyzeModal").classList.add("hidden"); pendingRA = null; pendingRASel = null; setMsg("re-analyze cancelled"); };
-  document.querySelectorAll(".zBtn").forEach(b => b.onclick = () => zoomPlayhead(b.dataset.z === "in" ? 0.5 : 2));
   $("#zoomSel").onchange = ev => { const v = ev.target.value; ev.target.value = ""; if (v && needProject()) applyZoomSpan(v); };
   $("#ruler").addEventListener("mousedown", rulerDown);
   const ov = $("#overview");
@@ -682,6 +730,8 @@ const KEY_RUN = {
   prev_hit_all: () => gotoEvent(-1, true),
   review_next: () => reviewStep(1),
   review_prev: () => reviewStep(-1),
+  host_zoom_selection: () => DSHostSel.zoom(),   // #724: a host-only row of the table (W)
+  review_ok: () => reviewOk(),   // #697: Y confirms the doubtful hit and goes to the next
   other_mics: () => mxToggle(),   // #157: View > Other Mics Under Hit (O)
   zoom_in: () => zoomStep(true),
   zoom_out: () => zoomStep(false),
@@ -724,6 +774,7 @@ const KEY_RUN = {
 function runKey(id, ev) {
   const f = KEY_RUN[id] || DSShell.handlers[id];
   if (!f) return false;
+  if (typeof noaraRefuses === "function" && noaraRefuses(id)) return true;   // #754: a plugin with no ARA document
   try {
     const r = f({ id, shift: !!(ev && ev.shiftKey), key: ev ? DSKeys.keyOf(ev) : null });
     if (r && typeof r.catch === "function") r.catch(e => setMsg(`${id} failed: ${e.message}`, "error"));
@@ -746,6 +797,13 @@ function rulerDown(ev) {   // the time ruler and the Bars|Beats ruler (P4-8): a 
   persistInit({ edIdle });   // R17 step 2: persist waits for the edit queue through the injected hook (edit.js owns edIdle since step 3)
   editInit({ pushEvents, voidHitDrag: name => { if (hitDrag && hitDrag.track === name) hitDrag = null; } });   // R17 step 3: edit.js flushes the writes of other steps through the injected hook; voidHitDrag is the input layer's (a replaced hit list voids an in-flight drag)
   sessionInit({ GLQ, lnReset, auReset, tmLoad, selMem: () => selMem, setSelMem: v => { selMem = v; }, exTempoReset: () => { EX.tempoAck = false; } });   // R17 step 6: session.js resets the module state of the owners a load replaces (the GL tile queue, LN/AU/TM, the selection memory) through the injected hooks; #151: the default-tempo answer is per project
+  hostMenuInit();   // #559: the menu button of the host mode (returns at once with the mode off)
+  hostDefaultsInit();   // #577: the user defaults of the plugin (returns at once with the mode off)
+  hostSelInit();   // #562: the follow of the DAW selection (returns at once with the mode off)
+  hostStateInit();   // #578: the states of the first open (returns at once with the mode off)
+  DLV.init();   // #576: the drag handles of the DAW (returns at once with the mode off)
+  HT.init();   // #555: the rows of the DAW tracks in song time (returns at once with the mode off)
+  hostApply();   // #539: the page of the host mode (a class on <body>, the controls of the list hidden) before the first layout
   tmInit(); measureGeo(); geoObserve();   // P4-8: the map rulers; P3-14d: the geometry once now, then from the ResizeObserver
   // #518: the one host listener — the shell sets window.__DS_HOST_MODE__ and B.hostTransport
   // before the boot of the page; boot calls appHostFollow() once and only when the mode is on.
@@ -760,8 +818,10 @@ function rulerDown(ev) {   // the time ruler and the Bars|Beats ruler (P4-8): a 
       listTimer = setTimeout(() => initSessions(true).catch(() => {}), 100);   // P3-4d: keepNone, else a late event reopens a project the user closed
     });
   }
+  if (hostMode()) setInterval(hostWatchAnalysis, 2000);   // #539: an analysis the plugin runs shows here; started before the boot steps, so a boot error cannot skip it
   try {
     await loadViewSettings();   // P3-14a: the Inspector's state, before the first layout the user sees
+    if (hostMode()) { hostFit(); window.addEventListener("resize", hostFit); hostIntroInit(); }   // #539: a low and wide window gives the lanes the room; #575: the first-open line
     await initSessions();
     await loadProject();
     showBackend();

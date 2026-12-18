@@ -6,6 +6,13 @@
    ?v= of app.js's own script tag at load, and that tag is not in the DOM while this file runs. */
 "use strict";
 
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (a draw never reads a
+   computed style, P3-14d). --well is read again when the token changes on the page (the observer runs outside a frame). */
+const WV_CSS = getComputedStyle(document.documentElement), wvTok = (n, d) => WV_CSS.getPropertyValue(n).trim() || d;
+const WV_DIM = wvTok("--dim", "#7d8593"), WV_LINE = wvTok("--line", "#2c313c"), WV_TEXT = wvTok("--text", "#cdd3de");
+let WV_WELL = wvTok("--well", "#11141a");
+new MutationObserver(() => { WV_WELL = ""; }).observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+
 function pickLevel(p, spp) {
   /* finest pyramid level whose bucket is not coarser than one pixel */
   const levels = Object.keys(p.levels).map(Number).sort((a,b)=>a-b);
@@ -111,7 +118,7 @@ async function setLanesGL(on) {   // test hook: switch the renderer
   return !!glEngine();
 }
 function glPush(canvas, name) {
-  if (!glEngine() || !S.peaks[name] || !S.tracks[name]) return false;
+  if (!glEngine() || !(S.peaks[name] || HT.clips(name)) || !S.tracks[name]) return false;   // #555: a DAW track draws the peaks of its clips' sources
   GLQ.q.push({ canvas, name });
   return true;
 }
@@ -125,8 +132,27 @@ function glLane(canvas, name, view) {
   return { key: name, W, H, dw: Math.floor(W * dpr), dh: Math.floor(H * dpr), x: 0, y: 0,
            fade: row && row.classList.contains("muted") ? 0.35 : 1,   // the .tlanes opacity of a muted track
            fill: waveFill(d),   // P4-26: the solid min/max shape from a visible span of WAVE_FILL_S
-           color: S.tracks[name].color, peaks: B.peaksRaw ? undefined : p, amp: S.peakAmp[name] || 1, gain: S.ampZoom, span0, spanS,
+           color: trackColor(name), peaks: B.peaksRaw ? undefined : p, amp: S.peakAmp[name] || 1, gain: S.ampZoom, span0, spanS,
            samples: have ? (c.data ? { start: c.start, data: c.data } : { start: c.start, end: c.end }) : null, want: spanS <= 262144 && !have };
+}
+/* #555: the lane of ONE clip of a DAW track: the part of the clip that lies in the view, at its song position. The slice [a, b) of the source
+   `c.src` is drawn from the tiles and samples of that source; the lane box is narrower than the row (x is the offset in the row, in CSS px).
+   null when the clip is out of the view or its source has no peaks yet. */
+function glClipLane(canvas, name, view, c) {
+  const p = S.peaks[c.src];
+  if (!p) return null;
+  const v0 = Math.max(view.t0, c.s), v1 = Math.min(view.t1, c.s + HT.songLen(c));
+  if (!(v1 > v0)) return null;
+  const s0 = c.a + (v0 - c.s) / c.k, s1 = c.a + (v1 - c.s) / c.k;
+  const span0 = s0 * p.sr, spanS = (s1 - s0) * p.sr, cache = S.samplesCache[c.src];
+  const have = spanS <= 262144 && cache && cache.start <= span0 && cache.end >= span0 + spanS && !!cache.data === !B.peaksRaw;
+  const row = canvas.closest(".track");
+  const [W, H] = laneSize(canvas), dpr = GEO.dpr;
+  const x0 = tToX(v0, W), wpx = (v1 - v0) / viewDur() * W;
+  return { key: c.src, W: wpx, H, dw: Math.max(1, Math.floor(wpx * dpr)), dh: Math.floor(H * dpr), x: 0, y: 0, off: x0,
+           fade: row && row.classList.contains("muted") ? 0.35 : 1, fill: waveFill(s1 - s0), color: trackColor(name), peaks: B.peaksRaw ? undefined : p,
+           amp: S.peakAmp[c.src] || 1, gain: S.ampZoom, span0, spanS,
+           samples: have ? (cache.data ? { start: cache.start, data: cache.data } : { start: cache.start, end: cache.end }) : null, want: spanS <= 262144 && !have };
 }
 /* draw the lanes of items [{canvas, name}] at their places; false when WebGL2 is not available */
 function glDraw(items) {   // P3-14d: places from GEO; the GL canvas style is written only when its box changed
@@ -144,6 +170,16 @@ function glDraw(items) {   // P3-14d: places from GEO; the GL canvas style is wr
     if (!g) continue;   // not measured yet: the observer repaints when it is
     const y = g.wave - GEO.top, H = g.waveH || GEO.waveH;
     if (!GLQ.all && (y + H < 0 || y > chh || x + W < 0 || x > cw)) continue;   // scrolled out of view
+    const clips = HT.clips(it.name);
+    if (clips) {   // #555: one lane for each clip of the DAW track, at its song position
+      for (const c of clips) {
+        const l = glClipLane(it.canvas, it.name, view, c);
+        if (!l) continue;
+        l.x = Math.round((x + l.off) * dpr); l.y = Math.round(y * dpr);
+        l.item = it; lanes.push(l);
+      }
+      continue;
+    }
     const l = glLane(it.canvas, it.name, view);
     l.x = Math.round(x * dpr); l.y = Math.round(y * dpr);
     l.item = it; lanes.push(l);
@@ -169,7 +205,7 @@ function glItems() {   // every lane that WebGL2 draws, from the DOM
   const out = [];
   for (const name of S.order) {
     const row = rowOf(name);
-    if (row && S.peaks[name] && S.tracks[name]) out.push({ canvas: row.querySelector(".wave"), name });
+    if (row && (S.peaks[name] || HT.clips(name)) && S.tracks[name]) out.push({ canvas: row.querySelector(".wave"), name });   // #555: a DAW track draws the peaks of its clips' sources
   }
   return out;
 }
@@ -189,7 +225,7 @@ function glFlush() {   // the end of drawAll: draw the queued lanes, then the 2D
     c2.clearRect(0, 0, W, H);
     drawEventLines(it.canvas, it.name);
     const p = S.peaks[it.name];
-    if (!B.peaksRaw && !GLQ.warmed.has(p)) { GLQ.warmed.add(p); GLQ.eng.warm([{ key: it.name, peaks: p }]); }
+    if (p && !B.peaksRaw && !GLQ.warmed.has(p)) { GLQ.warmed.add(p); GLQ.eng.warm([{ key: it.name, peaks: p }]); }
   }
 }
 /* The pixels of a lane as the user sees it (the GL lane under the 2D canvas); tests and the self-test read this,
@@ -212,17 +248,45 @@ async function laneImage(name) {
   return out;
 }
 
+function drawClipEnvelopes(ctx, W, H, name) {   // #555: the Canvas 2D waveform of a DAW track: from the arrays of the peaks (the tiles are loaded first), no sample-exact window
+  const clips = HT.clips(name) || [], mid = H / 2;
+  for (const c of clips) {
+    const p = S.peaks[c.src];
+    if (!p) continue;
+    if (p.tiles) { ensureArrays(c.src); continue; }   // the arrays arrive and redraw the view
+    const x0 = Math.max(0, Math.floor(tToX(c.s, W))), x1 = Math.min(W, Math.ceil(tToX(c.s + HT.songLen(c), W)));
+    const level = pickLevel(p, (viewDur() / W) / c.k * p.sr) || 256, L = p.levels[level];
+    if (!L) continue;
+    const scale = (H * 0.45) / (S.peakAmp[c.src] || 1) * S.ampZoom;
+    ctx.fillStyle = trackColor(name);
+    for (let px = x0; px < x1; px++) {
+      const ta = Math.max(c.a, c.a + (xToT(px, W) - c.s) / c.k), tb = Math.min(c.b, c.a + (xToT(px + 1, W) - c.s) / c.k);
+      const b0 = Math.max(0, Math.floor(ta * p.sr / level)), b1 = Math.min(L.n, Math.max(b0 + 1, Math.ceil(tb * p.sr / level)));
+      let mn = 1, mx = -1;
+      for (let b = b0; b < b1; b++) { mn = Math.min(mn, L.min[b]); mx = Math.max(mx, L.max[b]); }
+      if (mx < mn) continue;
+      ctx.fillRect(px, mid - mx * scale, 1, Math.max(1, (mx - mn) * scale));
+    }
+  }
+}
 function drawWave(canvas, name) {
   if (glPush(canvas, name)) return;   // P3-6a: WebGL2 draws this lane
+  if (HT.on()) {   // #555: the Canvas 2D path of a DAW track (WebGL2 lost or not there): the min/max envelope of each clip at its song position, then the hits
+    const c0 = canvas.getContext("2d"), [W0, H0] = laneSize(canvas);
+    c0.clearRect(0, 0, W0, H0); c0.fillStyle = "#101318"; c0.fillRect(0, 0, W0, H0);
+    drawClipEnvelopes(c0, W0, H0, name);
+    drawEventLines(canvas, name);
+    return;
+  }
   const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
   const t = S.tracks[name], p = S.peaks[name];
   const gen = canvas._gen = (canvas._gen || 0) + 1;   // P4-26: a draw that waits for its samples is dropped when a newer draw of this lane came meanwhile
   ctx.clearRect(0,0,W,H);
   ctx.fillStyle = "#101318"; ctx.fillRect(0,0,W,H);
-  if (!p) { ctx.fillStyle = "#7d8593"; ctx.fillText(S.peakErr[name] ? `cannot draw this track: ${S.peakErr[name]}` : "no peaks — re-analyze", 10, 20); return; }
+  if (!p) { ctx.fillStyle = WV_DIM; ctx.fillText(S.peakErr[name] ? `cannot draw this track: ${S.peakErr[name]}` : "no peaks — re-analyze", 10, 20); return; }
   if (p.tiles) { ensureArrays(name); return; }   // P3-6b: the page holds the tiles in the engine only; the 2D path loads the arrays
   const sr = p.sr, span0 = S.view.t0*sr, spanS = viewDur()*sr, span1 = span0+spanS;   // P4-1b fix: the span of viewDur
-  const mid = H/2, color = t.color;
+  const mid = H/2, color = trackColor(name);
   const amp = S.peakAmp[name] || 1;
   const scale = (H*0.45) / amp * S.ampZoom;   // auto-gain: track peak → 90% of half-height; P3-20a: times the amplitude zoom (the canvas clips)
   const fill = waveFill(viewDur());   // the tile path below; the sample window path (up to 262144 samples) draws the exact wave, which the GL lane shows as solid columns too
@@ -286,8 +350,8 @@ function drawWave(canvas, name) {
 function drawSpike(canvas, name) {
   const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
   ctx.clearRect(0,0,W,H);
-  ctx.fillStyle = S.tracks[name].color + "0d"; ctx.fillRect(0,0,W,H);
-  ctx.strokeStyle = "#2c313c"; ctx.beginPath(); ctx.moveTo(0,H-0.5); ctx.lineTo(W,H-0.5); ctx.stroke();
+  ctx.fillStyle = trackColor(name) + "0d"; ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle = WV_LINE; ctx.beginPath(); ctx.moveTo(0,H-0.5); ctx.lineTo(W,H-0.5); ctx.stroke();
   drawEventLines(canvas, name);
 }
 
@@ -308,33 +372,105 @@ function hitsIn(evs, t0, t1, skip) {
   return out;
 }
 function dragSkip(name) { return hitDrag && hitDrag.track === name ? hitDrag.index : -1; }
+/* #716: the drag of a selected set shows its hits shifted by dt (page time); the stored hits and their order stay as they are until release.
+   {dt, ids: Map source -> Set of hit ids}. The hit search widens by |dt|, so a hit that moves into the view is found. */
+let setDrag = null;
+const sdOff = (src, id) => setDrag && setDrag.ids.has(src) && setDrag.ids.get(src).has(id) ? setDrag.dt : 0;
 /* Event lines drawn through BOTH lanes: handle in spike lane, continuation in wave lane. */
+let DOUBT_COLOR = null;   // #697: read from --warn at the first draw (app.js defines CSS_TOKEN after this file)
+/* #723: the frame of each clip of a DAW row: a thin border at the start and the end (song time, through HT.toSong) in both lanes,
+   and in the wave lane a small name tag at the top left of the clip. The tag is a DOM span over the lane (like the velocity
+   label), not canvas text: the browser cuts a long name with an ellipsis and shows the full name as its title. The payload
+   carries the region name of a DAW clip when the host gave one (#725, plugins/ara/src/rows.rs): with names absent only the borders draw. The tag hides while the clip
+   is narrower than the tag needs, so it never covers a hit flag or the selected hit (those live in the spike lane). */
+let CLIP_LINE = null;   // the token, read at the first draw
+function clipTagLayer(row) {
+  let lay = row.querySelector(".clipTags");
+  if (!lay) { lay = document.createElement("div"); lay.className = "clipTags"; row.querySelector(".tlanes").appendChild(lay); }
+  return lay;
+}
+function drawClipFrame(canvas, name, clips) {
+  const row = canvas.closest(".track");
+  if (!clips) {   // the mode is off (or the row is no DAW track): no layer
+    const lay = row && row.querySelector(".clipTags");
+    if (lay) lay.remove();
+    return;
+  }
+  if (!CLIP_LINE) CLIP_LINE = wvTok("--host", "#36c5a0");
+  const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
+  ctx.save();
+  ctx.strokeStyle = CLIP_LINE; ctx.globalAlpha = 0.55; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const c of clips) {
+    const x0 = Math.round(tToX(c.s, W)) + 0.5, x1 = Math.round(tToX(c.s + HT.songLen(c), W)) + 0.5;
+    if (x1 < 0 || x0 > W) continue;
+    ctx.moveTo(x0, 0); ctx.lineTo(x0, H);
+    ctx.moveTo(x1, 0); ctx.lineTo(x1, H);
+  }
+  ctx.stroke();
+  ctx.restore();
+  if (!canvas.classList.contains("wave") || !row) return;
+  const lay = clipTagLayer(row);
+  const top = (row.querySelector("canvas.spike") || {}).offsetHeight || 0;
+  const keep = new Set();
+  clips.forEach((c, i) => {
+    if (!c.name) return;
+    const x0 = tToX(c.s, W), w = Math.max(0, tToX(c.s + HT.songLen(c), W) - x0);
+    const maxW = Math.floor(w) - 8;
+    if (maxW < 12) return;   // the clip is narrower than the tag would be: the tag hides
+    keep.add(String(i));
+    let el = lay.querySelector(`.clipTag[data-clip="${i}"]`);
+    if (!el) { el = document.createElement("span"); el.className = "clipTag"; el.dataset.clip = String(i); lay.appendChild(el); }
+    const text = c.name;
+    if (el.textContent !== text) { el.textContent = text; el.title = text; }   // the full name stays the title when the ellipsis cuts it
+    el.style.left = `${Math.round(x0) + 4}px`;
+    el.style.top = `${top + 2}px`;
+    el.style.maxWidth = `${maxW}px`;
+    el.style.display = "";
+  });
+  for (const el of [...lay.querySelectorAll(".clipTag")]) if (!keep.has(el.dataset.clip)) el.remove();
+}
 function drawEventLines(canvas, name) {
   const ctx = canvas.getContext("2d"), [W, H] = laneSize(canvas);
   const isSpike = canvas.classList.contains("spike");
   drawGridLines(ctx, W, H);   // P4-8: the bar and beat lines lie under the hit lines
   lnDrawBand(ctx, W, H, name);   // P4-6a: the range selection
-  const color = S.tracks[name].color, events = S.events[name] || [];
-  const lnNot = lnLearn(name) ? lnTimes(name).not : null;   // P4-6a: a hit marked "not"; P4-6c: grey when the filter took it out, else a red tint (it is exported, Tab stops on it)
+  const color = trackColor(name), events = S.events[name] || [];
+  const clips = HT.clips(name);   // #555: in a DAW the row is a DAW track: its clips (of every source of the row) lie at their song time; null otherwise
+  drawClipFrame(canvas, name, clips);   // #723: the clip borders (both lanes) and the name tags (wave lane) under the hit lines
+  const notOf = new Map();   // P4-6a: a hit marked "not"; P4-6c: grey when the filter took it out, else a red tint (it is exported, Tab stops on it); per source
+  const lnNotOf = src => { if (!notOf.has(src)) notOf.set(src, lnLearn(src) ? lnTimes(src).not : null); return notOf.get(src); };
   const pad = 5 * viewDur() / W;   // the hits up to 5 px outside the lane: their markers (8 px wide) reach into it (P4-1: a strip shows them too)
   // Owner request 2026-10-11: a hit line in the track colour vanished over the wave of that colour (the old 2D wave
   // filled its body at 33 %, the GL wave is solid). In the wave lane the lines are the UI text grey at 60 %, with a
   // soft dark halo, so the position reads on any colour without glare (white at 85 % was too bright for the owner).
   // Manual hits stay magenta, the selected hit yellow. Three passes: the halos in one path, then the lines per colour.
   const groups = new Map();   // colour -> [x, ...]
+  const doubts = [];   // #697: x of the doubtful hits that no one confirmed yet
+  let unrated = null;
   let sel = null;
-  for (const i of hitsIn(events, S.view.t0 - pad, S.view.t1 + pad, dragSkip(name))) {
-    const x = Math.round(tToX(events[i].t, W)) + 0.5;
+  const hv = hsetValid(), setXs = [];   // #698: the hits of a box selection
+  const sdPad = setDrag ? Math.abs(setDrag.dt) : 0;
+  const refs = clips ? HT.hitRefs(clips, S.events, S.view.t0 - pad - sdPad, S.view.t1 + pad + sdPad, hitDrag)
+    : hitsIn(events, S.view.t0 - pad - sdPad, S.view.t1 + pad + sdPad, dragSkip(name)).map(i => ({ src: name, i, t: events[i].t }));   // #555: {source, index, time on the page}
+  for (const h of refs) {
+    const evs = S.events[h.src] || events, ev = evs[h.i], src = h.src, i = h.i;
+    const x = Math.round(tToX(h.t + sdOff(src, ev.id), W)) + 0.5;
     if (x < -5 || x > W+5) continue;
-    const t0 = events[i].t;
-    const pv = lnPreview(name, events[i]);   // P4-6c: a threshold drag shows the grey of the live threshold
-    const evGrey = pv === null ? hgIsCut(events[i]) : pv || hgCutOnly(events[i]);
-    if (S.sel && S.sel.track===name && S.sel.index===i) { sel = { x, i, grey: evGrey }; continue; }   // #175: a selected deactivated hit keeps its state visible
+    const t0 = ev.t;
+    const pv = lnPreview(src, ev);   // P4-6c: a threshold drag shows the grey of the live threshold
+    const evGrey = pv === null ? hgIsCut(ev) : pv || hgCutOnly(ev);
+    const rq = evGrey || (S.tracks[src] || {}).follows ? "" : rqState(src, ev);   // #697
+    if (rq === null) unrated = src;
+    if (hv && HSET.m.has(src) && HSET.m.get(src).has(ev.id) && !(S.sel && S.sel.track===src && S.sel.index===i)) { setXs.push(x); continue; }
+    if (S.sel && S.sel.track===src && S.sel.index===i) { sel = { x, i, n: evs.length, no: hitNo(src, i), grey: evGrey, doubt: rq === "doubt" }; continue; }   // #175: a selected deactivated hit keeps its state visible
+    const lnNot = lnNotOf(src);
+    if (rq === "doubt") { doubts.push(x); continue; }
     const notTint = !evGrey && lnNot && lnNot.length && lnNear(lnNot, t0);   // marked "not", still in the output (filter off, or an edited hit)
-    const c = evGrey ? HG_GREY : notTint ? LN_NOT_TINT : (isManual(events[i]) || events[i].edited) ? MANUAL_COLOR : (isSpike ? color : "#cdd3de");   // P4-3: a cut hit is grey; P4-6c: so is a hit the Learn filter took out; a "not" example still in the output is tinted; P4-40f: a hand velocity keeps the manual colour
+    const c = evGrey ? HG_GREY : notTint ? LN_NOT_TINT : (isManual(ev) || ev.edited) ? MANUAL_COLOR : (isSpike ? color : WV_TEXT);   // P4-3: a cut hit is grey; P4-6c: so is a hit the Learn filter took out; a "not" example still in the output is tinted; P4-40f: a hand velocity keeps the manual colour
     (groups.get(c) || groups.set(c, []).get(c)).push(x);
   }
-  const gone = HG.ghosts[name];   // P4-3: while the Sensitivity moves, the hits that go stay as grey lines
+  const gone = clips ? HT.mapTimes(clips, HG.ghosts) : HG.ghosts[name];   // P4-3: while the Sensitivity moves, the hits that go stay as grey lines
   if (gone && gone.length) {
     ctx.strokeStyle = "#7a818d"; ctx.lineWidth = 1.25; ctx.globalAlpha = 1; ctx.setLineDash([4, 3]); ctx.beginPath();
     for (const t of gone) { const x = Math.round(tToX(t, W)) + 0.5; if (x >= -5 && x <= W + 5) { ctx.moveTo(x, 0); ctx.lineTo(x, H); } }
@@ -343,7 +479,9 @@ function drawEventLines(canvas, name) {
   ctx.lineWidth = 3; ctx.strokeStyle = "#000"; ctx.globalAlpha = isSpike ? 0.5 : 0.4;
   ctx.beginPath();
   for (const xs of groups.values()) for (const x of xs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+  for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   if (sel) { ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x, H); }
+  for (const x of setXs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   ctx.stroke();
   ctx.lineWidth = 1; ctx.globalAlpha = isSpike ? 1 : 0.6;
   for (const [c, xs] of groups) {
@@ -352,6 +490,13 @@ function drawEventLines(canvas, name) {
     ctx.stroke();
     if (isSpike) { ctx.fillStyle = c; for (const x of xs) { ctx.beginPath(); ctx.moveTo(x-4, 0); ctx.lineTo(x+4, 0); ctx.lineTo(x, 7); ctx.closePath(); ctx.fill(); } }
   }
+  if (doubts.length) {   // #697: a doubtful hit is a dashed line in the warning colour and, in the spike lane, a hollow diamond: it reads at a glance, with no text
+    ctx.strokeStyle = DOUBT_COLOR || (DOUBT_COLOR = CSS_TOKEN("--warn", "#e8c547")); ctx.lineWidth = 1.5; ctx.globalAlpha = 1; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x, H); } ctx.stroke();
+    ctx.setLineDash([]); ctx.lineWidth = 1.5;
+    if (isSpike) { ctx.beginPath(); for (const x of doubts) { ctx.moveTo(x, 0); ctx.lineTo(x + 5, 6); ctx.lineTo(x, 12); ctx.lineTo(x - 5, 6); ctx.closePath(); } ctx.stroke(); }
+  }
+  if (unrated) rqPrime(unrated);   // #697: hits that the review queue has not rated yet: ask once, then draw again
   if (sel) {
     ctx.globalAlpha = 1;
     if (sel.grey) {   // #175: a selected deactivated hit stays visibly deactivated: the line dashed and grey, the marker in the deactivated colour, the selection ring yellow
@@ -364,19 +509,30 @@ function drawEventLines(canvas, name) {
         ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 1.5;   // the selection ring around the grey marker
         ctx.beginPath(); ctx.arc(sel.x, 3.5, 7, 0, 2 * Math.PI); ctx.stroke();
         ctx.font = "9px sans-serif";
-        ctx.fillStyle = "#cdd3de";
-        ctx.fillText(`${sel.i+1}/${events.length} · deactivated`, sel.x+5, 9);
+        hitLabelPlate(ctx, `${selNo(sel)} · deactivated`, sel.x + 5, 9);
+        ctx.fillStyle = WV_TEXT;
+        ctx.fillText(`${selNo(sel)} · deactivated`, sel.x+5, 9);
       }
     } else {
       ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 2;
+      if (sel.doubt) ctx.setLineDash([3, 3]);   // #697: a selected doubtful hit keeps the doubtful shape (dashed line, diamond)
       ctx.beginPath(); ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x, H); ctx.stroke();
+      ctx.setLineDash([]);
+      if (sel.doubt && isSpike) { ctx.strokeStyle = "#ffe066"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(sel.x, 0); ctx.lineTo(sel.x + 5, 6); ctx.lineTo(sel.x, 12); ctx.lineTo(sel.x - 5, 6); ctx.closePath(); ctx.stroke(); }
       if (isSpike) {
         ctx.fillStyle = "#ffe066";
         ctx.beginPath(); ctx.moveTo(sel.x-4, 0); ctx.lineTo(sel.x+4, 0); ctx.lineTo(sel.x, 7); ctx.closePath(); ctx.fill();
-        ctx.font = "9px sans-serif"; ctx.fillStyle = "#ffe066";
-        ctx.fillText(`${sel.i+1}/${events.length}`, sel.x+5, 9);
+        ctx.font = "9px sans-serif";
+        hitLabelPlate(ctx, selNo(sel), sel.x + 5, 9);
+        ctx.fillStyle = "#ffe066";
+        ctx.fillText(selNo(sel), sel.x+5, 9);
       }
     }
+  }
+  if (setXs.length) {   // #698: the other hits of a box selection: yellow like the selected hit, no number
+    ctx.globalAlpha = 1; ctx.strokeStyle = "#ffe066"; ctx.fillStyle = "#ffe066"; ctx.lineWidth = 2;
+    ctx.beginPath(); for (const x of setXs) { ctx.moveTo(x, 0); ctx.lineTo(x, H); } ctx.stroke();
+    if (isSpike) for (const x of setXs) { ctx.beginPath(); ctx.moveTo(x-4, 0); ctx.lineTo(x+4, 0); ctx.lineTo(x, 7); ctx.closePath(); ctx.fill(); }
   }
   ctx.globalAlpha = 1; ctx.lineWidth = 1;
   if (isSpike) lnDrawMarks(ctx, W, H, name);   // P4-6a: the mark bars and the example ticks over the hit lines
@@ -424,3 +580,9 @@ async function fetchWindow(name, start, end) {
     c2.data = c2.data.slice(keep0 - c2.start, keep1 - c2.start); c2.start = keep0; c2.end = keep1;
   }
 }
+/* #655: the flag of the selected hit in the lane says the number of the status line (in a DAW: the rule of the DAW track, hitNo), a hit that is in no clip says "-". */
+function hitLabelPlate(ctx, text, x, y) {   // #689: the number of the selected hit sits on a plate in the lane colour, so the line of the next hit does not strike it through
+  const w = Math.ceil(ctx.measureText(text).width);
+  ctx.globalAlpha = 1; ctx.fillStyle = WV_WELL || (WV_WELL = wvTok("--well", "#11141a")); ctx.fillRect(x - 2, y - 9, w + 4, 12);   // the --well token (#717); the literal is only the fallback
+}
+function selNo(sel) { return sel.no === undefined ? `${sel.i + 1}/${sel.n}` : sel.no === "not in the song" ? "-" : sel.no; }

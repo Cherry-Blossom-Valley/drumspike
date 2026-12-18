@@ -7,6 +7,9 @@
    fail() turns it into Error(`<code>: <text>`) with .status.
    Bytes: peaks_tile = u32 level, start, n then f32 min[n], max[n], rms[n];
    samples_window = u32 start, sr then f32 samples (little endian). */
+/* #717: the canvas colours that have a token in :root of style.css, read once at load (never in a frame) */
+const B_CSS = getComputedStyle(document.documentElement);
+const B_ACCENT = B_CSS.getPropertyValue("--accent").trim() || "#4da3ff", B_ONFILL = B_CSS.getPropertyValue("--on-fill").trim() || "#fff";
 /* P4-30: the options of the Export dialog as the commands take them (a missing one is null: the default) */
 function exportArgs(o) {
   return { dest: (o && o.dest) || null, midi_mode: (o && o.midi_mode) || null, tracks: (o && o.tracks) || null, formats: (o && o.formats) || null,
@@ -139,6 +142,7 @@ function ipcBackend(T) {
     /* P4-6c: the scores of the candidates and the examples (crates/app/src/learn_score.rs):
        {state, track, routed, method, candidates: [[t, class, score, v]], examples: {this, not}, auto, threshold, cache, ms} */
     learnScores: (sid, name) => invoke("track_learn_scores", { sid, name }),
+    learnAdopt: (sid, name, from, ids, force) => invoke("track_learn_adopt", { sid, name, from, ...(ids ? { ids } : {}), ...(force || HT.fault === "force-always" ? { force: true } : {}) }),   // #587; #607: force is the argument of this one call (Apply anyway); a refused copy answers {refused: true, would_out, would_add, would_hits} and stores nothing
     /* P4-8: the tempo and meter map (crates/app/src/tempo.rs). tempoMapGet: {map, default}; tempoMapSet (the whole map, null or {} is
        the default): {map, previous, changed}, previous null when the stored value was not valid; tempoMapDetect: a suggestion
        (read only; the page accepts it with tempoMapSet); tempoMapImportMidi: {map, previous, changed, tempo_events, meter_events,
@@ -326,14 +330,43 @@ function shellMethods(invoke, T) {
     exportLastSet: (sid, last) => invoke("export_last_set", { sid, ...last }),   // P4-31: the dialog's choices at once, and what an export ran with
     /* pre-renders the files of the drag tiles into Exports/.drag (hidden; never the chosen folder): {dir, midi: [paths], spikes: [paths], errors}; {clear: true} removes them */
     exportDragPrepare: (sid, o) => invoke("export_drag_prepare", { sid, ...(({ dest, ...rest }) => rest)(exportArgs(o)), clear: !!(o && o.clear) }),
+    /* #560: the tempo the plugin gives the export in a DAW: {source: ara | transport | transport-varies | none, bpm, steps, reason,
+       stretched: [track names with a clip the DAW shows stretched], timestretch: [names with the timestretch flag, a subset: linear factor, #640]}. The test bridge has no host: it answers "none". */
+    hostTempo: () => (bridge() ? Promise.resolve({ source: "none", bpm: 120, steps: 0, reason: "", stretched: [] }) : invoke("plugin_host_tempo", {})),
+    /* #555: the rows of the page in song time: {gen, rows: [{id, name, srcs, clips: [{src, a, b, s, k}]}], song_end, gone}. The test bridge has no host: none. */
+    hostRegions: () => (bridge() ? Promise.resolve(null) : invoke("plugin_host_regions", {})),
+    /* #576: the handles of the DAW: the state of the prepared files, the files of a drag (every item must be ready for the current hits), the first use of a wav kind.
+       The test bridge has no host: none. */
+    deliverState: () => (bridge() ? Promise.resolve(null) : invoke("plugin_deliver_state", {})),
+    deliverTake: items => invoke("plugin_deliver_take", { items }),
+    /* #589: the export dialog in a DAW: the names and the replace count of the items, the copy of the prepared files into the folder (409 "preparing": ask again),
+       the progress and the cancel of a running copy. Items are {row, kind} with kind midi, spike, audio or merged (row ""). */
+    deliverPlan: (items, dest) => invoke("plugin_deliver_plan", dest ? { items, dest } : { items }),
+    deliverExport: (items, dest, start) => invoke("plugin_deliver_export", { items, ...(dest ? { dest } : {}), start: !!start }),
+    deliverProgress: cancel => invoke("plugin_deliver_progress", cancel ? { cancel: true } : {}),
+    deliverWant: (kind, row) => invoke("plugin_deliver_want", row ? { kind, row } : { kind }),
+    /* #740: hear a hit in a DAW: o = {track, start, end} (the time of the audio file, seconds); answers {played, reason, seconds}. The plugin mixes the
+       window into its output once, unless the DAW plays. The test bridge has no host: not played. */
+    hostAudition: o => (bridge() ? Promise.resolve({ played: false, reason: "no-source", seconds: 0 }) : invoke("plugin_host_audition", o)),
+    /* #745: the Compare switch of the plugin page: hostCompare() asks, hostCompare(true or false) switches. Answers {available, on, tracks, edits, reason}.
+       The test bridge has no plugin: not available. */
+    hostCompare: on => (bridge() ? Promise.resolve({ available: false, on: false, tracks: 0, edits: 0, reason: "no-plugin" }) : invoke("plugin_host_compare", typeof on === "boolean" ? { on } : {})),
+    hostStates: () => invoke("plugin_host_states"),   // #578: the states of the first open (the plugin only)
+    hostRetry: rows => invoke("plugin_host_retry", { rows }),
+    /* #577: the user defaults and presets of the plugin (the plugin owns the files; the test bridge and the standalone app have none: defaultsGet answers none). */
+    defaultsGet: () => (bridge() ? Promise.resolve(null) : invoke("plugin_defaults_get", {})),
+    defaultsSaveRole: (role, notes, params) => invoke("plugin_defaults_save_role", { role, notes, params }),
+    defaultsResetRole: role => invoke("plugin_defaults_reset_role", { role }),
+    presetSave: (name, roles, overwrite) => invoke("plugin_preset_save", { name, roles, overwrite: !!overwrite }),
+    presetDelete: name => invoke("plugin_preset_delete", { name }),
     exportDragTake: (sid, paths) => invoke("export_drag_take", { sid, paths }),   // #433: a drag starts: the files move into Exports/ under their export names; {files}
     /* the native file drag out of the window (tauri-plugin-drag): the files must exist. The test bridge has no native drag: it records
        the paths in window.__DS_DRAG__ */
     dragFiles: async paths => {
       if (bridge()) { (window.__DS_DRAG__ = window.__DS_DRAG__ || []).push(paths.slice()); return { result: "Dropped" }; }
       const c = document.createElement("canvas"); c.width = c.height = 64;
-      const g = c.getContext("2d"); g.fillStyle = "#4da3ff"; g.beginPath(); if (g.roundRect) g.roundRect(4, 4, 56, 56, 10); else g.rect(4, 4, 56, 56); g.fill();
-      g.fillStyle = "#fff"; g.font = "bold 30px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(paths.length), 32, 34);
+      const g = c.getContext("2d"); g.fillStyle = B_ACCENT; g.beginPath(); if (g.roundRect) g.roundRect(4, 4, 56, 56, 10); else g.rect(4, 4, 56, 56); g.fill();
+      g.fillStyle = B_ONFILL; g.font = "bold 30px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(paths.length), 32, 34);
       const on_event = new T.core.Channel(); on_event.onmessage = () => {};
       return invoke("plugin:drag|start_drag", { item: paths, image: c.toDataURL("image/png"), onEvent: on_event });
     },

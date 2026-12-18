@@ -22,12 +22,16 @@ use drumspike_core::midi::{
     MidiEvent, MidiTrack, export_midi_map as write_midi, export_multi_midi, export_ppq, worst_error_samples,
 };
 use drumspike_core::project::EXPORTS_DIR;
-use drumspike_core::spike::{export_audio_spikes, export_spikes as write_spikes, hit_index};
+use drumspike_core::spike::{
+    export_audio_spikes, export_audio_spikes_song, export_spikes as write_spikes,
+    export_spikes_song as write_spikes_song, hit_index,
+};
 use drumspike_core::tempo::TempoMap;
 use drumspike_core::velocity::{VelocityMap, velocity_map};
 use serde_json::{Value, json};
 
 use crate::error::AppError;
+use crate::export_song::{SongCounts, song_end, song_pairs, to_song};
 use crate::media::mix_mode;
 use crate::registry::{OpenProject, Shared, lock};
 use crate::reply::Channels;
@@ -241,8 +245,13 @@ pub(crate) fn same_file_path(a: &Path, b: &Path) -> bool {
     path_key(a) == path_key(b)
 }
 
-/// R01: 409 when one of `outputs` would write a `protected` file. The message names both.
-pub(crate) fn check_export_plan(outputs: &[PathBuf], protected: &[PathBuf]) -> Result<(), AppError> {
+/// R01: 409 when one of `outputs` would write a `protected` file. The message names both. Public since #589: the plugin checks the files of its export
+/// dialog with this one rule.
+///
+/// # Errors
+///
+/// 409 (`AppError::conflict`) naming the output and the protected file.
+pub fn check_export_plan(outputs: &[PathBuf], protected: &[PathBuf]) -> Result<(), AppError> {
     for out in outputs {
         for p in protected {
             if same_file_path(out, p) {
@@ -559,6 +568,19 @@ struct Job {
     /// P4-7c: the MIDI events of the track (the sampler offset applied) and what that did; `None` when the
     /// export writes no MIDI or the track's hits could not be read.
     midi: Option<Result<MidiPlan, AppError>>,
+    /// #560: the song time base of this track (`None`: the old path); the events above are already in song time.
+    song: Option<SongJob>,
+    /// The file stem of the track's files (the track name, or the host's name in a song-time export).
+    stem: String,
+}
+
+/// #560: what a track of a song-time export needs besides its events.
+struct SongJob {
+    /// The end of the last region in song time (`None`: no region, the spike file has the source length).
+    end_s: Option<f64>,
+    counts: SongCounts,
+    /// #579: `(t in the source, t in the song)` of every kept hit: the audio-spike file cuts at the first, puts at the second.
+    pairs: Vec<(f64, f64)>,
 }
 
 /// The reply accumulators of `export_all_opts` (R10): the written files with their counts, the
@@ -644,6 +666,64 @@ pub fn write_spike_file(source: &Path, out: &Path, times: &[f64]) -> Result<Spik
     })
 }
 
+/// #560: the spike file of a song-time export: the rate and the sample format of `source`, a `bext` with time
+/// reference 0, and the length from song position 0 to the end of the last region (`end_s`; `None`: the length of
+/// the source). `times` are song times.
+///
+/// # Errors
+///
+/// A 400 naming `source` when it cannot be opened as a WAV file; a 500 when `out` cannot be written.
+pub fn write_spike_file_song(
+    source: &Path,
+    out: &Path,
+    times: &[f64],
+    end_s: Option<f64>,
+) -> Result<SpikeFile, AppError> {
+    let wav = MappedWav::open(source).map_err(|e| {
+        let e = AppError::from(e);
+        AppError {
+            code: e.code,
+            message: format!("{}: {}", source.display(), e.message),
+        }
+    })?;
+    let info = &wav.info;
+    let format = spike_format(info.sample_format, info.bytes_per_sample);
+    let mut n_frames = end_s.map_or(info.n_frames, |e| {
+        (e * f64::from(info.sample_rate)).ceil().max(0.0) as usize
+    });
+    // #579 R2: a song time that is not a finite number of at most 24 h is no hit of the file: it is dropped and counted as outside
+    let sane: Vec<f64> = times.iter().copied().filter(|t| song_time_ok(*t)).collect();
+    let dropped = times.len() - sane.len();
+    let times = &sane[..];
+    // a hit on the sample just after the end of the last region is kept, as the MIDI file keeps it: one frame longer
+    if let Some(last) = times
+        .iter()
+        .map(|t| (t * f64::from(info.sample_rate)).round())
+        .filter(|s| *s >= 0.0)
+        .reduce(f64::max)
+    {
+        n_frames = n_frames.max(last as usize + 1);
+    }
+    if n_frames == 0 {
+        return Err(AppError::bad(format!(
+            "{}: no region of the track lies after song position 0, so there is no spike file",
+            source.display()
+        )));
+    }
+    write_spikes_song(out, info.sample_rate, n_frames, times, format)
+        .map_err(|e| AppError::internal(format!("{}: {e}", out.display())))?;
+    let size = std::fs::metadata(out).map_or(0, |m| m.len());
+    Ok(SpikeFile {
+        path: out.to_path_buf(),
+        size,
+        sr: info.sample_rate,
+        n_samples: n_frames,
+        format,
+        time_reference: Some(0),
+        outside: outside_count(times, info.sample_rate, n_frames) + dropped,
+    })
+}
+
 /// True when `out` names the file `source` (the source exists; `out` may not): the source
 /// canonical, `out` canonical when it is there, else its absolute path.
 fn out_is_source(source: &Path, out: &Path) -> bool {
@@ -712,6 +792,93 @@ pub fn write_audio_spike_file(source: &Path, out: &Path, times: &[f64]) -> Resul
     ))
 }
 
+/// #579: [`write_audio_spike_file`] for a song-time export: the snippets are cut from the audio of `source` at the source
+/// time of each pair `(t in the source, t in the song)` and put at the song time; the file starts at song position 0 (a
+/// `bext` chunk with time reference 0, no chunk of the source copied), is as long as the song to the end of the last region
+/// (`end_s`; the source length without a region) and, as the spike file, one frame longer when a hit sits just after that end.
+/// Only the plugin installs a song time base, so the standalone export never runs it.
+///
+/// # Errors
+///
+/// A 400 `AppError` when `out` is the source file; a 400 (or the core's code) naming `source` when it cannot be opened or
+/// decoded, and when no region of the track lies after song position 0 (no spike file); a 500 when `out` cannot be written.
+pub fn write_audio_spike_file_song(
+    source: &Path,
+    out: &Path,
+    pairs: &[(f64, f64)],
+    end_s: Option<f64>,
+) -> Result<(SpikeFile, usize), AppError> {
+    if out_is_source(source, out) {
+        return Err(AppError::bad(format!(
+            "the output path is the track's source file: {}",
+            source.display()
+        )));
+    }
+    let wav = MappedWav::open(source).map_err(|e| {
+        let e = AppError::from(e);
+        AppError {
+            code: e.code,
+            message: format!("{}: {}", source.display(), e.message),
+        }
+    })?;
+    let info = &wav.info;
+    let format = spike_format(info.sample_format, info.bytes_per_sample);
+    let samples = wav.decode_mono(MixMode::Ffmpeg).map_err(|e| {
+        let e = AppError::from(e);
+        AppError {
+            code: e.code,
+            message: format!("{}: {}", source.display(), e.message),
+        }
+    })?;
+    let sr = info.sample_rate;
+    let mut n_frames = end_s.map_or(samples.len(), |e| (e * f64::from(sr)).ceil().max(0.0) as usize);
+    // #579 R2: a pair whose song or source time is not finite, or whose song time is over 24 h, is dropped and counted as outside
+    let sane: Vec<(f64, f64)> = pairs
+        .iter()
+        .copied()
+        .filter(|p| p.0.is_finite() && song_time_ok(p.1))
+        .collect();
+    let dropped = pairs.len() - sane.len();
+    let pairs = &sane[..];
+    if let Some(last) = pairs
+        .iter()
+        .map(|p| (p.1 * f64::from(sr)).round())
+        .filter(|s| *s >= 0.0)
+        .reduce(f64::max)
+    {
+        n_frames = n_frames.max(last as usize + 1);
+    }
+    if n_frames == 0 {
+        return Err(AppError::bad(format!(
+            "{}: no region of the track lies after song position 0, so there is no spike file",
+            source.display()
+        )));
+    }
+    let no_period = export_audio_spikes_song(out, sr, n_frames, pairs, &samples, format)
+        .map_err(|e| AppError::internal(format!("{}: {e}", out.display())))?;
+    let size = std::fs::metadata(out).map_or(0, |m| m.len());
+    let song_times: Vec<f64> = pairs.iter().map(|p| p.1).collect();
+    Ok((
+        SpikeFile {
+            path: out.to_path_buf(),
+            size,
+            sr,
+            n_samples: n_frames,
+            format,
+            time_reference: Some(0),
+            outside: outside_count(&song_times, sr, n_frames) + dropped,
+        },
+        no_period,
+    ))
+}
+
+/// #579 R2: the longest song time a song-time file takes a hit at (24 h); a time that is not finite or is over it is no hit.
+const MAX_SONG_S: f64 = 86_400.0;
+
+fn song_time_ok(t: f64) -> bool {
+    t.is_finite() && t <= MAX_SONG_S
+}
+
 fn spike_json(f: &SpikeFile, n_events: usize) -> Value {
     json!({
         "path": f.path.display().to_string(),
@@ -729,7 +896,8 @@ impl Service {
     /// R01 (#248): the protected files of every open project: each track's source, its one-shot
     /// (the layer file) and its sampler bounce. A file that is offline or missing from the
     /// record is not listed.
-    pub(crate) fn protected_files_everywhere(&self) -> Vec<PathBuf> {
+    #[must_use]
+    pub fn protected_files_everywhere(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for op in self.inner.registry.all_open() {
             let g = lock(&op);
@@ -886,7 +1054,7 @@ impl Service {
         let _dest_guard = export_dest_acquire(&dir);
         let single_name = multi_file_name(&lock(&op).project.name());
         let (mut refused, refreshed) = self.refresh_followers(&op, &names);
-        let mut jobs = Self::build_jobs(&op, &names, &mut refused)?;
+        let mut jobs = Self::build_jobs(self, &op, &names, &mut refused)?;
         self.precompute_midi(sid, opts, &mut jobs);
         self.check_plan_staged(&dir, opts, &names, &single_name, &refused)?;
         let total = jobs.len();
@@ -896,14 +1064,14 @@ impl Service {
             }
         };
         let results = Self::run_export_workers(&jobs, &dir, opts, total, &say);
-        let warnings = Self::default_map_warning(&op, opts)?;
+        let warnings = self.default_map_warning(&op, opts)?;
         let mut tally = Self::collect_results(&jobs, &results, warnings);
         let midi_file = if opts.midi && opts.midi_mode == MidiMode::Single {
-            Self::write_single_midi(&op, &dir, &single_name, &jobs, &mut tally)?
+            self.write_single_midi(&op, &dir, &single_name, &jobs, &mut tally)?
         } else {
             Value::Null
         };
-        let out = json!({
+        let mut out = json!({
             "dest": dir.display().to_string(),
             "midi_file": midi_file,
             "files": tally.files,
@@ -920,6 +1088,21 @@ impl Service {
             "ticks_per_quarter": tally.ticks_per_quarter,
             "worst_error_samples": tally.worst_error_samples,
         });
+        if jobs.iter().any(|j| j.song.is_some()) {
+            // #560: the hits that the song time base left out, per track; the key exists only in a song-time export
+            let left: serde_json::Map<String, Value> = jobs
+                .iter()
+                .filter_map(|j| {
+                    j.song.as_ref().filter(|s| s.counts != SongCounts::default()).map(|s| {
+                        (
+                            j.name.clone(),
+                            json!({"no_region": s.counts.no_region, "before_start": s.counts.before_start}),
+                        )
+                    })
+                })
+                .collect();
+            out["outside_song"] = Value::Object(left);
+        }
         say(json!({"state": "done", "done": total, "total": total, "result": out}));
         Ok(out)
     }
@@ -954,13 +1137,15 @@ impl Service {
     /// The export jobs of `export_all_opts`: per track the source, the uncut events (or the error
     /// that refused the track, removed from `refused` here), the note and the project's tempo map.
     fn build_jobs(
+        svc: &Service,
         op: &Shared,
         names: &[String],
         refused: &mut std::collections::HashMap<String, AppError>,
     ) -> Result<Vec<Job>, AppError> {
         let g = lock(op);
         let mut jobs = Vec::with_capacity(names.len());
-        let map = crate::tempo::doc_map(&g.project.doc)?;
+        let song_time = svc.export_time();
+        let map = svc.export_map(&g.project.doc)?;
         for name in names.iter().cloned() {
             let note = g.track(&name)?.note.unwrap_or(36);
             let events = match refused.remove(&name) {
@@ -973,9 +1158,54 @@ impl Service {
                     .and_then(Value::as_array)
                     .map_or_else(Vec::new, |a| uncut(a))
             });
+            let host = song_time.as_ref().and_then(|t| t.track(&name));
+            let (events, song) = match (events, &host) {
+                (Ok(ev), Some(h)) => {
+                    let (mapped, counts) = if h.hide_all {
+                        (
+                            Vec::new(),
+                            crate::export_song::SongCounts {
+                                no_region: ev.len(),
+                                before_start: 0,
+                            },
+                        )
+                    } else {
+                        to_song(&ev, &h.regions)
+                    };
+                    let pairs = if h.hide_all {
+                        Vec::new()
+                    } else {
+                        song_pairs(&ev, &h.regions)
+                    };
+                    (
+                        Ok(mapped),
+                        Some(SongJob {
+                            end_s: song_end(&h.regions),
+                            counts,
+                            pairs,
+                        }),
+                    )
+                }
+                (ev, _) => (ev, None),
+            };
+            let stem = host.clone().and_then(|h| h.stem).unwrap_or_else(|| name.clone());
+            // #560: a track of the plugin is made of segments (one per playback region, all of one source file); in a
+            // song-time export the spike file takes the rate and the format of that file
+            let source = match (&host, g.has_segments(&name)) {
+                (Some(_), Ok(true)) => g.track_audio(&name).and_then(|a| match a {
+                    crate::media::TrackAudio::File(p) => Ok(p),
+                    crate::media::TrackAudio::Timeline(v) => v
+                        .first()
+                        .map(|s| s.path.clone())
+                        .ok_or_else(|| AppError::bad(format!("track {name}: no segment"))),
+                }),
+                _ => g.source_no_segments(&name),
+            };
             jobs.push(Job {
-                source: g.source_no_segments(&name),
+                source,
                 events,
+                song,
+                stem,
                 note,
                 map: map.clone(),
                 rate: track_rate(&g, &name),
@@ -993,7 +1223,7 @@ impl Service {
             for job in jobs.iter_mut() {
                 let midi = match &job.events {
                     Ok(events) => Some((|| {
-                        let shift = if opts.compensate {
+                        let shift = if opts.compensate && job.song.is_none() {
                             self.sampler_shift(sid, &job.name, events)?
                         } else {
                             None
@@ -1025,6 +1255,8 @@ impl Service {
             if refused.contains_key(name) {
                 continue;
             }
+            let stem = self.out_stem(name);
+            let name = &stem;
             if opts.midi && opts.midi_mode == MidiMode::PerTrack {
                 plan.push(dir.join(format!("{name}_spike.mid")));
             }
@@ -1075,8 +1307,8 @@ impl Service {
     }
 
     /// #151: a MIDI export on the default map uses the default 120 BPM: the reply says so (only then).
-    fn default_map_warning(op: &Shared, opts: &ExportOpts) -> Result<Vec<String>, AppError> {
-        if opts.midi && crate::tempo::doc_map(&lock(op).project.doc)?.is_default() {
+    fn default_map_warning(&self, op: &Shared, opts: &ExportOpts) -> Result<Vec<String>, AppError> {
+        if opts.midi && self.export_map(&lock(op).project.doc)?.is_default() {
             return Ok(vec![
                 "No tempo set: the MIDI export uses the default 120 BPM.".to_string(),
             ]);
@@ -1129,11 +1361,12 @@ impl Service {
     }
 
     /// `MidiMode::Single`: stage the per-track MIDI plans into one type 1 file `<project>_drums.mid`
-    /// (the project's tempo map, one MIDI track per exported track on its own note); a track whose
+    /// (the tempo map of the export (`Service::export_map`), one MIDI track per exported track on its own note); a track whose
     /// events failed is named in `errors` and left out of the file. Pushes the written file onto
     /// `tally.files`, sets `tally.midi` to 1 and answers the path for the reply's `midi_file`
     /// (`Null` when the file could not be written).
     fn write_single_midi(
+        &self,
         op: &Shared,
         dir: &Path,
         single_name: &str,
@@ -1168,7 +1401,7 @@ impl Service {
         let out = dir.join(single_name);
         let (map, midi_markers) = {
             let g = lock(op);
-            let map = crate::tempo::doc_map(&g.project.doc)?;
+            let map = self.export_map(&g.project.doc)?;
             let markers = if doc_export_markers_on(&g.project.doc) {
                 doc_export_markers(&g.project.doc)
             } else {
@@ -1322,7 +1555,7 @@ fn export_track(job: &Job, dir: &Path, opts: &ExportOpts) -> TrackResult {
     if opts.midi && opts.midi_mode == MidiMode::PerTrack {
         match &job.midi {
             Some(Ok((ev, info))) => {
-                let out = dir.join(format!("{}_spike.mid", job.name));
+                let out = dir.join(format!("{}_spike.mid", job.stem));
                 // #441: the ticks per quarter note from the track's source rate and the map
                 let ppq = export_ppq(job.rate, &job.map, EXPORT_TEMPO);
                 match write_midi(ev, job.note, &out, ppq, &job.map, EXPORT_TEMPO, job.rate) {
@@ -1346,7 +1579,12 @@ fn export_track(job: &Job, dir: &Path, opts: &ExportOpts) -> TrackResult {
     }
     if opts.spikes {
         let spike = hit_times(events).and_then(|times| match &job.source {
-            Ok(src) => write_spike_file(src, &dir.join(format!("{}_spike.wav", job.name)), &times),
+            Ok(src) => match &job.song {
+                Some(song) => {
+                    write_spike_file_song(src, &dir.join(format!("{}_spike.wav", job.stem)), &times, song.end_s)
+                }
+                None => write_spike_file(src, &dir.join(format!("{}_spike.wav", job.stem)), &times),
+            },
             Err(e) => Err(e.clone()),
         });
         match spike {
@@ -1360,7 +1598,13 @@ fn export_track(job: &Job, dir: &Path, opts: &ExportOpts) -> TrackResult {
     if opts.audio {
         // #209: the audio-spike file, cut from the track's own audio (1.5 periods per hit)
         let audio = hit_times(events).and_then(|times| match &job.source {
-            Ok(src) => write_audio_spike_file(src, &dir.join(format!("{}_audio_spike.wav", job.name)), &times),
+            Ok(src) => {
+                let out = dir.join(format!("{}_audio_spike.wav", job.stem));
+                match &job.song {
+                    Some(song) => write_audio_spike_file_song(src, &out, &song.pairs, song.end_s),
+                    None => write_audio_spike_file(src, &out, &times),
+                }
+            }
             Err(e) => Err(e.clone()),
         });
         match audio {
@@ -1368,11 +1612,16 @@ fn export_track(job: &Job, dir: &Path, opts: &ExportOpts) -> TrackResult {
             Err(e) => r.errors.push(e),
         }
     }
-    for old in older_spike_files(dir, &job.name, opts) {
-        let done = hit_times(events).and_then(|times| match &job.source {
-            Ok(src) if opts.audio => write_spike_file(src, &old, &times).map(|f| f.path),
-            Ok(src) => write_audio_spike_file(src, &old, &times).map(|(f, _)| f.path),
-            Err(e) => Err(e.clone()),
+    for old in older_spike_files(dir, &job.stem, opts) {
+        let done = hit_times(events).and_then(|times| match (&job.source, &job.song) {
+            // #579: in a song-time export the older file of the other type is made in song time too
+            (Ok(src), Some(song)) if opts.audio => write_spike_file_song(src, &old, &times, song.end_s).map(|f| f.path),
+            (Ok(src), Some(song)) => {
+                write_audio_spike_file_song(src, &old, &song.pairs, song.end_s).map(|(f, _)| f.path)
+            }
+            (Ok(src), None) if opts.audio => write_spike_file(src, &old, &times).map(|f| f.path),
+            (Ok(src), None) => write_audio_spike_file(src, &old, &times).map(|(f, _)| f.path),
+            (Err(e), _) => Err(e.clone()),
         });
         match done {
             Ok(p) => r.also.push(p),
@@ -1527,6 +1776,36 @@ mod tests {
         let ev = midi_events(&[json!({"t": 0.5}), json!({"t": 1.0, "v": 90})]).unwrap();
         assert_eq!((ev[0].v, ev[1].v), (100, 90));
         assert_eq!(midi_events(&[json!({"t": 0.5, "v": 1.5})]).unwrap_err().code, 400);
+    }
+
+    #[test]
+    fn a_song_time_that_is_not_finite_or_over_24_hours_is_dropped_and_counted_as_outside() {
+        use drumspike_core::io::{WavFormat, WavSpec, write_wav};
+        let d = std::env::temp_dir().join(format!("ds_app_export_song_sane_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("src.wav");
+        let spec = WavSpec {
+            sample_rate: 8_000,
+            channels: 1,
+            format: WavFormat::Pcm16,
+            extensible: false,
+            channel_mask: 0,
+        };
+        let x: Vec<f32> = (0..16_000).map(|i| ((i as f32) * 0.05).sin() * 0.5).collect();
+        write_wav(&src, &spec, &x, None).unwrap();
+        let bad = [f64::INFINITY, f64::NAN, 1e12, 86_400.5, f64::NEG_INFINITY];
+        // the synthetic file: one good hit and five bad ones; the file keeps the length of the region, no huge allocation
+        let mut times = vec![0.5];
+        times.extend(bad);
+        let f = write_spike_file_song(&src, &d.join("s.wav"), &times, Some(2.0)).unwrap();
+        assert_eq!((f.n_samples, f.outside), (16_000, 5), "the five bad times are outside");
+        // the audio file: the pairs with a bad song time (or a bad source time) are dropped the same way
+        let mut pairs = vec![(0.5, 0.5)];
+        pairs.extend(bad.iter().map(|&t| (0.5, t)));
+        pairs.push((f64::NAN, 0.7));
+        let (f, _) = write_audio_spike_file_song(&src, &d.join("a.wav"), &pairs, Some(2.0)).unwrap();
+        assert_eq!((f.n_samples, f.outside), (16_000, 6));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

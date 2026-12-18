@@ -20,6 +20,12 @@
 //! | `track_learn_forget {sid, name}` | remove every mark of the track |
 //! | `track_learn_set {sid, name, learn}` | store the whole `learn` object (the page's undo and redo) |
 //! | `track_learn_scores {sid, name}` | P4-6b: the scores of the candidates and the examples ([`crate::learn_score`]) |
+//! | `track_learn_adopt {sid, name, from, ids?, force?}` | #587: copy the marks of the audio file `from` to the audio file `name` of the same DAW track; #607: refused (nothing stored) when the rule would take out or add more hits than the guard allows, unless `force` |
+//!
+//! #587: `learn.row` (optional, only a DAW track makes it) holds the copies of marks that other audio files of the same
+//! DAW track made: `[{id, from, kind, fps: [[f32...]], atk: [ms...]}]`. `fps` are the raw feature vectors of the
+//! examples measured on the audio of `from`, `atk` their attack times. A copy acts through the score only
+//! ([`crate::learn_score::Foreign`]), never through a time rule, so it never takes out an edited hit.
 //!
 //! A follower routes to its source (`routed`); a source that is gone gives 409.
 //!
@@ -37,6 +43,7 @@
 //! does not bring them back, [`crate::learn_filter::note_dropped`]).
 
 use drumspike_core::refine::{FM_PEAK_DB, RefineWindow, refine_rule_peak, refine_sr};
+use drumspike_core::similarity::Recipe;
 use serde_json::{Map, Value, json};
 
 use crate::Service;
@@ -48,7 +55,7 @@ use crate::policy::{Mark, is_marked};
 use crate::registry::{lock, resolve_shared};
 
 /// The commands of this card, as the route map names them.
-pub const LEARN_COMMANDS: [&str; 7] = [
+pub const LEARN_COMMANDS: [&str; 8] = [
     "track_learn_mark",
     "track_learn_remove",
     "track_learn_forget_at",
@@ -56,8 +63,11 @@ pub const LEARN_COMMANDS: [&str; 7] = [
     "track_learn_forget",
     "track_learn_set",
     "track_learn_scores",
+    "track_learn_adopt",
 ];
 
+/// #587: the longest feature vector `learn.row` may hold (a recipe's vector is far shorter).
+const MAX_FP_DIM: usize = 4096;
 /// The most examples of one kind on a track.
 pub const MAX_EXAMPLES: usize = 64;
 /// Two examples closer than this (seconds) are the same hit.
@@ -77,6 +87,18 @@ const RISE_PIECES: usize = 2400;
 /// The feature recipe the scorer names: the DSP recipe of #293 (the model's `patch-1` is gone; an
 /// old learn object that names it falls back to this one, see `track_learn_scores`).
 pub const METHOD: &str = "patch-2";
+
+/// #607: the hits one Learn step may take out (or add) before the guard asks: this many, or [`GUARD_RATIO`] of the hits
+/// before, whichever is more. The page's guard (`lnGuardLimit`) and the check before a copy to a peer file read this one rule.
+pub const GUARD_MIN: f64 = 10.0;
+/// #607: see [`GUARD_MIN`].
+pub const GUARD_RATIO: f64 = 0.25;
+
+/// #607: the limit of the guard for `live` hits before the step ([`GUARD_MIN`], [`GUARD_RATIO`]).
+#[must_use]
+pub fn guard_limit(live: usize) -> f64 {
+    GUARD_MIN.max(GUARD_RATIO * live as f64)
+}
 
 fn kind_ok(kind: &str) -> Result<(), AppError> {
     match kind {
@@ -113,14 +135,39 @@ pub fn counts(learn: &Map<String, Value>) -> (usize, usize) {
 /// P4-6c: true when the filter of this `learn` object cuts: `on` is true and it holds at least one example.
 pub fn filter_on(learn: &Map<String, Value>) -> bool {
     let (this, not) = counts(learn);
-    learn.get("on").and_then(Value::as_bool) == Some(true) && this + not > 0
+    let (rthis, rnot) = row_counts(learn);
+    learn.get("on").and_then(Value::as_bool) == Some(true) && this + not + rthis + rnot > 0
+}
+
+/// #587: own examples plus copies of other files' examples, per kind: `(this, not)`. The one count of the cap and of the
+/// first-"not" rules.
+#[must_use]
+pub fn total_counts(learn: &Map<String, Value>) -> (usize, usize) {
+    let (a, b) = counts(learn);
+    let (c, d) = row_counts(learn);
+    (a + c, b + d)
+}
+
+/// #587: the number of examples of each kind that other audio files of the same DAW track made (`learn.row`): `(this, not)`.
+/// `(0, 0)` for a project no DAW track made.
+pub fn row_counts(learn: &Map<String, Value>) -> (usize, usize) {
+    let mut c = (0, 0);
+    for e in learn.get("row").and_then(Value::as_array).into_iter().flatten() {
+        let n = e.get("fps").and_then(Value::as_array).map_or(0, Vec::len);
+        match e.get("kind").and_then(Value::as_str) {
+            Some("this") => c.0 += n,
+            Some("not") => c.1 += n,
+            _ => {}
+        }
+    }
+    c
 }
 
 /// P4-38d: true when the Learn pick of this `learn` object runs: the filter is on ([`filter_on`]),
 /// or it holds a Learn This example (the Add rule runs with the filter off too).
 #[must_use]
 pub fn pick_runs(learn: &Map<String, Value>) -> bool {
-    filter_on(learn) || counts(learn).0 > 0
+    filter_on(learn) || counts(learn).0 + row_counts(learn).0 > 0
 }
 
 /// The `learn` object of a track when its Learn pick runs ([`pick_runs`]), else `None`.
@@ -202,7 +249,7 @@ pub fn apply_mark(
             None => fresh.push(a),
         }
     }
-    let (n_this, n_not) = counts(learn);
+    let (n_this, n_not) = total_counts(learn); // #587: the copies of other files' examples count against the cap too
     let have = if kind == "this" { n_this } else { n_not };
     if have + fresh.len() + flips.len() > MAX_EXAMPLES {
         return Err(AppError::bad(format!(
@@ -317,7 +364,7 @@ pub fn forget_at(learn: &mut Map<String, Value>, t0: f64, t1: f64, hit: bool) ->
 /// A 400 `AppError` when no mark has the id `id`, or when the other kind would then hold more than
 /// [`MAX_EXAMPLES`] examples.
 pub fn flip_mark(learn: &mut Map<String, Value>, id: &str) -> Result<&'static str, AppError> {
-    let (n_this, n_not) = counts(learn);
+    let (n_this, n_not) = total_counts(learn);
     let mut marks: Vec<Value> = marks_of(learn).to_vec();
     let m = marks
         .iter_mut()
@@ -409,6 +456,42 @@ pub fn check_learn(learn: &Map<String, Value>) -> Result<(), AppError> {
     let (a, b) = counts(learn);
     if a > MAX_EXAMPLES || b > MAX_EXAMPLES {
         return bad(&format!("at most {MAX_EXAMPLES} examples of each kind"));
+    }
+    if let Some(row) = learn.get("row") {
+        let Some(row) = row.as_array() else {
+            return bad("`row` must be a list");
+        };
+        for e in row {
+            let strs = ["id", "from"]
+                .iter()
+                .all(|k| e.get(*k).and_then(Value::as_str).is_some());
+            let kind = matches!(e.get("kind").and_then(Value::as_str), Some("this" | "not"));
+            let fps = e.get("fps").and_then(Value::as_array);
+            let atk = e.get("atk").and_then(Value::as_array);
+            let nums = |a: &[Value]| a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite));
+            let ok = strs
+                && kind
+                && fps.is_some_and(|f| {
+                    f.iter().all(|v| {
+                        v.as_array()
+                            .is_some_and(|v| !v.is_empty() && v.len() <= MAX_FP_DIM && nums(v))
+                    })
+                })
+                && atk.is_some_and(|a| nums(a) && Some(a.len()) == fps.map(Vec::len))
+                && e.get("at").is_none_or(|a| {
+                    a.as_array()
+                        .is_some_and(|a| nums(a) && Some(a.len()) == fps.map(Vec::len))
+                });
+            if !ok {
+                return bad(
+                    "every `row` entry needs `id`, `from`, `kind`, `fps` (lists of numbers) and `atk` (one number each)",
+                );
+            }
+        }
+        let (c, d) = row_counts(learn);
+        if a + c > MAX_EXAMPLES || b + d > MAX_EXAMPLES {
+            return bad(&format!("at most {MAX_EXAMPLES} examples of each kind"));
+        }
     }
     Ok(())
 }
@@ -640,7 +723,8 @@ pub fn migrate_learn(extra: &mut Map<String, Value>) -> bool {
     let Some(Value::Object(learn)) = extra.get_mut("learn") else {
         return false;
     };
-    if learn.get("on") != Some(&Value::Bool(true)) || counts(learn).1 > 0 {
+    if learn.get("on") != Some(&Value::Bool(true)) || total_counts(learn).1 > 0 {
+        // #587: copied "not" examples count
         return false;
     }
     learn.insert("on".into(), json!(false));
@@ -753,9 +837,9 @@ impl Service {
         } else {
             tr.extra.insert("learn".into(), Value::Object(learn));
         }
-        let now = learn_json(&tr.extra);
+        let full = learn_json(&tr.extra);
         g.mark_dirty();
-        Ok((out, now))
+        Ok((out, g.learn_store.light(full)))
     }
 
     /// `track_learn_mark {sid, name, kind, t0, t1 | hit}`: resolve the examples ([module rules](self))
@@ -823,7 +907,7 @@ impl Service {
         let shift_s = shift_s_of(lock(&op).track(&target)?);
         let none = |reason: &str| -> Result<Value, AppError> {
             let g = lock(&op);
-            let learn = learn_json(&g.track(&target)?.extra);
+            let learn = g.learn_store.light(learn_json(&g.track(&target)?.extra));
             Ok(json!({"marked": false, "reason": reason, "learn": learn, "track": target, "routed": routed}))
         };
         // #81: how the K-add of a range with no hit, candidate or 6 dB rise found its time ([`rise_log`])
@@ -913,7 +997,7 @@ impl Service {
             added_hit = Some(t);
         }
         let ((r, turned_on), learn) = self.learn_edit(sid, &target, |l| {
-            let not_before = counts(l).1;
+            let not_before = total_counts(l).1; // #587: a copied "not" example counts, so a filter the user switched off stays off
             let r = apply_mark(l, kind, t0, t1, &resolved.at)?;
             if kind == "this" {
                 // P4-38e: K on the spot of a deleted Learn hit brings it back (the refilter forces it again)
@@ -1154,7 +1238,7 @@ impl Service {
             let g = lock(&op);
             let mut learn = learn_of(&g.track(&target)?.extra).unwrap_or_default();
             if forget_at(&mut learn, t0, t1, is_hit) == 0 {
-                let now = learn_json(&g.track(&target)?.extra);
+                let now = g.learn_store.light(learn_json(&g.track(&target)?.extra));
                 return Ok(json!({"removed": 0, "learn": now, "track": target, "routed": routed}));
             }
         }
@@ -1176,6 +1260,10 @@ impl Service {
             let g = lock(&op);
             learn_of(&g.track(name)?.extra).unwrap_or_default()
         };
+        if row_counts(&learn).0 > 0 {
+            // #587: a Learn This example of another file of the DAW track also supports the hits it added here
+            return Ok(0);
+        }
         let this: Vec<f64> = marks_of(&learn)
             .iter()
             .filter(|m| m.get("kind").and_then(Value::as_str) == Some("this"))
@@ -1235,9 +1323,11 @@ impl Service {
                 return Ok((0, 0));
             }
             let (a, b) = counts(l);
-            let n = marks_of(l).len();
+            let n = marks_of(l).len() + l.get("row").and_then(Value::as_array).map_or(0, Vec::len);
             l.insert("marks".into(), json!([])); // the examples only: `on`, `threshold` and `auto` stay for P4-6b
-            Ok((n, a + b))
+            let (c, d) = row_counts(l);
+            l.shift_remove("row"); // #587: the copies of other files' marks are examples of this track too
+            Ok((n, a + b + c + d))
         })?;
         let mut out =
             json!({"forgotten": marks, "examples": examples, "learn": learn, "track": target, "routed": routed});
@@ -1248,6 +1338,277 @@ impl Service {
             out["swept"] = json!(swept);
         }
         Ok(out)
+    }
+
+    /// `track_learn_adopt {sid, name, from, ids?}` (#587): copy the marks of the audio file `from` to the audio file `name`,
+    /// two files of one DAW track. The copy holds the feature vectors of the examples measured on the audio of `from`
+    /// (the recipe of `name`) and their attack times, so the rule of the DAW track acts on both files; it changes which
+    /// audio the existing score reads, not what counts as similar. `ids`: the ids of the marks of `from` to copy, else
+    /// every mark of `from` that `name` holds no copy of yet. A copy that exists is skipped (the call is repeatable).
+    /// A first "not" example turns the filter of `name` on as `track_learn_mark` does. Then the hits of `name` are
+    /// marked again. Answers as `track_learn_mark` does, with `adopted` (the number of copies) and `from`. A `from` that holds no mark (or none that `name` lacks) answers `adopted: 0` and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// A 400 `AppError` when `name` and `from` are the same track, an id is not a mark of `from`, or a kind would hold more than [`MAX_EXAMPLES`] examples (nothing changes then); a 404 for an
+    /// unknown project or track; a 409 for an offline track or a follower whose source is gone, or a read-only project.
+    pub fn track_learn_adopt(
+        &self,
+        sid: &str,
+        name: &str,
+        from: &str,
+        ids: Option<&[String]>,
+    ) -> Result<Value, AppError> {
+        self.track_learn_adopt_with(sid, name, from, ids, false)
+    }
+
+    /// [`Service::track_learn_adopt`] with `force` (#607). Before the copy is stored, the pick of `name` runs with the new
+    /// rule in memory (a dry run; the same pick is stored when the copy is allowed, so the copy costs one pick). When the
+    /// step would take out, or add, more hits than the guard allows ([`guard_limit`], the rule of the page's guard) and
+    /// `force` is not set, nothing is stored: the answer is `{refused: true, adopted: 0, would_out, would_add, would_hits,
+    /// ...}` with the counts of the unchanged file. `force` is the argument of this one call and is not stored.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::track_learn_adopt`]; a refusal is an answer, not an error.
+    pub fn track_learn_adopt_with(
+        &self,
+        sid: &str,
+        name: &str,
+        from: &str,
+        ids: Option<&[String]>,
+        force: bool,
+    ) -> Result<Value, AppError> {
+        let (target, routed) = self.learn_target(sid, name)?;
+        let (origin, _) = self.learn_target(sid, from)?;
+        if origin == target {
+            return Err(AppError::bad("`from` must be another audio file than `name`"));
+        }
+        let op = self.inner.registry.get_writable(sid)?;
+        resolve_shared(&op);
+        let (mine, theirs) = {
+            let g = lock(&op);
+            (
+                learn_of(&g.track(&target)?.extra).unwrap_or_default(),
+                learn_of(&g.track(&origin)?.extra).unwrap_or_default(),
+            )
+        };
+        // a copy exists when the mark's id, kind and examples are the same (an id can come back for another mark after a flip)
+        let have = |m: &Value| {
+            mine.get("row").and_then(Value::as_array).is_some_and(|r| {
+                r.iter().any(|e| {
+                    e["id"] == m["id"]
+                        && e["from"] == origin.as_str()
+                        && e["kind"] == m["kind"]
+                        && ats_of(e) == ats_of(m)
+                })
+            })
+        };
+        let source: Vec<Value> = marks_of(&theirs).to_vec();
+        if let Some(ids) = ids {
+            for id in ids {
+                if !source.iter().any(|m| m["id"] == id.as_str()) {
+                    return Err(AppError::bad(format!("no mark `{id}` on {origin}")));
+                }
+            }
+        }
+        let picked: Vec<Value> = source
+            .into_iter()
+            .filter(|m| {
+                let id = m["id"].as_str().unwrap_or_default();
+                // a copy whose id and kind still exist here but whose examples changed (a partial Remove Example) is copied again
+                let drifted = mine.get("row").and_then(Value::as_array).is_some_and(|r| {
+                    r.iter()
+                        .any(|e| e["id"] == m["id"] && e["from"] == origin.as_str() && e["kind"] == m["kind"])
+                });
+                (ids.is_none_or(|l| l.iter().any(|x| x == id)) || drifted) && !have(m)
+            })
+            .collect();
+        let was_on = self.learn_pick_runs(sid, &target);
+        let method = mine
+            .get("method")
+            .and_then(Value::as_str)
+            .filter(|m| Recipe::parse(m).is_some())
+            .unwrap_or(METHOD)
+            .to_string();
+        let recipe = Recipe::parse(&method).unwrap_or(Recipe::Patch);
+        let mut entries: Vec<Value> = Vec::new();
+        if !picked.is_empty() {
+            // the audio of `from`, outside the project lock (a decode may take a while)
+            let st = self.track_state(&op, &origin)?;
+            let d = st.audio.clone()?.decode(&self.inner.media, mix_mode(&st.mix))?;
+            for m in &picked {
+                let ats = ats_of(m);
+                let fps = drumspike_core::similarity::candidate_features(&d.samples, d.sr, &ats, recipe);
+                let short = |v: f32| format!("{v}").parse::<f64>().unwrap_or(0.0);
+                let atk: Vec<f64> = ats
+                    .iter()
+                    .map(|&t| (drumspike_core::velocity::attack_ms(&d.samples, t, d.sr) * 1000.0).round() / 1000.0)
+                    .collect();
+                entries.push(json!({
+                    "id": m["id"], "from": origin, "kind": m["kind"],
+                    "fps": fps.iter().map(|f| f.iter().map(|&v| short(v)).collect::<Vec<f64>>()).collect::<Vec<_>>(),
+                    "atk": atk,
+                    "at": ats,
+                }));
+            }
+        }
+        let adopted: usize = entries.iter().map(|e| e["fps"].as_array().map_or(0, Vec::len)).sum();
+        let build = |l: &mut Map<String, Value>| -> Result<(), AppError> {
+            let not_before = counts(l).1 + row_counts(l).1;
+            let mut row: Vec<Value> = l.get("row").and_then(Value::as_array).cloned().unwrap_or_default();
+            // a copy of a mark that the origin has not any more (removed, or changed kind or examples) goes: the rule follows its origin
+            let n0 = row.len();
+            row.retain(|e| {
+                e["from"] != origin.as_str()
+                    || e.get("at").is_none()
+                    || marks_of(&theirs)
+                        .iter()
+                        .any(|m| m["id"] == e["id"] && m["kind"] == e["kind"] && ats_of(m) == ats_of(e))
+            });
+            if entries.is_empty() {
+                if row.len() != n0 {
+                    if row.is_empty() {
+                        l.shift_remove("row");
+                    } else {
+                        l.insert("row".into(), Value::Array(row));
+                    }
+                }
+                return Ok(());
+            }
+            // the last mark wins, as on one file: an older copy of an example that the new copies mark again leaves its entry
+            let fresh: Vec<f64> = entries.iter().flat_map(ats_of).collect();
+            for e in &mut row {
+                let keep: Vec<usize> = ats_of(e)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| e["from"] != origin.as_str() || !fresh.iter().any(|f| (f - **a).abs() < SAME_HIT))
+                    .map(|(i, _)| i)
+                    .collect();
+                let n = e["fps"].as_array().map_or(0, Vec::len);
+                if keep.len() == n || ats_of(e).len() != n {
+                    continue;
+                }
+                for k in ["fps", "atk", "at"] {
+                    if let Some(a) = e[k].as_array() {
+                        e[k] = Value::Array(keep.iter().filter_map(|&i| a.get(i).cloned()).collect());
+                    }
+                }
+            }
+            row.retain(|e| e["fps"].as_array().is_some_and(|a| !a.is_empty()));
+            row.extend(entries.iter().cloned());
+            l.insert("row".into(), Value::Array(row));
+            let (a, b) = (counts(l), row_counts(l));
+            if a.0 + b.0 > MAX_EXAMPLES || a.1 + b.1 > MAX_EXAMPLES {
+                return Err(AppError::bad(format!(
+                    "a track holds at most {MAX_EXAMPLES} examples of each kind: use Forget or remove old examples"
+                )));
+            }
+            l.entry("marks").or_insert(json!([])); // check_learn wants the list, so the undo's learn_set takes the object back
+            l.entry("on").or_insert(json!(false));
+            l.entry("threshold").or_insert(json!(0.5));
+            l.entry("auto").or_insert(json!(true));
+            l.entry("method").or_insert(json!(METHOD));
+            if not_before == 0 && row_counts(l).1 > 0 && l.get("on") != Some(&Value::Bool(true)) {
+                // as the first "not" example of a track turns its filter on (K alone never does)
+                l.insert("on".into(), json!(true));
+                l.insert("auto".into(), json!(true));
+            }
+            Ok(())
+        };
+        // #607: the dry run. The rule of `name` after the copy, built in memory (a cap error stops here, nothing stored)
+        let mut peek = mine.clone();
+        build(&mut peek)?;
+        let before = self.events_of(sid, &target).map_or((0, 0), |e| out_counts(&e));
+        let plan = (was_on || pick_runs(&peek)).then(|| self.learn_refilter_plan(sid, &target, Some(&peek), true));
+        let mut forced = false;
+        // a refusal stores nothing: the answer carries the learn and the counts of the file as it is (an old page prints them)
+        let refusal = |extra: Value| -> Result<Value, AppError> {
+            let learn = {
+                let g = lock(&op);
+                g.learn_store.light(learn_json(&g.track(&target)?.extra))
+            };
+            let mut out = json!({"adopted": 0, "refused": true, "from": origin, "learn": learn, "track": target, "routed": routed});
+            if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            add_out_counts(&mut out, before, before);
+            Ok(out)
+        };
+        match &plan {
+            Some(Ok(p)) => {
+                // the counts of the file as the store leaves it: after the tom bleed step, which can mark and clear hits
+                let after = out_counts(p.marked.as_ref().unwrap_or(&p.merged));
+                let more_out = after.1.saturating_sub(before.1);
+                let more_add = after.0.saturating_sub(before.0);
+                let over = more_out as f64 > guard_limit(before.0.saturating_sub(before.1))
+                    || more_add as f64 > guard_limit(before.0);
+                if over && !force {
+                    return refusal(json!({"would_out": more_out, "would_add": more_add, "would_hits": after.0}));
+                }
+                forced = over;
+            }
+            // the check could not run (no kept detection, an analysis running, audio offline): without `force` nothing is stored
+            Some(Err(e)) if !force => return refusal(json!({"unchecked": true, "reason": e.message})),
+            _ => {}
+        }
+        let ((), learn) = self.learn_edit(sid, &target, build)?;
+        let mut out = json!({"adopted": adopted, "from": origin, "learn": learn, "track": target, "routed": routed});
+        if forced {
+            out["forced"] = json!(true);
+        }
+        match plan {
+            Some(Ok(p)) => match self.learn_refilter_store(sid, &target, &p.merged) {
+                Ok(r) => {
+                    let after = r["events"].as_array().map_or(before, |e| out_counts(e));
+                    add_out_counts(&mut out, before, after);
+                    out["filter"] = r;
+                }
+                Err(e) => {
+                    add_out_counts(&mut out, before, before);
+                    out["filter_error"] = json!(e.message);
+                }
+            },
+            Some(Err(e)) => {
+                add_out_counts(&mut out, before, before);
+                out["filter_error"] = json!(e.message);
+            }
+            None => add_out_counts(&mut out, before, before),
+        }
+        Ok(out)
+    }
+
+    /// #610: [`Service::tracks_get`] with the FULL `learn.row` entries (the vectors). For a caller that keeps an answer beyond one
+    /// life of the service, such as the plugin's document archive: a light entry names a store that a new service does not
+    /// have. Not a command, so the page and the agent API cannot reach it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::tracks_get`].
+    pub fn tracks_get_full(&self, sid: &str) -> Result<Value, AppError> {
+        let mut all = self.tracks_get(sid)?;
+        let op = self.inner.registry.get(sid)?;
+        let g = lock(&op);
+        if let Some(tracks) = all.get_mut("tracks").and_then(Value::as_object_mut) {
+            for t in tracks.values_mut() {
+                if let Some(l) = t.get_mut("learn").filter(|l| l.get("row").is_some()) {
+                    *l = g.learn_store.expand(l)?;
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// #610: `(entries, JSON bytes)` of the full `learn.row` entries that the open project `sid` keeps behind the light ones
+    /// ([`crate::learn_wire`]); a measure for the tests and the notes.
+    ///
+    /// # Errors
+    ///
+    /// A 404 `AppError` for an unknown project.
+    pub fn learn_store_size(&self, sid: &str) -> Result<(usize, usize), AppError> {
+        let op = self.inner.registry.get(sid)?;
+        let g = lock(&op);
+        Ok(g.learn_store.size())
     }
 
     /// `track_learn_set {sid, name, learn}`: store the whole `learn` object (`null` removes the key): the undo and redo of a step. Checked by [`check_learn`]. Answers
@@ -1282,8 +1643,19 @@ impl Service {
         let new = match learn {
             Value::Null => Map::new(),
             Value::Object(m) => {
-                check_learn(m)?;
-                m.clone()
+                // #610: a light `row` entry (the page's undo) is swapped for the stored one before the checks
+                let full = if m.contains_key("row") {
+                    let op = self.inner.registry.get(sid)?;
+                    let g = lock(&op);
+                    g.learn_store.expand(learn)?
+                } else {
+                    learn.clone()
+                };
+                let Value::Object(m) = full else {
+                    unreachable!("an object expands to an object")
+                };
+                check_learn(&m)?;
+                m
             }
             _ => return Err(AppError::bad("`learn` must be an object or null")),
         };
@@ -1331,6 +1703,9 @@ fn add_out_counts(out: &mut Value, before: (usize, usize), after: (usize, usize)
     out["learn_out_after"] = json!(after.1);
     out["hits"] = json!(after.0);
     out["hits_before"] = json!(before.0);
+    // #607: the limit of the guard for this step, so the page asks by the service's number
+    out["guard_limit"] = json!(guard_limit(before.0.saturating_sub(before.1)));
+    out["guard_limit_adds"] = json!(guard_limit(before.0));
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, AppError> {
@@ -1350,7 +1725,7 @@ fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>, AppError> {
 }
 
 /// R3: the handlers of [`LEARN_COMMANDS`] for [`crate::call::run`].
-pub(crate) const HANDLERS: [crate::call::Route; 7] = crate::call::routes(LEARN_COMMANDS, |s, _, cmd, args| {
+pub(crate) const HANDLERS: [crate::call::Route; 8] = crate::call::routes(LEARN_COMMANDS, |s, _, cmd, args| {
     crate::call::json_reply(cmd, dispatch(s, cmd, args))
 });
 
@@ -1390,6 +1765,27 @@ pub fn dispatch(svc: &Service, cmd: &str, args: &Value) -> Option<Result<Value, 
             "track_learn_flip" => svc.track_learn_flip(sid, name, arg_str(args, "id")?),
             "track_learn_forget" => svc.track_learn_forget(sid, name),
             "track_learn_scores" => svc.track_learn_scores(sid, name),
+            "track_learn_adopt" => {
+                let ids = match args.get("ids") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(a)) => Some(
+                        a.iter()
+                            .map(|v| {
+                                v.as_str()
+                                    .map(str::to_string)
+                                    .ok_or_else(|| AppError::bad("wrong argument `ids` (list of strings)"))
+                            })
+                            .collect::<Result<Vec<String>, AppError>>()?,
+                    ),
+                    Some(_) => return Err(AppError::bad("wrong argument `ids` (list of strings)")),
+                };
+                let force = match args.get("force") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(AppError::bad("wrong argument `force` (boolean)")),
+                };
+                svc.track_learn_adopt_with(sid, name, arg_str(args, "from")?, ids.as_deref(), force)
+            }
             "track_learn_set" => svc.track_learn_set_events(
                 sid,
                 name,

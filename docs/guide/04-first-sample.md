@@ -16,7 +16,7 @@ its analysis until a new analysis. Today that is placement rule version 10.
    takes you to the doubtful ones first.
 
 Nothing to adjust here in the normal case. The sample-exact position is the default, not an
-option you have to find. If a hit should sit elsewhere, the Inspector's Hitpoint shift moves
+option you have to find. If a hit should sit elsewhere, the Inspector's Shift all hits (in the fold Advanced) moves
 it: the shift is a number of samples (positive = later, negative = earlier) that moves the
 current hits of the track at once and is stored for the next analysis.
 

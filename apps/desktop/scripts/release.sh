@@ -18,6 +18,13 @@
 # --draft (P4-41, with --publish or --publish-only): the release is created as a draft, visible only to collaborators;
 #   the owner publishes it in GitHub. A tag that already exists on origin at HEAD (the tag that started the
 #   release workflow) is then not an error; a tag at another commit still is.
+# #511: after the app files, the DAW plugin installer (one signed and notarized .pkg, next to the
+# app) is built by tools/release/build_plugin_pkg.sh and goes into SHA256SUMS and the release. It needs
+# DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)" as well. The app release
+# does not depend on it: the app files are built and checked first, and a failing plugin build or
+# check prints a WARNING and the release goes on without the .pkg. ONE SWITCH turns the plugin off:
+# DRUMSPIKE_PLUGIN_PKG=off (also 0, no, false). Without the installer identity the plugin step is skipped.
+# DRUMSPIKE_PLUGIN_PKG_DIR moves the folder of the package (default target/plugin-pkg).
 # Agents run only --dry-run.
 set -eu
 
@@ -63,6 +70,15 @@ version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' apps/desktop/src-tauri/ta
 tag="v$version"
 log=${DRUMSPIKE_RELEASE_LOG:-$root/target/release-notary.log}
 out="$root/target/release-$version"
+# #511: the plugin installer package (the switch is DRUMSPIKE_PLUGIN_PKG=off)
+inst=${DRUMSPIKE_INSTALLER_IDENTITY:-}
+pkg_dir=${DRUMSPIKE_PLUGIN_PKG_DIR:-$root/target/plugin-pkg}
+pkg_asset="Drum-Spike-Plugin_${version}.pkg"
+pkg="$pkg_dir/$pkg_asset"
+pkg_tool=tools/release/build_plugin_pkg.sh
+pkg_check=tools/release/check_plugin_pkg.sh
+plugin_on() { case "${DRUMSPIKE_PLUGIN_PKG:-on}" in off|0|no|false) return 1 ;; *) return 0 ;; esac; }
+include_pkg=0
 
 # The triple and the file suffix of an architecture (the names of build-dmg.sh).
 triple() { if [ "$1" = x86_64 ]; then echo x86_64-apple-darwin; else echo aarch64-apple-darwin; fi; }
@@ -250,6 +266,24 @@ if [ "$build" = 1 ]; then
   done
 fi
 
+# #511: the plugin package, after all app files are built, notarized and checked. A failure here is a
+# WARNING: the app release is complete without the package.
+if [ "$build" = 1 ]; then
+  if ! plugin_on; then
+    echo "== plugin package: off (DRUMSPIKE_PLUGIN_PKG=${DRUMSPIKE_PLUGIN_PKG:-}); the release has the app files only"
+  elif [ -z "$inst" ]; then
+    echo "== plugin package: skipped (DRUMSPIKE_INSTALLER_IDENTITY is not set); the release has the app files only"
+  else
+    echo "== plugin package (after the app files; a failure here never fails the app release)"
+    if [ "$dry" = 1 ]; then
+      "$pkg_tool" --dry-run --build --out "$pkg_dir" || echo "WARNING: the dry run of the plugin package failed"
+    elif ! "$pkg_tool" --build --out "$pkg_dir"; then
+      echo "WARNING: the plugin package failed; the release goes on with the app files only (see the output above)" >&2
+      rm -f "$pkg"
+    fi
+  fi
+fi
+
 if [ "$publish" = 0 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN done. Nothing was built, signed or sent."
@@ -271,6 +305,21 @@ if [ "$build" = 0 ]; then
     step spctl -a -t open --context context:primary-signature -v "$dmg"
   done
 fi
+# #511: the plugin package joins the release only when it is there and passes the strict check
+# (checksum is checked after the upload, on the draft). Else the release has the app files only.
+if ! plugin_on; then
+  echo "plugin package: off (DRUMSPIKE_PLUGIN_PKG)"
+elif [ "$dry" = 1 ]; then
+  if [ -n "$inst" ]; then include_pkg=1; echo "DRY-RUN plugin package: $pkg_asset would be checked and included"; fi
+elif [ -f "$pkg" ]; then
+  if "$pkg_check" --version "$version" "$pkg"; then
+    include_pkg=1
+  else
+    echo "WARNING: the plugin package fails its check: it is NOT in this release (the app files are)" >&2
+  fi
+else
+  echo "plugin package: none at $pkg; the release has the app files only"
+fi
 sums=""
 for a in $archs; do
   dmg=$(dmg_of "$a")
@@ -282,6 +331,11 @@ for a in $archs; do
   sums="$sums$h  $(asset_of "$a")
 "
 done
+if [ "$include_pkg" = 1 ]; then
+  if [ -f "$pkg" ]; then h=$(shasum -a 256 "$pkg" | cut -d' ' -f1); else h="(made by the build above)"; fi
+  sums="$sums$h  $pkg_asset
+"
+fi
 
 notes_text() {
   echo "Drum Spike $version for macOS."
@@ -297,6 +351,10 @@ notes_text() {
       echo "- \`$(asset_of "$a")\`: Apple silicon Macs (M1 and newer)."
     fi
   done
+  echo
+  if [ "$include_pkg" = 1 ]; then
+    echo "- \`$pkg_asset\`: the plugin installer (VST3 for DAWs, universal). It installs one file, the plugin, in /Library/Audio/Plug-Ins/VST3. The app works without it."
+  fi
   echo
   echo "The files are signed with a Developer ID and notarized by Apple. Check a download with \`shasum -a 256 -c SHA256SUMS\`."
   echo
@@ -329,7 +387,9 @@ else
   rm -rf "$out"
   mkdir -p "$out"
   for a in $archs; do cp "$(dmg_of "$a")" "$out/$(asset_of "$a")"; done
-  (cd "$out" && for a in $archs; do shasum -a 256 "$(asset_of "$a")"; done > SHA256SUMS)
+  if [ "$include_pkg" = 1 ]; then cp "$pkg" "$out/$pkg_asset"; fi
+  (cd "$out" && { for a in $archs; do shasum -a 256 "$(asset_of "$a")"; done; \
+    if [ "$include_pkg" = 1 ]; then shasum -a 256 "$pkg_asset"; fi; } > SHA256SUMS)
   notes_text > "$out/notes.md"
   echo "assets in $out:"
   cat "$out/SHA256SUMS"
@@ -338,6 +398,7 @@ fi
 # the asset paths as the positional parameters (the argument parsing is done)
 set --
 for a in $archs; do set -- "$@" "$out/$(asset_of "$a")"; done
+if [ "$include_pkg" = 1 ]; then set -- "$@" "$out/$pkg_asset"; fi
 if [ "$replace" = 1 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN would run (only when the release or tag exists): gh release delete $tag --repo $repo --yes --cleanup-tag"
@@ -351,6 +412,32 @@ draftflag=""
 # shellcheck disable=SC2086
 step gh release create "$tag" "$@" "$out/SHA256SUMS" --repo "$repo" --target "$(git rev-parse HEAD)" \
   --title "Drum Spike $version" --notes-file "$out/notes.md" $draftflag
+# #511: the package as downloaded from the draft: checksum, signature, staple, version. A failure is a
+# WARNING with the way out; the app release is not touched.
+draft_check_pkg() {
+  _id=$(gh api "repos/$repo/releases" --paginate --jq ".[] | select(.tag_name==\"$tag\") | .assets[] | select(.name==\"$pkg_asset\") | .id" | head -n 1)
+  _sid=$(gh api "repos/$repo/releases" --paginate --jq ".[] | select(.tag_name==\"$tag\") | .assets[] | select(.name==\"SHA256SUMS\") | .id" | head -n 1)
+  [ -n "$_id" ] && [ -n "$_sid" ] || { echo "the draft has no $pkg_asset or SHA256SUMS asset" >&2; return 1; }
+  _d=$(mktemp -d)
+  gh api "repos/$repo/releases/assets/$_id" -H "Accept: application/octet-stream" > "$_d/$pkg_asset" || return 1
+  gh api "repos/$repo/releases/assets/$_sid" -H "Accept: application/octet-stream" > "$_d/SHA256SUMS" || return 1
+  "$pkg_check" --version "$version" --sums "$_d/SHA256SUMS" "$_d/$pkg_asset"
+  _rc=$?
+  rm -rf "$_d"
+  return $_rc
+}
+if [ "$include_pkg" = 1 ]; then
+  if [ "$dry" = 1 ]; then
+    echo "DRY-RUN would check the draft: download $pkg_asset and SHA256SUMS of the draft; $pkg_check --version $version --sums SHA256SUMS $pkg_asset"
+  elif [ "$draft" = 1 ]; then
+    echo "== check the plugin package as downloaded from the draft"
+    if ! draft_check_pkg; then
+      echo "WARNING: the plugin package of the draft FAILS its check. Delete it before you publish: gh release delete-asset $tag $pkg_asset --repo $repo (and its line in SHA256SUMS). The app files are not affected." >&2
+    fi
+  else
+    echo "plugin package: not downloaded for a check (only a draft is checked after the upload)"
+  fi
+fi
 if [ "$dry" = 1 ]; then
   echo "DRY-RUN done. Nothing was built, signed, sent or published."
 else

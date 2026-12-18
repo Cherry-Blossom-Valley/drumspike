@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use crate::Service;
 use crate::error::AppError;
 use crate::media::mix_mode;
-use crate::policy::{Mark, mark};
+use crate::policy::{Mark, clear, is_marked, mark};
 use crate::registry::lock;
 
 /// The pad on both sides of the range (concept rule 1).
@@ -185,6 +185,58 @@ impl Service {
         let n_old = inside_old.len();
         let n_new = picked.len();
 
+        // #610: a file that holds copies of Learn marks (host mode) is judged by the normal Learn pick too: rule 5 reads
+        // example TIMES only, the copies are vectors. The plan of the pick runs over the hits about to be stored and is
+        // never stored: only the `filtered` flag of a new, not edited hit of the range is taken from it. A hit with no
+        // pick hit stays as rule 5 left it and is counted as unjudged. Nothing outside the range, no edited hit and no hit
+        // count changes. Without copies none of this runs.
+        let judged = {
+            let learn = lock(&op)
+                .track(name)
+                .ok()
+                .and_then(|tr| crate::learn::learn_of(&tr.extra));
+            learn
+                .filter(|l| {
+                    let (a, b) = crate::learn::row_counts(l);
+                    a + b > 0 && crate::learn::pick_runs(l)
+                })
+                .map(|_| {
+                    let mut all: Vec<Value> = outside.clone();
+                    all.extend(picked.iter().cloned());
+                    all.sort_by(|x, y| {
+                        let t = |e: &Value| e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+                        t(x).total_cmp(&t(y))
+                    });
+                    // the store guard of this call is held: the plan must not wait for it
+                    let plan = self.learn_refilter_plan_on(sid, name, None, false, Some(&all)).ok();
+                    let (mut judged, mut out, mut unjudged) = (0usize, 0usize, 0usize);
+                    for e in picked.iter_mut().filter_map(Value::as_object_mut) {
+                        if crate::edit::is_kept(e) {
+                            continue;
+                        }
+                        let t = e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+                        let hit = plan.as_ref().and_then(|p| {
+                            p.merged
+                                .iter()
+                                .find(|m| m.get("t").and_then(Value::as_f64).is_some_and(|x| (x - t).abs() < 1e-6))
+                        });
+                        match hit {
+                            Some(m) if is_marked(m, Mark::Filtered) => {
+                                mark(e, Mark::Filtered);
+                                judged += 1;
+                                out += 1;
+                            }
+                            Some(_) => {
+                                clear(e, Mark::Filtered);
+                                judged += 1;
+                            }
+                            None => unjudged += 1,
+                        }
+                    }
+                    (judged, out, unjudged)
+                })
+        };
+
         // the loudness cut of the track marks the new hits like a whole-track run (P4-3)
         let cut = lock(&op)
             .track(name)
@@ -227,6 +279,11 @@ impl Service {
             "info": format!("{name}: re-analyzed {} to {} s, {n_old} hits replaced by {n_new}",
                 fmt_s(t0), fmt_s(t1)),
         });
+        if let Some((judged, out_n, unjudged)) = judged {
+            out["judged"] = json!(judged);
+            out["out"] = json!(out_n);
+            out["unjudged"] = json!(unjudged);
+        }
         if !rows.is_empty() {
             out["followers"] = Value::Array(crate::follow::refreshed_names(&rows));
         }

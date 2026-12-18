@@ -31,7 +31,7 @@ function showProgress(pct, text, cancelable) {   // pct 0..100, or -1 = indeterm
   // 0% determinate is invisible — animate until there is real progress to show
   bar.classList.toggle("indeterminate", pct <= 0);
   if (pct > 0) bar.style.width = pct + "%";
-  NOTE.base = text || "";
+  NOTE.base = trackText(text || "");   // #575
   $("#progressText").textContent = NOTE.base + (NOTE.until > Date.now() ? ` · ${NOTE.text}` : "");
 }
 const NOTE = { base: "", text: "", until: 0 };   // a refusal while a job runs: the status message is hidden then, so the progress text carries it for a few seconds
@@ -50,9 +50,15 @@ function copyProgress(label) {
   };
 }
 function setAnalysisButtons(disabled) {
-  $("#analyzeAllBtn").disabled = disabled;
+  if (typeof hostEmptyRefresh === "function") hostEmptyRefresh();   // #539: the empty state of host mode says that the analysis runs
+  const ab = $("#analyzeAllBtn");
+  if (disabled && !ab.disabled) ab.dataset.title = ab.title;   // #688: a disabled toolbar button says why in its title
+  ab.disabled = disabled;
+  if (disabled) ab.title = "Analyze All: an analysis is running. Wait for it, or stop it with Cancel in the status bar.";
+  else if (ab.dataset.title) ab.title = ab.dataset.title;
   $("#analyzeAllBtn").classList.toggle("running", disabled);   // 0.9.3: the accent colour while an analysis runs
   document.querySelectorAll(".bReanalyze").forEach(b => b.disabled = disabled);
+  if (typeof hostStateRefresh === "function") hostStateRefresh();   // #744
   const rm = document.querySelector("#ctxMenu [data-act=reanalyze]"); if (rm) rm.disabled = disabled;
 }
 
@@ -67,8 +73,8 @@ let pendingRASel = null;   // the range of a Re-analyze Selection waiting for th
 function reanalyzeSelected() {
   if (!needProject()) return;
   const s = LN.sel && LN.sel.t1 > LN.sel.t0 ? LN.sel : null;
-  if (!s) { setMsg("no range selected: drag a wave lane first"); return; }
-  if (analysisRunning) { setMsg("analysis already running — wait for it to finish"); return; }
+  if (!s) { setMsg("No range selected"); return; }
+  if (analysisRunning) { setMsg("Analysis is already running"); return; }
   if (followerLocked(s.track)) return;
   shSerial(async () => {
     if (hasPendingWrite(s.track)) await settleEvents(s.track);
@@ -78,13 +84,13 @@ function reanalyzeSelected() {
       const stored = Array.isArray(r) ? r : (r && r.events) || [];
       inside = stored.filter(e => e.t >= s.t0 - 1e-9 && e.t <= s.t1 + 1e-9).length;
       kept = stored.filter(e => e.t >= s.t0 - 1e-9 && e.t <= s.t1 + 1e-9 && isKept(e)).length;
-    } catch (e) { setMsg(`re-analyze: ${errText(e)}`, "error"); return; }
-    if (!inside) { setMsg(`no hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return; }
+    } catch (e) { setMsg(`Re-analyze: ${errText(e)}`, "error"); return; }
+    if (!inside) { setMsg(`No hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return; }
     if (kept) {   // rule 4: the Keep dialog opens only when edited hits are in the range, and names the range
       $("#reanalyzeMsg").innerHTML = "";
       const p = $("#reanalyzeMsg");
       p.appendChild(document.createTextNode(
-        `Re-analyzing ${s.track} from ${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s: ` +
+        `Re-analyzing ${trackLabel(s.track)} from ${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s: ` +
         `${inside} ${inside === 1 ? "hit" : "hits"} in the range, ${kept} edited.`));
       $("#reanalyzeModal").classList.remove("hidden");
       pendingRASel = { track: s.track, t0: s.t0, t1: s.t1 };
@@ -98,7 +104,7 @@ async function runReanalyzeSelection(s, keep) {
   const name = s.track;
   try {
     const before = (S.events[name] || []).map(e => ({ ...e }));   // the page's copy with ids: the undo step's before
-    setMsg("re-analyzing the range…");
+    setMsg("Re-analyzing the range…");
     const r = await B.reanalyzeSelection(S.sid, name, s.t0, s.t1, !!keep);
     const old = S.events[name] || [];
     S.events[name] = adoptHits(r.events, old, [], []);
@@ -108,10 +114,11 @@ async function runReanalyzeSelection(s, keep) {
       before: { events: before }, after: { events: (S.events[name] || []).map(e => ({ ...e })) } });
     setDirtyState(true);   // the service stored the merged hits
     invalidateHits(name); refreshCounts(name); updateStatus();
-    setMsg(r.info);   // rule 7: the track, the range and "N hits replaced by M"
+    const outText = r.out > 0 ? `. ${r.out} of ${r.judged} new ${r.judged === 1 ? "hit is" : "hits are"} out by the Learn marks of this audio file` : "", lateText = r.unjudged > 0 ? `${r.out > 0 ? " and " : ". "}${r.unjudged} new ${r.unjudged === 1 ? "hit" : "hits"} in the range ${r.unjudged === 1 ? "was" : "were"} not judged by the copies of this audio file` : "", late = outText + lateText;   // #610: the copies judge the new hits of the range; the service counts `judged`, `out` and `unjudged` (none without copies: no DAW track, no host mode)
+    setMsg(r.info + late);   // rule 7: the track, the range and "N hits replaced by M"
     reloadFollowers(Array.isArray(r.followers) ? r.followers : followersOf(name));
     if (INS.name === name) syncInspector(true);
-  } catch (e) { setMsg(`re-analyze failed: ${errText(e)}`, "error"); }
+  } catch (e) { setMsg(`Re-analyze failed: ${errText(e)}`, "error"); }
 }
 function raApplyOp(op, reverse) {   // applyOp: the undo and redo of a Re-analyze Selection (before/after, like a re-pick)
   const st = reverse ? op.before : op.after;
@@ -124,37 +131,61 @@ function raApplyOp(op, reverse) {   // applyOp: the undo and redo of a Re-analyz
 /* ---------------- analysis ---------------- */
 let pollTimer = null;
 let analysisRunning = false;
+const HOST_ANALYSED = new Set();   // #744: tracks whose analysis this page saw finish (the project file does not say "analysed with no hits")
+/* #744: the state of the Analyze All button as an icon (host mode only): busy while a job runs, done when every track has hits or a finished run,
+   else idle. The reason is the tooltip; the badge is style.css (data-state). */
+function hostAnalyzeIcon() {
+  const ab = document.getElementById("analyzeAllBtn");
+  if (!ab || !hostMode()) { if (ab && ab.dataset.state) { delete ab.dataset.state; if (ab.dataset.base) ab.title = ab.dataset.base; } return; }
+  if (!ab.dataset.base) ab.dataset.base = ab.title;
+  const st = analysisRunning ? "busy" : S.order.length && S.order.every(n => hostLaneState(n) === "ready" || hostLaneState(n) === "empty") ? "done" : "idle";
+  ab.dataset.state = st;
+  ab.title = st === "busy" ? "Analyze All: an analysis is running. Wait for it, or stop it with Cancel in the status bar."
+    : st === "done" ? `${ab.dataset.base} (every track is analysed; a press detects the hits again)` : `${ab.dataset.base} (not every track is analysed yet)`;
+}
 let pendingKeep = false;   // B4, P4-9: the analysis keeps the edited hits (the service merges them); only for the message
 function startAnalysisGo(tracks) {
-  if (!S.order.length) { setMsg("no tracks"); return; }
-  if (analysisRunning) { setMsg("analysis already running — wait for it to finish"); return; }
+  if (!S.order.length) { setMsg("No tracks"); return; }
+  if (analysisRunning) { setMsg("Analysis is already running"); return; }
   const list = tracks || S.order;
   const withEvents = list.filter(n => (S.events[n]||[]).length > 0);
   if (withEvents.length) {
     const keptTotal = withEvents.reduce((a,n) => a + (S.events[n]||[]).filter(isKept).length, 0);
     if (keptTotal === 0) {
       askConfirm({ title: "Re-analyze",
-        msg: `Re-analyzing ${withEvents.length} track(s) overwrites their events (a backup is kept). Continue?`,
-        buttons: [{ act: "go", label: "Re-analyze", cls: "primary" }, { act: "cancel", label: "Cancel" }] })
-        .then(a => { if (a === "go") runAnalysis(list, false); else setMsg("re-analyze cancelled"); });
+        msg: `Re-analyzing ${withEvents.length} track(s) overwrites their hits (a backup is kept). Continue?`,
+        buttons: [{ act: "cancel", label: "Cancel" }, { act: "go", label: "Re-analyze", cls: "primary" }] })
+        .then(a => { if (a === "go") runAnalysis(list, false); else setMsg("Re-analyze cancelled"); });
     } else {
       $("#reanalyzeMsg").innerHTML = "";
       const p = $("#reanalyzeMsg");
       p.appendChild(document.createTextNode(
         `Re-analyzing ${withEvents.length} track(s): ` +
-        withEvents.map(n => `${n} (${(S.events[n]||[]).filter(isKept).length} edited)`).join(", ") + "."));
+        withEvents.map(n => `${HT.on() ? lnFileText(n) : trackLabel(n)} (${(S.events[n]||[]).filter(isKept).length} edited)`).join(", ") + "."));
       $("#reanalyzeModal").classList.remove("hidden");
       pendingRA = list;   // runAnalysis is called by the modal buttons
     }
   } else runAnalysis(list, false);
 }
 let pendingRA = null;
+/* #539: in host mode the plugin analyses the tracks without a request of this page (a page job of the service, since
+   #538). When one runs, show it like a run of the page: the progress bar, the buttons and the empty state say so, and the
+   hits load when it is done. One quiet read of the job state every 2 s; with the mode off nothing calls it. */
+async function hostWatchAnalysis() {
+  if (!hostMode() || !S.sid || analysisRunning) return;
+  let st;
+  try { st = await B.job(S.sid); } catch (e) { return; }
+  if (!st || (st.state !== "running" && st.state !== "queued") || analysisRunning) return;
+  analysisRunning = true; setAnalysisButtons(true);
+  showProgress(0, "analysis is running…");
+  pollJob();
+}
 function runAnalysis(list, keepManual) {
   $("#reanalyzeModal").classList.add("hidden");
   pendingKeep = !!keepManual && list.some(n => (S.events[n]||[]).some(isKept));
   const params = {};
   for (const n of list) params[n] = S.tracks[n].params || defaultParams(S.tracks[n].role);
-  setMsg("analysis queued…");
+  setMsg("Analysis queued…");
   analysisRunning = true; setAnalysisButtons(true);
   showProgress(0, "queued…");
   flushEvents().then(() => B.analyze(S.sid, list, params, !!keepManual))   // P4-9: the service holds the edits, keep_edited merges them
@@ -173,11 +204,13 @@ function pollJob() {
       const cur = names.find(n => (st.tracks[n].state||"") === "running");
       const stage = cur ? (st.tracks[cur].stage || "analyzing") : st.state;
       showProgress(Math.round(100*(done+failed)/total),
-        `Analyzing ${done+failed}/${total}` + (cur ? ` — ${cur}: ${stage}` : "") + (failed ? ` (${failed} failed)` : ""));
+        `Analyzing ${done+failed}/${total}` + (cur ? ` — ${trackLabel(cur)}: ${stage}` : "") + (failed ? ` (${failed} failed)` : ""));
       pollTimer = setTimeout(pollJob, 800);
       return;
     }
-    analysisRunning = false; setAnalysisButtons(false);
+    analysisRunning = false;
+    if (st.state === "done") for (const n of Object.keys(st.tracks || {})) if ((st.tracks[n].state || "") === "done") HOST_ANALYSED.add(n);   // #744: a track that the job finished: no hits then means none found
+    setAnalysisButtons(false);
     if (st.state === "done") {
       showDetector(st.tracks, st.bleed);
       const bad = failedTracks(st.tracks), total = Object.keys(st.tracks || {}).length;
@@ -185,10 +218,10 @@ function pollJob() {
       showProgress(100, bad.length ? `analysis done: ${bad.length} of ${total} failed` : "analysis done");
       setTimeout(hideProgress, bad.length ? 8000 : 1500);
       loadEventsOnly().then(() => refreshTrackMeta()).then(() => {   // P3-18: the params the retry changed, the follows
-        if (kept) setMsgBg("analysis done — edited hits kept");
+        if (kept) setMsgBg("Analysis done — edited hits kept");
         markTrackErrors(st.tracks);
         const weak = weakSignals(st.tracks);   // P3-18: "weak signal: sensitivity raised to ..." or "no hits found"
-        if (bad.length) { setMsgBg(`analysis: ${bad.length} of ${total} tracks failed (${bad[0][0]}: ${bad[0][1]})`, "error"); setMsgDetail(bad[0][2]); }
+        if (bad.length) { setMsgBg(`Analysis: ${bad.length} of ${total} tracks failed (${trackLabel(bad[0][0])}: ${bad[0][1]})`, "error"); setMsgDetail(bad[0][2]); }
         else if (weak.length) { setMsgBg(weak.map(w => w[1]).join("; ")); setMsgDetail(weak.map(w => w[1]).join("\n")); }
       });
     } else hideProgress();   // idle: nothing to show
@@ -210,8 +243,9 @@ function showDetector(tracks, bleed) {
   const runs = Object.values(tracks || {}).filter(t => t.state === "done" && t.detector);
   const bad = failedTracks(tracks);
   const parts = [];
+  let names = [];
   if (runs.length) {
-    const names = [...new Set(runs.map(t => detectorLabel(t.detector) + (t.chain ? ` (${t.chain})` : "")))];
+    names = [...new Set(runs.map(t => detectorLabel(t.detector) + (t.chain ? ` (${t.chain})` : "")))];
     parts.push(`detector: ${names.join(", ")}`);
   }
   const notes = [...new Set(runs.map(t => t.note).filter(Boolean))];
@@ -223,10 +257,13 @@ function showDetector(tracks, bleed) {
                         : `tom bleed rule off: ${bleed.reason}`);   // P4-14: the analysis says why
   }
   if (!parts.length) return;
-  el.textContent = parts.join(" · ");
+  // #688: the status bar shows a short state (the detector, or "N failed"); the sentence is the tooltip
+  const brief = bad.length ? `${bad.length} failed` : (names.length ? names.join(", ") : (bleed && bleed.rule ? (bleed.on ? "bleed rule" : "bleed rule off") : "")) + (notes.length ? " ⚠" : "");
+  el.textContent = brief;
   el.classList.toggle("warn", notes.length > 0);
   el.classList.toggle("err", bad.length > 0);
-  el.title = bad.length ? bad.map(([n, m, d]) => `${n}: ${m}` + (d ? `\n  (${d})` : "")).join("\n") : notes.join("\n");
+  const detail = bad.length ? bad.map(([n, m, d]) => `${trackLabel(n)}: ${m}` + (d ? `\n  (${d})` : "")).join("\n") : notes.join("\n");
+  el.title = parts.join("\n") + (detail ? "\n" + detail : "");
 }
 function markTrackErrors(tracks) {   // a red mark and the message in the header of each failed track
   document.querySelectorAll(".track").forEach(row => {

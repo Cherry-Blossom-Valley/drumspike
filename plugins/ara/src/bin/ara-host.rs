@@ -8,11 +8,88 @@
 //! ara-host <bundle> regions  --file <wav> --region <a>,<d>,<p>... the regions fixture
 //!                             [--update-region <i>:<a>,<d>,<p>] [--destroy-region <i>]
 //! ara-host <bundle> store    --files <wav>... --archive <file>    store the ARA archive
+//! ara-host <bundle> store-old / restore-old   the same with the older document calls (#662)
 //! ara-host <bundle> restore  --archive <file> --files <wav>...    restore in a NEW process
 //! ara-host <bundle> restore  ... --no-persistent-id               sources without a persistent ID
 //! ara-host <bundle> blocks   --files <wav>... [--frames N]        the audio-thread check
 //! ara-host <bundle> tables                                        the interface-table walk
+//! ara-host <bundle> version                                       the version of the ARA factory and of the CLAP descriptor
+//! ara-host <bundle> state                                         save and load the plugin state (M1b4)
+//! ara-host <bundle> grow     --files <wav>... [--batch N] [--destroy I]
+//!                             the sources arrive in batches of N: each batch is added,
+//!                             analysed and waited for before the next one; then source I
+//!                             (an index) is destroyed (M1b1: one service and one project
+//!                             for the whole document)
+//!                             [--gap-ms G]: no wait between the batches, G ms between the
+//!                             requests, one wait for all at the end (a DAW sets the plugin
+//!                             on one track after the other)
+//! ara-host <bundle> close-busy --files synth:<secs>... [--lead-ms N]  destroy the controller
+//!                             while its analysis runs; prints the time of the destroy call
+//! ara-host <bundle> docs     --files <wav>... --files2 <wav>...   two document controllers
+//!                             in one process: the first document works, then the second
+//! ara-host <bundle> editor ... --transport script|loop|null|none|deactivate   the host transport (M1b5):
+//!                             `script`: stop at 2.5 s, play, stop, locate, play, locate while
+//!                             playing, stop, locate before and after the region; `loop`: play
+//!                             from 0 and wrap every 2.5 s; `null`: process calls with no
+//!                             transport; `none`: no process call at all. The thread of the
+//!                             process calls starts when the page has booted and prints the row
+//!                             `transport_script` (the host's own truth, on the wall clock).
+//!                             `deactivate`: plays 2 s, then deactivates the plugin with no stopped
+//!                             process call (the segments end with a stopped one at that time).
+//!                             `--regions-all a,d,p`: every source gets this one region.
+//! ara-host busy-user [--seconds N]   (#670) the helper of the busy-user gate mode: a regular app with its own small
+//!                             window that is the active app and the key window, held in front until the
+//!                             gate ends it (or N seconds, default 3600); no bundle, no plugin
+//! ara-host <bundle> editor ... --host-activate   (#670) the old way, for the self-test of the focus check only: the
+//!                             test window becomes the key window and the host the active app
+//! ara-host <bundle> render   --file <wav> --region <a>,<d>,<p>... [--frames N] [--out-channels N]
+//!                             the playback renderer (#640): one instance with the playback renderer role plays the
+//!                             clips at the song position; the output is compared with the source audio sample by
+//!                             sample; a second instance without the role passes its input through
 //! ```
+//!
+//! Options of the modes that request an analysis (M1b4, the finding from LUNA):
+//! `--no-request`: the host enables the samples access and never calls
+//! `requestAudioSourceContentAnalysis`; `--request-order read-first|request-first`: the
+//! request comes after the audio was read and analysed, or 300 ms before the audio;
+//! `--slow-read <k>:<ms>`: the audio of source k comes ms later than the audio of the others;
+//! `--cancel-read <phase>`: the host turns the access off 100 ms after it turned it on in that
+//! phase; `grow ... --update-content <k>:<wav>`: after the analysis the host replaces the samples
+//! of source k and sends `updateAudioSourceContent` (`--update-add <wav>`: with the access of
+//! the source off, and a new source analysed before the access is on again;
+//! `--update-twice`: a second update at once; `--update-fail-reads <n>`: the first n reads of the
+//! new audio fail); `--add-late <wav>`: a source is added at the end and the host waits for all; `grow ... --linger-ms <n>`: the host keeps
+//! pumping for n ms at the end;
+//! `restore ... --enable-access`: after the restore the host enables the samples access of
+//! every source (no request) and waits 3 s. `--fail-reads <k>:<n>` (#586): the first n reads of source k fail;
+//! `--reread <k>`: after 1.5 s the host turns the samples access of source k off and on again (a good read follows).
+//! `restore-readd --files ... --archive <file> --readd <k>` (#586): after the restore the host destroys source k
+//! before any audio was read and adds the same file again in the same document; the access of the others is turned on.
+//!
+//! `restore-live --files <wav>... --pids <id>... --archive <file> --live <n> --out-pre <file> --out-post <file>
+//! [--filter <archive id>... --doc-data --no-edit]` (#686): the first n sources are added and analysed, the host waits for the
+//! hand edits of the plugin (`DS_ARA_SCENARIO=hand-edit`) and stores the archive (`--out-pre`); the other sources are
+//! added, the archive of `--archive` is restored with the filter (none: a NULL filter) and the archive is stored again
+//! (`--out-post`). `--pids` gives the persistent IDs of the sources by index.
+//!
+//! `restore-order --files <wav>... --pids <id>... --archive <file> --out-post <file> --filter <archive id>...` (#697): the order of a
+//! session load: one filtered restore per source with no document data, then one restore of the document data alone.
+//! `restore-during --files <wav>... --pids <id>... --archive <file> --out-post <file> [--filter <archive id>...]` (#693): all
+//! sources are added and their analysis is requested; while the first round runs (`DS_ARA_SCENARIO=slow-setup`) the archive
+//! is restored with the filter (none: a NULL filter); the host waits for the end of the round and of the restore and
+//! stores the archive (`--out-post`).
+//!
+//! `edit-notice --files <wav>... --out-pre <file> --out-post <file>` (#693): the sources are analysed; the plugin makes
+//! edits that change no hit (`DS_ARA_SCENARIO=settings-edit`); the host pumps its model update calls and prints every
+//! change notice it gets under the phase `edit` (`host_content_changed`, `host_document_data_changed`). `--row <event>`
+//! (#711): the plugin row that ends the wait for the edit (default `settings_edit`; `mark_edit` for `DS_ARA_SCENARIO=mark-edit`).
+//!
+//! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
+//! long sources for the modes that need an analysis that takes seconds.
+//!
+//! The host implements the model update controller: every `notifyAudioSourceContentChanged`
+//! of the plugin is printed as a `host_content_changed` row (it comes only inside the
+//! host's `notifyModelUpdates` calls, which the host makes while it waits).
 //!
 //! Region spec: `<startInModificationTime>,<durationInModificationTime>,<startInPlaybackTime>`
 //! in seconds. Every mode prints one JSON object per line (the read and service rows of
@@ -35,6 +112,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[path = "ara-host/editor_mode.rs"]
+mod editor_mode;
+
 macro_rules! cs {
     ($s:literal) => {
         concat!($s, "\0").as_ptr() as *const c_char
@@ -52,7 +132,77 @@ const FRAMES: usize = 512;
 /// `--no-persistent-id`: the host gives every source and modification an empty persistent
 /// ID, as a host that has none does. A restore then has only the name to match on, and the
 /// name is the host's own (here the file path), not the reduced name the archive stores.
+static NO_REGIONS: AtomicBool = AtomicBool::new(false);
+/// `--regions-all a,d,p` (M1b5): every source gets this one region instead of the back-to-back layout,
+/// so the sources of a session sit at the same place of the song (the usual drum session).
+static REGIONS_ALL: Mutex<Option<(f64, f64, f64)>> = Mutex::new(None);
+/// `--regions-step s` (M1b7): with `--regions-all`, source k lies k * s seconds later in the song
+/// (tracks with different offsets).
+static REGIONS_STEP: Mutex<f64> = Mutex::new(0.0);
 static NO_PERSISTENT_ID: AtomicBool = AtomicBool::new(false);
+/// `--pids <id>...` (#686): the persistent IDs of the sources by index (default `ara-host-source-<i>`).
+static PIDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `--names <n>...`: the ARA names the host gives the sources, by creation index, instead of
+/// the file paths (hostile names for the check: `a/..`, an empty name).
+static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `--seq-names <n>...` (M1b10): the host makes one ARA region sequence (a DAW track) per name,
+/// by index, with that name (`-`: a sequence with no name). `--seq-of <j>...`: the sequence of
+/// source i is `j[i]` (default: i), so two sources may lie on one DAW track. `--region-names
+/// <n>...`: the name of the playback region of source i (`-`: none). No `--seq-names`: no region
+/// sequence at all, as before.
+static SEQ_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static SEQ_OF: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static REGION_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// #725 `--seq-colours <r,g,b>...` (floats 0 to 1, `-`: none): the colour of the DAW track j; `--recolour-seq <j>=<r,g,b>` (mode `song`) changes it
+/// after the page's first report (`updateRegionSequenceProperties`); `--rename-region <i>=<name>` (mode `song`) renames the playback region i
+/// (`updatePlaybackRegionProperties`). The table holds the colour the host has NOW, so every update of a sequence carries it.
+static SEQ_COLOURS: Mutex<Vec<Option<[f32; 3]>>> = Mutex::new(Vec::new());
+
+fn parse_colour(v: &str) -> Option<[f32; 3]> {
+    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (p.len() == 3).then(|| [p[0], p[1], p[2]])
+}
+/// `--rename-seq <j>=<name>` in the modes `restore`: the names arrive AFTER the restore (a real host may make
+/// them late), and `--linger-ms <n>`: the host keeps pumping that long at the end (a late round would show).
+static RENAMES_AFTER_RESTORE: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+static LINGER_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `--no-access <k>`: the host never enables the samples access of the k-th source of a
+/// request (and still requests its analysis): its audio never comes.
+static NO_ACCESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// `--no-request` (M1b4): the host enables the samples access and never calls
+/// `requestAudioSourceContentAnalysis`, as LUNA does. It still asks whether the analysis is
+/// incomplete and reads the notes.
+static NO_REQUEST: AtomicBool = AtomicBool::new(false);
+
+/// `--request-order read-first|request-first` (M1b4): with `read-first` the host enables the
+/// samples access of every source and asks for the analysis only after the analysis is complete
+/// (the audio was read before the request); with `request-first` it asks first and enables the
+/// access 300 ms later (the request was before the audio). 0 is the old way: access, then the
+/// request at once.
+static REQUEST_ORDER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `--slow-read <k>:<ms>` (M1b4): the first read of source k takes ms more, so its audio comes
+/// after the audio of the other sources (the reads run on the plugin's reader threads).
+static SLOW_READ: Mutex<Option<(usize, u64)>> = Mutex::new(None);
+
+/// `--update-fail-reads <n>` (with `--update-content`): the first n reads of the new audio fail
+/// (the host's read call answers false), so the plugin has to read again.
+static FAIL_READS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+/// `--cancel-read <phase>` (M1b4): for the sources enabled in that phase the host turns the
+/// samples access off again 100 ms after it turned it on (the read is cancelled while it runs;
+/// use it with `--slow-read`).
+static CANCEL_READ_PHASE: Mutex<Option<String>> = Mutex::new(None);
+
+/// How long `analyse` waits for the plugin (seconds; `--wait N` changes it, the check gives
+/// the new document modes a short bound so a broken plugin fails fast).
+static WAIT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(300);
+/// `store --wait-edit` (#732): the archive is taken after the hand edit of the scenario `hand-edit` reached the document (its `hand_edit` and `page_sync` rows), not at the end of the analysis.
+static WAIT_EDIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SAMPLE_RATE: f64 = 48_000.0;
 
 /// One audio source of the host: the samples per channel, loaded from the WAV.
@@ -62,7 +212,17 @@ struct HostSource {
     channels: Vec<Vec<f32>>,
 }
 
+/// What the host keeps of one playback region besides its ref (M1b10): the source it belongs to,
+/// its region sequence, its name and the times it was made with (a move to another sequence is an
+/// update with the same times).
+struct RegionMeta {
+    seq: Option<usize>,
+    name: Option<CString>,
+    times: (f64, f64, f64),
+}
+
 /// The state the ARA callbacks read and write (the controller host refs point at it).
+#[derive(Default)]
 struct HostState {
     sources: Vec<HostSource>,
     /// The bytes written per archive writer (one entry per writer index).
@@ -72,6 +232,10 @@ struct HostState {
     /// The playback regions in creation order (the update and destroy calls of the
     /// regions mode address them by index).
     regions: Vec<ARAPlaybackRegionRef>,
+    /// The region sequences made so far, by index (null: not made yet).
+    sequences: Vec<ARARegionSequenceRef>,
+    /// One entry per entry of `regions`.
+    region_meta: Vec<RegionMeta>,
 }
 
 /// The bundle binary of a `.clap` bundle path.
@@ -190,6 +354,21 @@ unsafe extern "C" fn aa_read(
     buffers: *const *mut c_void,
 ) -> ARABool {
     let idx = *(reader as *mut usize);
+    if sample_position == 0 {
+        let mut fail = FAIL_READS.lock().unwrap();
+        if let Some((k, left)) = fail.as_mut() {
+            if *k == idx && *left > 0 {
+                *left -= 1;
+                return 0;
+            }
+        }
+        drop(fail);
+        let slow = *SLOW_READ.lock().unwrap();
+        if let Some((k, ms)) = slow.filter(|(k, _)| *k == idx) {
+            let _ = k;
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
     let state = &*(_ctl as *const HostState);
     let Some(src) = state.sources.get(idx) else { return 0 };
     for (c, chan) in src.channels.iter().enumerate() {
@@ -215,6 +394,73 @@ static ARCHIVING: SyncPtr<ARAArchivingControllerInterface> = SyncPtr(ARAArchivin
     notifyDocumentUnarchivingProgress: Some(ar_progress),
     getDocumentArchiveID: Some(ar_id),
 });
+
+/// The phase label of the rows the model update callbacks print.
+static PHASE: Mutex<String> = Mutex::new(String::new());
+
+fn set_phase(p: &str) {
+    *PHASE.lock().unwrap() = p.to_string();
+}
+
+static MODEL_UPDATE: SyncPtr<ARAModelUpdateControllerInterface> = SyncPtr(ARAModelUpdateControllerInterface {
+    structSize: std::mem::size_of::<ARAModelUpdateControllerInterface>(),
+    notifyAudioSourceAnalysisProgress: Some(mu_progress),
+    notifyAudioSourceContentChanged: Some(mu_source_changed),
+    notifyAudioModificationContentChanged: Some(mu_other_changed),
+    notifyPlaybackRegionContentChanged: Some(mu_region_changed),
+    notifyDocumentDataChanged: Some(mu_document_changed),
+});
+
+unsafe extern "C" fn mu_document_changed(_ctl: ARAModelUpdateControllerHostRef) {
+    println!(
+        "{{\"event\":\"host_document_data_changed\",\"phase\":{:?}}}",
+        PHASE.lock().unwrap().as_str()
+    );
+}
+
+unsafe extern "C" fn mu_progress(
+    _ctl: ARAModelUpdateControllerHostRef,
+    _source: ARAAudioSourceHostRef,
+    _state: ARAAnalysisProgressState,
+    _value: f32,
+) {
+}
+
+/// The content of a source changed: the row names the source (the host ref is its index).
+unsafe extern "C" fn mu_source_changed(
+    ctl: ARAModelUpdateControllerHostRef,
+    source: ARAAudioSourceHostRef,
+    _range: *const ARAContentTimeRange,
+    flags: ARAContentUpdateFlags,
+) {
+    let state = &*(ctl as *const HostState);
+    let idx = source as usize;
+    let name = state
+        .sources
+        .get(idx)
+        .map(|s| s.name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    println!(
+        "{{\"event\":\"host_content_changed\",\"phase\":{:?},\"index\":{idx},\"name\":{name:?},\"flags\":{flags}}}",
+        PHASE.lock().unwrap().as_str()
+    );
+}
+
+unsafe extern "C" fn mu_other_changed(
+    _ctl: ARAModelUpdateControllerHostRef,
+    _m: ARAAudioModificationHostRef,
+    _range: *const ARAContentTimeRange,
+    _flags: ARAContentUpdateFlags,
+) {
+}
+
+unsafe extern "C" fn mu_region_changed(
+    _ctl: ARAModelUpdateControllerHostRef,
+    _r: ARAPlaybackRegionHostRef,
+    _range: *const ARAContentTimeRange,
+    _flags: ARAContentUpdateFlags,
+) {
+}
 
 unsafe extern "C" fn ar_size(_ctl: ARAArchivingControllerHostRef, _reader: ARAArchiveReaderHostRef) -> ARASize {
     let state = &*(_ctl as *const HostState);
@@ -272,24 +518,393 @@ fn factory() -> &'static ARAFactory {
     unsafe { &*(*ARA_FACTORY.0.lock().unwrap()) }
 }
 
-static HOST_INSTANCE: SyncPtr<Mutex<Option<ARADocumentControllerHostInstance>>> = SyncPtr(Mutex::new(None));
+/// `initializeARAWithConfiguration` runs once per process, however many document
+/// controllers the host makes.
+static ARA_INITIALISED: AtomicBool = AtomicBool::new(false);
+
+// ------------------------------------------------------------ the playback controller (M1b7)
+
+#[link(name = "System")]
+extern "C" {
+    fn pthread_main_np() -> i32;
+}
+
+/// `--playback full|ignore|partial` of the editor mode: `none` (the default) gives no playback
+/// controller (the instance's pointer stays null); `full`: the three calls, recorded, and the
+/// transport of the host moves; `ignore`: recorded, the transport stays; `partial`: the host
+/// declares an interface struct that ends before `requestSetPlaybackPosition` (a host that
+/// does not offer the call).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PbMode {
+    None,
+    Full,
+    Ignore,
+    Partial,
+}
+
+static PB_MODE: Mutex<PbMode> = Mutex::new(PbMode::None);
+
+/// `--playback-delay <ms>`: the host starts to play this long after it got the request (a slow host).
+static PB_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_playback_delay(ms: u64) {
+    PB_DELAY_MS.store(ms, Ordering::SeqCst);
+}
+
+/// The transport of the test host when the playback controller moves it: the position of the next
+/// block and whether the host plays. The process thread (`--transport follow`) reads it every block.
+pub struct PbState {
+    pub playing: bool,
+    pub song: f64,
+    /// `--snap <s>`: a position request lands on the nearest multiple of this many seconds (a DAW
+    /// grid). 0: exactly where asked.
+    pub snap: f64,
+}
+
+pub static PB_STATE: Mutex<PbState> = Mutex::new(PbState {
+    playing: false,
+    song: 0.0,
+    snap: 0.0,
+});
+
+/// One request of the plugin, as the host recorded it.
+pub struct PbReq {
+    pub kind: &'static str,
+    pub seconds: Option<f64>,
+    pub wall_ms: f64,
+    /// The song position of the host right after the request (where it landed, or where it stands).
+    pub landed: f64,
+    pub playing_after: bool,
+    pub main_thread: bool,
+}
+
+pub static PB_LOG: Mutex<Vec<PbReq>> = Mutex::new(Vec::new());
+
+pub fn set_playback(mode: PbMode, snap: f64) {
+    *PB_MODE.lock().unwrap() = mode;
+    PB_STATE.lock().unwrap().snap = snap;
+}
+
+fn pb_note(kind: &'static str, seconds: Option<f64>) {
+    let main_thread = unsafe { pthread_main_np() == 1 };
+    let mode = *PB_MODE.lock().unwrap();
+    let mut st = PB_STATE.lock().unwrap();
+    if mode == PbMode::Full || mode == PbMode::Partial {
+        match kind {
+            "play" => {
+                let delay = PB_DELAY_MS.load(Ordering::SeqCst);
+                if delay == 0 {
+                    st.playing = true;
+                } else {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(delay));
+                        PB_STATE.lock().unwrap().playing = true;
+                    });
+                }
+            }
+            "stop" => st.playing = false,
+            _ => {
+                if let Some(t) = seconds {
+                    st.song = if st.snap > 0.0 {
+                        (t / st.snap).round() * st.snap
+                    } else {
+                        t
+                    };
+                }
+            }
+        }
+    }
+    let wall_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    PB_LOG.lock().unwrap().push(PbReq {
+        kind,
+        seconds,
+        wall_ms,
+        landed: st.song,
+        playing_after: st.playing,
+        main_thread,
+    });
+}
+
+unsafe extern "C" fn pb_start(_r: ARAPlaybackControllerHostRef) {
+    pb_note("play", None);
+}
+unsafe extern "C" fn pb_stop(_r: ARAPlaybackControllerHostRef) {
+    pb_note("stop", None);
+}
+unsafe extern "C" fn pb_position(_r: ARAPlaybackControllerHostRef, t: ARATimePosition) {
+    pb_note("locate", Some(t));
+}
+unsafe extern "C" fn pb_cycle_range(_r: ARAPlaybackControllerHostRef, _s: ARATimePosition, _d: ARATimeDuration) {}
+unsafe extern "C" fn pb_cycle(_r: ARAPlaybackControllerHostRef, _e: ARABool) {}
+
+static PLAYBACK_FULL: SyncPtr<ARAPlaybackControllerInterface> = SyncPtr(ARAPlaybackControllerInterface {
+    structSize: std::mem::size_of::<ARAPlaybackControllerInterface>(),
+    requestStartPlayback: Some(pb_start),
+    requestStopPlayback: Some(pb_stop),
+    requestSetPlaybackPosition: Some(pb_position),
+    requestSetCycleRange: Some(pb_cycle_range),
+    requestEnableCycle: Some(pb_cycle),
+});
+
+/// The struct size ends before `requestSetPlaybackPosition`: the pointer is there, the host does
+/// not offer the call.
+static PLAYBACK_PARTIAL: SyncPtr<ARAPlaybackControllerInterface> = SyncPtr(ARAPlaybackControllerInterface {
+    structSize: std::mem::offset_of!(ARAPlaybackControllerInterface, requestSetPlaybackPosition),
+    requestStartPlayback: Some(pb_start),
+    requestStopPlayback: Some(pb_stop),
+    requestSetPlaybackPosition: Some(pb_position),
+    requestSetCycleRange: Some(pb_cycle_range),
+    requestEnableCycle: Some(pb_cycle),
+});
+
+/// The row `playback_record`: what the host was asked, in the order it was asked, and where its
+/// transport stands now. The check compares it with the song positions it computes itself.
+pub fn playback_row(mode: &str, snap: f64) -> String {
+    let log = PB_LOG.lock().unwrap();
+    let st = PB_STATE.lock().unwrap();
+    let list: Vec<String> = log
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"kind\":{:?},\"seconds\":{},\"samples\":{},\"wall_ms\":{:.3},\"landed_song\":{:.6},\"playing_after\":{},\"main_thread\":{}}}",
+                r.kind,
+                r.seconds.map_or("null".to_string(), |v| format!("{v:.9}")),
+                r.seconds.map_or("null".to_string(), |v| ((v * SAMPLE_RATE).round() as i64).to_string()),
+                r.wall_ms,
+                r.landed,
+                r.playing_after,
+                r.main_thread
+            )
+        })
+        .collect();
+    format!(
+        "{{\"event\":\"playback_record\",\"mode\":{mode:?},\"snap\":{snap},\"rate\":{SAMPLE_RATE},\"requests\":[{}],\"final_playing\":{},\"final_song\":{:.6}}}",
+        list.join(","),
+        st.playing,
+        st.song
+    )
+}
+
+// ---- M1c1: the content access controller of the host (the musical context: tempo entries and bar signatures)
+
+/// `--musical tempo`: the host offers two tempos (120 BPM for 10 s, then 100 BPM) and two bar signatures (4/4, then 3/4 from
+/// bar 5). `--musical no-tempo`: the controller is there and says it has no tempo or bar content. `--musical leak`:
+/// like `tempo`, and the host counts what it was asked. 0: no controller (the default).
+static MUSICAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// What the plugin did through the controller: availability questions, readers created, destroyed, events read.
+pub static CA_AVAILABLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static CA_CREATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static CA_DESTROYED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static CA_COUNTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static CA_EVENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static CA_OFF_MAIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+static CONTENT_ACCESS: SyncPtr<ARAContentAccessControllerInterface> = SyncPtr(ARAContentAccessControllerInterface {
+    structSize: std::mem::size_of::<ARAContentAccessControllerInterface>(),
+    isMusicalContextContentAvailable: Some(ca_available),
+    getMusicalContextContentGrade: Some(ca_grade),
+    createMusicalContextContentReader: Some(ca_create),
+    isAudioSourceContentAvailable: None,
+    getAudioSourceContentGrade: None,
+    createAudioSourceContentReader: None,
+    getContentReaderEventCount: Some(ca_count),
+    getContentReaderDataForEvent: Some(ca_data),
+    destroyContentReader: Some(ca_destroy),
+});
+
+static TEMPO_ENTRIES: [ARAContentTempoEntry; 3] = [
+    ARAContentTempoEntry {
+        timePosition: 0.0,
+        quarterPosition: 0.0,
+    },
+    ARAContentTempoEntry {
+        timePosition: 10.0,
+        quarterPosition: 20.0,
+    },
+    ARAContentTempoEntry {
+        timePosition: 40.0,
+        quarterPosition: 70.0,
+    },
+];
+static BAR_SIGNATURES: [ARAContentBarSignature; 2] = [
+    ARAContentBarSignature {
+        numerator: 4,
+        denominator: 4,
+        position: 0.0,
+    },
+    ARAContentBarSignature {
+        numerator: 3,
+        denominator: 4,
+        position: 16.0,
+    },
+];
+
+fn ca_main_note() {
+    if unsafe { libc_main() } != 1 {
+        CA_OFF_MAIN.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[link(name = "System")]
+extern "C" {
+    #[link_name = "pthread_main_np"]
+    fn libc_main() -> i32;
+}
+
+unsafe extern "C" fn ca_available(
+    _c: ARAContentAccessControllerHostRef,
+    _m: ARAMusicalContextHostRef,
+    _t: ARAContentType,
+) -> ARABool {
+    ca_main_note();
+    CA_AVAILABLE.fetch_add(1, Ordering::SeqCst);
+    ARABool::from(MUSICAL.load(Ordering::SeqCst) != 2)
+}
+unsafe extern "C" fn ca_grade(
+    _c: ARAContentAccessControllerHostRef,
+    _m: ARAMusicalContextHostRef,
+    _t: ARAContentType,
+) -> ARAContentGrade {
+    kARAContentGradeApproved as ARAContentGrade
+}
+unsafe extern "C" fn ca_create(
+    _c: ARAContentAccessControllerHostRef,
+    _m: ARAMusicalContextHostRef,
+    t: ARAContentType,
+    range: *const ARAContentTimeRange,
+) -> ARAContentReaderHostRef {
+    ca_main_note();
+    CA_CREATED.fetch_add(1, Ordering::SeqCst);
+    // a null range is the whole context: the plugin passes null
+    let kind = if range.is_null() { t } else { 0 };
+    Box::into_raw(Box::new(kind)) as ARAContentReaderHostRef
+}
+unsafe extern "C" fn ca_count(_c: ARAContentAccessControllerHostRef, r: ARAContentReaderHostRef) -> ARAInt32 {
+    CA_COUNTS.fetch_add(1, Ordering::SeqCst);
+    match *(r as *const ARAContentType) {
+        x if x == kARAContentTypeTempoEntries as ARAContentType => TEMPO_ENTRIES.len() as ARAInt32,
+        x if x == kARAContentTypeBarSignatures as ARAContentType => BAR_SIGNATURES.len() as ARAInt32,
+        _ => 0,
+    }
+}
+unsafe extern "C" fn ca_data(
+    _c: ARAContentAccessControllerHostRef,
+    r: ARAContentReaderHostRef,
+    i: ARAInt32,
+) -> *const c_void {
+    CA_EVENTS.fetch_add(1, Ordering::SeqCst);
+    match *(r as *const ARAContentType) {
+        x if x == kARAContentTypeTempoEntries as ARAContentType => TEMPO_ENTRIES
+            .get(i as usize)
+            .map_or(std::ptr::null(), |e| e as *const _ as *const c_void),
+        x if x == kARAContentTypeBarSignatures as ARAContentType => BAR_SIGNATURES
+            .get(i as usize)
+            .map_or(std::ptr::null(), |e| e as *const _ as *const c_void),
+        _ => std::ptr::null(),
+    }
+}
+unsafe extern "C" fn ca_destroy(_c: ARAContentAccessControllerHostRef, r: ARAContentReaderHostRef) {
+    CA_DESTROYED.fetch_add(1, Ordering::SeqCst);
+    drop(Box::from_raw(r as *mut ARAContentType));
+}
+
+/// The row of the counters, for the summary line of a run.
+pub fn content_counters() -> String {
+    format!(
+        "{{\"mode\":{},\"available\":{},\"created\":{},\"destroyed\":{},\"counts\":{},\"events\":{},\"off_main\":{}}}",
+        MUSICAL.load(Ordering::SeqCst),
+        CA_AVAILABLE.load(Ordering::SeqCst),
+        CA_CREATED.load(Ordering::SeqCst),
+        CA_DESTROYED.load(Ordering::SeqCst),
+        CA_COUNTS.load(Ordering::SeqCst),
+        CA_EVENTS.load(Ordering::SeqCst),
+        CA_OFF_MAIN.load(Ordering::SeqCst)
+    )
+}
+
+/// The host makes one musical context (inside an edit cycle) when it offers a content controller.
+unsafe fn make_musical_context(inst: Inst, state: *mut HostState) {
+    if MUSICAL.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref);
+    }
+    let props = ARAMusicalContextProperties {
+        structSize: std::mem::size_of::<ARAMusicalContextProperties>(),
+        ..Default::default()
+    };
+    let _ = (dc.createMusicalContext.expect("createMusicalContext"))(dc_ref, state as ARAMusicalContextHostRef, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref);
+    }
+}
 
 /// The host instance: the two mandatory interfaces, the optional ones stay null (the
-/// plugin must check before calling them).
+/// plugin must check before calling them). The playback controller is given only with
+/// `--playback` (`set_playback`).
 fn host_instance(state: *mut HostState) -> ARADocumentControllerHostInstance {
+    let (pb_ref, pb_iface): (ARAPlaybackControllerHostRef, *const ARAPlaybackControllerInterface) =
+        match *PB_MODE.lock().unwrap() {
+            PbMode::None => (std::ptr::null_mut(), std::ptr::null()),
+            PbMode::Full | PbMode::Ignore => (state as ARAPlaybackControllerHostRef, &PLAYBACK_FULL.0),
+            PbMode::Partial => (state as ARAPlaybackControllerHostRef, &PLAYBACK_PARTIAL.0),
+        };
     ARADocumentControllerHostInstance {
         structSize: std::mem::size_of::<ARADocumentControllerHostInstance>(),
         audioAccessControllerHostRef: state as ARAAudioAccessControllerHostRef,
         audioAccessControllerInterface: &AUDIO_ACCESS.0,
         archivingControllerHostRef: state as ARAArchivingControllerHostRef,
         archivingControllerInterface: &ARCHIVING.0,
-        contentAccessControllerHostRef: std::ptr::null_mut(),
-        contentAccessControllerInterface: std::ptr::null(),
-        modelUpdateControllerHostRef: std::ptr::null_mut(),
-        modelUpdateControllerInterface: std::ptr::null(),
-        playbackControllerHostRef: std::ptr::null_mut(),
-        playbackControllerInterface: std::ptr::null(),
+        contentAccessControllerHostRef: if MUSICAL.load(Ordering::SeqCst) == 0 {
+            std::ptr::null_mut()
+        } else {
+            state as ARAContentAccessControllerHostRef
+        },
+        contentAccessControllerInterface: if MUSICAL.load(Ordering::SeqCst) == 0 {
+            std::ptr::null()
+        } else {
+            &CONTENT_ACCESS.0
+        },
+        modelUpdateControllerHostRef: state as ARAModelUpdateControllerHostRef,
+        modelUpdateControllerInterface: &MODEL_UPDATE.0,
+        playbackControllerHostRef: pb_ref,
+        playbackControllerInterface: pb_iface,
     }
+}
+
+/// A dense kick-like figure of `secs` seconds at 48 kHz: a decaying 60 Hz burst every 40 ms,
+/// with a level that varies (many hits, so the analysis takes long; the source index shifts
+/// the pattern, so every source differs).
+fn synth_samples(i: usize, secs: f64) -> Vec<f32> {
+    let rate = 48_000.0f64;
+    let n = (rate * secs) as usize;
+    let mut out = vec![0f32; n];
+    let step = (rate * 0.04) as usize;
+    let first = (rate * (0.1 + 0.03 * i as f64)) as usize;
+    let burst = (rate * 0.035) as usize;
+    let mut at = first;
+    let mut k_hit = 0usize;
+    let mut lcg = 12345u32 + i as u32;
+    while at < n {
+        for k in 0..burst.min(n - at) {
+            let dt = k as f64 / rate;
+            let level = 0.5 + 0.4 * (((k_hit * 7 + i) % 5) as f64 / 4.0);
+            out[at + k] = ((2.0 * std::f64::consts::PI * 60.0 * dt).sin() * (-dt * 60.0).exp() * level) as f32;
+        }
+        k_hit += 1;
+        at += step;
+    }
+    for v in out.iter_mut() {
+        lcg = lcg.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        *v += ((f64::from(lcg) / f64::from(0x7fff_ffffu32) - 0.5) * 0.003) as f32;
+    }
+    out
 }
 
 /// One CLI region spec: `startInModificationTime,durationInModificationTime,startInPlaybackTime`.
@@ -401,8 +1016,21 @@ unsafe fn walk_table(
 /// The loaded plugin: the library keeps the code alive, the entry and the ARA factory
 /// are stored.
 struct Loaded {
-    _lib: Library,
+    _lib: std::mem::ManuallyDrop<Library>,
     entry: *const ClapEntry,
+}
+
+/// The `--twin` runs (M1b12): the first bundle stays loaded when its run ends, so a second copy of the plugin lives in
+/// the same process while the first one still has its classes registered.
+static KEEP_LOADED: AtomicBool = AtomicBool::new(false);
+
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        if !KEEP_LOADED.load(Ordering::SeqCst) {
+            // SAFETY: dropped once, here.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self._lib) };
+        }
+    }
 }
 
 /// dlopen the bundle, run the CLAP entry init, and take the ARA factory.
@@ -430,7 +1058,10 @@ unsafe fn load(bundle: &str) -> Result<Loaded, String> {
         return Err("the ARA factory is null".into());
     }
     *ARA_FACTORY.0.lock().unwrap() = ara;
-    Ok(Loaded { _lib: lib, entry })
+    Ok(Loaded {
+        _lib: std::mem::ManuallyDrop::new(lib),
+        entry,
+    })
 }
 
 /// `initializeARAWithConfiguration` and one document controller over the host state.
@@ -441,10 +1072,13 @@ unsafe fn make_controller(_loaded: &Loaded, state: *mut HostState) -> Result<Ins
         desiredApiGeneration: kARAAPIGeneration_2_0_Final as ARAAPIGeneration,
         assertFunctionAddress: std::ptr::null_mut(),
     };
-    (f.initializeARAWithConfiguration
-        .expect("initializeARAWithConfiguration"))(&config);
-    *HOST_INSTANCE.0.lock().unwrap() = Some(host_instance(state));
-    let host = HOST_INSTANCE.0.lock().unwrap().as_ref().unwrap() as *const ARADocumentControllerHostInstance;
+    if !ARA_INITIALISED.swap(true, Ordering::SeqCst) {
+        (f.initializeARAWithConfiguration
+            .expect("initializeARAWithConfiguration"))(&config);
+    }
+    // one host instance per document controller (the plugin keeps the pointer for the
+    // life of the controller; the host never frees it before the process ends)
+    let host = Box::leak(Box::new(host_instance(state))) as *const ARADocumentControllerHostInstance;
     let dc = (f
         .createDocumentControllerWithDocument
         .expect("createDocumentControllerWithDocument"))(host, std::ptr::null());
@@ -463,11 +1097,28 @@ unsafe fn add_sources(
     let dc = iface_of(inst);
     let dc_ref = dc_ref_of(inst);
     let mut pairs = Vec::new();
-    for (i, file) in files.iter().enumerate() {
-        let (rate, channels) = load_wav(file)?;
-        let name = CString::new(file.clone()).unwrap();
+    // the host ref of a source is its index in `state.sources`: a later batch of the same
+    // document continues the numbering
+    let base = (*state).sources.len();
+    for (k, file) in files.iter().enumerate() {
+        let i = base + k;
+        let (rate, channels, name) = if let Some(secs) = file.strip_prefix("synth:") {
+            let secs: f64 = secs.parse().map_err(|_| format!("bad {file:?}: want synth:<secs>"))?;
+            (
+                48_000u32,
+                vec![synth_samples(i, secs)],
+                CString::new(format!("synth_kick_{i}.wav")).unwrap(),
+            )
+        } else {
+            let (rate, channels) = load_wav(file)?;
+            let shown = NAMES.lock().unwrap().get(i).cloned().unwrap_or_else(|| file.clone());
+            (rate, channels, CString::new(shown).unwrap())
+        };
+        let given = PIDS.lock().unwrap().get(i).cloned();
         let pid = if NO_PERSISTENT_ID.load(Ordering::SeqCst) {
             CString::default()
+        } else if let Some(g) = given {
+            CString::new(g).unwrap()
         } else {
             CString::new(format!("ara-host-source-{i}")).unwrap()
         };
@@ -525,6 +1176,358 @@ unsafe fn iface_of(inst: Inst) -> &'static ARADocumentControllerInterface {
     &*std::ptr::addr_of!((*inst).documentControllerInterface).read_unaligned()
 }
 
+/// The region sequence index of source `i` (M1b10), or None when the host makes no sequences, or the
+/// source has none.
+fn seq_index_of(i: usize) -> Option<usize> {
+    let names = SEQ_NAMES.lock().unwrap();
+    if names.is_empty() {
+        return None;
+    }
+    let j = SEQ_OF.lock().unwrap().get(i).copied().unwrap_or(i);
+    (j < names.len()).then_some(j)
+}
+
+/// The name of a `--seq-names` or `--region-names` entry: `-` is no name.
+fn name_of_arg(list: &Mutex<Vec<String>>, i: usize) -> Option<CString> {
+    list.lock()
+        .unwrap()
+        .get(i)
+        .filter(|n| n.as_str() != "-")
+        .map(|n| CString::new(n.as_str()).unwrap())
+}
+
+/// The properties of region sequence `order`; `colour` must outlive the call (the struct points at it).
+fn sequence_props(name: Option<&CString>, order: i32, colour: Option<&ARAColor>) -> ARARegionSequenceProperties {
+    ARARegionSequenceProperties {
+        structSize: std::mem::size_of::<ARARegionSequenceProperties>(),
+        name: name.map_or(std::ptr::null(), |n| n.as_ptr()),
+        orderIndex: order,
+        musicalContextRef: std::ptr::null_mut(),
+        color: colour.map_or(std::ptr::null(), |c| c as *const ARAColor),
+    }
+}
+
+fn colour_of_seq(j: usize) -> Option<ARAColor> {
+    SEQ_COLOURS
+        .lock()
+        .unwrap()
+        .get(j)
+        .copied()
+        .flatten()
+        .map(|[r, g, b]| ARAColor { r, g, b })
+}
+
+/// The region sequence `j` of the host: made on first use (inside the edit cycle), by `createRegionSequence`.
+unsafe fn ensure_sequence(inst: Inst, state: *mut HostState, j: usize) -> ARARegionSequenceRef {
+    let st = &mut *state;
+    if st.sequences.len() <= j {
+        st.sequences.resize(j + 1, std::ptr::null_mut());
+    }
+    if st.sequences.get(j).is_some_and(|r| r.is_null()) {
+        let name = name_of_arg(&SEQ_NAMES, j);
+        let colour = colour_of_seq(j);
+        let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
+        let dc = iface_of(inst);
+        let r = (dc.createRegionSequence.expect("createRegionSequence"))(
+            dc_ref_of(inst),
+            j as ARARegionSequenceHostRef,
+            &props,
+        );
+        if r.is_null() {
+            eprintln!("createRegionSequence failed");
+        }
+        st.sequences[j] = r;
+    }
+    st.sequences[j]
+}
+
+/// A new name for region sequence `j` (a rename of the DAW track): `updateRegionSequenceProperties`.
+unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &str) {
+    let r = ensure_sequence(inst, state, j);
+    let name = if name == "-" {
+        None
+    } else {
+        Some(CString::new(name).unwrap())
+    };
+    let colour = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
+    let dc = iface_of(inst);
+    // a host changes its model inside an edit cycle
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updateRegionSequenceProperties
+        .expect("updateRegionSequenceProperties"))(dc_ref_of(inst), r, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!(
+        "{{\"event\":\"host_sequence_renamed\",\"index\":{j},\"name\":{:?}}}",
+        name.map(|n| n.to_string_lossy().into_owned())
+    );
+}
+
+/// #725: the colour of the DAW track `j` changes (`updateRegionSequenceProperties`; the name and the order stay).
+unsafe fn recolour_sequence(inst: Inst, state: *mut HostState, j: usize, colour: [f32; 3]) {
+    let r = ensure_sequence(inst, state, j);
+    {
+        let mut t = SEQ_COLOURS.lock().unwrap();
+        if t.len() <= j {
+            t.resize(j + 1, None);
+        }
+        t[j] = Some(colour);
+    }
+    let name = name_of_arg(&SEQ_NAMES, j);
+    let c = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), j as i32, c.as_ref());
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updateRegionSequenceProperties
+        .expect("updateRegionSequenceProperties"))(dc_ref_of(inst), r, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_sequence_recoloured\",\"index\":{j},\"colour\":{colour:?}}}");
+}
+
+/// #725: the playback region `i` gets a new name (`updatePlaybackRegionProperties`, the times stay).
+unsafe fn rename_region(inst: Inst, state: *mut HostState, i: usize, name: &str) {
+    let st = &mut *state;
+    let (Some(reg), Some(meta)) = (st.regions.get(i).copied(), st.region_meta.get_mut(i)) else {
+        eprintln!("--rename-region {i}: no such region");
+        return;
+    };
+    meta.name = Some(CString::new(name).unwrap());
+    let (a, d, p) = meta.times;
+    let props = playback_props_for(&*state, i, a, d, p);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), reg, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_region_renamed\",\"region\":{i},\"name\":{name:?}}}");
+}
+
+/// M1d1 (mode `leftovers`): the host replaces the samples of source `k` (the same length and rate, other content) and tells the plugin
+/// (`updateAudioSourceContent`, everything changed), as a DAW does when the user edits the audio. It does not wait for the analysis.
+unsafe fn update_source_content(doc: &HostDoc, k: usize, path: &str) -> Result<(), String> {
+    let (rate, channels) = load_wav(path)?;
+    let src = doc
+        .pairs
+        .get(k)
+        .ok_or_else(|| format!("--update-content-after {k}: no such source"))?
+        .0;
+    {
+        let st = &mut *doc.state;
+        let hs = st
+            .sources
+            .get_mut(k)
+            .ok_or_else(|| format!("--update-content-after {k}: no source"))?;
+        hs.rate = rate;
+        hs.channels = channels;
+    }
+    let dc = iface_of(doc.inst);
+    (dc.updateAudioSourceContent.expect("updateAudioSourceContent"))(
+        dc_ref_of(doc.inst),
+        src,
+        std::ptr::null(),
+        kARAContentUpdateEverythingChanged as ARAContentUpdateFlags,
+    );
+    println!("{{\"event\":\"host_content_updated\",\"source\":{k}}}");
+    Ok(())
+}
+
+/// Region `i` moves to region sequence `j`: `updatePlaybackRegionProperties` with the same times.
+unsafe fn move_region(inst: Inst, state: *mut HostState, i: usize, j: usize) {
+    let r = ensure_sequence(inst, state, j);
+    let st = &mut *state;
+    let (Some(reg), Some(meta)) = (st.regions.get(i).copied(), st.region_meta.get_mut(i)) else {
+        eprintln!("--move-region {i}: no such region");
+        return;
+    };
+    meta.seq = Some(j);
+    let (a, d, p) = meta.times;
+    let props = playback_props_for(&*state, i, a, d, p);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), reg, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    let _ = r;
+    println!("{{\"event\":\"host_region_moved\",\"region\":{i},\"sequence\":{j}}}");
+}
+
+/// M1b13: the editor view of the plugin that the host bound (its ref and its interface), for the selection steps of the mode `selection`.
+#[derive(Clone, Copy)]
+struct ViewHandle {
+    view: ARAEditorViewRef,
+    iface: *const ARAEditorViewInterface,
+}
+
+/// M1b13: one step of the host's view: `seq:a,b` selects region sequences (by the index the host made them with), `reg:i,j` playback regions,
+/// `range:start,duration` a time range in song seconds, `empty` an empty selection (a plain step with no token is the same); tokens join with `+`.
+/// `hide:a,b` tells the plugin which sequences are hidden (`hide:` none: all are shown again); `noop` sends nothing.
+/// A sequence that no source uses is made on first use (a DAW track with no clip of the plugin).
+unsafe fn view_step(doc: &HostDoc, handle: ViewHandle, spec: &str) {
+    let ids = |list: &str| -> Vec<usize> { list.split(',').filter_map(|v| v.trim().parse().ok()).collect() };
+    if spec == "noop" {
+        println!("{{\"event\":\"host_view_step\",\"spec\":{spec:?},\"sent\":false}}");
+        return;
+    }
+    // `flood:<n>`: n selections of the snare track with a range that moves a little each time, in a tight loop (a drag in the ruler)
+    if let Some(n) = spec.strip_prefix("flood:").and_then(|v| v.parse::<usize>().ok()) {
+        for i in 0..n {
+            view_step(doc, handle, &format!("seq:1+range:{},0.5", 3.0 + i as f64 * 0.005));
+        }
+        return;
+    }
+    let mut seqs: Vec<ARARegionSequenceRef> = Vec::new();
+    let mut regs: Vec<ARAPlaybackRegionRef> = Vec::new();
+    let mut range: Option<ARAContentTimeRange> = None;
+    let mut hide: Option<Vec<ARARegionSequenceRef>> = None;
+    for token in spec.split('+') {
+        let (kind, arg) = token.split_once(':').unwrap_or((token, ""));
+        match kind {
+            "seq" => {
+                for j in ids(arg) {
+                    seqs.push(ensure_sequence(doc.inst, doc.state, j));
+                }
+            }
+            "reg" => {
+                let list: &Vec<ARAPlaybackRegionRef> = &(*doc.state).regions;
+                for i in ids(arg) {
+                    if let Some(r) = list.get(i) {
+                        regs.push(*r);
+                    }
+                }
+            }
+            "range" => {
+                let v: Vec<f64> = arg.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if v.len() == 2 {
+                    range = Some(ARAContentTimeRange {
+                        start: v[0],
+                        duration: v[1],
+                    });
+                }
+            }
+            "hide" => {
+                let mut list = Vec::new();
+                for j in ids(arg) {
+                    list.push(ensure_sequence(doc.inst, doc.state, j));
+                }
+                hide = Some(list);
+            }
+            _ => {}
+        }
+    }
+    if let Some(list) = hide {
+        let f = (*handle.iface)
+            .notifyHideRegionSequences
+            .expect("notifyHideRegionSequences");
+        f(
+            handle.view,
+            list.len(),
+            if list.is_empty() {
+                std::ptr::null()
+            } else {
+                list.as_ptr()
+            },
+        );
+    } else {
+        let sel = ARAViewSelection {
+            structSize: std::mem::size_of::<ARAViewSelection>(),
+            playbackRegionRefsCount: regs.len(),
+            playbackRegionRefs: if regs.is_empty() {
+                std::ptr::null()
+            } else {
+                regs.as_ptr()
+            },
+            regionSequenceRefsCount: seqs.len(),
+            regionSequenceRefs: if seqs.is_empty() {
+                std::ptr::null()
+            } else {
+                seqs.as_ptr()
+            },
+            timeRange: range
+                .as_ref()
+                .map_or(std::ptr::null(), |r| r as *const ARAContentTimeRange),
+        };
+        let f = (*handle.iface).notifySelection.expect("notifySelection");
+        f(handle.view, &sel);
+    }
+    println!("{{\"event\":\"host_view_step\",\"spec\":{spec:?},\"sent\":true}}");
+}
+
+/// M1c1: region `i` moves to song position `play` (its source slice and length stay): an update in playback time alone.
+unsafe fn shift_region(inst: Inst, state: *mut HostState, i: usize, play: f64) {
+    let st = &mut *state;
+    let (Some(reg), Some(meta)) = (st.regions.get(i).copied(), st.region_meta.get_mut(i)) else {
+        eprintln!("--shift-region {i}: no such region");
+        return;
+    };
+    let (a, d, _) = meta.times;
+    meta.times = (a, d, play);
+    let props = playback_props_for(&*state, i, a, d, play);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), reg, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_region_shifted\",\"region\":{i},\"play\":{play}}}");
+}
+
+/// M1c1: region `i` is trimmed to the slice `[a, a + d)` of its source; what stays of it plays at the same song time as before.
+unsafe fn trim_region(inst: Inst, state: *mut HostState, i: usize, a: f64, d: f64) {
+    let st = &mut *state;
+    let (Some(reg), Some(meta)) = (st.regions.get(i).copied(), st.region_meta.get_mut(i)) else {
+        eprintln!("--trim-region {i}: no such region");
+        return;
+    };
+    let (a0, _, p0) = meta.times;
+    let play = p0 + (a - a0);
+    meta.times = (a, d, play);
+    let props = playback_props_for(&*state, i, a, d, play);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), reg, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_region_trimmed\",\"region\":{i},\"start\":{a},\"length\":{d}}}");
+}
+
+/// The properties of region `i` with the sequence and the name it was made with (M1b10): an update
+/// that left them out would move the region to no sequence. The name pointer lives in `state`.
+fn playback_props_for(state: &HostState, i: usize, a: f64, d: f64, p: f64) -> ARAPlaybackRegionProperties {
+    let mut props = playback_props(a, d, p);
+    if let Some(meta) = state.region_meta.get(i) {
+        if let Some(j) = meta.seq {
+            props.regionSequenceRef = state.sequences.get(j).copied().unwrap_or(std::ptr::null_mut());
+        }
+        if let Some(n) = &meta.name {
+            props.name = n.as_ptr();
+        }
+    }
+    props
+}
+
 /// The properties of one playback region spec (shared by the create and the update call).
 fn playback_props(a: f64, d: f64, p: f64) -> ARAPlaybackRegionProperties {
     ARAPlaybackRegionProperties {
@@ -546,13 +1549,24 @@ fn playback_props(a: f64, d: f64, p: f64) -> ARAPlaybackRegionProperties {
 unsafe fn add_regions(
     inst: Inst,
     state: *mut HostState,
+    source: usize,
     modification: ARAAudioModificationRef,
     specs: &[(f64, f64, f64)],
 ) {
     let dc = iface_of(inst);
     let dc_ref = dc_ref_of(inst);
+    let seq = seq_index_of(source);
+    if let Some(j) = seq {
+        ensure_sequence(inst, state, j);
+    }
     for (a, d, p) in specs {
-        let props = playback_props(*a, *d, *p);
+        // the meta of the region goes in first: the properties take the sequence and the name from it
+        (*state).region_meta.push(RegionMeta {
+            seq,
+            name: name_of_arg(&REGION_NAMES, source),
+            times: (*a, *d, *p),
+        });
+        let props = playback_props_for(&*state, (*state).regions.len(), *a, *d, *p);
         let r = (dc.createPlaybackRegion.expect("createPlaybackRegion"))(
             dc_ref,
             modification,
@@ -569,16 +1583,108 @@ unsafe fn add_regions(
 /// Samples access on (the reader is created on this thread, the reads run on the
 /// plugin's threads), then the analysis request, then the wait.
 unsafe fn analyse(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)]) -> Result<(), String> {
+    request(inst, pairs);
+    wait_for(inst, pairs)
+}
+
+/// The host asks the plugin to send its pending model updates (outside of editing).
+unsafe fn pump(inst: Inst) {
+    let dc = iface_of(inst);
+    if let Some(f) = dc.notifyModelUpdates {
+        f(dc_ref_of(inst));
+    }
+}
+
+/// The samples access on for every source of `pairs` (not the one `--no-access` names).
+unsafe fn enable_access(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)]) {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    for (k, (src, _)) in pairs.iter().enumerate() {
+        if k != NO_ACCESS.load(Ordering::SeqCst) {
+            (dc.enableAudioSourceSamplesAccess
+                .expect("enableAudioSourceSamplesAccess"))(dc_ref, *src, 1);
+        }
+    }
+    let cancel = CANCEL_READ_PHASE.lock().unwrap().clone();
+    if cancel.is_some() && cancel.as_deref() == Some(PHASE.lock().unwrap().as_str()) {
+        std::thread::sleep(Duration::from_millis(100));
+        for (k, (src, _)) in pairs.iter().enumerate() {
+            if k != NO_ACCESS.load(Ordering::SeqCst) {
+                (dc.enableAudioSourceSamplesAccess
+                    .expect("enableAudioSourceSamplesAccess"))(dc_ref, *src, 0);
+            }
+        }
+    }
+}
+
+/// The analysis request for every source of `pairs`.
+unsafe fn request_only(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)]) {
     let dc = iface_of(inst);
     let dc_ref = dc_ref_of(inst);
     let types = [kARAContentTypeNotes as ARAContentType];
     for (src, _) in pairs {
-        (dc.enableAudioSourceSamplesAccess
-            .expect("enableAudioSourceSamplesAccess"))(dc_ref, *src, 1);
         (dc.requestAudioSourceContentAnalysis
             .expect("requestAudioSourceContentAnalysis"))(dc_ref, *src, types.len(), types.as_ptr());
     }
-    let deadline = Instant::now() + Duration::from_secs(300);
+}
+
+/// The host pumps the model updates for `ms` ms.
+unsafe fn pump_for(inst: Inst, ms: u64) {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        pump(inst);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Samples access on and the analysis request for every source of `pairs` (no wait), in the
+/// order and with the options the command line names (see `NO_REQUEST`, `REQUEST_ORDER`).
+unsafe fn request(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)]) {
+    if NO_REQUEST.load(Ordering::SeqCst) {
+        enable_access(inst, pairs);
+        return;
+    }
+    match REQUEST_ORDER.load(Ordering::SeqCst) {
+        1 => {
+            // the audio first; the request only after the plugin finished the analysis
+            enable_access(inst, pairs);
+            if wait_for(inst, pairs).is_ok() {
+                request_only(inst, pairs);
+                pump_for(inst, 1500);
+            }
+        }
+        2 => {
+            // the request first; the audio 300 ms later
+            request_only(inst, pairs);
+            pump_for(inst, 300);
+            enable_access(inst, pairs);
+        }
+        _ => {
+            // the old way: for each source the access, then the request at once
+            let dc = iface_of(inst);
+            let dc_ref = dc_ref_of(inst);
+            let types = [kARAContentTypeNotes as ARAContentType];
+            for (k, (src, _)) in pairs.iter().enumerate() {
+                if k != NO_ACCESS.load(Ordering::SeqCst) {
+                    (dc.enableAudioSourceSamplesAccess
+                        .expect("enableAudioSourceSamplesAccess"))(dc_ref, *src, 1);
+                }
+                (dc.requestAudioSourceContentAnalysis
+                    .expect("requestAudioSourceContentAnalysis"))(
+                    dc_ref, *src, types.len(), types.as_ptr()
+                );
+            }
+        }
+    }
+}
+
+/// Wait until the analysis of every source of `pairs` is complete; the host pumps the model
+/// updates while it waits and once more at the end.
+unsafe fn wait_for(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)]) -> Result<(), String> {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    let wait = WAIT_SECS.load(Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(wait);
     loop {
         let incomplete = pairs.iter().any(|(s, _)| {
             (dc.isAudioSourceContentAnalysisIncomplete
@@ -587,20 +1693,36 @@ unsafe fn analyse(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationR
             ) != 0
         });
         if !incomplete {
+            pump(inst);
             return Ok(());
         }
         if Instant::now() > deadline {
-            return Err("the analysis did not finish in 300 s".into());
+            return Err(format!("the analysis did not finish in {wait} s"));
         }
+        pump(inst);
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 /// The notes of every source through the content readers, one JSON line per source.
 unsafe fn print_notes(inst: Inst, state: &HostState, pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)]) {
+    print_notes_at(inst, state, pairs, 0, None);
+}
+
+/// [`print_notes`] for the sources `base..` of the host state; a `phase` puts a label on
+/// the rows (the modes with more than one round print the notes of a source more than once).
+unsafe fn print_notes_at(
+    inst: Inst,
+    state: &HostState,
+    pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)],
+    base: usize,
+    phase: Option<&str>,
+) {
     let dc = iface_of(inst);
     let dc_ref = dc_ref_of(inst);
-    for (i, (s, _)) in pairs.iter().enumerate() {
+    let label = phase.map_or(String::new(), |p| format!("\"phase\":{p:?},"));
+    for (k, (s, _)) in pairs.iter().enumerate() {
+        let i = base + k;
         let reader = (dc
             .createAudioSourceContentReader
             .expect("createAudioSourceContentReader"))(
@@ -627,7 +1749,7 @@ unsafe fn print_notes(inst: Inst, state: &HostState, pairs: &[(ARAAudioSourceRef
             .map(|[pos, _]| (pos * f64::from(src.rate)).round())
             .collect();
         println!(
-            "{{\"event\":\"host_notes\",\"name\":{:?},\"rate\":{},\"count\":{},\"samples\":{:?}}}",
+            "{{\"event\":\"host_notes\",{label}\"name\":{:?},\"rate\":{},\"count\":{},\"samples\":{:?}}}",
             src.name.to_string_lossy(),
             src.rate,
             notes.len(),
@@ -653,6 +1775,7 @@ fn with_document(
         writers: Vec::new(),
         loaded,
         regions: Vec::new(),
+        ..Default::default()
     }));
     unsafe {
         let loaded = load(bundle)?;
@@ -666,7 +1789,7 @@ fn with_document(
         let pairs = add_sources(inst, state, files)?;
         for (i, (_, modification)) in pairs.iter().enumerate() {
             let specs = regions_of(&*state, i);
-            add_regions(inst, state, *modification, &specs);
+            add_regions(inst, state, i, *modification, &specs);
         }
         if let Some(f) = dc.endEditing {
             f(dc_ref);
@@ -710,6 +1833,43 @@ unsafe fn clap_plugin_of(loaded: &Loaded) -> Result<*const clap_plugin, String> 
     Ok(plugin)
 }
 
+/// `version`: the version text of the ARA factory and of the CLAP plugin descriptor, one JSON line
+/// (the check compares both with the version of the crate and the bundle files).
+fn run_version(bundle: &str) -> i32 {
+    unsafe {
+        let loaded = match load(bundle) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+        let text = |p: *const c_char| {
+            if p.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
+        };
+        let ara = text(factory().version);
+        let factory_id = CString::new(CLAP_PLUGIN_FACTORY_ID.to_bytes()).unwrap();
+        let clap_factory = ((*loaded.entry).get_factory.expect("entry.get_factory"))(factory_id.as_ptr())
+            as *const clap_plugin_factory;
+        if clap_factory.is_null() {
+            eprintln!("no CLAP plugin factory");
+            return 2;
+        }
+        let desc = ((*clap_factory).get_plugin_descriptor.expect("get_plugin_descriptor"))(clap_factory, 0);
+        if desc.is_null() {
+            eprintln!("no plugin descriptor");
+            return 2;
+        }
+        let clap = text((*desc).version);
+        println!("{{\"event\":\"version\",\"ara_factory\":{ara:?},\"clap_descriptor\":{clap:?}}}");
+    }
+    0
+}
+
 /// `tables`: walk every ARA interface table the plugin exposes, up to the structSize it
 /// declares, and fail on an empty slot or on 0 slots checked (the gate line for the
 /// empty-slot class: ARA hosts call the slots inside the declared size unchecked). The
@@ -722,6 +1882,7 @@ fn run_tables(bundle: &str) -> i32 {
         writers: Vec::new(),
         loaded: Vec::new(),
         regions: Vec::new(),
+        ..Default::default()
     }));
     unsafe {
         let loaded = match load(bundle) {
@@ -866,13 +2027,87 @@ fn run_tables(bundle: &str) -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("busy-user") {
+        // #670: the helper of the busy-user gate mode (it takes no bundle)
+        std::process::exit(editor_mode::busy_user(&args[1..]));
+    }
     let Some(bundle) = args.first() else {
         eprintln!("usage: ara-host <bundle> session|regions|store|restore|blocks [...]");
         std::process::exit(64);
     };
     let mode = args.get(1).cloned().unwrap_or_default();
     let rest: Vec<String> = args[2.min(args.len())..].to_vec();
+    NO_REGIONS.store(rest.iter().any(|a| a == "--no-regions"), Ordering::SeqCst);
+    MUSICAL.store(
+        match args_value(&rest, "--musical").as_deref() {
+            Some("tempo") => 1,
+            Some("no-tempo") => 2,
+            _ => 0,
+        },
+        Ordering::SeqCst,
+    );
     NO_PERSISTENT_ID.store(rest.iter().any(|a| a == "--no-persistent-id"), Ordering::SeqCst);
+    *NAMES.lock().unwrap() = args_list(&rest, "--names");
+    *PIDS.lock().unwrap() = args_list(&rest, "--pids");
+    *SEQ_NAMES.lock().unwrap() = args_list(&rest, "--seq-names");
+    *SEQ_OF.lock().unwrap() = args_list(&rest, "--seq-of")
+        .iter()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    *REGION_NAMES.lock().unwrap() = args_list(&rest, "--region-names");
+    *SEQ_COLOURS.lock().unwrap() = args_list(&rest, "--seq-colours")
+        .iter()
+        .map(|v| parse_colour(v))
+        .collect();
+    *RENAMES_AFTER_RESTORE.lock().unwrap() = args_list(&rest, "--rename-seq")
+        .iter()
+        .filter_map(|v| {
+            v.split_once('=')
+                .and_then(|(j, n)| Some((j.parse().ok()?, n.to_string())))
+        })
+        .collect();
+    LINGER_MS.store(
+        args_value(&rest, "--linger-ms")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        Ordering::SeqCst,
+    );
+    if let Some(k) = args_value(&rest, "--no-access").and_then(|v| v.parse::<usize>().ok()) {
+        NO_ACCESS.store(k, Ordering::SeqCst);
+    }
+    NO_REQUEST.store(rest.iter().any(|a| a == "--no-request"), Ordering::SeqCst);
+    match args_value(&rest, "--request-order").as_deref() {
+        Some("read-first") => REQUEST_ORDER.store(1, Ordering::SeqCst),
+        Some("request-first") => REQUEST_ORDER.store(2, Ordering::SeqCst),
+        _ => {}
+    }
+    if let Some(v) = args_value(&rest, "--cancel-read") {
+        *CANCEL_READ_PHASE.lock().unwrap() = Some(v);
+    }
+    if let Some(v) = args_value(&rest, "--slow-read") {
+        if let Some((k, ms)) = v
+            .split_once(':')
+            .and_then(|(k, ms)| Some((k.parse().ok()?, ms.parse().ok()?)))
+        {
+            *SLOW_READ.lock().unwrap() = Some((k, ms));
+        }
+    }
+    if let Some((k, n)) = args_value(&rest, "--fail-reads").and_then(|v| {
+        v.split_once(':')
+            .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)))
+    }) {
+        *FAIL_READS.lock().unwrap() = Some((k, n));
+    }
+    if let Some(r) = args_value(&rest, "--regions-all").and_then(|v| parse_region(&v).ok()) {
+        *REGIONS_ALL.lock().unwrap() = Some(r);
+        *REGIONS_STEP.lock().unwrap() = args_value(&rest, "--regions-step")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+    }
+    if let Some(w) = args_value(&rest, "--wait").and_then(|v| v.parse::<u64>().ok()) {
+        WAIT_SECS.store(w, Ordering::SeqCst);
+    }
+    WAIT_EDIT.store(rest.iter().any(|a| a == "--wait-edit"), Ordering::SeqCst);
     let mut files = args_list(&rest, "--files");
     if files.is_empty() {
         files = args_value(&rest, "--file").into_iter().collect();
@@ -880,10 +2115,59 @@ fn main() {
     let rc = match mode.as_str() {
         "session" => run_session(bundle, &files),
         "regions" => run_regions(bundle, &files, &rest),
-        "store" => run_store(bundle, &files, args_value(&rest, "--archive")),
-        "restore" => run_restore(bundle, &files, args_value(&rest, "--archive")),
+        "store" => run_store(bundle, &files, args_value(&rest, "--archive"), false),
+        // #662: the older document calls (Reaper 7): storeDocumentToArchive; begin, objects, endRestoringDocumentFromArchive
+        "store-old" => run_store(bundle, &files, args_value(&rest, "--archive"), true),
+        "restore-old" => run_restore_old(
+            bundle,
+            &files,
+            args_value(&rest, "--archive"),
+            rest.iter().any(|a| a == "--read-first"),
+        ),
+        "restore" => run_restore(
+            bundle,
+            &files,
+            args_value(&rest, "--archive"),
+            rest.iter().any(|a| a == "--enable-access"),
+            args_value(&rest, "--reread").and_then(|v| v.parse().ok()),
+        ),
+        "restore-readd" => run_restore_readd(bundle, &files, &rest),
         "blocks" => run_blocks(bundle, &files, &rest),
+        "render" => run_render(bundle, &files, &rest),
         "tables" => run_tables(bundle),
+        "version" => run_version(bundle),
+        "state" => run_state(bundle),
+        "grow" => run_grow(bundle, &files, &rest),
+        "close-busy" => run_close_busy(bundle, &files, &rest),
+        "restore2" => run_restore2(bundle, &files, &rest),
+        "restore-busy" => run_restore_busy(bundle, &files, &rest),
+        "restore-live" => run_restore_live(bundle, &files, &rest),
+        "restore-during" => run_restore_during(bundle, &files, &rest),
+        "restore-order" => run_restore_order(bundle, &files, &rest),
+        "edit-notice" => run_edit_notice(bundle, &files, &rest),
+        "store-early" => run_store_early(bundle, &files, &rest),
+        "editor" => match args_value(&rest, "--twin") {
+            // M1b12: a second copy of the plugin in the same process (the first stays loaded)
+            Some(second) => {
+                KEEP_LOADED.store(true, Ordering::SeqCst);
+                let first = editor_mode::run(bundle, &files, &rest);
+                if let Some(out) = args_value(&rest, "--twin-out") {
+                    std::env::set_var("DS_ARA_OUT", out);
+                }
+                if let Some(cache) = args_value(&rest, "--twin-cache") {
+                    std::env::set_var("DS_ARA_CACHE", cache);
+                }
+                let second = editor_mode::run(&second, &files, &rest);
+                println!("{{\"event\":\"twin_run\",\"first\":{first},\"second\":{second}}}");
+                if first == 0 && second == 0 {
+                    0
+                } else {
+                    2
+                }
+            }
+            None => editor_mode::run(bundle, &files, &rest),
+        },
+        "docs" => run_docs(bundle, &files, &args_list(&rest, "--files2")),
         other => {
             eprintln!("unknown mode {other:?}");
             64
@@ -894,6 +2178,9 @@ fn main() {
 
 /// The full-length region layout (the ARA test host's: the regions sit back to back).
 fn full_regions(state: &HostState, i: usize) -> Vec<(f64, f64, f64)> {
+    if let Some(all) = *REGIONS_ALL.lock().unwrap() {
+        return vec![(all.0, all.1, all.2 + *REGIONS_STEP.lock().unwrap() * i as f64)];
+    }
     let mut position = 0.0;
     for s in state.sources.iter().take(i) {
         position += s.channels.first().map_or(0.0, |c| c.len() as f64) / f64::from(s.rate);
@@ -977,8 +2264,18 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         }
     }
     let regions_of = |_state: &HostState, i: usize| if i == 0 { specs.clone() } else { Vec::new() };
+    // `--update-after`: the analysis first, then the updates, then the host waits (pumping the
+    // model updates) for the plugin to analyse again
+    let after = rest.iter().any(|a| a == "--update-after");
+    let pump_ms = args_value(rest, "--pump-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(3000);
     let rc = with_document(bundle, files, &regions_of, Vec::new(), &|inst, state, pairs| {
         unsafe {
+            if after {
+                analyse(inst, pairs)?;
+                print_notes_at(inst, state, pairs, 0, Some("before-update"));
+            }
             // the ARA update and destroy calls on the created regions, by index
             let dc = iface_of(inst);
             let dc_ref = dc_ref_of(inst);
@@ -986,7 +2283,7 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 let Some(r) = state.regions.get(*i) else {
                     return Err(format!("--update-region {i}: no region with that index"));
                 };
-                let props = playback_props(*a, *d, *p);
+                let props = playback_props_for(state, *i, *a, *d, *p);
                 (dc.updatePlaybackRegionProperties
                     .expect("updatePlaybackRegionProperties"))(dc_ref, *r, &props);
             }
@@ -1004,6 +2301,17 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                     destroys,
                 );
             }
+            if after {
+                set_phase("update");
+                let until = Instant::now() + Duration::from_millis(pump_ms);
+                while Instant::now() < until {
+                    pump(inst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                pump(inst);
+                print_notes_at(inst, state, pairs, 0, Some("after-update"));
+                return Ok(());
+            }
             analyse(inst, pairs)?;
         }
         unsafe {
@@ -1020,8 +2328,869 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     }
 }
 
+/// The unix time in nanoseconds (the phase markers of `docs`: the check compares them with
+/// the modification times of the files).
+fn unix_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
+/// One host document: its state, its controller instance and its sources.
+struct HostDoc {
+    state: *mut HostState,
+    inst: Inst,
+    pairs: Vec<(ARAAudioSourceRef, ARAAudioModificationRef)>,
+}
+
+impl HostDoc {
+    unsafe fn new(loaded: &Loaded) -> Result<HostDoc, String> {
+        HostDoc::with_archive(loaded, Vec::new())
+    }
+
+    /// A document whose host holds an archive (the restore reads it).
+    unsafe fn with_archive(loaded: &Loaded, archive: Vec<u8>) -> Result<HostDoc, String> {
+        let state = Box::into_raw(Box::new(HostState {
+            sources: Vec::new(),
+            writers: Vec::new(),
+            loaded: archive,
+            regions: Vec::new(),
+            ..Default::default()
+        }));
+        let inst = make_controller(loaded, state)?;
+        make_musical_context(inst, state);
+        Ok(HostDoc {
+            state,
+            inst,
+            pairs: Vec::new(),
+        })
+    }
+
+    /// One batch: add the sources with one full-length region each (inside the edit
+    /// cycle), then ask for the analysis and wait for it. Prints the notes of the batch
+    /// through the content readers under `phase`.
+    unsafe fn add_and_analyse(&mut self, files: &[String], phase: &str) -> Result<(), String> {
+        let (pairs, base) = self.add_and_request(files, phase)?;
+        wait_for(self.inst, &pairs)?;
+        print_notes_at(self.inst, &*self.state, &pairs, base, Some(phase));
+        self.pairs.extend(pairs);
+        Ok(())
+    }
+
+    /// The sources are added and their analysis is requested; nothing is waited for.
+    unsafe fn add_and_request(
+        &mut self,
+        files: &[String],
+        phase: &str,
+    ) -> Result<(Vec<(ARAAudioSourceRef, ARAAudioModificationRef)>, usize), String> {
+        let (pairs, base) = self.add_only(files, phase)?;
+        request(self.inst, &pairs);
+        Ok((pairs, base))
+    }
+
+    /// The sources are added (one full-length region each); no request.
+    unsafe fn add_only(
+        &mut self,
+        files: &[String],
+        phase: &str,
+    ) -> Result<(Vec<(ARAAudioSourceRef, ARAAudioModificationRef)>, usize), String> {
+        set_phase(phase);
+        let dc = iface_of(self.inst);
+        let dc_ref = dc_ref_of(self.inst);
+        let base = (*self.state).sources.len();
+        if let Some(f) = dc.beginEditing {
+            f(dc_ref);
+        }
+        let pairs = add_sources(self.inst, self.state, files)?;
+        for (k, (_, modification)) in pairs.iter().enumerate() {
+            if NO_REGIONS.load(Ordering::SeqCst) {
+                // `--no-regions`: sources without playback regions are plain tracks
+                (*self.state).regions.push(std::ptr::null_mut());
+                (*self.state).region_meta.push(RegionMeta {
+                    seq: None,
+                    name: None,
+                    times: (0.0, 0.0, 0.0),
+                });
+                continue;
+            }
+            add_regions(
+                self.inst,
+                self.state,
+                base + k,
+                *modification,
+                &full_regions(&*self.state, base + k),
+            );
+        }
+        if let Some(f) = dc.endEditing {
+            f(dc_ref);
+        }
+        Ok((pairs, base))
+    }
+
+    /// Restore the archive the host holds; the notes are read right after.
+    unsafe fn restore(&self) -> Result<(), String> {
+        let dc = iface_of(self.inst);
+        let ok = (dc.restoreObjectsFromArchive.expect("restoreObjectsFromArchive"))(
+            dc_ref_of(self.inst),
+            0 as ARAArchiveReaderHostRef,
+            std::ptr::null(),
+        );
+        if ok == 0 {
+            return Err("restoreObjectsFromArchive refused".into());
+        }
+        Ok(())
+    }
+
+    /// #686: restore the archive the host holds with a filter that names these archived sources (`doc_data`: the
+    /// document data too).
+    unsafe fn restore_filtered(&self, archive_ids: &[String], doc_data: bool) -> Result<(), String> {
+        let dc = iface_of(self.inst);
+        let ids: Vec<CString> = archive_ids.iter().map(|i| CString::new(i.as_str()).unwrap()).collect();
+        let ptrs: Vec<*const c_char> = ids.iter().map(|c| c.as_ptr()).collect();
+        let filter = ARARestoreObjectsFilter {
+            structSize: std::mem::size_of::<ARARestoreObjectsFilter>(),
+            documentData: ARABool::from(doc_data),
+            audioSourceIDsCount: ptrs.len(),
+            audioSourceArchiveIDs: if ptrs.is_empty() {
+                std::ptr::null()
+            } else {
+                ptrs.as_ptr()
+            },
+            audioSourceCurrentIDs: std::ptr::null(),
+            audioModificationIDsCount: 0,
+            audioModificationArchiveIDs: std::ptr::null(),
+            audioModificationCurrentIDs: std::ptr::null(),
+        };
+        let ok = (dc.restoreObjectsFromArchive.expect("restoreObjectsFromArchive"))(
+            dc_ref_of(self.inst),
+            0 as ARAArchiveReaderHostRef,
+            &filter,
+        );
+        if ok == 0 {
+            return Err("restoreObjectsFromArchive refused".into());
+        }
+        Ok(())
+    }
+
+    /// Store the archive of the document; the bytes the plugin wrote.
+    unsafe fn store(&self) -> Result<Vec<u8>, String> {
+        let dc = iface_of(self.inst);
+        let ok = (dc.storeObjectsToArchive.expect("storeObjectsToArchive"))(
+            dc_ref_of(self.inst),
+            0 as ARAArchiveWriterHostRef,
+            std::ptr::null(),
+        );
+        if ok == 0 {
+            return Err("storeObjectsToArchive refused".into());
+        }
+        (*self.state)
+            .writers
+            .first()
+            .cloned()
+            .ok_or_else(|| "the plugin wrote no archive bytes".to_string())
+    }
+
+    /// The notes of every source of the document that was not destroyed.
+    unsafe fn print_all_notes(&self, phase: &str, skip: Option<usize>) {
+        for (i, pair) in self.pairs.iter().enumerate() {
+            if Some(i) == skip {
+                continue;
+            }
+            print_notes_at(self.inst, &*self.state, std::slice::from_ref(pair), i, Some(phase));
+        }
+    }
+
+    /// The ARA destroy order for one source: samples access off, its playback region, its
+    /// modification, then the source.
+    unsafe fn destroy_source(&self, i: usize) -> Result<(), String> {
+        let dc = iface_of(self.inst);
+        let dc_ref = dc_ref_of(self.inst);
+        let (src, modification) = *self
+            .pairs
+            .get(i)
+            .ok_or_else(|| format!("--destroy {i}: no such source"))?;
+        let st = &*self.state;
+        let region = *st.regions.get(i).ok_or_else(|| format!("--destroy {i}: no region"))?;
+        (dc.enableAudioSourceSamplesAccess
+            .expect("enableAudioSourceSamplesAccess"))(dc_ref, src, 0);
+        (dc.destroyPlaybackRegion.expect("destroyPlaybackRegion"))(dc_ref, region);
+        (dc.destroyAudioModification.expect("destroyAudioModification"))(dc_ref, modification);
+        (dc.destroyAudioSource.expect("destroyAudioSource"))(dc_ref, src);
+        println!(
+            "{{\"event\":\"host_destroyed\",\"index\":{i},\"name\":{:?}}}",
+            st.sources[i].name.to_string_lossy()
+        );
+        Ok(())
+    }
+
+    unsafe fn close(&self) {
+        let dc = iface_of(self.inst);
+        (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref_of(self.inst));
+    }
+}
+
+/// `grow`: the sources of one document arrive in batches (`--batch`, default all at once);
+/// every batch is analysed and waited for before the next one. `--destroy I` destroys the
+/// I-th source at the end.
+fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    if files.is_empty() {
+        eprintln!("grow: no --files");
+        return 64;
+    }
+    let batch = args_value(rest, "--batch")
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|b| *b > 0)
+        .unwrap_or(files.len());
+    let destroy = args_value(rest, "--destroy").and_then(|v| v.parse::<usize>().ok());
+    let gap = args_value(rest, "--gap-ms").and_then(|v| v.parse::<u64>().ok());
+    let pump_ms = args_value(rest, "--pump-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut doc = HostDoc::new(&loaded)?;
+            if let Some(gap) = gap {
+                // the sources are requested one after the other with `gap` ms between them,
+                // and waited for once at the end
+                let mut all = Vec::new();
+                for chunk in files.chunks(batch) {
+                    let (pairs, _base) = doc.add_and_request(chunk, "burst")?;
+                    all.extend(pairs);
+                    std::thread::sleep(Duration::from_millis(gap));
+                }
+                wait_for(doc.inst, &all)?;
+                doc.pairs.extend(all);
+            } else {
+                for (round, chunk) in files.chunks(batch).enumerate() {
+                    doc.add_and_analyse(chunk, &format!("round-{}", round + 1))?;
+                }
+            }
+            doc.print_all_notes("final", None);
+            if let Some(v) = args_value(rest, "--update-content") {
+                // M1b4: the host replaces the samples of source k (the same length and rate, other
+                // content) and tells the plugin: updateAudioSourceContent, everything changed. The
+                // samples access stays on. The host waits until the analysis is complete again.
+                set_phase("update");
+                let (k, path) = v
+                    .split_once(':')
+                    .and_then(|(k, p)| Some((k.parse::<usize>().ok()?, p.to_string())))
+                    .ok_or_else(|| format!("--update-content {v}: want <k>:<wav>"))?;
+                let (rate, channels) = load_wav(&path)?;
+                let src = doc
+                    .pairs
+                    .get(k)
+                    .ok_or_else(|| format!("--update-content {k}: no such source"))?
+                    .0;
+                {
+                    let st = &mut *doc.state;
+                    let hs = st
+                        .sources
+                        .get_mut(k)
+                        .ok_or_else(|| format!("--update-content {k}: no source"))?;
+                    hs.rate = rate;
+                    hs.channels = channels;
+                }
+                let dc = iface_of(doc.inst);
+                if let Some(n) = args_value(rest, "--update-fail-reads").and_then(|v| v.parse::<usize>().ok()) {
+                    *FAIL_READS.lock().unwrap() = Some((k, n));
+                }
+                // `--update-add <wav>`: the samples access of the source is off while the host
+                // updates the content; a new source is added and analysed (a round runs while the
+                // new audio of source k is not read); then the access is turned on again
+                let add = args_value(rest, "--update-add");
+                let enable = dc
+                    .enableAudioSourceSamplesAccess
+                    .expect("enableAudioSourceSamplesAccess");
+                if add.is_some() {
+                    enable(dc_ref_of(doc.inst), src, 0);
+                }
+                let rounds_before = report_row_count("job");
+                let with_add = add.is_some();
+                (dc.updateAudioSourceContent.expect("updateAudioSourceContent"))(
+                    dc_ref_of(doc.inst),
+                    src,
+                    std::ptr::null(),
+                    kARAContentUpdateEverythingChanged as ARAContentUpdateFlags,
+                );
+                if rest.iter().any(|a| a == "--update-twice") {
+                    // a second update at once, while the read of the first one runs (use `--slow-read`)
+                    (dc.updateAudioSourceContent.expect("updateAudioSourceContent"))(
+                        dc_ref_of(doc.inst),
+                        src,
+                        std::ptr::null(),
+                        kARAContentUpdateEverythingChanged as ARAContentUpdateFlags,
+                    );
+                }
+                if let Some(extra) = add {
+                    doc.add_and_analyse(&[extra], "update-add")?;
+                    set_phase("update");
+                    enable(dc_ref_of(doc.inst), src, 1);
+                }
+                let pairs = doc.pairs.clone();
+                if !with_add && rest.iter().any(|a| a == "--no-request") {
+                    // #570: a host that never requests has no "incomplete" flag to wait for right after the update
+                    // call (the plugin plans the new round a moment later, so a loaded machine let `wait_for` return
+                    // before it). Wait for the event instead: the row of the new round in the report (false before the
+                    // update above), bounded by `--wait`. No row in time is no error here: the check reads the rows.
+                    let deadline = Instant::now() + Duration::from_secs(WAIT_SECS.load(Ordering::SeqCst));
+                    while report_row_count("job") <= rounds_before && Instant::now() < deadline {
+                        pump(doc.inst);
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                wait_for(doc.inst, &pairs)?;
+                doc.print_all_notes("after-update", None);
+            }
+            if let Some(ms) = args_value(rest, "--linger-ms").and_then(|v| v.parse::<u64>().ok()) {
+                // the host keeps running and pumping (the plugin's own retries happen now)
+                set_phase("linger");
+                pump_for(doc.inst, ms);
+                doc.print_all_notes("after-linger", None);
+            }
+            if let Some(extra) = args_value(rest, "--add-late") {
+                // a source is added after everything else (a round runs over the document), and the
+                // host waits until every source is complete
+                doc.add_and_analyse(&[extra], "late-add")?;
+                let pairs = doc.pairs.clone();
+                wait_for(doc.inst, &pairs)?;
+                doc.print_all_notes("after-late-add", None);
+            }
+            if rest.iter().any(|a| a == "--rerequest") {
+                // the host asks again for sources that are complete (or whose analysis
+                // failed): the plugin starts a round only when something changed
+                set_phase("rerequest");
+                let pairs = doc.pairs.clone();
+                request(doc.inst, &pairs);
+                let until = Instant::now() + Duration::from_millis(pump_ms.max(1500));
+                while Instant::now() < until {
+                    pump(doc.inst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                wait_for(doc.inst, &pairs)?;
+                doc.print_all_notes("after-rerequest", None);
+            }
+            if let Some(k) = args_value(rest, "--enable-late").and_then(|v| v.parse::<usize>().ok()) {
+                // the samples access of a source that had none comes now, after the first round
+                set_phase("late");
+                let dc = iface_of(doc.inst);
+                let src = doc
+                    .pairs
+                    .get(k)
+                    .ok_or_else(|| format!("--enable-late {k}: no such source"))?
+                    .0;
+                (dc.enableAudioSourceSamplesAccess
+                    .expect("enableAudioSourceSamplesAccess"))(dc_ref_of(doc.inst), src, 1);
+                let until = Instant::now() + Duration::from_millis(pump_ms.max(3000));
+                while Instant::now() < until {
+                    pump(doc.inst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                pump(doc.inst);
+                doc.print_all_notes("after-late", None);
+            }
+            if let Some(i) = destroy {
+                set_phase("destroy");
+                doc.destroy_source(i)?;
+                // the plugin analyses the tracks that are left again; the host pumps the
+                // model updates while it waits for that
+                let until = Instant::now() + Duration::from_millis(pump_ms);
+                while Instant::now() < until {
+                    pump(doc.inst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                pump(doc.inst);
+                doc.print_all_notes("after-destroy", Some(i));
+            }
+            doc.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `close-busy`: the sources are requested and the controller is destroyed while the
+/// analysis runs (`--lead-ms` after the requests); prints the time of the destroy call and
+/// leaves the process at once (the plugin's worker still holds what it needs).
+fn run_close_busy(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    if files.is_empty() {
+        eprintln!("close-busy: no --files");
+        return 64;
+    }
+    let lead = args_value(rest, "--lead-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1500);
+    let after = args_value(rest, "--after-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let deinit = rest.iter().any(|a| a == "--deinit");
+    let result = (|| -> Result<f64, String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut doc = HostDoc::new(&loaded)?;
+            let (_pairs, _base) = doc.add_and_request(files, "busy")?;
+            std::thread::sleep(Duration::from_millis(lead));
+            let t0 = Instant::now();
+            let at = unix_ns();
+            doc.close();
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!("{{\"event\":\"host_close\",\"ms\":{ms:.1},\"unix_ns\":{at}}}");
+            if deinit {
+                // the host unloads the plugin library: the entry's deinit, right after the destroy
+                let t1 = Instant::now();
+                if let Some(f) = (*loaded.entry).deinit {
+                    f();
+                }
+                println!(
+                    "{{\"event\":\"host_deinit\",\"ms\":{:.1},\"unix_ns\":{}}}",
+                    t1.elapsed().as_secs_f64() * 1000.0,
+                    unix_ns()
+                );
+            }
+            // the host stays alive: the plugin's worker keeps running in the process
+            std::thread::sleep(Duration::from_millis(after));
+            Ok(ms)
+        }
+    })();
+    match result {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore2`: the same archive restored into two document controllers of one process.
+fn run_restore2(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let Some(archive) = args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()) else {
+        eprintln!("restore2: no readable --archive");
+        return 64;
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut docs = Vec::new();
+            for label in ["doc-1", "doc-2"] {
+                let mut d = HostDoc::with_archive(&loaded, archive.clone())?;
+                let (pairs, base) = d.add_only(files, label)?;
+                d.restore()?;
+                print_notes_at(d.inst, &*d.state, &pairs, base, Some(label));
+                d.pairs.extend(pairs);
+                docs.push(d);
+            }
+            for d in &docs {
+                d.close();
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore-readd` (#586): the archive is restored; before any audio is read the host destroys source `--readd <k>` and
+/// adds the same file again in the same document (a track that goes and comes back). The samples access of the other
+/// sources is turned on; the host waits for the analysis of the new source and 3 s more.
+fn run_restore_readd(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(k)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--readd").and_then(|v| v.parse::<usize>().ok()),
+    ) else {
+        eprintln!("restore-readd: want --archive <readable> --readd <k>");
+        return 64;
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let (pairs, _base) = d.add_only(files, "restore")?;
+            d.restore()?;
+            d.pairs.extend(pairs);
+            let file = files
+                .get(k)
+                .ok_or_else(|| format!("--readd {k}: no such file"))?
+                .clone();
+            d.destroy_source(k)?;
+            d.add_and_analyse(std::slice::from_ref(&file), "readd")?;
+            let others: Vec<_> = d
+                .pairs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != k)
+                .map(|(_, p)| *p)
+                .collect();
+            enable_access(d.inst, &others);
+            pump_for(d.inst, 3000);
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore-live` (#686): a document that already has live sources with the hand edits of a user gets a restore of an
+/// older archive of other sources, with a filter (`--filter`) or without one. The archive of the document is stored
+/// before (`--out-pre`) and after (`--out-post`) the restore, and the check compares the two.
+fn run_restore_live(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(live), Some(pre), Some(post)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--live").and_then(|v| v.parse::<usize>().ok()),
+        args_value(rest, "--out-pre"),
+        args_value(rest, "--out-post"),
+    ) else {
+        eprintln!("restore-live: want --archive <readable> --live <n> --out-pre <file> --out-post <file>");
+        return 64;
+    };
+    let filter = rest
+        .iter()
+        .any(|a| a == "--filter")
+        .then(|| args_list(rest, "--filter"));
+    let doc_data = rest.iter().any(|a| a == "--doc-data");
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let live = live.min(files.len());
+            d.add_and_analyse(&files[..live], "live")?;
+            // the plugin edits the first track as the page does and saves the project
+            let t0 = Instant::now();
+            // `--no-edit` (#693): the run has no hand edit to wait for
+            while !rest.iter().any(|a| a == "--no-edit")
+                && (!report_has_row("hand_edit") || !report_has_row("page_sync"))
+                && t0.elapsed() < Duration::from_secs(30)
+            {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 300);
+            let before = d.store()?;
+            std::fs::write(&pre, &before).map_err(|e| format!("{pre}: {e}"))?;
+            (*d.state).writers.clear();
+            let rows = report_row_count("doc_restored");
+            let (pairs, _base) = d.add_only(&files[live..], "late")?;
+            match &filter {
+                Some(ids) => d.restore_filtered(ids, doc_data)?,
+                None => d.restore()?,
+            }
+            d.pairs.extend(pairs);
+            let t1 = Instant::now();
+            while report_row_count("doc_restored") <= rows && t1.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 500);
+            let after = d.store()?;
+            std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore-during` (#693): the first round of the document runs when the restore is called.
+fn run_restore_during(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(post)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--out-post"),
+    ) else {
+        eprintln!("restore-during: want --archive <readable> --out-post <file>");
+        return 64;
+    };
+    let filter = rest
+        .iter()
+        .any(|a| a == "--filter")
+        .then(|| args_list(rest, "--filter"));
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let rows = report_row_count("doc_restored");
+            let (pairs, _base) = d.add_and_request(files, "during")?;
+            let t0 = Instant::now();
+            while !report_has_row("round_start") && t0.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 20);
+            }
+            if !report_has_row("round_start") {
+                return Err("time limit: no round started within 30 s".into());
+            }
+            println!("{{\"event\":\"host_restore\",\"unix_ns\":{}}}", unix_ns());
+            match &filter {
+                Some(ids) => d.restore_filtered(ids, false)?,
+                None => d.restore()?,
+            }
+            let t1 = Instant::now();
+            while report_row_count("doc_restored") <= rows && t1.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 50);
+            }
+            wait_for(d.inst, &pairs)?;
+            d.pairs.extend(pairs);
+            pump_for(d.inst, 500);
+            let after = d.store()?;
+            std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `restore-order` (#697): the order of a session load in LUNA, on a fresh document: the sources are created, then ONE restore
+/// per archived source (a filter that names that source, no document data), then ONE restore of the document data alone
+/// (a filter with the flag and no source).
+fn run_restore_order(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(post)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--out-post"),
+    ) else {
+        eprintln!("restore-order: want --archive <readable> --out-post <file> --filter <archive id>...");
+        return 64;
+    };
+    let ids = args_list(rest, "--filter");
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let (pairs, _base) = d.add_only(files, "order")?;
+            d.pairs.extend(pairs);
+            for id in &ids {
+                let rows = report_row_count("doc_restored");
+                d.restore_filtered(std::slice::from_ref(id), false)?;
+                let t = Instant::now();
+                while report_row_count("doc_restored") <= rows && t.elapsed() < Duration::from_secs(30) {
+                    pump_for(d.inst, 50);
+                }
+            }
+            let rows = report_row_count("doc_restored");
+            d.restore_filtered(&[], true)?;
+            let t = Instant::now();
+            while report_row_count("doc_restored") <= rows && t.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 700);
+            let after = d.store()?;
+            std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `edit-notice` (#693): see the header.
+fn run_edit_notice(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(pre), Some(post)) = (args_value(rest, "--out-pre"), args_value(rest, "--out-post")) else {
+        eprintln!("edit-notice: want --out-pre <file> --out-post <file>");
+        return 64;
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::new(&loaded)?;
+            d.add_and_analyse(files, "analyse")?;
+            // the notices of the round are over; the ones that follow are the ones of the edits
+            pump_for(d.inst, 300);
+            set_phase("edit");
+            let t0 = Instant::now();
+            let row = args_value(rest, "--row").unwrap_or_else(|| "settings_edit".to_string());
+            while !report_has_row(&row) && t0.elapsed() < Duration::from_secs(30) {
+                pump_for(d.inst, 50);
+            }
+            pump_for(d.inst, 700);
+            let after = d.store()?;
+            std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
+            let _ = pre;
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// How many rows of this event the plugin's report file (`DS_ARA_OUT`, rewritten atomically) holds.
+fn report_row_count(event: &str) -> usize {
+    let Some(path) = std::env::var("DS_ARA_OUT").ok().filter(|p| !p.is_empty()) else {
+        return 0;
+    };
+    let needle = format!("\"event\":\"{event}\"");
+    std::fs::read_to_string(path).map_or(0, |t| t.lines().filter(|l| l.contains(&needle)).count())
+}
+
+/// Whether the plugin's report file holds a row of this event.
+fn report_has_row(event: &str) -> bool {
+    report_row_count(event) > 0
+}
+
+/// `restore-busy`: another document starts a long analysis (`--busy synth:<secs>...`), then
+/// this one restores `--archive` and stores at once (a host autosave right after the
+/// restore); the archive goes to `--out`. The process leaves without closing anything.
+fn run_restore_busy(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(archive), Some(out)) = (
+        args_value(rest, "--archive").and_then(|a| std::fs::read(a).ok()),
+        args_value(rest, "--out"),
+    ) else {
+        eprintln!("restore-busy: want --archive <readable> --out <file>");
+        return 64;
+    };
+    let busy = args_list(rest, "--busy");
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut other = HostDoc::new(&loaded)?;
+            other.add_and_request(&busy, "busy")?;
+            // #583 (the same pattern as `editor-refuse`): wait for the row that says the worker took the round of the other
+            // document (false before the request above, bounded, with a time limit text), not for a fixed 1.2 s
+            let waited = Instant::now();
+            while !report_has_row("round_start") {
+                if waited.elapsed() > Duration::from_secs(30) {
+                    return Err(
+                        "time limit: the plugin wrote no round_start row for the busy document within 30 s".into(),
+                    );
+                }
+                pump(other.inst);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut d = HostDoc::with_archive(&loaded, archive)?;
+            let (pairs, base) = d.add_only(files, "restore")?;
+            println!("{{\"event\":\"host_restore\",\"unix_ns\":{}}}", unix_ns());
+            d.restore()?;
+            print_notes_at(d.inst, &*d.state, &pairs, base, Some("restore"));
+            d.pairs.extend(pairs);
+            let blob = d.store()?;
+            std::fs::write(&out, &blob).map_err(|e| format!("{out}: {e}"))?;
+            println!("{{\"event\":\"stored\",\"bytes\":{}}}", blob.len());
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `store-early` (F5, #572): the host asks for the analysis and stores at once, before the first round has
+/// ended (`--archive`: the early archive), then waits for the round and stores again (`--out`: the late archive).
+/// With `DS_ARA_SCENARIO=slow-setup` the round needs 1.5 s, so the first store is well inside it.
+fn run_store_early(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let (Some(early), Some(late)) = (args_value(rest, "--archive"), args_value(rest, "--out")) else {
+        eprintln!("store-early: want --archive <file> --out <file>");
+        return 64;
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::new(&loaded)?;
+            let (pairs, _base) = d.add_and_request(files, "early")?;
+            let t = Instant::now();
+            let first = d.store()?;
+            println!(
+                "{{\"event\":\"stored_early\",\"bytes\":{},\"store_ms\":{}}}",
+                first.len(),
+                t.elapsed().as_millis()
+            );
+            std::fs::write(&early, &first).map_err(|e| format!("{early}: {e}"))?;
+            wait_for(d.inst, &pairs)?;
+            d.pairs.extend(pairs);
+            // the host's writer 0 is written at position 0 again: start from an empty one
+            (*d.state).writers.clear();
+            let second = d.store()?;
+            std::fs::write(&late, &second).map_err(|e| format!("{late}: {e}"))?;
+            println!("{{\"event\":\"stored\",\"bytes\":{}}}", second.len());
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// `docs`: two document controllers in one process. Both exist before the first one
+/// works; the first document is analysed and waited for, a phase marker is printed with
+/// the time, then the second one works.
+fn run_docs(bundle: &str, first: &[String], second: &[String]) -> i32 {
+    if first.is_empty() || second.is_empty() {
+        eprintln!("docs: want --files <wav>... --files2 <wav>...");
+        return 64;
+    }
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut a = HostDoc::new(&loaded)?;
+            let mut b = HostDoc::new(&loaded)?;
+            a.add_and_analyse(first, "doc-a")?;
+            println!(
+                "{{\"event\":\"host_phase\",\"doc\":\"b\",\"phase\":\"start\",\"unix_ns\":{}}}",
+                unix_ns()
+            );
+            b.add_and_analyse(second, "doc-b")?;
+            println!(
+                "{{\"event\":\"host_phase\",\"doc\":\"b\",\"phase\":\"done\",\"unix_ns\":{}}}",
+                unix_ns()
+            );
+            a.close();
+            b.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 /// `store`: analyse, then write the archive of the session.
-fn run_store(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
+fn run_store(bundle: &str, files: &[String], archive: Option<String>, old_call: bool) -> i32 {
     let Some(archive) = archive else {
         eprintln!("store: no --archive");
         return 64;
@@ -1029,16 +3198,33 @@ fn run_store(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
     let rc = with_document(bundle, files, &full_regions, Vec::new(), &|inst, state, pairs| unsafe {
         analyse(inst, pairs)?;
         print_notes(inst, state, pairs);
+        if WAIT_EDIT.load(Ordering::SeqCst) {
+            // #732: the hand edit runs after the round ends, on the plugin's own thread; wait on its rows (an event), as `restore-live` does, then let the sync settle
+            let t0 = Instant::now();
+            while (!report_has_row("hand_edit") || !report_has_row("page_sync"))
+                && t0.elapsed() < Duration::from_secs(WAIT_SECS.load(Ordering::SeqCst))
+            {
+                pump_for(inst, 50);
+            }
+            if !report_has_row("hand_edit") || !report_has_row("page_sync") {
+                return Err("the hand edit did not reach the document in time".into());
+            }
+            pump(inst); // the rows are the events; one more pump hands the host the updates of the sync
+        }
         // one writer; the plugin writes its state blob through the archive controller
         let dc = iface_of(inst);
         let dc_ref = dc_ref_of(inst);
-        let ok = (dc.storeObjectsToArchive.expect("storeObjectsToArchive"))(
-            dc_ref,
-            0 as ARAArchiveWriterHostRef,
-            std::ptr::null(),
-        );
+        let ok = if old_call {
+            (dc.storeDocumentToArchive.expect("storeDocumentToArchive"))(dc_ref, 0 as ARAArchiveWriterHostRef)
+        } else {
+            (dc.storeObjectsToArchive.expect("storeObjectsToArchive"))(
+                dc_ref,
+                0 as ARAArchiveWriterHostRef,
+                std::ptr::null(),
+            )
+        };
         if ok == 0 {
-            return Err("storeObjectsToArchive refused".into());
+            return Err("the store call refused".into());
         }
         let blob = state.writers.first().cloned().unwrap_or_default();
         if blob.is_empty() {
@@ -1059,8 +3245,175 @@ fn run_store(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
     }
 }
 
+unsafe extern "C" fn state_write(stream: *const clap_sys::stream::clap_ostream, buf: *const c_void, size: u64) -> i64 {
+    let out = &mut *((*stream).ctx as *mut Vec<u8>);
+    out.extend_from_slice(std::slice::from_raw_parts(buf as *const u8, size as usize));
+    size as i64
+}
+
+struct StateIn {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+unsafe extern "C" fn state_read(stream: *const clap_sys::stream::clap_istream, buf: *mut c_void, size: u64) -> i64 {
+    let input = &mut *((*stream).ctx as *mut StateIn);
+    let n = (input.bytes.len() - input.at).min(size as usize).min(7);
+    std::ptr::copy_nonoverlapping(input.bytes[input.at..].as_ptr(), buf as *mut u8, n);
+    input.at += n;
+    n as i64
+}
+
+/// `state` (M1b4): the host saves the state of the plugin and loads it back, then loads an
+/// empty stream, a blob of a newer version and garbage, as a host does when it makes an
+/// instance. The plugin must accept all of them. Prints one `plugin_state` row; the exit code
+/// is 0 when the plugin has the extension and every call answered true.
+fn run_state(bundle: &str) -> i32 {
+    unsafe {
+        let lib = match load(bundle) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+        let plugin = match clap_plugin_of(&lib) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+        let id = CString::new("clap.state").unwrap();
+        let ext = ((*plugin).get_extension.expect("get_extension"))(plugin, id.as_ptr())
+            as *const clap_sys::ext::state::clap_plugin_state;
+        if ext.is_null() {
+            println!("{{\"event\":\"plugin_state\",\"has_state\":false}}");
+            return 1;
+        }
+        let mut saved: Vec<u8> = Vec::new();
+        let ostream = clap_sys::stream::clap_ostream {
+            ctx: &mut saved as *mut Vec<u8> as *mut c_void,
+            write: Some(state_write),
+        };
+        let save_ok = ((*ext).save.expect("save"))(plugin, &ostream);
+        let load = |bytes: Vec<u8>| -> bool {
+            let mut input = StateIn { bytes, at: 0 };
+            let istream = clap_sys::stream::clap_istream {
+                ctx: &mut input as *mut StateIn as *mut c_void,
+                read: Some(state_read),
+            };
+            ((*ext).load.expect("load"))(plugin, &istream)
+        };
+        let mut newer = saved.clone();
+        if newer.len() >= 4 {
+            let at = newer.len() - 4;
+            newer[at..].copy_from_slice(&99u32.to_le_bytes());
+        }
+        let own = load(saved.clone());
+        let empty = load(Vec::new());
+        let newer_ok = load(newer);
+        let garbage = load(b"not a state of this plugin".to_vec());
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "plugin_state", "has_state": true, "saved_bytes": saved.len(),
+                "versioned": saved.len() == 10 && saved.starts_with(b"DSARA\0"),
+                "save_ok": save_ok, "load_own": own, "load_empty": empty, "load_newer": newer_ok, "load_garbage": garbage,
+            })
+        );
+        // the plugin ends as a host ends it: the rows of the state calls (kept for the worker to write) reach the report here
+        ((*plugin).destroy.expect("destroy"))(plugin);
+        ((*lib.entry).deinit.expect("deinit"))();
+        i32::from(!(save_ok && own && empty && newer_ok && garbage))
+    }
+}
+
+/// The number of `.wav` files below `root` (the cache copies of the audio the plugin made).
+fn count_wavs(root: &std::path::Path) -> usize {
+    let mut n = 0;
+    if let Ok(dir) = std::fs::read_dir(root) {
+        for e in dir.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                n += count_wavs(&p);
+            } else if p.extension().is_some_and(|x| x == "wav") {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// `restore-old` (#662): the restore of Reaper 7 in a new process: `beginRestoringDocumentFromArchive` first, then the
+/// host makes its objects, then `endRestoringDocumentFromArchive` (the plugin restores there). No analysis.
+fn run_restore_old(bundle: &str, files: &[String], archive: Option<String>, read_first: bool) -> i32 {
+    let Some(bytes) = archive.and_then(|a| std::fs::read(a).ok()) else {
+        eprintln!("restore-old: no readable --archive");
+        return 64;
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut d = HostDoc::with_archive(&loaded, bytes)?;
+            let dc = iface_of(d.inst);
+            let r = 0 as ARAArchiveReaderHostRef;
+            if (dc
+                .beginRestoringDocumentFromArchive
+                .expect("beginRestoringDocumentFromArchive"))(dc_ref_of(d.inst), r)
+                == 0
+            {
+                return Err("beginRestoringDocumentFromArchive refused".into());
+            }
+            let (pairs, base) = d.add_only(files, "restore-old")?;
+            if read_first {
+                // #664: Reaper makes its audio sources and reads them BEFORE the end call: the plugin copies the audio into
+                // the folder of its temporary document id. Wait until every copy is on disk (bounded), then end.
+                let cache = std::env::var("DS_ARA_CACHE").unwrap_or_default();
+                let docs = std::path::Path::new(&cache).join("documents");
+                let base_wavs = count_wavs(&docs); // the copies of an earlier session stay: only new ones count
+                enable_access(d.inst, &pairs);
+                let t0 = Instant::now();
+                while count_wavs(&docs) < base_wavs + pairs.len() && t0.elapsed() < Duration::from_secs(15) {
+                    pump_for(d.inst, 20);
+                }
+                let got = count_wavs(&docs).saturating_sub(base_wavs);
+                println!("{{\"event\":\"host_read_before_end\",\"wavs\":{got}}}");
+            }
+            if (dc
+                .endRestoringDocumentFromArchive
+                .expect("endRestoringDocumentFromArchive"))(dc_ref_of(d.inst), r)
+                == 0
+            {
+                return Err("endRestoringDocumentFromArchive refused".into());
+            }
+            if read_first {
+                // the repair of the restored tracks runs after the end call
+                pump_for(d.inst, 1500);
+            }
+            print_notes_at(d.inst, &*d.state, &pairs, base, None);
+            d.pairs.extend(pairs);
+            d.close();
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 /// `restore`: a new process loads the archive, no analysis, notes from the blob.
-fn run_restore(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
+fn run_restore(
+    bundle: &str,
+    files: &[String],
+    archive: Option<String>,
+    with_access: bool,
+    reread: Option<usize>,
+) -> i32 {
     let Some(archive) = archive else {
         eprintln!("restore: no --archive");
         return 64;
@@ -1094,6 +3447,31 @@ fn run_restore(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
             if ok == 0 {
                 return Err("restoreObjectsFromArchive refused".into());
             }
+            // M1b10: names that arrive after the restore
+            for (j, name) in RENAMES_AFTER_RESTORE.lock().unwrap().iter() {
+                rename_sequence(inst, state as *const HostState as *mut HostState, *j, name);
+            }
+            if with_access {
+                // M1b4: the host reads the audio of the restored sources and never asks for an
+                // analysis; they have their result, so the plugin must start no round (the
+                // pump runs longer than the settle time and a round would need)
+                enable_access(inst, pairs);
+                if let Some(k) = reread {
+                    // #586: the first read of source k failed (`--fail-reads`); the host turns the access off and on, a good read follows
+                    pump_for(inst, 1500);
+                    let (src, _) = pairs.get(k).ok_or_else(|| format!("--reread {k}: no such source"))?;
+                    for on in [0, 1] {
+                        (dc.enableAudioSourceSamplesAccess
+                            .expect("enableAudioSourceSamplesAccess"))(dc_ref, *src, on);
+                    }
+                    println!("{{\"event\":\"host_reread\",\"source\":{k}}}");
+                }
+                pump_for(inst, 3000);
+            }
+            let linger = LINGER_MS.load(Ordering::SeqCst);
+            if linger > 0 {
+                pump_for(inst, linger);
+            }
             print_notes(inst, state, pairs);
             Ok(())
         },
@@ -1112,6 +3490,332 @@ fn run_restore(bundle: &str, files: &[String], archive: Option<String>) -> i32 {
 
 /// `blocks`: audio blocks while the analysis runs (the S3 overrun check). One block over
 /// its own duration is an overrun; the run ends when the plugin's event file appears.
+/// The source sample the host expects at song sample `n` for one clip, from its own arithmetic (the rate of the
+/// fixtures is the rate of the process: one sample is one sample).
+fn render_expected(chans: &[Vec<f32>], regions: &[(f64, f64, f64)], rate: f64, channel: usize, n: i64) -> f32 {
+    let src = if chans.len() == 1 {
+        &chans[0]
+    } else if channel < chans.len() {
+        &chans[channel]
+    } else {
+        return 0.0;
+    };
+    let mut sum = 0f32;
+    for (a, d, p) in regions {
+        let start = (p * rate).round() as i64;
+        let len = (d * rate).round() as i64;
+        if n >= start && n < start + len {
+            let j = (a * rate).round() as i64 + (n - start);
+            if j >= 0 && (j as usize) < src.len() {
+                sum += src[j as usize];
+            }
+        }
+    }
+    sum
+}
+
+/// One process call: `transport` is None (no transport), or the flags and the song position in seconds.
+unsafe fn render_call(
+    plugin: *const clap_plugin,
+    steady: i64,
+    input: &mut [Vec<f32>],
+    output: &mut [Vec<f32>],
+    transport: Option<(u32, f64)>,
+) {
+    use clap_sys::audio_buffer::clap_audio_buffer;
+    let frames = output[0].len();
+    let mut in_ptrs: Vec<*mut f32> = input.iter_mut().map(|v| v.as_mut_ptr()).collect();
+    let mut out_ptrs: Vec<*mut f32> = output.iter_mut().map(|v| v.as_mut_ptr()).collect();
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: in_ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: out_ptrs.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let in_events = clap_sys::events::clap_input_events {
+        ctx: std::ptr::null_mut(),
+        size: Some(in_events_size),
+        get: Some(in_events_get),
+    };
+    let out_events = clap_sys::events::clap_output_events {
+        ctx: std::ptr::null_mut(),
+        try_push: Some(out_events_try_push),
+    };
+    let mut t: clap_sys::events::clap_event_transport = std::mem::zeroed();
+    if let Some((flags, secs)) = transport {
+        t.header.size = std::mem::size_of::<clap_sys::events::clap_event_transport>() as u32;
+        t.flags = flags;
+        t.song_pos_seconds = (secs * 2_147_483_648.0).round() as i64;
+    }
+    let process = clap_process {
+        steady_time: steady,
+        frames_count: frames as u32,
+        transport: if transport.is_some() { &t } else { std::ptr::null() },
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    let _ = ((*plugin).process.expect("process"))(plugin, &process);
+}
+
+/// `render` (#640): the document has one source and the clips of `--region`; one plugin instance holds the playback
+/// renderer role and gets the clips from the host (`addPlaybackRegion`), a second one holds the editor view role
+/// only. The host plays the song from 0 s in blocks of `--frames` (default 997, so no block ends on a clip edge)
+/// and compares the output of the renderer with the source audio, sample by sample, in every output channel.
+/// Then the transport stops (silence), has no seconds (silence), the host removes the last clip (silence over its
+/// span), and the second instance must pass its input through. One JSON row; rc 0 only when all of it holds.
+fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    if files.len() != 1 {
+        eprintln!("render: exactly one --file");
+        return 64;
+    }
+    let mut regions = Vec::new();
+    for spec in args_list(rest, "--region") {
+        match parse_region(&spec) {
+            Ok(r) => regions.push(r),
+            Err(e) => {
+                eprintln!("{e}");
+                return 64;
+            }
+        }
+    }
+    if regions.is_empty() {
+        eprintln!("render: no --region");
+        return 64;
+    }
+    let frames = args_value(rest, "--frames")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(997);
+    let n_out = args_value(rest, "--out-channels")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2);
+    // #666: `--dump <file>` writes the first output channel of the play pass as raw f32 (little endian);
+    // `--no-compare` does not compare the play passes with the source samples (a source at another rate is
+    // converted: the check measures the dump instead)
+    let dump = args_value(rest, "--dump");
+    let compare = !rest.iter().any(|a| a == "--no-compare");
+    let mut dumped: Vec<f32> = Vec::new();
+    let state_ptr = Box::into_raw(Box::new(HostState::default()));
+    let rc = (|| -> Result<(), String> {
+        unsafe {
+            let lib = load(bundle)?;
+            let inst = make_controller(&lib, state_ptr)?;
+            let dc = iface_of(inst);
+            if let Some(f) = dc.beginEditing {
+                f(dc_ref_of(inst));
+            }
+            let pairs = add_sources(inst, state_ptr, files)?;
+            add_regions(inst, state_ptr, 0, pairs[0].1, &regions);
+            if let Some(f) = dc.endEditing {
+                f(dc_ref_of(inst));
+            }
+            let state = &*state_ptr;
+            let pairs = &pairs[..];
+            let dc_ref = dc_ref_of(inst);
+            enable_access(inst, pairs);
+            // the audio of the source is read on the plugin's reader thread: wait for the row of the read
+            let until = Instant::now() + Duration::from_secs(30);
+            while report_row_count("read") < 1 {
+                if Instant::now() > until {
+                    return Err("render: the plugin did not read the source in 30 s".into());
+                }
+                pump(inst);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let bind_plugin = |roles: u32| -> Result<(*const clap_plugin, *const ARAPlugInExtensionInstance), String> {
+                let plugin = clap_plugin_of(&lib)?;
+                let ext_id = CString::new(&ARA_PLUGIN_EXT_ID[..ARA_PLUGIN_EXT_ID.len() - 1]).unwrap();
+                let ext = ((*plugin).get_extension.expect("get_extension"))(plugin, ext_id.as_ptr());
+                if ext.is_null() {
+                    return Err("the plugin exposes no ARA plugin extension".into());
+                }
+                let aext = ext as *const drumspike_ara::clap_ara_plugin_extension;
+                let bind = (*aext)
+                    .bind_to_document_controller
+                    .expect("bind_to_document_controller");
+                let flags = roles as ARAPlugInInstanceRoleFlags;
+                let pext = bind(plugin, dc_ref, flags, flags);
+                if pext.is_null() {
+                    return Err("bind_to_document_controller returned null".into());
+                }
+                Ok((plugin, pext))
+            };
+            let (renderer, rext) = bind_plugin(kARAPlaybackRendererRole)?;
+            let (passer, pext) = bind_plugin(kARAEditorViewRole)?;
+            let rref = std::ptr::addr_of!((*rext).playbackRendererRef).read_unaligned();
+            let riface = std::ptr::addr_of!((*rext).playbackRendererInterface).read_unaligned();
+            if riface.is_null()
+                || !std::ptr::addr_of!((*pext).playbackRendererInterface)
+                    .read_unaligned()
+                    .is_null()
+            {
+                return Err("the renderer role must give an interface and the other role none".into());
+            }
+            for r in &state.regions {
+                ((*riface).addPlaybackRegion.expect("addPlaybackRegion"))(rref, *r);
+            }
+            let rate = SAMPLE_RATE;
+            for pl in [renderer, passer] {
+                if !((*pl).activate.expect("activate"))(pl, rate, 64, 4096)
+                    || !((*pl).start_processing.expect("start_processing"))(pl)
+                {
+                    return Err("activate or start_processing refused".into());
+                }
+            }
+            let chans = &state.sources[0].channels;
+            let playing =
+                clap_sys::events::CLAP_TRANSPORT_IS_PLAYING | clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+            let end_s = regions.iter().map(|(_, d, p)| d + p).fold(0.0, f64::max) + 0.2;
+            let total = (end_s * rate) as usize;
+            let silent_in: Vec<Vec<f32>> = vec![vec![0.0; frames]; 1];
+            // every pass: (name, transport, expected clips)
+            let mut counts = std::collections::BTreeMap::new();
+            let mut run_pass = |name: &str, regions_now: &[(f64, f64, f64)], transport: Option<u32>| {
+                let (mut bad, mut nonzero, mut first_bad) = (0usize, 0usize, -1i64);
+                let mut done = 0usize;
+                let mut steady = 0i64;
+                while done < total {
+                    let n = frames.min(total - done);
+                    let mut out: Vec<Vec<f32>> = vec![vec![7.0; n]; n_out];
+                    let mut inp: Vec<Vec<f32>> = vec![silent_in[0][..n].to_vec()];
+                    render_call(
+                        renderer,
+                        steady,
+                        &mut inp,
+                        &mut out,
+                        transport.map(|f| (f, done as f64 / rate)),
+                    );
+                    for (c, ch) in out.iter().enumerate() {
+                        for (i, v) in ch.iter().enumerate() {
+                            let want = if transport == Some(playing) && !compare {
+                                *v
+                            } else if transport == Some(playing) {
+                                render_expected(chans, regions_now, rate, c, (done + i) as i64)
+                            } else {
+                                0.0
+                            };
+                            if *v != 0.0 {
+                                nonzero += 1;
+                            }
+                            if v.to_bits() != want.to_bits() {
+                                bad += 1;
+                                if first_bad < 0 {
+                                    first_bad = (done + i) as i64;
+                                }
+                            }
+                        }
+                    }
+                    if name == "play" {
+                        dumped.extend_from_slice(&out[0]);
+                    }
+                    done += n;
+                    steady += 1;
+                }
+                counts.insert(name.to_string(), (bad, nonzero, first_bad));
+            };
+            run_pass("play", &regions, Some(playing));
+            run_pass(
+                "stopped",
+                &regions,
+                Some(clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE),
+            );
+            run_pass(
+                "no_seconds",
+                &regions,
+                Some(clap_sys::events::CLAP_TRANSPORT_IS_PLAYING),
+            );
+            run_pass("no_transport", &regions, None);
+            // the host takes the last clip away: silence over its span, the others play on
+            ((*riface).removePlaybackRegion.expect("removePlaybackRegion"))(
+                rref,
+                *state.regions.last().expect("a region"),
+            );
+            let kept = &regions[..regions.len() - 1];
+            run_pass("after_remove", kept, Some(playing));
+            // the instance without the role passes its input through, with the transport playing too
+            let mut pass_bad = 0usize;
+            let mut done = 0usize;
+            while done < total {
+                let n = frames.min(total - done);
+                let mut inp: Vec<Vec<f32>> = vec![(0..n).map(|i| ((done + i) % 977) as f32 / 977.0 - 0.25).collect()];
+                let mut out: Vec<Vec<f32>> = vec![vec![9.0; n]];
+                render_call(
+                    passer,
+                    done as i64,
+                    &mut inp,
+                    &mut out,
+                    Some((playing, done as f64 / rate)),
+                );
+                pass_bad += out[0]
+                    .iter()
+                    .zip(inp[0].iter())
+                    .filter(|(a, b)| a.to_bits() != b.to_bits())
+                    .count();
+                done += n;
+            }
+            for pl in [renderer, passer] {
+                ((*pl).stop_processing.expect("stop_processing"))(pl);
+                ((*pl).deactivate.expect("deactivate"))(pl);
+            }
+            // let the worker write its rows
+            pump_for(inst, 600);
+            for pl in [renderer, passer] {
+                ((*pl).destroy.expect("destroy"))(pl);
+            }
+            let get = |k: &str| counts.get(k).copied().unwrap_or((usize::MAX, usize::MAX, -1));
+            let play = get("play");
+            let row: Vec<String> = counts
+                .iter()
+                .map(|(k, (bad, nz, first))| {
+                    format!("\"{k}\":{{\"mismatches\":{bad},\"nonzero\":{nz},\"first_mismatch\":{first}}}")
+                })
+                .collect();
+            let after = get("after_remove");
+            let ok = play.0 == 0
+                && play.1 > 0
+                && get("stopped") == (0, 0, -1)
+                && get("no_seconds") == (0, 0, -1)
+                && get("no_transport") == (0, 0, -1)
+                && after.0 == 0
+                && after.1 > 0
+                && after.1 < play.1
+                && pass_bad == 0;
+            if let Some(path) = &dump {
+                let raw: Vec<u8> = dumped.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::fs::write(path, raw).map_err(|e| format!("render: {path}: {e}"))?;
+            }
+            println!(
+            "{{\"event\":\"render\",\"clips\":{},\"frames\":{frames},\"out_channels\":{n_out},\"samples\":{total},\"passes\":{{{}}},\"passthrough_mismatches\":{pass_bad},\"ok\":{ok}}}",
+            regions.len(),
+            row.join(",")
+        );
+            if ok {
+                Ok(())
+            } else {
+                Err("render: the output differs from the source audio".into())
+            }
+        }
+    })();
+    match rc {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 fn run_blocks(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     if files.is_empty() {
         eprintln!("blocks: no --files");
@@ -1133,6 +3837,7 @@ fn run_blocks(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         writers: Vec::new(),
         loaded: Vec::new(),
         regions: Vec::new(),
+        ..Default::default()
     }));
     unsafe {
         let lib = match load(bundle) {
@@ -1164,7 +3869,7 @@ fn run_blocks(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             }
         };
         for (i, (_, modification)) in pairs.iter().enumerate() {
-            add_regions(inst, state, *modification, &full_regions(&*state, i));
+            add_regions(inst, state, i, *modification, &full_regions(&*state, i));
         }
         if let Some(f) = dc.endEditing {
             f(dc_ref);

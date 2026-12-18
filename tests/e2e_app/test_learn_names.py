@@ -30,7 +30,7 @@ def test_the_menu_and_key_titles_are_forget_this_and_remove_example(app):
 def test_no_not_this_anywhere_in_the_page(lrf):
     page, sid = lrf
     inspect_track(page, NAME)
-    body = page.locator("body").inner_text()
+    body = page.locator("body").text_content()   # #688: Learn This and Forget This are hidden without a range; text_content reads them too
     assert "Not This" not in body                                     # planted fault: any leftover title fails
     assert "Forget This" in body and "Remove Example" in body
 

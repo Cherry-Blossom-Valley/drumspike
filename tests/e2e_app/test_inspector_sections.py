@@ -1,4 +1,4 @@
-"""P4-25: the Inspector has collapsible sections (Track, Hits, Detection, Velocity, Timing, Learn, Output) and a width
+"""P4-25: the Inspector has collapsible sections (Track, Detection, Velocity, Learn and the fold Advanced, #699) and a width
 the user sets. Header: a button with aria-expanded and a muted summary of the key values while the section is closed.
 Click toggles, Option-click toggles all. The open state (per section, not per track) and the width (260 to 480 px,
 double-click on the handle: 320) are kept in localStorage and survive a reload. No control changes its behaviour."""
@@ -6,14 +6,13 @@ from playwright.sync_api import expect
 
 from app_support import open_project
 
-SECTIONS = ["track", "hits", "detection", "velocity", "timing", "learn", "output", "layer"]   # P4-7a: Layer
-DEFAULT_OPEN = {"track": False, "hits": True, "detection": True, "velocity": True, "timing": False, "learn": False, "output": False,
-                "layer": False}
+SECTIONS = ["track", "detection", "velocity", "learn", "advanced"]   # #699: the rare controls (timing, layer, output, counts) are in Advanced
+DEFAULT_OPEN = {"track": True, "detection": True, "velocity": True, "learn": True, "advanced": False}
 READY = "() => typeof S !== 'undefined' && S.loaded > 0"
 
 
 def select(app, name):
-    app.locator(f'.track[data-name="{name}"] .thead .tnote').click()
+    app.locator(f'.track[data-name="{name}"] .thead .tname').click()
     app.wait_for_function("n => S.selTrack === n && document.querySelector('#insName').value === n", arg=name)
 
 
@@ -61,7 +60,7 @@ def test_the_sections_come_in_order_with_the_default_state(app, make_project):
         body = sec(app, k).locator(".insSecBody")
         expect(body).to_be_visible() if on else expect(body).to_be_hidden()
     expect(app.locator("#insName")).to_be_visible()                 # the header of the track stays above the sections
-    assert app.evaluate("() => document.querySelector('#insMixBox').closest('.insSec').dataset.sec") == "output"
+    assert app.evaluate("() => document.querySelector('#insMixBox').closest('.insSec').dataset.sec") == "advanced"
     assert app.evaluate("() => { const e = document.querySelector('#inspector'); return e.scrollWidth <= e.clientWidth; }")   # no horizontal scroll
 
 
@@ -70,21 +69,17 @@ def test_a_click_toggles_one_section_and_the_summary_shows_while_it_is_closed(ap
     det = sec(app, "detection")
     expect(det.locator(".insSum")).to_be_hidden()                   # open: no summary
     det.locator(".insSecHead").click()
-    assert opened(app)["detection"] is False and opened(app)["hits"] is True
+    assert opened(app)["detection"] is False and opened(app)["track"] is True
     expect(det.locator(".insSecBody")).to_be_hidden()
     expect(det.locator(".insSum")).to_be_visible()
     expect(det.locator(".insSum")).to_contain_text("sens")
-    expect(det.locator(".insSum")).to_contain_text("gap 20 ms")
-    expect(sec(app, "hits").locator(".insSum")).to_be_hidden()
+    expect(sec(app, "track").locator(".insSum")).to_be_hidden()
     sec(app, "velocity").locator(".insSecHead").click()
     expect(sec(app, "velocity").locator(".insSum")).to_contain_text("-40 to -6 dB")
-    expect(sec(app, "timing").locator(".insSum")).to_have_text("no shift")
+    sec(app, "learn").locator(".insSecHead").click()
     expect(sec(app, "learn").locator(".insSum")).to_have_text("no marks")
-    expect(sec(app, "output").locator(".insSum")).to_contain_text("note C1 (36)")
-    expect(sec(app, "layer").locator(".insSum")).to_have_text("none")   # P4-7a
-    sec(app, "hits").locator(".insSecHead").click()
-    n = app.evaluate("() => (S.events['Kick In'] || []).length")
-    expect(sec(app, "hits").locator(".insSum")).to_have_text(str(n))
+    sec(app, "track").locator(".insSecHead").click()
+    expect(sec(app, "track").locator(".insSum")).to_contain_text("C1 (36)")
     det.locator(".insSecHead").click()                              # open again
     assert opened(app)["detection"] is True
     expect(det.locator(".insSecBody")).to_be_visible()
@@ -92,18 +87,18 @@ def test_a_click_toggles_one_section_and_the_summary_shows_while_it_is_closed(ap
 
 def test_the_summary_follows_a_changed_value(app, make_project):
     show(app, make_project)
-    sec(app, "timing").locator(".insSecHead").click()               # open: edit the shift
+    sec(app, "advanced").locator(".insSecHead").click()             # open: edit the shift
     app.locator("#inspector .pShift").fill("12")
     app.locator("#inspector .pShift").press("Tab")
-    sec(app, "timing").locator(".insSecHead").click()               # closed again
-    expect(sec(app, "timing").locator(".insSum")).to_have_text("shift +12 samples")
+    sec(app, "advanced").locator(".insSecHead").click()             # closed again
+    expect(sec(app, "advanced").locator(".insSum")).to_have_text("shift +12 samples")
 
 
 def test_the_header_is_a_button_and_the_keyboard_toggles(app, make_project):
     show(app, make_project)
-    head = sec(app, "timing").locator(".insSecHead")
+    head = sec(app, "advanced").locator(".insSecHead")
     assert head.evaluate("e => e.tagName") == "BUTTON"
-    assert head.get_attribute("aria-expanded") == "false"
+    assert head.get_attribute("aria-expanded") == "false"           # #699: Advanced is closed by default
     head.focus()
     app.keyboard.press("Enter")
     assert head.get_attribute("aria-expanded") == "true"
@@ -113,19 +108,19 @@ def test_the_header_is_a_button_and_the_keyboard_toggles(app, make_project):
 
 def test_option_click_toggles_all_sections(app, make_project):
     show(app, make_project)
-    sec(app, "learn").locator(".insSecHead").click(modifiers=["Alt"])   # closed: all open
+    sec(app, "advanced").locator(".insSecHead").click(modifiers=["Alt"])   # closed: all open
     assert all(opened(app).values())
-    sec(app, "learn").locator(".insSecHead").click(modifiers=["Alt"])   # open: all closed
+    sec(app, "advanced").locator(".insSecHead").click(modifiers=["Alt"])   # open: all closed
     assert not any(opened(app).values())
-    for k in SECTIONS:
+    for k in SECTIONS[:-1]:                                         # Advanced has no summary while there is no shift and no layer
         expect(sec(app, k).locator(".insSum")).to_be_visible()
 
 
 def test_the_open_state_is_per_section_and_survives_a_track_change_and_a_reload(app, make_project):
     show(app, make_project)
-    sec(app, "learn").locator(".insSecHead").click()                # open
-    sec(app, "hits").locator(".insSecHead").click()                 # closed
-    want = dict(DEFAULT_OPEN, learn=True, hits=False)
+    sec(app, "advanced").locator(".insSecHead").click()             # open
+    sec(app, "learn").locator(".insSecHead").click()                # closed
+    want = dict(DEFAULT_OPEN, advanced=True, learn=False)
     assert opened(app) == want
     select(app, "Snare Top")                                        # another track: the same state
     assert opened(app) == want
@@ -140,7 +135,7 @@ def test_the_state_works_without_storage(app, make_project):
       Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('dsg_ins')) throw new Error('no storage'); return s.call(this, k, v); };""")
     app.reload()
     app.wait_for_function(READY)
-    r = app.evaluate("() => { try { insSecToggle('timing'); insWidthSet(400, true); return [INSSEC.open.timing, document.querySelector('#inspector').style.width]; } catch (e) { return 'threw ' + e; } }")
+    r = app.evaluate("() => { try { insSecToggle('advanced'); insWidthSet(400, true); return [INSSEC.open.advanced, document.querySelector('#inspector').style.width]; } catch (e) { return 'threw ' + e; } }")
     assert r == [True, "400px"]
 
 
@@ -169,7 +164,7 @@ def test_the_steppers_step_by_the_field_step_with_buttons_and_keys(app, make_pro
     """P4-25 (owner): minus and plus buttons (at least 20 px) and Up/Down keys (Shift: x10) on every number field; the
     value and the param change by one step, within min and max."""
     show(app, make_project)
-    sec(app, "timing").locator(".insSecHead").click()
+    sec(app, "advanced").locator(".insSecHead").click()
     shift = app.locator("#inspector .pShift")
     box = app.locator("#inspector .pShift ~ .stepUp, #inspector .stepper:has(.pShift) .stepUp").first.bounding_box()
     assert box["width"] >= 20 and box["height"] >= 20

@@ -186,28 +186,101 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[(String, u32)]) ->
     if tgt.is_empty() {
         return None;
     }
-    let version = tgt.iter().map(|&(_, v)| v).max().unwrap_or(0);
-    let names: Vec<String> = mics.iter().map(|m| m.name.clone()).collect();
-    // the rule's answer: per mic the marks, or the reason it is off
-    // fix round 3: `shared` names the pairs of mics counted as one drum (a hot preamp on a mic that hears a drum)
-    let srcs: &[Mic] = if version >= SOURCES_FROM { &srcs } else { &[] };
-    let (outcome, shared, used): (Marks, Vec<String>, Vec<String>) = if version == 0 {
-        (Err(OffRule::plain(String::new())), Vec::new(), Vec::new())
-    } else {
-        rule(svc, &mics, srcs, &names)
-    };
-    let pairs = pair_outcome(svc, &mics, &tgt, &outcome);
-    let d = Decision {
-        outcome,
-        shared,
-        used,
-        pairs,
-    };
+    let (d, version, names) = decide(svc, &mics, &srcs, &tgt);
     let applied = apply(op, &mics, &tgt, &d);
     for name in &applied.changed {
         crate::follow::refresh_followers(svc, op, name);
     }
     Some(session_outcome(version, &names, &d, applied))
+}
+
+/// The rule's decision for the mics and targets of a run, the version of the run and the names of the mics (shared by
+/// [`run_step`], which stores it, and [`plan_hits`], which stores nothing).
+fn decide(svc: &Service, mics: &[Mic], srcs: &[Mic], tgt: &[(usize, u32)]) -> (Decision, u32, Vec<String>) {
+    let version = tgt.iter().map(|&(_, v)| v).max().unwrap_or(0);
+    let names: Vec<String> = mics.iter().map(|m| m.name.clone()).collect();
+    // the rule's answer: per mic the marks, or the reason it is off
+    // fix round 3: `shared` names the pairs of mics counted as one drum (a hot preamp on a mic that hears a drum)
+    let srcs: &[Mic] = if version >= SOURCES_FROM { srcs } else { &[] };
+    let (outcome, shared, used): (Marks, Vec<String>, Vec<String>) = if version == 0 {
+        (Err(OffRule::plain(String::new())), Vec::new(), Vec::new())
+    } else {
+        rule(svc, mics, srcs, &names)
+    };
+    let pairs = pair_outcome(svc, mics, tgt, &outcome);
+    (
+        Decision {
+            outcome,
+            shared,
+            used,
+            pairs,
+        },
+        version,
+        names,
+    )
+}
+
+/// #607: the hits of the tom close mic `name` (rule version `v`) as [`run_step`] would leave them if its hits were `hits`
+/// (the merged hits of a dry run of a Learn copy): the same rule on the same stored hits of the other mics, the same
+/// marking ([`mark_hits`]), on a copy. Nothing is stored and no follower is refreshed. `None` when the hits do not
+/// read as typed hits or `name` is not a target of the rule.
+pub(crate) fn plan_hits(svc: &Service, op: &Shared, name: &str, v: u32, hits: &[Value]) -> Option<Vec<Value>> {
+    let mut typed = serde_json::from_value::<Vec<drumspike_core::project::Event>>(Value::Array(hits.to_vec())).ok()?;
+    let (mut mics, srcs, tgt) = gather(op, &repick_targets(svc, op, name, v));
+    let i = mics.iter().position(|m| m.name == name)?;
+    let m = &mut mics[i];
+    m.times = typed.iter().map(|e| e.t).collect();
+    m.cut = typed.iter().map(|e| is_marked(e, Mark::Cut)).collect();
+    m.bled = typed.iter().map(|e| is_marked(e, Mark::Bleed)).collect();
+    m.edited = typed.iter().map(edited).collect();
+    let v = tgt.iter().find(|&&(t, _)| t == i)?.1;
+    let (d, _, _) = decide(svc, &mics, &srcs, &tgt);
+    let (marks, pair_marks) = marks_of(&d, i, v);
+    mark_hits(typed.iter_mut(), marks, pair_marks);
+    serde_json::to_value(&typed).ok()?.as_array().cloned()
+}
+
+/// The marks of mic `i` for a target of version `v`: rule CD's, and the pair rule's.
+fn marks_of(d: &Decision, i: usize, v: u32) -> (Option<&Vec<Vec<&'static str>>>, Option<&Vec<bool>>) {
+    let marks = match (&d.outcome, v) {
+        (Ok((by, _)), 1..) => Some(&by[i]),
+        // version 5: rule CD off for fewer than two played still applies the guarded shared kick marks
+        (Err(off), 5..) => off.kick_by.as_ref().map(|m| &m[i]),
+        _ => None,
+    };
+    let pair_marks = match (&d.pairs, v >= PAIRS_FROM) {
+        (Some(Ok(pm)), true) => Some(&pm[i]),
+        _ => None,
+    };
+    (marks, pair_marks)
+}
+
+/// Mark the hits of one mic: `Bleed` and `by` on a hit that a rule marks (an edited hit never), the marks of an earlier
+/// run off the others. Answers the hits removed, and those removed by the pair rule alone.
+fn mark_hits<'a>(
+    hits: impl Iterator<Item = &'a mut drumspike_core::project::Event>,
+    marks: Option<&Vec<Vec<&'static str>>>,
+    pair_marks: Option<&Vec<bool>>,
+) -> (usize, usize) {
+    let (mut removed, mut pair_removed) = (0, 0);
+    for (j, e) in hits.enumerate() {
+        let by_pair = pair_marks.is_some_and(|m| m[j]);
+        let mut by: Vec<&str> = marks.map_or_else(Vec::new, |m| m[j].clone());
+        if by_pair {
+            by.push("pair");
+        }
+        let on = !by.is_empty() && !edited(e);
+        if on {
+            mark(e, Mark::Bleed);
+            e.extra.insert("by".into(), json!(by));
+            removed += 1;
+            pair_removed += usize::from(by_pair && marks.is_none_or(|m| m[j].is_empty()));
+        } else {
+            clear(e, Mark::Bleed);
+            e.extra.shift_remove("by");
+        }
+    }
+    (removed, pair_removed)
 }
 
 /// The pair rule's answer per mic, or why it is off; `None` when no target runs version 3 or more.
@@ -303,35 +376,8 @@ fn apply(op: &Shared, mics: &[Mic], tgt: &[(usize, u32)], d: &Decision) -> Appli
         if !same {
             continue; // the hits changed while the rule ran: they keep what they have
         }
-        let marks = match (outcome, v) {
-            (Ok((by, _)), 1..) => Some(&by[i]),
-            // version 5: rule CD off for fewer than two played still applies the guarded shared kick marks
-            (Err(off), 5..) => off.kick_by.as_ref().map(|m| &m[i]),
-            _ => None,
-        };
-        let pair_marks = match (pairs, v >= PAIRS_FROM) {
-            (Some(Ok(pm)), true) => Some(&pm[i]),
-            _ => None,
-        };
-        let mut removed = 0;
-        let mut pair_removed = 0;
-        for (j, e) in tr.events.iter_mut().flatten().enumerate() {
-            let by_pair = pair_marks.is_some_and(|m| m[j]);
-            let mut by: Vec<&str> = marks.map_or_else(Vec::new, |m| m[j].clone());
-            if by_pair {
-                by.push("pair");
-            }
-            let on = !by.is_empty() && !edited(e);
-            if on {
-                mark(e, Mark::Bleed);
-                e.extra.insert("by".into(), json!(by));
-                removed += 1;
-                pair_removed += usize::from(by_pair && marks.is_none_or(|m| m[j].is_empty()));
-            } else {
-                clear(e, Mark::Bleed);
-                e.extra.shift_remove("by");
-            }
-        }
+        let (marks, pair_marks) = marks_of(d, i, v);
+        let (removed, pair_removed) = mark_hits(tr.events.iter_mut().flatten(), marks, pair_marks);
         if let Some(Value::Object(det)) = tr.extra.get_mut("detector") {
             if v == 0 {
                 det.shift_remove("bleed_rule");

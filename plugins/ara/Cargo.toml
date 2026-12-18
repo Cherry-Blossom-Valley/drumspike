@@ -4,7 +4,7 @@
 # ARA SDK (the bindgen in build.rs reads $ARA_API_DIR, fetched by check.sh).
 [package]
 name = "drumspike-ara"
-version = "0.1.0"
+version = "0.9.35"
 edition = "2021"
 publish = false
 
@@ -28,6 +28,28 @@ indexmap = { version = "2", features = ["serde"] }
 
 # the test host of check.sh (src/bin/ara-host.rs): loads the CLAP bundle with dlopen
 libloading = "0.8"
+
+# M1b2: the editor window. A `wry` web view (WKWebView) as a child of the host's NSView, the
+# version of spike S2 (no default features: the Linux backends must not enter the build).
+# objc2 and the app kit and foundation bindings are what wry brings; the plugin needs them
+# to make the web view the first responder, to read the size of the host's view, and the
+# test host of check.sh to open a real window. The licences are in README.md.
+wry = { version = "=0.57.0", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+# M1c1 (#560): the file drag out of the web view (the crate behind tauri-plugin-drag, which the app uses), the
+# folder sheet needs blocks, and the drag crate takes a raw window handle. Licences in README.md.
+drag = { version = "=2.1.1", default-features = false }
+raw-window-handle = "0.6"
+block2 = "0.6"
+
+# The rule for the fault and test switches (switches.json): a build with this feature reads them
+# from the environment (the gate builds so); a delivery build, without it, never does. The report
+# variables DS_ARA_OUT and DS_ARA_CACHE do not depend on it.
+[features]
+default = []
+test-switches = []
 
 [[bin]]
 name = "ara-host"

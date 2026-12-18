@@ -64,3 +64,14 @@ def test_a_menu_key_always_has_a_modifier_and_a_menu_item():
 def test_the_view_toggles_of_439_have_a_key(cmd, key):
     row = next(r for r in rows() if r["id"] == cmd)
     assert key in keys_of(row, "default") and key in keys_of(row, "cubase")
+
+
+def test_the_host_only_zoom_row_of_724_holds_the_key_w_in_both_presets():
+    """#724: Zoom to DAW Selection is one row of the table (host_only, no menu item) with the page key W in both
+    presets; no other row has W, and hostsel.js has no key text or listener of its own."""
+    row = next(r for r in rows() if r["id"] == "host_zoom_selection")
+    assert row["host_only"] is True and row["menu"] is None and row["path"] is None
+    for preset in ("default", "cubase"):
+        assert keys_of(row, preset) == ["W"], preset
+    hostsel = (ROOT / "static" / "hostsel.js").read_text()
+    assert "keydown" not in hostsel.split("function hostSelInit")[0] and "HS_ZOOM_KEY" not in hostsel

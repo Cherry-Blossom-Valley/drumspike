@@ -104,6 +104,22 @@ def test_double_click_adds_a_hit_on_a_sample_and_delete_removes_it(app, make_pro
     wait_until(lambda: len(service_events(app, sid)) == 3, msg="the delete reaches the service")
 
 
+def test_a_second_add_on_the_same_sample_adds_no_hit(app, make_project, tmp_path):   # #637
+    sid = open_project(app, build(make_project, tmp_path, events={"Kick In": exact_events()}))
+    t = 0.3
+    app.evaluate("t => addHitAt('Kick In', t)", t)
+    expect_counts(app, "4 events · 1 edited")
+    wait_until(lambda: len(service_events(app, sid)) == 4, msg="the add reaches the service")
+    edits_done(app)
+    app.evaluate("t => addHitAt('Kick In', t)", t)
+    expect(app.locator("#stMsg")).to_contain_text("A hit is already on this sample")
+    edits_done(app)
+    assert len(service_events(app, sid)) == 4
+    expect_counts(app, "4 events · 1 edited")
+    app.evaluate("t => addHitAt('Kick In', t)", t + 1 / SR)                      # the next sample is free
+    wait_until(lambda: len(service_events(app, sid)) == 5, msg="the add on the next sample reaches the service")
+
+
 def test_redo_of_an_added_hit_keeps_it_marked_as_edited(app, make_project, tmp_path):   # closed by P4-9 stage 2: the service restores the markers
     open_project(app, build(make_project, tmp_path, events={"Kick In": exact_events()}))
     spike = app.locator(".track .spike")
@@ -476,7 +492,7 @@ def test_settings_turn_the_metronome_click_off_and_persist(app, make_project, tm
     menu(app, "settings")                                               # P3-13a: Drum Spike > Settings (Cmd+,)
     expect(app.locator("#settingsModal")).to_be_visible()
     app.click("#setCat-audition")                                       # #387: the Audition and click category
-    app.locator("#setClickOn").uncheck()
+    app.evaluate("() => setClick(false)")   # #688: the toolbar button is the one control (the Settings checkbox is gone); the sheet covers it, so the page function runs
     assert js(app, "() => $('#clickBtn').classList.contains('on')") is False      # the toolbar button follows
     assert js(app, "() => window.__DS_MENU_STATE__.click") is False                # and the menu's check item
     app.locator("#setClickVol").fill("25")
@@ -550,7 +566,7 @@ def test_close_prompt_while_dirty_cancel_continue_save_and_discard(app, make_pro
     expect(app.locator("#confirmMsg")).to_contain_text('"Dirty" has unsaved changes')
     app.click("#confirmModal button[data-act='cancel']")
     expect(app.locator("#confirmModal")).to_be_hidden()
-    expect(app.locator("#stMsg")).to_have_text("close cancelled")
+    expect(app.locator("#stMsg")).to_have_text("Close cancelled")
     assert js(app, "() => S.sid") == sid
     wait_until(lambda: invoke(app, "project_get", sid=sid)["dirty"] is True, msg="the event write")
     # switching to another project (Window menu) asks too; "continue" keeps the edits in memory
