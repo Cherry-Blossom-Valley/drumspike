@@ -39,12 +39,13 @@ function renderNoProject(scroll) {
   const bNew = document.createElement("button"); bNew.id = "esNew"; bNew.className = "btn primary"; bNew.textContent = "New project…"; bNew.onclick = fileNew;
   const bOpen = document.createElement("button"); bOpen.id = "esOpen"; bOpen.className = "btn"; bOpen.textContent = "Open…"; bOpen.onclick = fileOpen;
   acts.append(bNew, bOpen); box.appendChild(acts);
-  const title = document.createElement("div"); title.className = "ptitle"; title.textContent = "Open Recent"; box.appendChild(title);
-  const list = document.createElement("div"); list.id = "esRecentList"; box.appendChild(list);
+  const head = document.createElement("div"); head.id = "esRecentHead"; head.className = "esRecentHead"; box.appendChild(head);   // #759: one small row
+  const title = document.createElement("div"); title.className = "ptitle"; title.textContent = "Open Recent"; head.appendChild(title);
   const clear = document.createElement("button");   // #441: Clear Recent next to the list
   clear.id = "esRecentClear"; clear.className = "btn esClear"; clear.textContent = "Clear Recent";
   clear.onclick = clearRecentProjects;
-  box.appendChild(clear);
+  head.appendChild(clear);
+  const list = document.createElement("div"); list.id = "esRecentList"; box.appendChild(list);
   scroll.appendChild(box);
   renderRecentList();   // fills #esRecentList as well
 }
@@ -55,6 +56,7 @@ function releaseCanvases(root) { root.querySelectorAll("canvas").forEach(c => { 
 function buildTrackDOM() {
   const scroll = $("#lanesScroll"); releaseCanvases(scroll); scroll.innerHTML = "";
   MT.tracks = {};   // P3-16: the meters of the old rows are gone
+  document.body.classList.toggle("noProj", !S.sid && !hostMode());   // #759: the start screen shows only the empty state
   if (!S.sid) { renderNoProject(scroll); return; }
   if (!S.order.length && hostMode()) { renderHostEmpty(scroll); return; }   // #539
   if (!S.order.length) {

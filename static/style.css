@@ -397,12 +397,15 @@ body:not(.host) #statusbar { min-height: 26.4px; }   /* #688: #stSel is hidden; 
 .sbRecent:hover { background: rgba(255,255,255,0.04); }
 .sbRecent .sbProjSub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty-state.noProject .esActs { display: flex; gap: 8px; justify-content: center; margin: 14px 0 18px; }
-.empty-state.noProject .ptitle { text-align: center; }
+/* #759: with no project only the empty state shows; the counter, ruler, overview, playhead and info line have nothing to act on */
+body.noProj .timebox, body.noProj #rulerRow, body.noProj #overviewWrap, body.noProj #playheadOverlay, body.noProj #infoLine { display: none !important; }   /* !important: positionPlayhead writes an inline display */
 body.host .empty-state.hostEmpty { padding: 28px 24px; font-size: 14px; line-height: 1.5; }   /* #539: host mode only; the text of the empty state asks for a track in the DAW */
 body.host.hostLow .empty-state.hostEmpty { padding: 12px 24px; }
 #esRecentList { max-width: 460px; margin: 0 auto; text-align: left; }
-/* #441: the Clear Recent control of the start screen, under the list */
-#esRecentClear { display: block; margin: 10px auto 0; font-size: 10px; padding: 3px 10px; }
+/* #441, #759: the Clear Recent control of the start screen shares one small row with the "Open Recent" title */
+.esRecentHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 460px; margin: 0 auto 6px; }
+.esRecentHead .ptitle { margin: 0; }
+#esRecentClear { font-size: 10px; padding: 2px 8px; }
 #esRecentClear[hidden] { display: none; }
 
 /* P3-14e: icon toggles, the zoom dropdown, the track header context menu */
