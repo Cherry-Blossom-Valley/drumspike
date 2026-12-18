@@ -9978,6 +9978,26 @@ mod tests {
             .collect()
     }
 
+    /// The events, polled until `want` holds or a deadline passes. The tail of a burst goes out from a spawned thread (one
+    /// gap of sleep, then take and push); a starved host delays that thread past a single poll, so the test polls until the
+    /// state is seen (the #683 re-proof r3: lib run 1, the region log ended at gen 438 of 500; lib run 16, the ranges log
+    /// ended with only the first message, n=1 of 200). The deadline is scheduler slack, not a tuned limit: the tail is due
+    /// after one gap, the poll retries once per gap. A state that never arrives still fails.
+    fn events_until<F, G>(events: F, want: G) -> Vec<Value>
+    where
+        F: Fn() -> Vec<Value>,
+        G: Fn(&[Value]) -> bool,
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(selection::PUSH_GAP_MS * 40);
+        loop {
+            let evs = events();
+            if want(&evs) || std::time::Instant::now() >= deadline {
+                return evs;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(selection::PUSH_GAP_MS));
+        }
+    }
+
     #[test]
     fn a_burst_of_region_changes_sends_few_rows_and_the_last_state_always_arrives() {
         let (doc, _k, s) = two_track_doc();
@@ -9987,9 +10007,11 @@ mod tests {
             s.regions.lock().unwrap()[0].rec.start_play = 10.0 + f64::from(i);
             doc.rows_changed();
         }
-        wait_gate();
+        let evs = events_until(
+            || region_events(&doc),
+            |e| e.last().is_some_and(|l| l["payload"]["gen"].as_u64() == Some(500)),
+        );
         let limit = burst_limit(t0.elapsed());
-        let evs = region_events(&doc);
         assert!(
             evs.len() <= limit,
             "{} messages for 500 changes, at most {limit} in the time of the burst",
@@ -10036,8 +10058,10 @@ mod tests {
             a.join().unwrap();
             b.join().unwrap();
             doc.rows_changed(); // the last change has been reported: the state now
-            wait_gate();
-            let evs = region_events(&doc);
+            let evs = events_until(
+                || region_events(&doc),
+                |e| e.last().is_some_and(|l| l["payload"]["rows"] == doc.rows_now()["rows"]),
+            );
             let last = evs.last().unwrap();
             assert_eq!(
                 last["payload"]["rows"],
@@ -10078,9 +10102,11 @@ mod tests {
                 ..selection::RawSel::default()
             });
         }
-        wait_gate();
+        let evs = events_until(
+            || selection_events(&doc),
+            |e| e.last().is_some_and(|l| l["payload"]["n"].as_u64() == Some(200)),
+        );
         let limit = burst_limit(start.elapsed());
-        let evs = selection_events(&doc);
         assert!(
             evs.len() <= limit,
             "{} messages for 200 changes, at most {limit} in the time of the burst",
