@@ -6878,6 +6878,21 @@ unsafe fn store_archive(
     {
         let s = session();
         let ctl = controller_of(_c);
+        // #767: the detected copies of the Compare switch are read before the locks of the events and the settings (the lock of the
+        // Compare state is held by a switch while it calls the service)
+        let compare_copies: HashMap<String, Vec<Value>> = ctl
+            .sources
+            .lock()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|src| {
+                        let track = src.track.lock().ok().and_then(|t| t.clone())?;
+                        let copy = ctl.doc.page.detected_copy(&track)?;
+                        Some((track, copy))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         // the events and the settings are read under both locks (the order everywhere: events, then
         // settings), so the archive never holds a new role with old hits
         let events_guard = ctl.doc.events.lock().unwrap_or_else(|e| e.into_inner());
@@ -6907,6 +6922,12 @@ unsafe fn store_archive(
                         sample_count: p.sample_count,
                         content_hash: archive_marks(src).1,
                         detected: src.detected.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                        compare: src
+                            .track
+                            .lock()
+                            .ok()
+                            .and_then(|t| t.clone())
+                            .and_then(|t| compare_copies.get(&t).map(|c| state::compare_copy_to(c))),
                     }
                 })
                 .collect()
@@ -7408,6 +7429,14 @@ unsafe fn restore_archive(
                         if snapshot.wav.as_os_str().is_empty() {
                             // where the reader would write it: nothing is decoded now
                             snapshot.wav = ctl.doc.wav_path(src.seq, &p.name, 0);
+                        }
+                        // #767: the detected copy of the Compare switch comes back with the hits (a stale track has none: its
+                        // hits are those of other audio, and its next round is a new analysis). An archive of an earlier plugin
+                        // has none: Compare is dim until the next analysis.
+                        if !stale {
+                            if let Some(copy) = state::compare_copy_from(a.compare.as_ref()) {
+                                ctl.doc.page.restore_detected(&track, copy);
+                            }
                         }
                         restored.push(service::RestoredTrack {
                             snapshot,
@@ -9023,6 +9052,7 @@ mod tests {
             sample_count: 0,
             content_hash: String::new(),
             detected: None,
+            compare: None,
         }
     }
 

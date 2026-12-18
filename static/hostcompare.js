@@ -13,7 +13,8 @@
 const CMP = { on: false, available: false, edits: 0, reason: "", busy: false, delivered: "none", btn: null, style: null, ready: false };
 const CMP_BASE = "Compare: show the hits as detected, without your edits. Press again to see your edits (none is lost).";
 const CMP_ON = "Compare is on: the lanes, the preview and the delivery show the hits as detected. Press to see your edits again. You cannot edit while it is on.";
-const CMP_WHY = { busy: "the plugin is analysing", "no-detected": "no detected hits yet" };
+const CMP_NEEDS = "Analyze once to compare"; // the dim state with no detected copy (#767: the copy is in the archive, so a reopened project has it)
+const CMP_WHY = { busy: "the plugin is analysing" };
 const CMP_DELIVERED = {
   none: "Nothing delivered yet.",
   current: "Delivered: the DAW has the last result.",
@@ -45,7 +46,7 @@ CMP.make = function () {
 
 CMP.tip = function () {
   if (CMP.on) return CMP.edits ? `${CMP_ON} ${CMP.edits} track${CMP.edits === 1 ? " has" : "s have"} edits.` : CMP_ON;
-  if (!CMP.available) return `Compare: ${CMP_WHY[CMP.reason] || "no detected hits yet"}.`;
+  if (!CMP.available) return CMP.reason === "busy" ? `Compare: ${CMP_WHY.busy}.` : CMP_NEEDS;
   if (CMP.reason && CMP_WHY[CMP.reason]) return `Compare: ${CMP_WHY[CMP.reason]}.`;
   return CMP.edits ? `${CMP_BASE} ${CMP.edits} track${CMP.edits === 1 ? " has" : "s have"} edits.` : CMP_BASE;
 };
@@ -85,7 +86,7 @@ CMP.press = async function () {
     CMP.busy = false;
     CMP.apply(a);
     if (a && a.on === want) setMsg(want ? "Compare: the hits as detected. Your edits are kept." : "Compare is off: your edits are back.");
-    else setMsg(`Compare: ${CMP_WHY[a && a.reason] || "not available"}`);
+    else setMsg(a && a.reason === "no-detected" ? `${CMP_NEEDS}.` : `Compare: ${CMP_WHY[a && a.reason] || "not available"}`);
   } catch (e) {
     CMP.busy = false;
     setMsg(`Compare: ${errText(e)}`, "error");
