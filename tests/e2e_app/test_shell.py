@@ -42,7 +42,8 @@ def test_the_export_dialog_counts_the_files_it_replaces_and_asks_no_second_quest
     with_hits(app, sid, "Snare Top")                                        # the dialog skips a track without hits (P4-30)
     assert invoke(app, "export_existing", sid=sid)["count"] == 0
     app.click("#exportAllBtn")
-    expect(app.locator("#exReplace")).to_have_text("No file will be replaced.")
+    expect(app.locator("#exReplace")).to_have_text("")                      # audit 7 (#763): no file will be replaced is not a note
+    expect(app.locator("#exNotes")).to_be_hidden()
     app.click("#exGo")                                                      # nothing to replace
     ex_confirm_tempo(app)
     wait_until(lambda: invoke(app, "export_existing", sid=sid)["count"] == 4, msg="the first export")

@@ -138,7 +138,7 @@ def test_export_again_writes_to_the_same_place(app, make_project, tmp_path):
     assert exports(folder) == []
     app.evaluate("async () => { await loadProject(); }")
     menu(app, "export")                                                # the dest is kept anyway: control
-    expect(app.locator("#exDest")).to_have_value("my exports")               # audit 7: the folder name, the path in the tooltip
+    expect(app.locator("#exDest")).to_have_value("again")                    # audit 7: the folder name, the path in the tooltip
     assert app.locator("#exDest").get_attribute("title") == str(out)
     app.keyboard.press("Escape")
     menu(app, "export_again", wait=False)                               # the item: the same place, no dialog
