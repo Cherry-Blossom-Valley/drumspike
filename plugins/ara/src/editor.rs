@@ -724,7 +724,7 @@ fn poll_channel(sh: &Arc<Shared>, id: &str, total: std::time::Duration) -> Vec<V
 
 /// The commands that `call::run` leaves to the desktop shell (`SHELL_ONLY` of
 /// `crates/app/src/call.rs`), plus the one command of the drag plugin. Each has an answer.
-const SHELL_COMMANDS: [&str; 51] = [
+const SHELL_COMMANDS: [&str; 52] = [
     "plugin_report",
     "plugin_defaults_get",
     "plugin_defaults_save_role",
@@ -748,6 +748,7 @@ const SHELL_COMMANDS: [&str; 51] = [
     "plugin_host_stop",
     "plugin_host_locate",
     "plugin_host_audition",
+    "plugin_host_compare",
     "window_call_next",
     "window_call_result",
     "about_info",
@@ -1163,6 +1164,7 @@ fn shell_command(sh: &Arc<Shared>, cmd: &str, args: &Value) -> Option<Answer> {
         "plugin_host_stop" => host_request(sh, crate::playback::Kind::Stop, args),
         "plugin_host_locate" => host_request(sh, crate::playback::Kind::Locate, args),
         "plugin_host_audition" => audition_command(sh, args),
+        "plugin_host_compare" => compare_command(sh, args),
         "plugin_report" => {
             session().log(json!({"event": "page_shell_report", "what": args}).to_string());
             session().write_out();
@@ -1937,6 +1939,14 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
             }
         }
     }
+    if compare_refuses(&sh.backend.page, cmd) {
+        // the page may have drawn the edit already: it reads the hits again and shows the hits it has
+        sh.backend
+            .page
+            .log
+            .push("plugin-reload", json!({"doc": sh.backend.doc_id, "audio": []}));
+        return Answer::err(409, COMPARE_REFUSAL);
+    }
     if on_main_thread() {
         OFF_MAIN.fetch_add(1, Ordering::SeqCst);
     }
@@ -1997,6 +2007,62 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
                 },
             }
         }
+    }
+}
+
+/// #745: the text of the refusal of an edit while Compare shows the detected hits (the page shows it in its status line).
+const COMPARE_REFUSAL: &str = "Compare shows the detected hits: switch it off to edit";
+
+/// #745: the commands that change the hits of a track (or start the analysis that does). While Compare shows the detected hits the plugin
+/// refuses them: an edit then would land on the detected list and the switch back would lose it. (`DS_ARA_COMPARE_FAULT=no-refuse`: they run.)
+const COMPARE_REFUSED: [&str; 17] = [
+    "events_set",
+    "events_edit",
+    "analyze_start",
+    "reanalyze_selection",
+    "velocities_recompute",
+    "track_velocity_set",
+    "track_params_set",
+    "track_shift_set",
+    "track_repick",
+    "track_learn_mark",
+    "track_learn_remove",
+    "track_learn_forget_at",
+    "track_learn_flip",
+    "track_learn_forget",
+    "track_learn_set",
+    "track_learn_adopt",
+    "track_set_follow",
+];
+
+fn compare_refuses(page: &crate::service::PageHandle, cmd: &str) -> bool {
+    COMPARE_REFUSED.contains(&cmd) && page.compare_on() && crate::service::compare_fault() != "no-refuse"
+}
+
+/// #745: the shell command `plugin_host_compare`: `{on: true|false}` switches the Compare view, `{}` asks for its state. The answer has
+/// `available`, `on`, `tracks`, `edits` (tracks whose hits differ from the detected ones) and `reason` (`busy`, `no-detected`, or empty).
+/// A change makes the page read the hits again (`plugin-reload`) and the delivery look again.
+fn compare_command(sh: &Arc<Shared>, args: &Value) -> Answer {
+    let page = &sh.backend.page;
+    let Some(on) = args.get("on").and_then(Value::as_bool) else {
+        return Answer::json(200, &page.compare_json(""));
+    };
+    let was = page.compare_on();
+    match page.compare_set(on) {
+        Ok(v) => {
+            if page.compare_on() != was {
+                page.log.push("plugin-compare", v.clone());
+                page.log
+                    .push("plugin-reload", json!({"doc": sh.backend.doc_id, "audio": []}));
+                sh.backend.prep.wake();
+                session().log(
+                    json!({"event": "compare", "editor": sh.n, "on": page.compare_on(), "tracks": v["tracks"], "edits": v["edits"]})
+                        .to_string(),
+                );
+            }
+            Answer::json(200, &v)
+        }
+        Err((code, text)) => Answer::err(code, text),
     }
 }
 
@@ -2705,6 +2771,31 @@ unsafe extern "C" fn g_suggest_title(_p: *const clap_plugin, _title: *const c_ch
 
 #[cfg(test)]
 mod tests {
+    /// #745: every command that Compare refuses is a command the page may run (so the refusal is reached), and the refusal keeps the
+    /// reading commands and the delivery open.
+    #[test]
+    fn compare_refuses_only_commands_that_change_hits_and_every_one_of_them_is_classed() {
+        for c in COMPARE_REFUSED {
+            assert_eq!(class_of(c), Class::Allowed, "{c}");
+            assert!(drumspike_app::api::find(c).is_some(), "{c} is a command of the app");
+        }
+        let page = crate::service::PageHandle::default();
+        assert!(
+            !compare_refuses(&page, "events_edit"),
+            "Compare is off: nothing is refused"
+        );
+        for c in [
+            "events_get",
+            "export_midi",
+            "export_all",
+            "project_save",
+            "plugin_deliver_take",
+            "track_set_role",
+        ] {
+            assert!(!COMPARE_REFUSED.contains(&c), "{c}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -2839,6 +2930,7 @@ mod tests {
             "plugin_host_stop",
             "plugin_host_locate",
             "plugin_host_audition",
+            "plugin_host_compare",
             "selftest_clock",
             "selftest_menu",
         ] {
@@ -2889,6 +2981,7 @@ mod tests {
                     "plugin_host_stop",
                     "plugin_host_locate",
                     "plugin_host_audition",
+                    "plugin_host_compare",
                     "plugin_pick_folder",
                     "plugin_host_tempo",
                     "plugin_defaults_get",

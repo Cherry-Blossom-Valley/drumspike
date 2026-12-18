@@ -753,6 +753,8 @@ struct St {
     reopen: Option<(Instant, usize)>,
     /// #599: how many audio sets the last removal took.
     removed_wav: usize,
+    /// #745: the signature of the hits at the last delivery (a take of the drag or an export of the dialog); `None`: nothing was delivered.
+    delivered: Option<u64>,
 }
 
 pub type FilesFn = Arc<dyn Fn() -> HashMap<String, (PathBuf, u32)> + Send + Sync>;
@@ -982,6 +984,25 @@ struct Gathered {
     stems: HashMap<String, String>,
     /// The final file name of every set.
     names: HashMap<Key, String>,
+}
+
+/// #745: what a delivery was made from: the fingerprint of the merged MIDI set (it hashes every row's hits, velocities, note and tempo
+/// and the file names); 0 when no row has a hit.
+fn delivery_sig(fps: &HashMap<Key, u64>) -> u64 {
+    fps.get(&(String::new(), Kind::Merged)).copied().unwrap_or(0)
+}
+
+/// #745: the delivered state the page shows: `none` (nothing delivered yet), `current` (the DAW has the hits of now) or `changed`
+/// (the page changed since). A change that the worker has not looked at yet counts as changed. (`DS_ARA_COMPARE_FAULT=no-delivered`: a
+/// delivery stays current whatever changed.)
+#[must_use]
+pub fn delivered_word(delivered: Option<u64>, now: u64, dirty: bool, fault_no_change: bool) -> &'static str {
+    match delivered {
+        None => "none",
+        Some(_) if fault_no_change => "current",
+        Some(d) if dirty || d != now => "changed",
+        Some(_) => "current",
+    }
 }
 
 impl Prep {
@@ -1330,8 +1351,15 @@ impl Prep {
         if blocked.iter().any(|(_, busy)| *busy) {
             merged = json!({"state": "preparing", "n": 0, "why": ""});
         }
+        let now = st.want.get(&(String::new(), Kind::Merged)).copied().unwrap_or(0);
+        let delivered = delivered_word(
+            st.delivered,
+            now,
+            dirty,
+            crate::service::compare_fault() == "no-delivered",
+        );
         json!({"gen": st.gen, "rows": items, "merged": merged, "counters": {"cycles": st.cycles, "jobs": st.jobs},
-               "used": {"spike": st.used[0], "audio": st.used[1]},
+               "used": {"spike": st.used[0], "audio": st.used[1]}, "delivered": delivered,
                "hint": crate::deliver::DROP_HINT})
     }
 
@@ -1389,10 +1417,18 @@ impl Prep {
         }
         let dragged = exports.join(DRAGGED_DIR);
         std::fs::create_dir_all(&dragged).map_err(|e| (500, format!("error: {}: {e}", dragged.display())))?;
-        picks
+        let files: Vec<PathBuf> = picks
             .iter()
             .map(|p| deliver(p, &dragged).map_err(|e| (500, format!("error: {e}"))))
-            .collect()
+            .collect::<Result<_, _>>()?;
+        self.note_delivered(&fps);
+        Ok(files)
+    }
+
+    /// #745: the files of a take or an export are with the DAW's side now: the hits they were made from are the delivered ones.
+    fn note_delivered(&self, fps: &HashMap<Key, u64>) {
+        self.lock().delivered = Some(delivery_sig(fps));
+        self.push();
     }
 
     /// The prepared file of every item, when each is ready for the CURRENT state of the events (the rule of a take and of the export of the dialog:
@@ -1747,6 +1783,7 @@ impl Prep {
             written.push(out.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string());
         }
         let files: Vec<PathBuf> = plan.iter().map(|(_, _, o)| o.clone()).collect();
+        self.note_delivered(&fps);
         let count = |k: Kind| plan.iter().filter(|(key, _, _)| key.1 == k).count();
         let (mut no_region, mut before_start) = (0, 0);
         for r in g
@@ -2556,6 +2593,27 @@ fn quiet_ms(wav: bool) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// #745: the delivered state of the handles: none before a delivery, current while the hits are those of the delivery, changed after a
+    /// change (or while the worker has not looked at a change yet), and the fault run keeps it current.
+    #[test]
+    fn the_delivered_state_follows_the_hits_of_the_last_delivery() {
+        assert_eq!(delivered_word(None, 5, false, false), "none");
+        assert_eq!(delivered_word(None, 5, true, false), "none");
+        assert_eq!(delivered_word(Some(5), 5, false, false), "current");
+        assert_eq!(delivered_word(Some(5), 6, false, false), "changed");
+        assert_eq!(
+            delivered_word(Some(5), 5, true, false),
+            "changed",
+            "a change the worker has not seen yet counts"
+        );
+        assert_eq!(delivered_word(Some(5), 6, true, true), "current", "the fault run");
+        let mut fps = HashMap::new();
+        assert_eq!(delivery_sig(&fps), 0);
+        fps.insert((String::new(), Kind::Merged), 42);
+        fps.insert(("a".to_string(), Kind::Midi), 7);
+        assert_eq!(delivery_sig(&fps), 42);
+    }
+
     use super::*;
 
     fn clip(src: &str, a: f64, b: f64, s: f64, k: f64) -> Clip {
