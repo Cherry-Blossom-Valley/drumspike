@@ -12,7 +12,10 @@ property list). Per track:
 
   names    E1  one MIDI and one spike file per track, `<track>_spike.mid` / `.wav`; no two tracks
                share a file name when the disk ignores case (APFS default)
-  hits     E2  the exported hits are the events without `"cut": true`; a hit is "outside" when
+  hits     E2  the exported hits are the events the app's `is_out` rule (crates/app/src/policy.rs;
+               the checker's own copy, pinned by tests/test_check_exports_policy.py) leaves in:
+               out is `deactivated`, or one of `cut`, `bleed`, `filtered` unless `keep`; a mark
+               counts only as `true`. A hit is "outside" when
                round(t * sr) is not a sample of the source (< 0 or >= frames)
   MIDI     M1  format 1, PPQ and tempo read from the file (all set_tempo events); one note per
                hit (outside hits too: the MIDI file has no length; t <= 0 is tick 0), in time order
@@ -32,7 +35,10 @@ property list). Per track:
                500000 and 4/4, no marker): the start tempo, one set_tempo per step within half a
                tick of its time, the start meter at tick 0, a time signature at the tick of each
                meter change (bars counted from bar 1), and a `Bar 1` marker at the tick of
-               `bar1_s` (none when bar 1 is at 0 s)
+               `bar1_s` (none when bar 1 is at 0 s). #775: a step is judged by the M2
+               round-trip bound at its segment (the same `rt_bound_ticks`), not by half a tick,
+               because the file's whole-microsecond tempos before it shift the step time read
+               back through the file; the number of steps checked is reported
            M5  P4-40g: with the document's `export_markers` on, the one multi-track file holds
                one marker per `markers` entry at its time (note as text or `Marker N`); with it
                off, no marker beyond `Bar 1`
@@ -61,6 +67,12 @@ property list). Per track:
                code for a mono source, within 1.5 steps of the format for stereo; skipped for
                >2 channels); the measured snippet lengths are reported per track for the
                per-drum distribution
+  single   S1  #775: the single-file export `<project>_drums.mid` (the answer's `midi_file`, or the
+               `*_drums.mid` in Exports when a track lacks its own file): the tempo track once (M4),
+               then for every drum track the notes of the MIDI track with its name (M1 to M3 as
+               for a per-track file, notes paired per MIDI track); a MIDI track that no drum track
+               owns holds no notes. A project that compared 0 MIDI notes although the document
+               expects hits is a problem; the summary line prints the counts checked
   answer   A1  with --answer (the JSON answer of export_all): no errors except those named with
                --expect-error (only those tracks may lack files), and `outside` of every track
                equal to the checker's count (a track the answer leaves out has 0). A single-mode
@@ -187,6 +199,7 @@ def midi_notes(path):
     ppq = mid.ticks_per_beat
     tempos = []          # (abs tick, microseconds per quarter)
     sigs, markers = [], []   # (abs tick, numerator, denominator), (abs tick, text)
+    names = {}           # MIDI track index -> its track_name
     raw = []             # (abs tick, order, msg)
     for ti, track in enumerate(mid.tracks):
         tick = 0
@@ -196,6 +209,8 @@ def midi_notes(path):
                 tempos.append((tick, msg.tempo))
             elif msg.type == "time_signature":
                 sigs.append((tick, msg.numerator, msg.denominator))
+            elif msg.type == "track_name":
+                names[ti] = msg.name
             elif msg.type == "marker":
                 markers.append((tick, msg.text))
             elif msg.type in ("note_on", "note_off"):
@@ -218,8 +233,8 @@ def midi_notes(path):
 
     raw.sort(key=lambda r: (r[0], r[1], r[2]))
     open_notes, notes = {}, []
-    for tick, _, _, msg in raw:
-        key = (msg.channel, msg.note)
+    for tick, ti, _, msg in raw:
+        key = (ti, msg.channel, msg.note)    # per MIDI track: a single file shares notes across tracks
         if msg.type == "note_on" and msg.velocity > 0:
             open_notes.setdefault(key, []).append((tick, msg.velocity))
         else:
@@ -228,7 +243,7 @@ def midi_notes(path):
                 continue
             on, vel = open_notes[key].pop(0)
             notes.append({"on_tick": on, "off_tick": tick, "note": msg.note, "velocity": vel,
-                          "channel": msg.channel})
+                          "channel": msg.channel, "track": ti})
     hanging = sum(len(v) for v in open_notes.values())
     if hanging:
         problems.append(f"{hanging} note-ons without a note-off")
@@ -247,7 +262,8 @@ def midi_notes(path):
     for n in notes:
         n["half_tick_on"] = tick_len(n["on_tick"]) / 2
         n["half_tick_off"] = tick_len(n["off_tick"]) / 2
-    meta = {"sigs": sigs, "markers": markers, "seconds": seconds, "tick_len": tick_len}
+    meta = {"sigs": sigs, "markers": markers, "seconds": seconds, "tick_len": tick_len,
+            "names": names, "tracks": len(mid.tracks)}
     return ppq, tempos, meta, notes, problems
 
 
@@ -268,9 +284,16 @@ def check_tempo_track(tmap, ppq, tempos, meta, r):
             if i == 0 and t != 0:
                 bad.append(f"tempo track: the first tempo is at tick {t}, not 0")
             if i > 0:
+                # the same bound as M2 (#775): the boundary tick is the nearest tick to the step
+                # time, and the file's whole-microsecond tempos before it add their mismatch
+                # to the step time read back through the file
                 err = seconds(t) - Fraction(steps[i - 1]["t"])
-                if abs(err) > tick_len(t) / 2 + Fraction(1, 10**12):
-                    bad.append(f"tempo track: step {i - 1} is {float(err):+.6f} s from its time")
+                bound = rt_bound_ticks(ppq, tempos, exact_map_tempos(tmap), file_seg(tempos, t),
+                                       float(steps[i - 1]["t"])) * float(tick_len(t))
+                r["steps_checked"] = r.get("steps_checked", 0) + 1
+                if abs(err) > Fraction(bound):
+                    bad.append(f"tempo track: step {i - 1} is {float(err):+.6f} s from its time "
+                               f"(more than the round-trip limit {bound:.6f} s)")
     # bar 1
     bar1_s = m.get("bar1_s", 0.0)
     marks = [(t, x) for t, x in meta["markers"] if x.strip().lower() == "bar 1"]
@@ -345,14 +368,21 @@ def rt_bound_ticks(ppq, tempos, exact, j, t_s):
 
 def check_midi(path, hits, sr, note, r, tmap=None):
     """M1 to M4 for one track; `hits` are (t, v) in time order; `tmap` the document's `tempo_map`."""
-    ppq, tempos, meta, notes, problems = midi_notes(path)
+    check_midi_notes(midi_notes(path), hits, sr, note, r, tmap)
+
+
+def check_midi_notes(parsed, hits, sr, note, r, tmap=None, tempo_track=True):
+    """M1 to M4 for the notes of one drum track of a parsed file (`midi_notes`). The tempo track
+    is checked here unless the caller does it once for a file with many tracks."""
+    ppq, tempos, meta, notes, problems = parsed
     tick_len = meta["tick_len"]
     exact = exact_map_tempos(tmap)
-    r["midi"] = {"ppq": ppq, "tempo_us": [t for _, t in tempos], "notes": len(notes),
+    r["midi"] = {"ppq": ppq, "checked": len(notes), "tempo_us": [t for _, t in tempos], "notes": len(notes),
                  "meter_events": len(meta["sigs"]),
                  "half_tick_samples": float(max(tick_len(t) for t, _ in tempos) * sr / 2)}
     r["problems"] += [f"MIDI: {p}" for p in problems]
-    check_tempo_track(tmap, ppq, tempos, meta, r)
+    if tempo_track:
+        check_tempo_track(tmap, ppq, tempos, meta, r)
     if len(notes) != len(hits):
         r["problems"].append(f"MIDI: {len(notes)} notes for {len(hits)} hits")
     errs, rounded_off, worst, err_ticks = [], 0, None, []
@@ -772,10 +802,24 @@ def check_layers(project_dir, align=None):
 
 # ---------------------------------------------------------------- the project
 
+# The app's `is_out` rule (crates/app/src/policy.rs): the checker keeps its own copy and never
+# imports project code; tests/test_check_exports_policy.py pins it against the Rust source.
+OUT_MARKS = ("cut", "bleed", "filtered")     # an automatic mark takes the hit out of the output ...
+KEEP_MARK = "keep"                           # ... unless the user keeps it
+USER_OUT_MARK = "deactivated"                # the user takes it out, whatever else is set
+
+
+def is_out(e):
+    """A hit leaves the output: `deactivated`, or an out mark that `keep` does not override.
+    A mark counts only as the JSON value `true`."""
+    on = lambda k: e.get(k) is True
+    return on(USER_OUT_MARK) or (not on(KEEP_MARK) and any(on(m) for m in OUT_MARKS))
+
+
 def expected_hits(track):
-    """(t, v) of the events that go into the output, in time order; (number of cut events)."""
+    """(t, v) of the events that go into the output, in time order; (number of events left out)."""
     events = track.get("events") or []
-    keep = [e for e in events if e.get("cut") is not True]
+    keep = [e for e in events if not is_out(e)]
     hits = sorted(((float(e["t"]), int(e.get("v", DEFAULT_VELOCITY))) for e in keep), key=lambda h: h[0])
     return hits, len(events) - len(keep)
 
@@ -821,6 +865,10 @@ def check_project(project_dir, answer=None, expected_errors=()):
             report["problems"].append(f"tracks {seen[k]!r} and {name!r} write the same files on a "
                                       "case-insensitive disk")
         seen.setdefault(k, name)
+    all_per_track = all(os.path.isfile(os.path.join(exports, f"{n}_spike.mid")) for n in order)
+    single = None if all_per_track and not (answer or {}).get("midi_file") else single_midi(exports, answer)
+    if single is not None:
+        check_single_tempo(doc.get("tempo_map"), single, report)
     answer_errors = {e["name"]: e for e in (answer or {}).get("errors", [])}
     answer_outside = (answer or {}).get("outside", {})
     expected = set(expected_errors)
@@ -856,6 +904,10 @@ def check_project(project_dir, answer=None, expected_errors=()):
         wav = os.path.join(exports, f"{name}_spike.wav")
         if os.path.isfile(mid):
             check_midi(mid, hits, sr or 48000, note, r, doc.get("tempo_map"))
+        elif single is not None:
+            single["claimed"].add(name)
+            check_midi_notes(single_track_notes(single, name), hits, sr or 48000, note, r,
+                             doc.get("tempo_map"), tempo_track=False)
         elif not (answer or {}).get("midi_file"):
             r["problems"].append(f"missing {os.path.relpath(mid, project_dir)}")
         if os.path.isfile(wav) and src_info:
@@ -867,8 +919,65 @@ def check_project(project_dir, answer=None, expected_errors=()):
         if os.path.isfile(audio) and src_info:
             check_audio_wav(audio, src, src_info, inside, r)
         report["tracks"][name] = r
+    if single is not None:
+        single["claimed"] |= set(order)     # a file next to the single one is its own check
+        check_single_rest(single, report)
     check_multi_markers(doc, project_dir, report)
+    report["checked"] = checked_counts(report)
+    if report["checked"]["hits_expected"] and not report["checked"]["midi_notes"]:
+        report["problems"].append("checked 0 MIDI notes although the document expects "
+                                  f"{report['checked']['hits_expected']} hits")
     return report
+
+
+def single_midi(exports, answer):
+    """The single-file MIDI export (`<project>_drums.mid`, one MIDI track per drum track), parsed:
+    the answer's `midi_file` if it names a file, else the one in `Exports`; None when there is none."""
+    path = (answer or {}).get("midi_file")
+    if not (path and os.path.isfile(path)):
+        found = sorted(glob.glob(os.path.join(exports, "*_drums.mid")))
+        path = found[-1] if found else None
+    if path is None:
+        return None
+    parsed = midi_notes(path)
+    return {"path": path, "parsed": parsed, "claimed": set(), "problems": []}
+
+
+def check_single_tempo(tmap, single, report):
+    """M4 once for the single file; its problems carry the prefix `single MIDI`."""
+    ppq, tempos, meta, _, problems = single["parsed"]
+    tmp = {"problems": []}
+    check_tempo_track(tmap, ppq, tempos, meta, tmp)
+    report["problems"] += [f"single MIDI: {p}" for p in problems + tmp["problems"]]
+    report["single_midi"] = {"file": os.path.basename(single["path"]), "tracks": meta["tracks"] - 1,
+                             "steps_checked": tmp.get("steps_checked", 0)}
+
+
+def single_track_notes(single, name):
+    """The `midi_notes` tuple restricted to the notes of the MIDI track(s) named `name`."""
+    ppq, tempos, meta, notes, _ = single["parsed"]
+    idx = {i for i, n in meta["names"].items() if n == name}
+    return ppq, tempos, meta, [n for n in notes if n["track"] in idx], []
+
+
+def check_single_rest(single, report):
+    """A MIDI track of the single file that no drum track of the document owns holds no notes."""
+    _, _, meta, notes, _ = single["parsed"]
+    claimed = {i for i, n in meta["names"].items() if n in single["claimed"]}
+    extra = sorted({meta["names"].get(n["track"], f"#{n['track']}") for n in notes if n["track"] not in claimed})
+    for name in extra:
+        report["problems"].append(f"single MIDI: notes on the MIDI track {name!r}, which is no drum track")
+
+
+def checked_counts(report):
+    """What the checker compared, per kind (a check that compared 0 is a failure, see check_project)."""
+    tr = report["tracks"].values()
+    return {"tracks": len(report["tracks"]),
+            "hits_expected": sum(r["hits"] for r in tr),
+            "left_out_by_policy": sum(r["cut"] for r in tr),
+            "midi_notes": sum(r.get("midi", {}).get("checked", 0) for r in tr),
+            "tempo_steps": sum(r.get("steps_checked", 0) for r in tr)
+            + report.get("single_midi", {}).get("steps_checked", 0)}
 
 
 def check_multi_markers(doc, project_dir, report):
@@ -972,6 +1081,12 @@ def main(argv=None):
     table(reports)
     bad = count_problems(reports)
     n = sum(len(rep["tracks"]) for rep in reports)
+    for rep_ in reports:
+        c = rep_["checked"]
+        print(f"checked: {c['hits_expected']} hits expected ({c['left_out_by_policy']} left out by the "
+              f"mark policy), {c['midi_notes']} MIDI notes, {c['tempo_steps']} tempo steps"
+              + (f", single file {rep_['single_midi']['file']} with {rep_['single_midi']['tracks']} tracks"
+                 if "single_midi" in rep_ else ""))
     print(f"\n{n} tracks, {bad} with problems")
     return 1 if bad else 0
 
