@@ -8106,6 +8106,110 @@ def stage_editor_leftovers_fault() -> bool:
                      "a run with no page report fails with 'no usable run'") and ok
 
 
+# ---- #745: the Compare switch and the delivered state of the plugin page (as in Melodyne)
+
+# Mode `compare` (src/editor/driver.js) on the two rows of `DELIVER_ARGS`: the page edits the first source by hand (one hit deleted, one moved, one added), delivers
+# the MIDI of every row, switches Compare on, tries an edit and a new analysis, delivers again, switches Compare off and delivers once more. The host reads the files.
+# While Compare is on the service answers with the hits as detected, so the lanes and the delivery follow; the edit and the analysis are refused with the text of
+# Compare; Compare off gives the hits of the user back exactly. The delivered state of the handle is none before a delivery, current after it, changed after any
+# change of the hits (the switch included) and current again after the next delivery. Fault runs (`DS_ARA_COMPARE_FAULT`): no-swap, no-stash, no-refuse, no-delivered.
+
+COMPARE_PARTS = ["editor-compare-edits", "editor-compare-shown", "editor-compare-refused", "editor-compare-back", "editor-compare-delivers", "editor-compare-delivered"]
+
+
+def compare_run(label: str, env: dict | None = None) -> dict:
+    rc, summary, rows = run_phase(label, "compare", CLAP, env, DELIVER_ARGS)
+    reps = page_reports(rows, "compare")
+    return {"rc": rc, "rows": rows, "rep": reps[0] if reps else {}}
+
+
+def compare_key(evs: list) -> list:
+    return [(round(e["t"], 9), e.get("v")) for e in (evs or [])]
+
+
+def compare_midi_times(take: dict, names: dict) -> dict:
+    """The note times of the MIDI files of a take, by row id."""
+    files = [Path(f) for f in (take.get("v") or {}).get("files", [])]
+    out: dict = {}
+    for i, n in names.items():
+        f = file_of(files, f"{n}_spike", ".mid")
+        out[i] = midi_note_times(f) if f is not None and f.is_file() else None
+    return out
+
+
+def compare_parts(d: dict) -> dict:
+    r = d["rep"]
+    rows = (r.get("regions") or {}).get("rows", [])
+    if d["rc"] != 0 or not r or len(rows) != 2 or r.get("t_ready", -1) < 0 or not r.get("edit_ok"):
+        why = f"no usable run (rc={d['rc']}, {'a' if r else 'no'} compare report, {len(rows)} rows, MIDI ready after {r.get('t_ready')} ms, edits ok {r.get('edit_ok')} {r.get('edit_msgs')})"
+        return {n: (False, why) for n in COMPARE_PARTS}
+    home, names = r["home"], {x["id"]: x["name"] for x in rows}
+    det, edited, shown, back = r["detected"], r["edited"], r["shown"], r["back"]
+    parts: dict = {}
+    parts["editor-compare-edits"] = (
+        compare_key(edited) != compare_key(det[home]) and len(det[home]) >= 3 and (r.get("cmp0") or {}).get("available") is True and (r.get("cmp0") or {}).get("on") is False,
+        f"the hand edits change the hits of the first source ({len(det[home])} detected, {len(edited)} edited, the lists differ: {compare_key(edited) != compare_key(det[home])}); "
+        f"before any switch Compare is available {(r.get('cmp0') or {}).get('available')} and off {(r.get('cmp0') or {}).get('on') is False}")
+    bad = [n for n in det if compare_key(shown.get(n)) != compare_key(det[n])]
+    on = r.get("on") or {}
+    parts["editor-compare-shown"] = (
+        on.get("ok") is True and (on.get("v") or {}).get("on") is True and not bad and (on.get("v") or {}).get("edits") == 1,
+        f"Compare on (answered {on.get('ok')}, on {(on.get('v') or {}).get('on')}, {(on.get('v') or {}).get('edits')} track(s) with hand edits, want 1): the service answers with the detected hits "
+        f"for every track; the lanes show the edited hits instead on {bad or 'no track'}")
+    ref = []
+    for k in ("refused_edit", "refused_set", "refused_analyze"):
+        x = r.get(k) or {}
+        if x.get("ok") is not False or x.get("code") != 409 or "Compare shows the detected hits" not in (x.get("msg") or ""):
+            ref.append(f"{k}: ok {x.get('ok')}, status {x.get('code')}, text {x.get('msg')!r}")
+    parts["editor-compare-refused"] = (
+        not ref and compare_key(r.get("after_refused")) == compare_key(det[home]) and (r.get("cmp_on") or {}).get("on") is True,
+        f"while Compare shows the detected hits an edit, a replace of the hits and a new analysis are refused with 409 and the text of Compare; wrongly run: {ref or 'none'}; "
+        f"the hits stayed the detected ones: {compare_key(r.get('after_refused')) == compare_key(det[home])}")
+    lost = [n for n in det if compare_key(back.get(n)) != compare_key(edited if n == home else det[n])]
+    off = r.get("off") or {}
+    parts["editor-compare-back"] = (
+        off.get("ok") is True and (off.get("v") or {}).get("on") is False and not lost,
+        f"Compare off (answered {off.get('ok')}, on {(off.get('v') or {}).get('on')}): the hand edits are back exactly ({len(back.get(home) or [])} hits); an edit lost on {lost or 'no track'}")
+    rep_of = lambda events: {"events": {**det, home: events}, "regions": r["regions"]}
+    want_edit, want_det = deliver_expected(rep_of(edited)), deliver_expected(rep_of(det[home]))
+    got = {k: compare_midi_times(r.get(k) or {}, names) for k in ("take_edit", "take_on", "take_off")}
+
+    def same(got_rows: dict, want: dict) -> list:
+        return [names[i] for i in names if got_rows.get(i) is None or len(got_rows[i]) != len(want[i]) or any(abs(a - b) > 2 / 48000 for a, b in zip(got_rows[i], want[i]))]
+    bad_edit, bad_on, bad_off = same(got["take_edit"], want_edit), same(got["take_on"], want_det), same(got["take_off"], want_edit)
+    parts["editor-compare-delivers"] = (
+        not bad_edit and not bad_on and not bad_off and want_det != want_edit,
+        f"the MIDI files hold the hits that the page shows: before the switch the edited hits (wrong rows {bad_edit or 'none'}), with Compare on the detected hits "
+        f"(delivered the edited hits instead on {bad_on or 'no row'}), after Compare off the edited hits again (wrong rows {bad_off or 'none'}); the two sets differ: {want_det != want_edit}")
+    seq = [r.get("delivered0"), r.get("delivered_edit_before"), r.get("delivered1"), r.get("delivered_on"), r.get("delivered2"), r.get("delivered3")]
+    parts["editor-compare-delivered"] = (
+        seq == ["none", "none", "current", "changed", "current", "current"] and r.get("t_changed", -1) > 0 and r.get("t_changed2", -1) > 0,
+        f"the delivered state is none before a delivery, current after it, changed after the switch and current after the next delivery: {seq} "
+        f"(want none, none, current, changed, current, current; the state changed {r.get('t_changed')} ms after Compare on and {r.get('t_changed2')} ms after Compare off, want both over 0 not 'never')")
+    return parts
+
+
+def stage_editor_compare() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-compare", False, "no reference or host")
+    return print_parts("", compare_parts(compare_run("editor-compare")))
+
+
+def stage_editor_compare_fault() -> bool:
+    ok = True
+    for label, env, part, what, reason in (
+        ("no-swap", {"DS_ARA_COMPARE_FAULT": "no-swap"}, "editor-compare-shown", "Compare says on and the service keeps the edited hits", "the lanes show the edited hits instead on"),
+        ("no-stash", {"DS_ARA_COMPARE_FAULT": "no-stash"}, "editor-compare-back", "Compare off does not put the hits of the user back", "an edit lost on"),
+        ("no-refuse", {"DS_ARA_COMPARE_FAULT": "no-refuse"}, "editor-compare-refused", "an edit runs while Compare shows the detected hits", "wrongly run"),
+        ("no-delivered", {"DS_ARA_COMPARE_FAULT": "no-delivered"}, "editor-compare-delivered", "a delivery stays current whatever changed", "want none, none, current"),
+    ):
+        parts = compare_parts(compare_run(f"editor-compare-fault-{label}", env))
+        ok = fault_reason(f"editor-compare-fault-{label}", parts, part, what, reason) and ok
+    parts = compare_parts({"rc": 2, "rows": [], "rep": {}})
+    return pass_fail("editor-compare-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     "a run with no compare report fails with 'no usable run'") and ok
+
+
 # ---- #740: hear a hit in the plugin page (audition, as in Melodyne)
 
 # Mode `audition` (src/editor/driver.js) with the transport `audition` of the test host (it stands still until the page's first report, then plays from
@@ -12062,6 +12166,8 @@ STAGES = {
     "editor-names-fault": stage_editor_names_fault,
     "editor-leftovers": stage_editor_leftovers,
     "editor-leftovers-fault": stage_editor_leftovers_fault,
+    "editor-compare": stage_editor_compare,
+    "editor-compare-fault": stage_editor_compare_fault,
     "editor-audition": stage_editor_audition,
     "editor-audition-fault": stage_editor_audition_fault,
     "editor-firstopen": stage_editor_firstopen,
@@ -12129,7 +12235,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

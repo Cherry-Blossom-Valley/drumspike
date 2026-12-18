@@ -2,7 +2,7 @@
    test switch DS_ARA_EDITOR_MODE is set (a real host sets none). It runs on the real page and
    reports to the plugin through window.ipc (rows "page_report" of the plugin's report).
    window.__DS_TEST__ = {mode, arg, fault} comes from the plugin.
-   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition. */
+   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition, (#745) compare. */
 (function () {
   "use strict";
   var T = window.__DS_TEST__ || { mode: "ready", arg: "", fault: "" };
@@ -107,6 +107,7 @@
     if (T.mode === "exportdialog") exportDialogRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "exportrows") exportRowsRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "delivery") deliveryRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
+    if (T.mode === "compare") compareRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "deliver") deliverRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "firstopen") firstopenRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "audition") auditionRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
@@ -674,6 +675,70 @@
     out.take_merged_after = await inv("plugin_deliver_take", { items: [{ row: "", kind: "merged" }] });
     out.dom3 = dom();
     post(Object.assign({ kind: "deliver" }, out));
+  }
+  /* Mode compare (#745): the Compare switch of the page. The source of the first row has its hits as detected (`detected`); the run edits it by hand
+     (`edited`: one hit deleted, one moved, one added), delivers the MIDI of every row, switches Compare on (the service then answers with the detected hits:
+     `shown`), tries an edit and a new analysis (both refused with the text of Compare), delivers again, switches Compare off (the hits of the user come
+     back: `back`) and delivers again. The delivered state of the handle (`delivered`: none, current, changed) is read at each step. The files are read by the
+     host (the check): their notes are the hits of the run. Fault runs (DS_ARA_COMPARE_FAULT): no-swap, no-stash, no-refuse, no-delivered. */
+  async function compareRun() {
+    var out = { steps: [] };
+    function inv(c, a) { return window.__TAURI__.core.invoke(c, a || {}).then(function (v) { return { ok: true, v: v }; }, function (e) { return { ok: false, code: e && (e.code || e.status), msg: String(e && (e.message || e)) }; }); }
+    function sleepD(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    async function until(fn, ms) { var t0 = performance.now(); for (;;) { var v = false; try { v = await fn(); } catch (e) { /* not yet */ } if (v) return Math.round(performance.now() - t0); if (performance.now() - t0 > ms) return -1; await sleepD(100); } }
+    async function state() { var r = await inv("plugin_deliver_state"); return r.ok ? r.v : null; }
+    async function evs(name) { var g = await inv("events_get", { sid: S.sid, name: name }); return g.ok ? g.v.events : null; }
+    function midiReady(st) { return st && st.rows.length > 0 && st.rows.every(function (r) { return r.midi.state === "ready"; }); }
+    async function settled(word) { return until(async function () { var st = await state(); return midiReady(st) && st.delivered === word; }, 30000); }
+    async function take(st) { return inv("plugin_deliver_take", { items: st.rows.map(function (r) { return { row: r.id, kind: "midi" }; }) }); }
+    await until(function () { return S.order.length > 0 && S.order.every(function (n) { return (S.events[n] || []).length > 0; }); }, 40000);
+    await settle();
+    var regions = await inv("plugin_host_regions"); out.regions = regions.v;
+    var home = regions.v.rows[0].srcs[0];
+    out.home = home;
+    out.detected = {};
+    for (var i = 0; i < S.order.length; i++) out.detected[S.order[i]] = await evs(S.order[i]);
+    out.t_ready = await until(async function () { return midiReady(await state()); }, 40000);
+    out.cmp0 = (await inv("plugin_host_compare", {})).v;
+    out.delivered0 = (await state()).delivered;
+    // the hand edits: delete the second hit, move the third, add one
+    var d = out.detected[home], r1 = await inv("events_edit", { sid: S.sid, name: home, ops: [{ op: "delete", index: 1 }] });
+    var r2 = await inv("events_edit", { sid: S.sid, name: home, ops: [{ op: "move", index: 1, t: d[2].t + 0.013 }] });
+    var r3 = await inv("events_edit", { sid: S.sid, name: home, ops: [{ op: "add", t: d[0].t + 0.4, v: 77 }] });
+    out.edit_ok = r1.ok && r2.ok && r3.ok;
+    out.edit_msgs = [r1, r2, r3].map(function (x) { return x.ok ? "ok" : x.msg; });
+    out.edited = await evs(home);
+    out.t_edit = await until(async function () { return midiReady(await state()); }, 40000);
+    out.delivered_edit_before = (await state()).delivered;
+    out.take_edit = await take(await state());
+    out.t_cur1 = await settled("current");
+    out.delivered1 = (await state()).delivered;
+    // Compare on
+    out.on = await inv("plugin_host_compare", { on: true });
+    out.shown = {};
+    for (var j = 0; j < S.order.length; j++) out.shown[S.order[j]] = await evs(S.order[j]);
+    out.t_changed = await until(async function () { return (await state()).delivered === "changed"; }, 30000);
+    out.t_ready_on = await until(async function () { return midiReady(await state()); }, 40000);
+    out.delivered_on = (await state()).delivered;
+    out.take_on = await take(await state());
+    out.t_cur2 = await settled("current");
+    out.delivered2 = (await state()).delivered;
+    // an edit and a new analysis while Compare shows the detected hits
+    out.refused_edit = await inv("events_edit", { sid: S.sid, name: home, ops: [{ op: "add", t: 0.9, v: 90 }] });
+    out.refused_set = await inv("events_set", { sid: S.sid, name: home, events: [] });
+    out.refused_analyze = await inv("analyze_start", { sid: S.sid, tracks: [home] });
+    out.after_refused = await evs(home);
+    out.cmp_on = (await inv("plugin_host_compare", {})).v;
+    // Compare off: the hits of the user are back
+    out.off = await inv("plugin_host_compare", { on: false });
+    out.back = {};
+    for (var k = 0; k < S.order.length; k++) out.back[S.order[k]] = await evs(S.order[k]);
+    out.t_changed2 = await until(async function () { return (await state()).delivered === "changed"; }, 30000);
+    out.t_ready_off = await until(async function () { return midiReady(await state()); }, 40000);
+    out.take_off = await take(await state());
+    out.t_cur3 = await settled("current");
+    out.delivered3 = (await state()).delivered;
+    post(Object.assign({ kind: "compare" }, out));
   }
   /* Mode firstopen (M1d4, #578): the page at the first open. The driver samples what the page shows (the line over the lanes, the strips and cards of the
      rows, the text of the lanes) and what the plugin answers to plugin_host_states every 100 ms and reports the timeline in ONE report `firstopen`.
