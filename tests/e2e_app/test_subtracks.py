@@ -228,7 +228,7 @@ def test_the_inspector_follow_option_derives_the_hits_and_locks_the_lanes(app, m
     assert [e["v"] for e in sub] == [e["v"] for e in own]                 # from the sub's own signal (27 dB softer)
     assert all(e["v"] < 100 for e in sub)
     assert role_line(app, "Kick Sub") == "kick · C1 (36) · follows Kick In"
-    expect(app.locator("#insRole")).to_have_text("kick · C1 (36) · follows Kick In")
+    expect(app.locator("#insRole")).to_have_count(0)                      # #758: no role line in the Inspector; the header and "Hits from" say it
     assert role_line(app, "Kick In") == "kick · C1 (36)"
     expect(ins.locator(".pFollow")).to_have_value("Kick In")
     expect(ins.locator(".pSens")).to_be_disabled()

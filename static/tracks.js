@@ -360,7 +360,6 @@ function hostRoleOpenPaint(row, name) {
   b.onclick = ev => { ev.stopPropagation(); hostOpenRole(name); };
   note.prepend(b);
 }
-function roleLineText(t) { return `${t.role} · ${nameFromNote(t.note)} (${t.note})` + (t.follows ? ` · follows ${trackLabel(t.follows)}` : ""); }
 function followerLocked(name) {   // true (with the message) when the track's hits are derived from another track
   const t = S.tracks[name];
   if (!t || !t.follows) return false;
@@ -376,7 +375,6 @@ function refreshHeadRole(name) {   // the role line of the header, and the Inspe
     row.querySelector(".tfollow").textContent = t.follows ? ` · follows ${trackLabel(t.follows)}` : "";   // textContent: a track name is data
     row.classList.toggle("follower", !!t.follows);
   }
-  if (name === INS.name) insRoleLine();
 }
 async function reloadFollowers(names) {   // the service derived the followers' events again (an edit or an analysis of the source)
   for (const f of names || []) {
@@ -772,10 +770,12 @@ function insRoleControls(offer) {   // the role select, the source hint and the 
   if (!t || !sel) return;
   if (!sel.options.length) for (const r of INS_ROLES) { const o = document.createElement("option"); o.value = r; o.textContent = r; sel.appendChild(o); }
   sel.value = INS_ROLES.includes(t.role) ? t.role : "other";
-  $("#insRoleSrcRow").classList.remove("hidden");
   insRowNote(INS.name);
   const src = insRoleSourceText(t), srcEl = $("#insRoleSrc");
-  srcEl.textContent = src.text; srcEl.title = src.title;
+  const icon = src.text === "from the name";   // #758: "from the name" is an icon next to the role; the words are its tooltip and its label
+  srcEl.textContent = icon ? "Aa" : src.text; srcEl.title = src.title;
+  srcEl.classList.toggle("insIcon", icon);
+  if (icon) srcEl.setAttribute("aria-label", src.text); else srcEl.removeAttribute("aria-label");
   srcEl.classList.toggle("lyWarn", !!src.warn);
   // #285: the Name pattern field of #232 is gone; the hint above names the matched words.
   const orow = $("#insNoteOfferRow");
