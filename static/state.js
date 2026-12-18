@@ -241,9 +241,16 @@ function hostIntroStep() {
   if (!order.length) return HOST_INTRO_STEPS[0];
   return HOST_INTRO_STEPS[order.some(n => ((S.events || {})[n] || []).length > 0) ? 2 : 1];
 }
+/* #744: the chip is an icon, not a text to read: step 1 an info mark (put the plugin on the clips), step 2 a turning ring (busy: the analysis), step 3 a check
+   (ready: the hits). data-step says which; the sentence of the step is the tooltip and the aria-label. */
+const HOST_INTRO_ICONS = {
+  1: '<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 6.2v3.6" stroke="currentColor" stroke-width="1.4"/><circle cx="7" cy="4.4" r=".9" fill="currentColor"/></svg>',
+  2: '<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="20 15" class="spin"/></svg>',
+  3: '<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.3 7.2l2 2 3.5-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+};
 function hostIntroPaint(el) {
-  const st = hostIntroStep(), label = `Step ${st.n} of 5`;
-  if (el.textContent !== label) el.textContent = label;
+  const st = hostIntroStep();
+  if (el.dataset.step !== String(st.n)) { el.dataset.step = String(st.n); el.innerHTML = HOST_INTRO_ICONS[st.n]; }
   if (el.title !== st.title) { el.title = st.title; el.setAttribute("aria-label", st.title); }
 }
 /* #644: the rows of the DAW and their hits arrive after the chip is made, so the chip is set again while it is shown (updateStatus calls this after a
@@ -262,7 +269,7 @@ async function hostIntroInit() {
   hostIntroPaint(el);
   document.getElementById("statusbar").appendChild(el);   // the right end of the status line
   const gone = ev => {
-    if (ev && ev.type === "pointerdown" && ev.target === el) return;   // a press on the chip: its click below ends it (the chip must live until the click)
+    if (ev && ev.type === "pointerdown" && el.contains(ev.target)) return;   // #744: the icon inside the chip is a target too   // a press on the chip: its click below ends it (the chip must live until the click)
     document.removeEventListener("pointerdown", gone, true); document.removeEventListener("keydown", gone, true);
     el.remove();
     try { B.appSettingsSet("host_intro_done", true).catch(() => {}); } catch (e) { /* not kept */ }
