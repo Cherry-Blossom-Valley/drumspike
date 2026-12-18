@@ -195,8 +195,6 @@ def test_the_top_bar_keeps_at_most_8_controls_with_the_compare_icon(host):
     host.set_viewport_size({"width": 900, "height": 180})
     host.wait_for_function("() => !FR.raf && FR.flags === 0")
     got = host.evaluate(CONTROLS)
-    # #auditionTabBtn is the control that another ticket hides in host mode (test_host_audition.py still expects it today); the cap is judged without it
-    got = [c for c in got if c != "auditionTabBtn"]
     assert "compareBtn" in got and len(got) <= 8, got
 
 
