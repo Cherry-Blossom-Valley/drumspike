@@ -193,22 +193,12 @@ function hostAbsent(group) {
   setMsg(g ? g.say : "the host owns this");
   return true;
 }
-/* #644: in a DAW the info line sits in the status bar (one slim row instead of two; the standalone page keeps its own row). The element and its ids stay,
-   so status.js writes to it as before; style.css (body.host #statusbar #infoLine) gives it the place. */
-function hostPlaceInfoLine(on) {
-  const bar = document.getElementById("statusbar"), il = document.getElementById("infoLine");
-  if (!bar || !il) return;
-  if (on && il.parentNode !== bar) bar.insertBefore(il, bar.querySelector(".spacer"));
-  else if (!on && il.parentNode === bar) document.getElementById("overviewWrap").before(il);
-}
 /* The page of the host mode: one class on <body> (the layout of the low and wide window, style.css) and one rule that
    hides the controls of the list. Idempotent; the mode off removes both again. */
 function hostApply() {
   const on = hostMode();
   document.body.classList.toggle("host", on);
   let st = document.getElementById("hostStyle");
-  hostPlaceInfoLine(on);
-  for (const id of ["ilIndex", "ilTime", "ilVel"]) { const f = document.getElementById(id); if (f && f.closest(".ilf")) f.closest(".ilf").classList.toggle("ilKeep", on); }   // #689: the three fields of a hit in a DAW (style.css hides the others)
   const ab = document.getElementById("auditionTabBtn");   // #740: in a DAW Audition on Tab has no Settings entry; the tooltip says what the plugin does
   if (!on) {
     if (st) st.remove();

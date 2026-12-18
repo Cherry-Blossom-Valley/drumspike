@@ -71,7 +71,6 @@ body {
 /* P3-14b: the info line has a fixed height, so a selected hit never moves the lanes */
 .infoLine { flex: none; height: 26px; display: flex; align-items: center; padding: 0 12px; background: var(--panel2);
   border-bottom: 1px solid var(--line); font-size: 12px; white-space: nowrap; overflow: hidden; contain: strict; width: 100%; }
-.ilEmpty { color: var(--dim); }
 .ilFields { display: flex; align-items: center; gap: 18px; min-width: 0; }
 .ilf { display: inline-flex; align-items: baseline; gap: 6px; }
 .ilf i { font-style: normal; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
@@ -92,6 +91,12 @@ body {
 #progressWrap { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 60%; }   /* in the status bar */
 #statusbar:has(#progressWrap:not(.hidden)) #stMsg { display: none; }   /* a running job shows its own text */
 #progressWrap.hidden { display: none; }
+/* #762: a finished job is a check icon (the sentence is its tooltip; the text stays in the page for a screen reader, clipped out of the layout), then the bar clears */
+#progressDone { display: none; flex: none; color: var(--learn-this); cursor: help; }
+#progressWrap.done #progressDone { display: block; }
+#progressWrap.done #progressTrack { display: none; }
+#progressWrap.done #progressText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+#progressWrap.done { position: relative; }
 #progressTrack { flex: none; width: 120px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
 #progressBar { height: 100%; width: 0%; background: var(--accent); transition: width .3s; }
 #progressBar.indeterminate { width: 30% !important; animation: pslide 1.1s infinite linear; }
@@ -716,13 +721,14 @@ body.host #topbar { padding: 2px 8px; gap: 4px; }
   body.host .transport { gap: 3px; }
   body.host .zoomSel { width: 50px; }
 }
-/* #644 finding 5: the info line shares the status bar (hostPlaceInfoLine in state.js): top bar, then lanes, then one slim row. The info line shrinks first; the message keeps 200 px. */
-body.host #statusbar { align-items: center; gap: 12px; padding: 2px 12px; line-height: 16px; }
-body.host #statusbar #infoLine { flex: 0 1 auto; width: auto; height: 18px; padding: 0; background: none; border: 0; contain: none; min-width: 0; line-height: 18px; }
-body.host #statusbar #infoLine .ilIn { height: 18px; }
-body.host #statusbar #stMsg { flex: 1 0 200px; text-align: right; }
-body.host #statusbar #stMsg:empty { flex-basis: 0; }   /* #707: no message, no reserved 200 px: at 640 px the info line (Hit, Time, Velocity) and the note keep their words */
-body.host #statusbar .spacer { flex: 0 0 0; }
+/* #644 finding 5, #762: the info line shares the status bar on both pages (index.html): top bar, then lanes, then one slim row. The info line shrinks first; the message keeps 200 px. */
+#statusbar { align-items: center; gap: 12px; padding: 2px 12px; line-height: 16px; }
+#statusbar #infoLine { flex: 0 1 auto; width: auto; height: 18px; padding: 0; background: none; border: 0; contain: none; min-width: 0; line-height: 18px; }
+#statusbar #infoLine .ilIn { height: 18px; }
+#statusbar #stMsg { flex: 1 0 200px; text-align: right; }
+#statusbar #stMsg:empty { flex-basis: 0; }   /* #707: no message, no reserved 200 px: at 640 px the info line (Hit, Time, Velocity) and the note keep their words */
+#statusbar .spacer { flex: 0 0 0; }
+#stDet:empty { display: none; }   /* #762: the built-in detector is the normal state and says nothing */
 /* #578: the states of the first open (host mode only; the elements are made by static/hoststate.js, so the standalone page has none) */
 body.host .hstLine { display: flex; align-items: center; gap: 10px; padding: 4px 12px; font-size: 12px; color: var(--text); background: rgba(54, 197, 160, .10); border-bottom: 1px solid rgba(54, 197, 160, .35); }
 body.host .hstLine[data-state="attention"], body.host .hstLine[data-state="error"] { background: rgba(224, 96, 80, .14); border-bottom-color: rgba(224, 96, 80, .5); }
@@ -778,9 +784,9 @@ body.host #statusbar .hstLine[data-state="attention"], body.host #statusbar .hst
 body.host #statusbar .hstLine[data-state="nocip"] { display: none; }
 body.host #statusbar .hstLine .hstRetryAll { flex: none; }
 /* no empty texts in a DAW: "no selection" and "No hit selected" say nothing; the hit info is Hit, Time and Velocity, the rest is its tooltip (HT.infoTip) */
-body.host #ilEmpty { display: none; }
 body.host #stSel { display: none; }   /* the Hit field of the info line says it; the track name is in its tooltip */
 body.host #ilFields > .ilf:not(.ilKeep) { display: none; }
+@media (max-width: 1280px) { #ilFields > .ilf:not(.ilKeep):not(.ilEdit):not(#ilDoubtF):not(#ilMatchF) { display: none; } }   /* #762: in the status bar a narrow standalone window has room for Hit, Time, Sample and Velocity only (Sample is an input: the edit stays) */
 /* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
 body.host .hostCount { display: none; }
 /* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */

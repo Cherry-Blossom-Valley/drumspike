@@ -316,8 +316,8 @@ def test_the_review_counter_in_the_status_bar(plain):
     plain.evaluate("""() => { RQ.timer = -1; const e = document.getElementById('stReview'); e.classList.remove('hidden'); e.textContent = '12 / 12'; }""")
     assert plain.locator("#stReview").is_visible()
     check(plain, "standalone-review-pill", plain.wh)
-    plain.evaluate("() => { document.getElementById('stReview').classList.add('done'); document.getElementById('stReview').textContent = '3 / 128'; }")
-    check(plain, "standalone-review-pill-done", plain.wh)
+    plain.evaluate("() => { document.getElementById('stReview').textContent = '3 / 128'; }")   # #762: a finished review hides the counter, so the long form is the open one
+    check(plain, "standalone-review-pill-long", plain.wh)
 
 
 @standalone()
