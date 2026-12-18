@@ -48,6 +48,7 @@ const HM = { open: false, group: null, level: 0, saved: null };
    shows then and the user needs the toggle. */
 function hostMenuHidden(id) {
   if (!hostMode()) return false;
+  if (typeof noaraHides === "function" && noaraHides(id)) return true;   // #754: no ARA document, no tracks: no such item
   const none = !MK.list.length;
   if (id === "set_bar1" || id === "set_bar1_audio" || id === "markers_set") return true;
   if (id === "marker_next" || id === "marker_prev") return none || HT.on();
