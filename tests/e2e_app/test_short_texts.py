@@ -58,19 +58,15 @@ def words(text):
 def test_the_empty_status_line_says_no_hit_selected_and_the_key_hint_is_its_tooltip(mode, request):
     page = request.getfixturevalue(mode)
     page.evaluate("() => { S.sel = null; updateStatus(); }")
-    empty = page.locator("#ilEmpty")
-    if mode == "host":   # #689: a DAW strip says nothing without a selection
-        assert empty.is_hidden()
-        assert page.evaluate("() => document.getElementById('infoLine').parentNode.id === 'statusbar'")
+    # #689, #762: both pages say nothing without a selection, and the info line sits in the status bar
+    assert page.locator("#ilEmpty").count() == 0
+    assert page.inner_text("#infoLine").strip() == ""
+    assert page.evaluate("() => document.getElementById('infoLine').parentNode.id === 'statusbar'")
+    if mode == "host":
         return
-    assert empty.is_visible()
-    assert empty.inner_text() == "No hit selected"
-    assert empty.get_attribute("title") == KEY_HINT
-    assert "Tab: next hit" not in page.inner_text("#infoLine"), "the key hint is no visible text"
-    assert page.evaluate("() => document.getElementById('infoLine').parentNode.id === 'statusbar'") is (mode == "host")
-    page.keyboard.press("Tab")   # a hit is selected: the empty text goes
+    page.keyboard.press("Tab")   # a hit is selected: its fields show
     page.wait_for_function("() => !!S.sel")
-    assert not empty.is_visible()
+    assert page.locator("#ilFields").is_visible()
 
 
 # ---------- 2: the step chip ----------
@@ -271,7 +267,6 @@ def test_with_the_host_mode_off_the_host_only_parts_do_not_exist(plain):
     for sel in ("#hostIntro", "#hdInsBox", "#hdMenuBtn", "#hdMenu", "#hdSaveBtn", "#hdResetBtn", "#insRowNote"):
         assert plain.locator(sel).count() == 0, sel
     assert plain.evaluate("() => document.querySelectorAll('#statusbar > button').length") == 0, "no chip in the status bar"
-    assert plain.evaluate("() => document.getElementById('infoLine').parentNode.id") != "statusbar"
     shown = plain.inner_text("body")
     assert "Defaults" not in shown and "audio files" not in shown and "of 5" not in shown
     assert plain.evaluate("async () => !!(await B.appSettingsGet()).host_intro_done") is False
@@ -339,7 +334,7 @@ def test_the_host_page_at_1316_x_680_holds_the_short_texts_in_the_window(host):
     host.keyboard.press("Escape")
     host.evaluate("([a]) => { S.sel = { track: a, index: 0 }; updateStatus(); }", [NAMES[0]])   # a selected hit: the fields of the hit take the place of the empty text
     host.wait_for_function("() => !FR.raf && FR.flags === 0")
-    assert host.locator("#ilFields").is_visible() and not host.locator("#ilEmpty").is_visible() and no_overflow(host)
+    assert host.locator("#ilFields").is_visible() and no_overflow(host)
     host.locator("#statusbar").screenshot(path=str(shot_dir("674-host-status-line-hit.png")))
 
 
@@ -349,10 +344,10 @@ def test_the_standalone_page_holds_the_short_texts_in_the_window(app, make_proje
     inspect_track(app, "Clap_01")
     app.evaluate("() => { INSSEC.open.track = true; INSSEC.open.detection = true; insSecApply(); S.sel = null; updateStatus(); }")
     settled(app)
-    assert app.locator("#ilEmpty").inner_text() == "No hit selected" and app.locator("#insRoleSrc").inner_text() == "choose the role"
+    assert app.locator("#ilFields").is_hidden() and app.locator("#insRoleSrc").inner_text() == "choose the role"
     assert no_overflow(app)
     app.screenshot(path=str(shot_dir("674-standalone-1316x680.png")))
-    app.locator("#infoLine").screenshot(path=str(shot_dir("674-standalone-info-line.png")))
+    app.locator("#statusbar").screenshot(path=str(shot_dir("674-standalone-info-line.png")))
     app.locator("#inspector").screenshot(path=str(shot_dir("674-standalone-inspector.png")))
 
 

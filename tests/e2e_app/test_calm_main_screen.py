@@ -47,7 +47,7 @@ def test_the_detector_state_in_the_status_bar_is_short_and_its_sentence_is_the_t
     app.evaluate("""() => showDetector({ a: { state: "done", detector: "rust-dsp" } },
         { rule: true, on: false, reason: "fewer than two played tom close mics, so there is nothing to compare against" })""")
     shown = app.locator("#stDet").text_content()
-    assert shown == "Built-in" and words(shown) <= 3, shown
+    assert shown == "" and app.locator("#stDet").is_hidden(), shown   # #762: the built-in detector says nothing
     title = app.locator("#stDet").get_attribute("title")
     assert "fewer than two played tom close mics" in title and title.startswith("detector: Built-in")
 
@@ -57,7 +57,7 @@ def test_every_empty_state_has_at_most_eight_words(app):
     app.evaluate("async () => { S.sid = 'x'; S.order = []; buildTrackDOM(); }")
     no_tracks = app.locator("#lanesScroll .empty-state").inner_text()
     assert no_tracks.replace("⬆", "").strip() == "Drop audio files here"
-    for text in (no_tracks, app.locator("#ilEmpty").inner_text(), app.locator("#insEmpty").text_content()):
+    for text in (no_tracks, app.locator("#insEmpty").text_content()):
         assert 0 < words(text.replace("⬆", "")) <= 8, text
     assert words(no_project) <= 8
     # the host texts: the first sentence, at most 8 words; the plugin's whole sentence is the tooltip

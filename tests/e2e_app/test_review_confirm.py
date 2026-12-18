@@ -39,10 +39,10 @@ def test_a_doubtful_hit_looks_different_and_y_works_through_the_queue(app, make_
     js(app, "() => { S.sel = null; setView(0, 2); updateStatus(); }")
     for k in range(1, 12):                                              # the first Y selects the first doubtful hit, ten more confirm one each
         app.keyboard.press("y")
-        if k >= 2:
+        if 2 <= k <= 10:   # #762: the last confirmation (k = 11) hides the counter
             wait_counter(app, f"{k - 1} / 10")
     app.wait_for_function("() => document.querySelector('#stMsg').textContent === 'all doubtful hits reviewed'")
-    assert js(app, "() => document.querySelector('#stReview').classList.contains('done')")
+    app.wait_for_function("() => document.querySelector('#stReview').classList.contains('hidden')")   # #762: nothing open, no counter
     assert js(app, "(t) => rqState('Kick In', S.events['Kick In'].find(e => Math.abs(e.t - t) < 1e-6))", t_doubt) == "ok"
     assert column(app, "Kick In", t_doubt)["warn"] == 0                  # a confirmed hit looks like a sure one
     app.keyboard.press("d")
