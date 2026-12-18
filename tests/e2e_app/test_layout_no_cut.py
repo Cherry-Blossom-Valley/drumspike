@@ -691,8 +691,7 @@ def test_the_advanced_fold_reads_cleanly_at_its_end(plain):
       const lines = Math.round(fr.height / parseFloat(getComputedStyle(f).lineHeight || 14)); return { fileBottom: fr.bottom, btnTop: br.top, h: fr.height, text: f.textContent }; }""")
     assert zone["text"] == "no sampler calibration" and zone["h"] < 20, zone   # one line
     assert zone["btnTop"] >= zone["fileBottom"] - 1, "the buttons are below the text"
-    labs = plain.evaluate("() => [...document.querySelectorAll('#insMixBox .mlab')].map(e => e.textContent)")
-    assert labs == ["Level", "Pan"], labs
+    assert plain.evaluate("() => document.getElementById('insMixBox')") is None   # #758: level and pan are in the track header only
     plain.evaluate("() => { const i = document.getElementById('inspector'); i.scrollTop = i.scrollHeight; }")
     settle(plain)
     check(plain, "standalone-advanced-end", plain.wh)

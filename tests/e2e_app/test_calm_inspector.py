@@ -16,11 +16,11 @@ BANNED = ["detector", "refine window", "stage A", "bleed", "candidates", "one-sh
 BANNED_RE = re.compile(r"detector|refine window|stage a\b|bleed|candidate|one-shot|one shot", re.I)
 # every control that left the main rows and sits in the fold
 IN_ADVANCED = [".pFollow", ".pDetector", ".pGap", ".pRefine", ".pRefineLo", ".pRefineHi", ".pVCut", ".pShift", ".lyChoose", ".lyRender",
-               ".smCal", ".lnHist", ".lnAuto", "#insFile", "#insState", "#insDetected", "#insEdited", "#insMixBox"]
+               ".smCal", ".lnHist", ".lnAuto", "#insFile", "#insState", "#insDetected", "#insEdited"]
 IN_MAIN = [".pSens", ".pVLo", ".pVHi", ".pNoteNum", ".bReanalyze", ".lnThis", ".lnNot", ".lnForget"]
 
 # The name field is the header of the Inspector: with the Role row it is the "name/role" row of the ticket, so it is not counted twice.
-ROWS = """() => [...document.querySelectorAll('#inspector .insRow:not(#insRoleSrcRow), #inspector .prow, #inspector .pactions')]
+ROWS = """() => [...document.querySelectorAll('#inspector .insRow, #inspector .prow, #inspector .pactions')]
   .filter(e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden')
   .map(e => (e.querySelector('label, .insLab, input, .pctl') || e).className + '|' + (e.querySelector('label, .insLab') || e).textContent.trim().slice(0, 24))"""
 

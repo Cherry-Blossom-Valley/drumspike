@@ -371,7 +371,7 @@ def test_the_loudness_cut_greys_the_quiet_hits_and_leaves_them_out_of_the_output
     app.wait_for_function("() => DSHist.state().loud && DSHist.state().loud.n === S.events['Kick In'].length")
     ins = inspect_track(app, "Kick In")
     lo = state(app)["loud"]
-    assert lo["cut"] is None and lo["nCut"] == 0 and "no cut" in js(app, "() => document.querySelector('.hgLoudInfo').textContent")
+    assert lo["cut"] is None and lo["nCut"] == 0 and "no cut" in js(app, "() => document.querySelector('.hgLoudWrap').title")
     assert lo["xCut"] == pytest.approx(js(app, "([d, w, r]) => DSHist.loudX(d, w, r)", [lo["range"]["lo"], lo["width"], lo["range"]]))
     levels = invoke(app, "track_histograms", sid=sid, name="Kick In")["loudness"]["levels"]
     quiet = sum(1 for lv in levels if lv < -20)
@@ -489,7 +489,7 @@ def test_the_loudness_count_follows_the_slider_preview(app, hist):
     wait_until(lambda: state(app)["hits"] is not None and state(app)["hits"] > n0, msg="the preview")
     wait_until(lambda: state(app)["loud"]["n"] == js(app, "() => S.events['Kick In'].length"), msg="the loudness count with the preview")
     assert state(app)["loud"]["n"] > n0
-    assert f"{state(app)['loud']['n']} hits" in js(app, "() => document.querySelector('.hgLoudInfo').textContent")
+    assert f"{state(app)['loud']['n']} hits" in js(app, "() => document.querySelector('.hgLoudWrap').title")
     app.mouse.up()
     settled(app)
 

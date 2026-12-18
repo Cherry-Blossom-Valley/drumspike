@@ -400,17 +400,15 @@ def test_params_in_the_inspector_set_note_and_analysis_params(app, make_project,
     sid = open_project(app, folder)
     row = app.locator(".track[data-name='Kick In']")
     ins = inspect_track(app, "Kick In")
-    ins.locator(".pNote").fill("D1")
-    ins.locator(".pNote").blur()
+    ins.locator(".pNoteNum").fill("38")                                 # #758: one note input, the number; the name is its tooltip
+    ins.locator(".pNoteNum").blur()
     expect(row.locator(".nnote")).to_have_text("D1")
-    expect(ins.locator("#insRole")).to_have_text("kick · D1 (38)")                # the Inspector's role line follows
+    expect(ins.locator(".pNoteNum")).to_have_attribute("title", "D1")
     wait_until(lambda: invoke(app, "tracks_get", sid=sid)["tracks"]["Kick In"]["note"] == 38, msg="the note in the service")
-    ins.locator(".pNote").fill("H9")                                    # an invalid name is reverted
-    ins.locator(".pNote").blur()
-    expect(ins.locator(".pNote")).to_have_value("D1")
     ins.locator(".pNoteNum").fill("200")
     ins.locator(".pNoteNum").blur()
-    expect(ins.locator(".pNote")).to_have_value("G8")                   # clamped to 127
+    expect(ins.locator(".pNoteNum")).to_have_value("127")                # clamped to 127
+    expect(ins.locator(".pNoteNum")).to_have_attribute("title", "G8")
     ins.locator(".pGap").fill("35")
     ins.locator(".pGap").blur()
     ins.locator(".pRefine").uncheck()

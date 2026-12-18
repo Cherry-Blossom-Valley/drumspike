@@ -158,7 +158,7 @@ const HOST_ABSENT = [
     menu: ["click", "mute_track", "solo_track", "reset_mix", "half_speed"],   // #559: the host has no half speed (a play request carries no speed)
     commands: ["transport_play", "transport_stop", "transport_seek", "transport_status", "transport_mix", "transport_clicks",
       "transport_master", "track_set_mix", "outputs_list", "output_select"],
-    controls: ["#clickBtn", ".master", "#insMixBox", ".tctl", ".meter", "#setCat-sound", "#setSound"] },
+    controls: ["#clickBtn", ".master", ".tctl", ".meter", "#setCat-sound", "#setSound"] },
   { group: "process", say: "the host owns the window",
     menu: ["quit", "about"],
     commands: ["quit_app", "open_paths_take", "about_info", "about_third_party", "open_link"],

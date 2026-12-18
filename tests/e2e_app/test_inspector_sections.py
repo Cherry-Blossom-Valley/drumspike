@@ -60,7 +60,7 @@ def test_the_sections_come_in_order_with_the_default_state(app, make_project):
         body = sec(app, k).locator(".insSecBody")
         expect(body).to_be_visible() if on else expect(body).to_be_hidden()
     expect(app.locator("#insName")).to_be_visible()                 # the header of the track stays above the sections
-    assert app.evaluate("() => document.querySelector('#insMixBox').closest('.insSec').dataset.sec") == "advanced"
+    assert app.evaluate("() => document.querySelector('#insMixBox')") is None   # #758: level and pan live in the track header only
     assert app.evaluate("() => { const e = document.querySelector('#inspector'); return e.scrollWidth <= e.clientWidth; }")   # no horizontal scroll
 
 

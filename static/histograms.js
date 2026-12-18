@@ -38,12 +38,15 @@ function hgCanvas(c) {   // size the backing store to the element; returns [ctx,
   HG.draws++;   // the tests check that nothing draws without a change
   return [ctx, W, H];
 }
+/* #758: the numbers of the loudness histogram (hits, velocity 20 and 127 levels, cut, axis) are its tooltip, not a line of text. */
+const HG_LOUD_TIP = "Peak level of each hit. Drag floor (vel 20) and ceiling (127).";
 function hgAttach(div, name, p) {   // buildParamsPanel: the controls of this track
   HG.name = name; HG.p = p; HG.d = null; HG.lv = new Map(); HG.kept = null;
   HG.sens = { base: null, want: null, busy: false, n: null, weak: null }; HG.vel = { base: null, drag: null };
   HG.el = { sens: div.querySelector(".pSens"), sensCanvas: div.querySelector(".hgSensCanvas"), sensWrap: div.querySelector(".hgSensWrap"),
     count: div.querySelector(".hgSensCount"), gapBtn: div.querySelector(".hgGapBtn"), loud: div.querySelector(".hgLoudCanvas"),
-    loudInfo: div.querySelector(".hgLoudInfo"), vlo: div.querySelector(".pVLo"), vhi: div.querySelector(".pVHi"), vcut: div.querySelector(".pVCut") };
+    loudWrap: div.querySelector(".hgLoudWrap"), vlo: div.querySelector(".pVLo"), vhi: div.querySelector(".pVHi"), vcut: div.querySelector(".pVCut") };
+  HG.el.loudWrap.title = HG_LOUD_TIP;
   hgRememberParams(p);
   HG.el.gapBtn.onclick = () => hgSetInGap();
   HG.el.sensWrap.onpointermove = hgSensHover; HG.tip = "";
@@ -465,7 +468,7 @@ function hgHandleLabels(ctx, W, hs) {   // #689: each handle label beside its ha
 function hgDrawLoud() {
   const c = HG.el.loud, st = hgLoudState(), t = S.tracks[HG.name];
   const [ctx, W, H] = hgCanvas(c);
-  if (!st) { HG.el.loudInfo.textContent = ""; return; }
+  if (!st) { HG.el.loudWrap.title = HG_LOUD_TIP; return; }
   const { range: r, bins, cutBins } = st, top = Math.max(1, ...bins), bw = Math.max(1, (W - 12) / bins.length);
   const color = (t && t.color) || HG_ACCENT;
   for (let i = 0; i < bins.length; i++) {
@@ -487,8 +490,8 @@ function hgDrawLoud() {
     ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
   }
   hgHandleLabels(ctx, W, hs);
-  HG.el.loudInfo.textContent = `${st.n} hits · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
-    (st.cut === null ? "no cut" : `${st.nCut} cut below ${st.cut} dB`) + ` · axis ${r.lo} to 0 dBFS`;
+  HG.el.loudWrap.title = `${HG_LOUD_TIP}\n${st.n} hits · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
+    (st.cut === null ? "no cut" : `${st.nCut} cut below ${st.cut} dB`) + ` · axis ${r.lo} to 0 dB`;
 }
 function hgLoudPointer(c) {
   c.addEventListener("pointerdown", ev => {

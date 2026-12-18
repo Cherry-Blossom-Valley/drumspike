@@ -2,7 +2,7 @@
    test switch DS_ARA_EDITOR_MODE is set (a real host sets none). It runs on the real page and
    reports to the plugin through window.ipc (rows "page_report" of the plugin's report).
    window.__DS_TEST__ = {mode, arg, fault} comes from the plugin.
-   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition, (#745) compare. */
+   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition, (#745) compare, (#767) compare-restore. */
 (function () {
   "use strict";
   var T = window.__DS_TEST__ || { mode: "ready", arg: "", fault: "" };
@@ -107,6 +107,7 @@
     if (T.mode === "exportdialog") exportDialogRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "exportrows") exportRowsRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "delivery") deliveryRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
+    if (T.mode === "compare-restore") compareRestoreRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "compare") compareRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "deliver") deliverRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "firstopen") firstopenRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
@@ -739,6 +740,35 @@
     out.t_cur3 = await settled("current");
     out.delivered3 = (await state()).delivered;
     post(Object.assign({ kind: "compare" }, out));
+  }
+  /* Mode compare-restore (#767): the host restored an archive of an earlier run of mode `compare` and requested no analysis (--restore-first), so what the page
+     shows comes from the archive alone. The run reads the hits (`restored`), the state of Compare (`cmp0`) and of its button (`btn`: disabled, title), and, when
+     Compare is available, switches it on (`shown`: the detected hits) and off (`back`: the hits of the user). Fault run: DS_ARA_COMPARE_FAULT=no-restore. */
+  async function compareRestoreRun() {
+    var out = {};
+    function inv(c, a) { return window.__TAURI__.core.invoke(c, a || {}).then(function (v) { return { ok: true, v: v }; }, function (e) { return { ok: false, code: e && (e.code || e.status), msg: String(e && (e.message || e)) }; }); }
+    function sleepD(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    async function until(fn, ms) { var t0 = performance.now(); for (;;) { var v = false; try { v = await fn(); } catch (e) { /* not yet */ } if (v) return Math.round(performance.now() - t0); if (performance.now() - t0 > ms) return -1; await sleepD(100); } }
+    async function evs(name) { var g = await inv("events_get", { sid: S.sid, name: name }); return g.ok ? g.v.events : null; }
+    await until(function () { return S.order.length > 0 && S.order.every(function (n) { return (S.events[n] || []).length > 0; }); }, 40000);
+    await settle();
+    out.order = S.order.slice();
+    out.restored = {};
+    for (var i = 0; i < S.order.length; i++) out.restored[S.order[i]] = await evs(S.order[i]);
+    out.cmp0 = (await inv("plugin_host_compare", {})).v;
+    // the button of the page follows the answer of the plugin
+    out.t_btn = await until(function () { return typeof CMP !== "undefined" && CMP.btn && CMP.available === !!(out.cmp0 && out.cmp0.available); }, 8000);
+    var b = document.getElementById("compareBtn");
+    out.btn = b ? { disabled: b.disabled, title: b.title } : null;
+    if (out.cmp0 && out.cmp0.available) {
+      out.on = await inv("plugin_host_compare", { on: true });
+      out.shown = {};
+      for (var j = 0; j < S.order.length; j++) out.shown[S.order[j]] = await evs(S.order[j]);
+      out.off = await inv("plugin_host_compare", { on: false });
+      out.back = {};
+      for (var k = 0; k < S.order.length; k++) out.back[S.order[k]] = await evs(S.order[k]);
+    }
+    post(Object.assign({ kind: "compare-restore" }, out));
   }
   /* Mode firstopen (M1d4, #578): the page at the first open. The driver samples what the page shows (the line over the lanes, the strips and cards of the
      rows, the text of the lanes) and what the plugin answers to plugin_host_states every 100 ms and reports the timeline in ONE report `firstopen`.

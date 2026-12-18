@@ -83,6 +83,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-deletes    #678: a track with a deleted, an added and a moved hit and a hand velocity; a
                  second source joins: the events of the track are those of before the round,
                  also after a save and a restore (fault: a plain analysis, the hit is back)
+  editor-compare-restore  #767: the detected copy of Compare is in the archive: a run stores it, a second run restores it with no analysis and
+                 Compare shows the detected hits and gives the hits of the user back; an archive without the copy loads with the
+                 dim state and the tooltip "Analyze once to compare" (fault: the restore drops the copy)
   doc-restore-live  #686: a document with live sources A and B and a hand delete, a hand move and a hand add on A gets a
                  restore of an older archive of A and C, with a filter and without one: A keeps its edits, B stays in
                  the project, C is restored (fault: the filter is ignored, the archive replaces the project)
@@ -8183,9 +8186,9 @@ def compare_parts(d: dict) -> dict:
         f"(delivered the edited hits instead on {bad_on or 'no row'}), after Compare off the edited hits again (wrong rows {bad_off or 'none'}); the two sets differ: {want_det != want_edit}")
     seq = [r.get("delivered0"), r.get("delivered_edit_before"), r.get("delivered1"), r.get("delivered_on"), r.get("delivered2"), r.get("delivered3")]
     parts["editor-compare-delivered"] = (
-        seq == ["none", "none", "current", "changed", "current", "current"] and r.get("t_changed", -1) > 0 and r.get("t_changed2", -1) > 0,
+        seq == ["none", "none", "current", "changed", "current", "current"] and r.get("t_changed", -1) >= 0 and r.get("t_changed2", -1) >= 0,
         f"the delivered state is none before a delivery, current after it, changed after the switch and current after the next delivery: {seq} "
-        f"(want none, none, current, changed, current, current; the state changed {r.get('t_changed')} ms after Compare on and {r.get('t_changed2')} ms after Compare off, want both over 0 not 'never')")
+        f"(want none, none, current, changed, current, current; the state changed {r.get('t_changed')} ms after Compare on and {r.get('t_changed2')} ms after Compare off, want both 0 or more, not 'never' (-1): the state may be changed at the first look)")
     return parts
 
 
@@ -8193,6 +8196,111 @@ def stage_editor_compare() -> bool:
     if _reference() is None or not HOST.exists():
         return pass_fail("editor-compare", False, "no reference or host")
     return print_parts("", compare_parts(compare_run("editor-compare")))
+
+
+# ---- #767: the detected copy of Compare is in the ARA archive (a reopened project can compare)
+# Run 1 (mode `compare`, `--archive`) analyses, edits by hand, switches Compare on and off and stores the archive. Run 2 (mode `compare-restore`, `--restore-first`)
+# adds the sources with NO request and restores the archive: nothing was analysed in this process, so the detected copy can come from the archive alone.
+# Run 3 restores the same archive with the field `compare` removed from every source (an archive of an earlier plugin): it loads, Compare is dim and the button says why.
+COMPARE_RESTORE_PARTS = ["editor-compare-restore-available", "editor-compare-restore-shown", "editor-compare-restore-back", "editor-compare-restore-old"]
+COMPARE_NEEDS = "Analyze once to compare"
+_COMPARE_SRC: dict = {}
+
+
+def compare_restore_source() -> dict:
+    """Run 1 once per check run: its report (the detected and the edited hits) and its archive."""
+    if not _COMPARE_SRC:
+        archive = OUT / "editor-compare-restore-src.araarchive"
+        if archive.exists():
+            archive.unlink()
+        rc, _summary, rows = run_phase("editor-compare-restore-src", "compare", CLAP, None, [*DELIVER_ARGS, "--archive", str(archive)])
+        reps = page_reports(rows, "compare")
+        _COMPARE_SRC.update({"rc": rc, "rep": reps[0] if reps else {}, "archive": archive})
+    return _COMPARE_SRC
+
+
+def compare_restore_run(label: str, archive: Path, env: dict | None = None) -> dict:
+    rc, _summary, rows = run_phase(label, "compare-restore", CLAP, env, [*DELIVER_ARGS, "--restore-archive", str(archive), "--restore-first"])
+    reps = page_reports(rows, "compare-restore")
+    return {"rc": rc, "rep": reps[0] if reps else {}}
+
+
+def compare_restore_parts(src: dict, run: dict, old: dict) -> dict:
+    s, r, o = src["rep"], run["rep"], old["rep"]
+    archive = src["archive"]
+    if src["rc"] != 0 or not s.get("detected") or not s.get("edited") or not archive.exists() or run["rc"] != 0 or not r:
+        why = (f"no usable run (the run that stores: rc={src['rc']}, {'a' if s else 'no'} report, archive {archive.exists()}; "
+               f"the run that restores: rc={run['rc']}, {'a' if r else 'no'} report)")
+        return {n: (False, why) for n in COMPARE_RESTORE_PARTS}
+    home, det, edited = s["home"], s["detected"], s["edited"]
+    parts: dict = {}
+    c0, btn = r.get("cmp0") or {}, r.get("btn") or {}
+    hand = compare_key((r.get("restored") or {}).get(home)) == compare_key(edited) and compare_key(edited) != compare_key(det[home])
+    parts["editor-compare-restore-available"] = (
+        c0.get("available") is True and c0.get("on") is False and c0.get("tracks") == len(det) and hand and btn.get("disabled") is False and btn.get("title") != COMPARE_NEEDS,
+        f"after a restore with no analysis in the process Compare is available {c0.get('available')} (want True) for {c0.get('tracks')} track(s) (want {len(det)}), off {c0.get('on') is False}, "
+        f"the button is enabled {btn.get('disabled') is False}; the hits of the user are those of the stored archive: {hand}")
+    bad = [n for n in det if compare_key((r.get("shown") or {}).get(n)) != compare_key(det[n])]
+    on = r.get("on") or {}
+    parts["editor-compare-restore-shown"] = (
+        on.get("ok") is True and (on.get("v") or {}).get("on") is True and not bad and bool(r.get("shown")),
+        f"Compare on after the restore (answered {on.get('ok')}, on {(on.get('v') or {}).get('on')}): the service answers with the detected hits of the run before for every track; different on {bad or 'no track'}")
+    lost = [n for n in det if compare_key((r.get("back") or {}).get(n)) != compare_key(edited if n == home else det[n])]
+    off = r.get("off") or {}
+    parts["editor-compare-restore-back"] = (
+        off.get("ok") is True and (off.get("v") or {}).get("on") is False and bool(r.get("back")) and not lost,
+        f"Compare off after the restore (answered {off.get('ok')}, on {(off.get('v') or {}).get('on')}): the hits of the user are back exactly; an edit lost on {lost or 'no track'}")
+    # run 3: the archive of an earlier plugin (no `compare` in any source) loads, the hits are the user's, Compare is dim with its tooltip
+    ob = o.get("btn") or {}
+    oc = o.get("cmp0") or {}
+    parts["editor-compare-restore-old"] = (
+        old["rc"] == 0 and bool(o) and oc.get("available") is False and oc.get("on") is False and compare_key((o.get("restored") or {}).get(home)) == compare_key(edited)
+        and ob.get("disabled") is True and ob.get("title") == COMPARE_NEEDS and old.get("stripped", 0) >= 1,
+        f"an archive without the copy ({old.get('stripped')} source(s) had it removed, want 1 or more) loads (rc={old['rc']}): the hits of the user are back {compare_key((o.get('restored') or {}).get(home)) == compare_key(edited)}, "
+        f"Compare available {oc.get('available')} (want False), the button disabled {ob.get('disabled')} with the tooltip {ob.get('title')!r} (want {COMPARE_NEEDS!r})")
+    return parts
+
+
+def compare_restore_all(label: str, env: dict | None = None) -> dict:
+    src = compare_restore_source()
+    archive = src["archive"]
+    run = compare_restore_run(f"{label}", archive, env) if archive.exists() else {"rc": 2, "rep": {}}
+    old_archive = OUT / "editor-compare-restore-old.araarchive"
+    stripped = 0
+    if archive.exists():
+        blob = json.loads(archive.read_text())
+        for source in blob.get("sources", []):
+            if "compare" in source:
+                stripped += 1
+                del source["compare"]
+        old_archive.write_text(json.dumps(blob))
+    old = compare_restore_run(f"{label}-old", old_archive, env) if archive.exists() else {"rc": 2, "rep": {}}
+    old["stripped"] = stripped
+    return compare_restore_parts(src, run, old)
+
+
+def stage_editor_compare_restore() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-compare-restore", False, "no reference or host")
+    parts = compare_restore_all("editor-compare-restore")
+    # the archive of the run before holds the detected copy in the field `compare` (versioned), next to the hits of the user
+    src = compare_restore_source()
+    stored = json.loads(src["archive"].read_text()) if src["archive"].exists() else {}
+    held = [x for x in stored.get("sources", []) if (x.get("compare") or {}).get("v") == 1 and isinstance(x["compare"].get("events"), list) and x["compare"]["events"]]
+    parts["editor-compare-restore-archive"] = (
+        len(held) >= 1, f"the archive holds the versioned detected copy (field compare, v 1) for {len(held)} source(s) (want 1 or more)")
+    return print_parts("", parts)
+
+
+def stage_editor_compare_restore_fault() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-compare-restore-fault", False, "no reference or host")
+    parts = compare_restore_all("editor-compare-restore-fault", {"DS_ARA_COMPARE_FAULT": "no-restore"})
+    ok = fault_reason("editor-compare-restore-fault", parts, "editor-compare-restore-available", "the restore drops the detected copy", "is available False (want True)")
+    # a run with no report at all fails with its own reason, not the one of the fault
+    none = compare_restore_parts({"rc": 2, "rep": {}, "archive": OUT / "none.araarchive"}, {"rc": 2, "rep": {}}, {"rc": 2, "rep": {}})
+    return pass_fail("editor-compare-restore-fault-norun", all((not g) and "no usable run" in ev for g, ev in none.values()),
+                     "a run with no report fails with 'no usable run'") and ok
 
 
 def stage_editor_compare_fault() -> bool:
@@ -12168,6 +12276,8 @@ STAGES = {
     "editor-leftovers-fault": stage_editor_leftovers_fault,
     "editor-compare": stage_editor_compare,
     "editor-compare-fault": stage_editor_compare_fault,
+    "editor-compare-restore": stage_editor_compare_restore,
+    "editor-compare-restore-fault": stage_editor_compare_restore_fault,
     "editor-audition": stage_editor_audition,
     "editor-audition-fault": stage_editor_audition_fault,
     "editor-firstopen": stage_editor_firstopen,
@@ -12235,7 +12345,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

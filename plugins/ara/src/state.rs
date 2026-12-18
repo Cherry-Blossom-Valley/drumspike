@@ -66,6 +66,53 @@ pub struct ArchiveSource {
     /// leniently (anything that is not a list of finite numbers is "none"); the version stays 1.
     #[serde(default, deserialize_with = "lenient_times", skip_serializing_if = "Option::is_none")]
     pub detected: Option<Vec<f64>>,
+    /// #767: the detected copy of the hits of the track that the Compare switch shows (#745): `{"v": 1, "events": [...]}`, the hits of
+    /// the last analysis without the hits of the user. Absent in an archive of an earlier plugin (the restore then has no copy and
+    /// Compare is dim until the next analysis). Optional in both directions and read leniently (see [`compare_copy_from`]); the
+    /// archive version stays 1, the copy has its own `v`.
+    #[serde(
+        default,
+        deserialize_with = "lenient_compare",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compare: Option<serde_json::Value>,
+}
+
+/// #767: the version of the detected copy in `compare`.
+pub const COMPARE_COPY_VERSION: i64 = 1;
+/// #767: the most hits of one detected copy a restore takes (a hostile archive).
+const COMPARE_COPY_MAX: usize = 1_000_000;
+
+/// #767: the field `compare` of a source for these detected hits.
+#[must_use]
+pub fn compare_copy_to(events: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::json!({"v": COMPARE_COPY_VERSION, "events": events})
+}
+
+/// #767: the detected hits of a `compare` field, or `None` when it is absent, of another version, or damaged in any way (a hit that
+/// is not an object with a finite time `t`): a copy that cannot be trusted is no copy, and nothing else of the archive is lost.
+#[must_use]
+pub fn compare_copy_from(field: Option<&serde_json::Value>) -> Option<Vec<serde_json::Value>> {
+    let obj = field?.as_object()?;
+    if obj.get("v")?.as_i64()? != COMPARE_COPY_VERSION {
+        return None;
+    }
+    let list = obj.get("events")?.as_array()?;
+    let sound = list.len() <= COMPARE_COPY_MAX
+        && list.iter().all(|e| {
+            e.get("t")
+                .and_then(serde_json::Value::as_f64)
+                .is_some_and(f64::is_finite)
+        });
+    sound.then(|| list.clone())
+}
+
+/// #767: `compare` is read leniently like `settings`: anything that is not an object is "none".
+fn lenient_compare<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        v @ serde_json::Value::Object(_) => Some(v),
+        _ => None,
+    })
 }
 
 /// #678: `detected` is read leniently like `settings`: a damaged field never makes the whole archive fail to parse.
@@ -221,6 +268,7 @@ mod tests {
                 sample_count: 0,
                 content_hash: String::new(),
                 detected: Some(vec![0.25, 0.9, 1.5]),
+                compare: None,
             }],
         };
         let bytes = encode(&state);
@@ -312,6 +360,7 @@ mod tests {
                 sample_count: 0,
                 content_hash: String::new(),
                 detected: None,
+                compare: None,
             }],
         };
         let old: OldState = serde_json::from_slice(&encode(&state)).unwrap();
@@ -362,6 +411,7 @@ mod tests {
                 sample_count: 96_000,
                 content_hash: String::new(),
                 detected: None,
+                compare: None,
             }],
         };
         let bytes = encode(&state);
@@ -508,5 +558,43 @@ mod tests {
         assert_eq!(o.version, 1);
         // a newer version is still refused
         assert!(decode(br#"{"version":2,"archive_id":"x","tempo_map":{}}"#).is_err());
+    }
+
+    #[test]
+    fn the_detected_copy_is_versioned_and_an_old_archive_loads_with_none() {
+        // #767: an archive of an earlier plugin has no `compare`: it loads and the copy is none
+        let old = decode(
+            br#"{"version":1,"archive_id":"x","events":{"k":[{"t":0.1}]},
+                "sources":[{"persistent_id":"p","name":"k.wav","sample_rate":48000.0,"notes":[]}]}"#,
+        )
+        .unwrap();
+        assert!(old.sources[0].compare.is_none() && compare_copy_from(old.sources[0].compare.as_ref()).is_none());
+        assert!(!String::from_utf8(encode(&old)).unwrap().contains("compare"));
+        // the copy round-trips
+        let hits = vec![
+            serde_json::json!({"t": 0.5, "v": 90}),
+            serde_json::json!({"t": 1.5, "v": 70}),
+        ];
+        let mut st = old.clone();
+        st.sources[0].compare = Some(compare_copy_to(&hits));
+        let back = decode(&encode(&st)).unwrap();
+        assert_eq!(compare_copy_from(back.sources[0].compare.as_ref()), Some(hits));
+        // another version, a list, a hit with no time: no copy, and the rest of the archive loads
+        for bad in [
+            r#"{"v":2,"events":[{"t":1.0}]}"#,
+            r#"{"events":[{"t":1.0}]}"#,
+            r#"{"v":1,"events":[{"x":1.0}]}"#,
+            r#"{"v":1,"events":"no"}"#,
+            r#"[1]"#,
+            r#"7"#,
+        ] {
+            let t = format!(
+                r#"{{"version":1,"archive_id":"x","events":{{"k":[{{"t":0.1}}]}},
+                    "sources":[{{"persistent_id":"p","name":"k.wav","sample_rate":48000.0,"notes":[],"compare":{bad}}}]}}"#
+            );
+            let st = decode(t.as_bytes()).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert!(compare_copy_from(st.sources[0].compare.as_ref()).is_none(), "{bad}");
+            assert_eq!(st.events.len(), 1, "{bad}: the hits stay");
+        }
     }
 }

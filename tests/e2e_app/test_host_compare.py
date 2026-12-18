@@ -114,7 +114,7 @@ def test_an_edit_while_compare_is_on_is_refused_with_a_status_line_and_changes_n
 def test_compare_says_why_it_does_nothing(host):
     host.evaluate("() => CMP.apply({ available: false, on: false, tracks: 0, edits: 0, reason: 'no-detected' })")
     btn = host.locator("#compareBtn")
-    assert btn.is_disabled() and btn.get_attribute("title") == "Compare: no detected hits yet."
+    assert btn.is_disabled() and btn.get_attribute("title") == "Analyze once to compare"
     host.evaluate("() => CMP.apply({ available: true, on: false, tracks: 4, edits: 0, reason: 'busy' })")
     assert btn.is_disabled() and btn.get_attribute("title") == "Compare: the plugin is analysing."
     # a press that the plugin answers with a reason says it in the status line, and Compare stays off

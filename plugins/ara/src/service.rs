@@ -718,6 +718,27 @@ impl PageHandle {
         c.detected.insert(track.to_string(), list);
     }
 
+    /// #767: the detected copy of a track for the archive (`None`: the track has none).
+    #[must_use]
+    pub fn detected_copy(&self, track: &str) -> Option<Vec<Value>> {
+        self.compare
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .detected
+            .get(track)
+            .cloned()
+    }
+
+    /// #767: the detected copy that the archive held comes back with the restore, so Compare works after the DAW opened the project
+    /// again. (`DS_ARA_COMPARE_FAULT=no-restore`: the copy is dropped, the way of #745.)
+    pub fn restore_detected(&self, track: &str, events: Vec<Value>) {
+        if compare_fault() == "no-restore" {
+            return;
+        }
+        let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        c.detected.insert(track.to_string(), events);
+    }
+
     /// #745: the track has no detected copy any more (its source is gone, or its round ended with an error).
     pub fn forget_detected(&self, track: &str) {
         let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
@@ -2864,6 +2885,12 @@ pub(crate) mod tests {
             (j["available"].as_bool(), j["on"].as_bool(), j["tracks"].as_u64()),
             (Some(true), Some(false), Some(1))
         );
+        // #767: the copy goes to the archive and comes back after a restore
+        let copy = page.detected_copy("kick").unwrap();
+        page.forget_detected("kick");
+        assert!(page.detected_copy("kick").is_none());
+        page.restore_detected("kick", copy.clone());
+        assert_eq!(page.detected_copy("kick"), Some(copy));
         page.forget_detected("kick");
         assert_eq!(page.compare_json("no-detected")["available"], json!(false));
         assert!(page.compare_stash("kick").is_none() && !page.compare_on());
