@@ -189,7 +189,7 @@ function runAnalysis(list, keepManual) {
   pendingKeep = !!keepManual && list.some(n => (S.events[n]||[]).some(isKept));
   const params = {};
   for (const n of list) params[n] = S.tracks[n].params || defaultParams(S.tracks[n].role);
-  setMsg("Analysis queued…");
+  setMsg(ANALYSIS_QUEUED);
   analysisRunning = true; setAnalysisButtons(true);
   showProgress(0, "queued…");
   flushEvents().then(() => B.analyze(S.sid, list, params, !!keepManual))   // P4-9: the service holds the edits, keep_edited merges them
@@ -197,6 +197,10 @@ function runAnalysis(list, keepManual) {
     .then(() => pollJob())
     .catch(e => { analysisRunning = false; setAnalysisButtons(false); hideProgress(); setMsg(/^analyze failed/.test(e.message || "") ? e.message : `analyze failed: ${errText(e)}`, "error"); });   // #249 R02: a refused write is named like the rest
 }
+/* #771: the text of a run that was queued ("Analysis queued…") must not outlive the run: the end of a job (done, idle) takes it off the status line
+   whatever the way the run came to its end; a newer message (a refusal, a failure) is not touched */
+function clearQueuedMsg() { if ($("#stMsg").textContent === ANALYSIS_QUEUED) setMsg(""); }
+const ANALYSIS_QUEUED = "Analysis queued…";
 function pollJob() {
   clearTimeout(pollTimer);
   B.job(S.sid).then(st => {
@@ -213,6 +217,7 @@ function pollJob() {
       return;
     }
     analysisRunning = false;
+    clearQueuedMsg();
     if (st.state === "done") for (const n of Object.keys(st.tracks || {})) if ((st.tracks[n].state || "") === "done") HOST_ANALYSED.add(n);   // #744: a track that the job finished: no hits then means none found
     setAnalysisButtons(false);
     if (st.state === "done") {

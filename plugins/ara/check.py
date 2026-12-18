@@ -83,6 +83,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-deletes    #678: a track with a deleted, an added and a moved hit and a hand velocity; a
                  second source joins: the events of the track are those of before the round,
                  also after a save and a restore (fault: a plain analysis, the hit is back)
+  editor-page-analyze  #771: a run started from the page with its real buttons (Analyze, Re-analyze in the modal) on a restored project with hits: the status text
+                 leaves "Analysis queued..." at the end of the run, Compare lights (dim before), the report has page_job_ended (faults: the page never hears
+                 that its job is over; the end of the job sets no detected copy; the page is not told of the first detected copy)
   editor-compare-restore  #767: the detected copy of Compare is in the archive: a run stores it, a second run restores it with no analysis and
                  Compare shows the detected hits and gives the hits of the user back; an archive without the copy loads with the
                  dim state and the tooltip "Analyze once to compare" (fault: the restore drops the copy)
@@ -8303,6 +8306,101 @@ def stage_editor_compare_restore_fault() -> bool:
                      "a run with no report fails with 'no usable run'") and ok
 
 
+# ---- #771: a run started from the page ends cleanly and enables Compare
+# Mode `page-analyze` (src/editor/driver.js): the host restores the archive of a run that analysed (the tracks have hits, no analysis in this process), then the
+# driver presses the REAL buttons of the page (Analyze All, Re-analyze of the confirm modal) and samples the page until the job is over. The earlier stages call
+# analyze_start directly, so the path of the page (button, modal, runAnalysis, pollJob, showProgressDone; the plugin: changed_after, page_sync) had no proof.
+PAGE_ANALYZE_PARTS = ["editor-page-analyze-clicked", "editor-page-analyze-status", "editor-page-analyze-compare", "editor-page-analyze-ended"]
+QUEUED_TEXT = "Analysis queued\u2026"
+
+
+_PAGE_SRC: dict = {}
+
+
+def page_analyze_source() -> dict:
+    """The archive of an ordinary run (mode `ready`: analysed, no hand edit, so the page asks the plain question "Re-analyze"), once per check run."""
+    if not _PAGE_SRC:
+        archive = OUT / "editor-page-analyze-src.araarchive"
+        if archive.exists():
+            archive.unlink()
+        rc, _summary, _rows = run_phase("editor-page-analyze-src", "ready", CLAP, None, [*DELIVER_ARGS, "--archive", str(archive)])
+        # no detected copy in the archive (an archive of an earlier plugin): Compare is dim until a run of the page ends, as in the project of the report of #771
+        stripped = 0
+        if archive.exists():
+            blob = json.loads(archive.read_text())
+            for source in blob.get("sources", []):
+                if "compare" in source:
+                    stripped += 1
+                    del source["compare"]
+            archive.write_text(json.dumps(blob))
+        _PAGE_SRC.update({"rc": rc, "archive": archive, "stripped": stripped})
+    return _PAGE_SRC
+
+
+def page_analyze_run(label: str, env: dict | None = None) -> dict:
+    src = page_analyze_source()
+    archive = src["archive"]
+    if not archive.exists():
+        return {"rc": 2, "rep": {}, "rows": [], "src_rc": src["rc"]}
+    rc, _summary, rows = run_phase(label, "page-analyze", CLAP, env, [*DELIVER_ARGS, "--restore-archive", str(archive), "--restore-first", "--read-after-restore"])
+    reps = page_reports(rows, "page-analyze")
+    return {"rc": rc, "rep": reps[0] if reps else {}, "rows": rows, "src_rc": src["rc"]}
+
+
+def page_analyze_parts(run: dict) -> dict:
+    r, rows = run["rep"], run["rows"]
+    if run["rc"] != 0 or not r or not r.get("samples"):
+        why = f"no usable run (rc={run['rc']}, {'a' if r else 'no'} report, {len(r.get('samples') or [])} sample(s); the run that stores: rc={run['src_rc']})"
+        return {n: (False, why) for n in PAGE_ANALYZE_PARTS}
+    parts: dict = {}
+    n = len(r.get("order") or [])
+    with_hits = [k for k, v in (r.get("hits0") or {}).items() if v > 0]
+    parts["editor-page-analyze-clicked"] = (
+        r.get("btn_found") is True and r.get("btn_disabled") is False and r.get("t_modal", -1) >= 0 and r.get("go_label") == "Re-analyze" and len(with_hits) == n and n >= 2,
+        f"the Analyze button of the page is there {r.get('btn_found')} and enabled {r.get('btn_disabled') is False}; the tracks have hits ({len(with_hits)} of {n}); the confirm modal "
+        f"{r.get('modal_title')!r} opened after {r.get('t_modal')} ms with the button {r.get('go_label')!r} (want 'Re-analyze')")
+    stuck = [x for x in r["samples"] if x.get("msg") == QUEUED_TEXT and x.get("running") is False]
+    parts["editor-page-analyze-status"] = (
+        r.get("t_done", -1) >= 0 and r.get("t_clear", -1) >= 0 and r.get("msg_end") != QUEUED_TEXT and r.get("running_end") is False and not stuck
+        and (r["samples"][-1].get("progress_hidden") is True),
+        f"the page's run ends (the service says done) after {r.get('t_done')} ms; the page leaves the text 'Analysis queued\u2026' after {r.get('t_clear')} ms (want 0 or more); the status text at the end is "
+        f"{r.get('msg_end')!r}, the page still thinks it runs {r.get('running_end')}; still 'queued' after the run ended in {len(stuck)} sample(s); the bar is hidden at the end {r['samples'][-1].get('progress_hidden')}")
+    c, b = r.get("cmp_end") or {}, r.get("btn_end") or {}
+    parts["editor-page-analyze-compare"] = (
+        (r.get("cmp0") or {}).get("available") is False and c.get("available") is True and c.get("tracks") == n and b.get("disabled") is False and b.get("title") != COMPARE_NEEDS,
+        f"before the run Compare is dim, available {(r.get('cmp0') or {}).get('available')} (want False); after the run Compare is available {c.get('available')} (want True) for {c.get('tracks')} track(s) (want {n}) after {r.get('t_cmp')} ms; the button is enabled {b.get('disabled') is False} with the tooltip {b.get('title')!r}")
+    ended = [x for x in rows if x.get("event") == "page_job_ended"]
+    parts["editor-page-analyze-ended"] = (
+        len(ended) >= 1 and all(x.get("ok") is True for x in ended) and sum(len(x.get("tracks") or []) for x in ended) >= n,
+        f"the report has {len(ended)} row(s) page_job_ended (want 1 or more), ok {[x.get('ok') for x in ended]}, for {sum(len(x.get('tracks') or []) for x in ended)} track(s) (want {n} or more)")
+    return parts
+
+
+def stage_editor_page_analyze() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-page-analyze", False, "no reference or host")
+    run = page_analyze_run("editor-page-analyze")
+    if os.environ.get("DS_ARA_SHOW_REPORT"):
+        print(json.dumps(run["rep"], indent=1)[:6000])
+    return print_parts("", page_analyze_parts(run))
+
+
+def stage_editor_page_analyze_fault() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-page-analyze-fault", False, "no reference or host")
+    ok = True
+    for label, env, part, what, reason in (
+        ("no-end", {"DS_ARA_PAGE_FAULT": "no-end"}, "editor-page-analyze-status", "the page never hears that its job is over", "after -1 ms"),
+        ("no-job-end", {"DS_ARA_PAGE_FAULT": "no-job-end"}, "editor-page-analyze-compare", "the end of the page job sets no detected copy", "after the run Compare is available False"),
+        ("no-event", {"DS_ARA_COMPARE_FAULT": "no-event"}, "editor-page-analyze-compare", "the page is not told of the first detected copy", "the button is enabled False"),
+    ):
+        parts = page_analyze_parts(page_analyze_run(f"editor-page-analyze-fault-{label}", env))
+        ok = fault_reason(f"editor-page-analyze-fault-{label}", parts, part, what, reason) and ok
+    none = page_analyze_parts({"rc": 2, "rep": {}, "rows": [], "src_rc": 2})
+    return pass_fail("editor-page-analyze-fault-norun", all((not g) and "no usable run" in ev for g, ev in none.values()),
+                     "a run with no report fails with 'no usable run'") and ok
+
+
 def stage_editor_compare_fault() -> bool:
     ok = True
     for label, env, part, what, reason in (
@@ -12276,6 +12374,8 @@ STAGES = {
     "editor-leftovers-fault": stage_editor_leftovers_fault,
     "editor-compare": stage_editor_compare,
     "editor-compare-fault": stage_editor_compare_fault,
+    "editor-page-analyze": stage_editor_page_analyze,
+    "editor-page-analyze-fault": stage_editor_page_analyze_fault,
     "editor-compare-restore": stage_editor_compare_restore,
     "editor-compare-restore-fault": stage_editor_compare_restore_fault,
     "editor-audition": stage_editor_audition,

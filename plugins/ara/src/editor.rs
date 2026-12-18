@@ -1988,6 +1988,14 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
                 }
             }
             changed_after(sh, &svc, cmd, &args, &reply);
+            // #771 fault `no-end`: the page never hears that its job is over (the status of the job says running for ever)
+            if cmd == "analyze_status" && crate::test_switch("DS_ARA_PAGE_FAULT").as_deref() == Ok("no-end") {
+                if let Reply::Json(v) = &mut reply {
+                    if v.get("state").and_then(Value::as_str) == Some("done") {
+                        v["state"] = json!("running");
+                    }
+                }
+            }
             if matches!(cmd, "export_all" | "export_drag_take" | "export_existing") {
                 if let Reply::Json(v) = &reply {
                     note_written(sh, v);

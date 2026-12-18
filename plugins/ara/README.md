@@ -512,6 +512,13 @@ no seconds. An instance without the renderer role keeps the pass-through. The de
   hits, the tempo or the names, and while the worker has not looked at a change yet. The page shows it as a small icon on the Export arrow (a check, a dot,
   nothing) with the sentence in its tooltip. A delivery counts when the files left the plugin (the link into `Exports/Dragged/` or the copy of the dialog);
   the plugin cannot know that the DAW took them. Compare off gives byte-identical deliveries to those before #745.
+- **Stage `editor-page-analyze` (#771).** Run 1 (mode `ready`, `--archive`) analyses and stores the archive (no hand edit, no detected copy field). Run 2 (mode `page-analyze`,
+  `--restore-archive --restore-first --read-after-restore`) restores it as LUNA does (sources, restore, the audio read, no request, no round): the tracks have hits and Compare is dim. The driver
+  presses the real buttons of the page (Analyze All, then Re-analyze in the confirm modal) and samples the page every 100 ms. Parts: `clicked` (button, modal with Re-analyze), `status`
+  (the text "Analysis queued..." is gone when the run ends, the bar is hidden), `compare` (the plugin says available and the switch of the page is enabled), `ended` (the report has `page_job_ended`
+  with the tracks whose detected copy followed). Root cause (reproduced): the page set "Analysis queued..." with `setMsg` and `pollJob` never took it off when the run ended (it set a
+  text only for a kept edit, a failure or a weak signal), and the plugin told the page about Compare only when the page started: a first detected copy that came from a run of the page
+  stayed unknown to the switch (it now gets the event `plugin-compare`). Faults: `DS_ARA_PAGE_FAULT=no-end` (the status of the job never says done), `no-job-end` (no detected copy), `DS_ARA_COMPARE_FAULT=no-event`.
 - **Stage `editor-compare-restore` (#767).** Run 1 (mode `compare`, `--archive`) analyses, edits by hand, switches Compare on and off and stores the archive; the
   stage reads that the archive holds the versioned copy. Run 2 (mode `compare-restore`, the host flag `--restore-first`: the sources are added with no request
   and the archive is restored at once, as a DAW opens a saved project, so nothing is analysed in the process) finds Compare available, Compare on shows the

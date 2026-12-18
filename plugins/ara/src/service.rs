@@ -702,6 +702,7 @@ impl PageHandle {
     pub fn set_detected(&self, track: &str, events: &[Value], range: Option<(f64, f64)>) {
         let new: Vec<Value> = events.iter().filter(|e| !is_hand_hit(e)).cloned().collect();
         let mut c = self.compare.lock().unwrap_or_else(|e| e.into_inner());
+        let first = c.detected.is_empty();
         let list = match (range, c.detected.get(track)) {
             (Some((a, b)), Some(old)) => {
                 let inside = |e: &Value| e.get("t").and_then(Value::as_f64).is_some_and(|t| t >= a && t <= b);
@@ -716,6 +717,12 @@ impl PageHandle {
             _ => new,
         };
         c.detected.insert(track.to_string(), list);
+        drop(c);
+        // #771: the page asks Compare once, when it starts; the first detected copy (a run of the page in a project that was restored
+        // with none) is told to the page, or its switch stays dim
+        if first && compare_fault() != "no-event" {
+            self.log.push("plugin-compare", self.compare_json(""));
+        }
     }
 
     /// #767: the detected copy of a track for the archive (`None`: the track has none).
@@ -1852,14 +1859,15 @@ impl DocService {
     ///
     /// # Errors
     ///
-    /// A message when the service cannot answer.
-    pub fn page_job_ended(&mut self, jobs: &[PageJob]) -> Result<(), String> {
+    /// A message when the service cannot answer. `Ok`: the tracks whose detected list followed the jobs (#771: the report names them).
+    pub fn page_job_ended(&mut self, jobs: &[PageJob]) -> Result<Vec<String>, String> {
         let (Some(svc), Some(sid)) = (self.svc.clone(), self.sid.clone()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         if jobs.is_empty() || switch("DS_ARA_DELETES_FAULT").as_deref() == Some("no-job-list") {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let mut ended = Vec::new();
         let records = svc.tracks_get(&sid).map_err(err)?;
         for (name, seq) in self.tracks.clone() {
             if records["tracks"][name.as_str()]["follows"]
@@ -1877,6 +1885,10 @@ impl DocService {
             }
             let ev = svc.events_get(&sid, &name).map_err(err)?;
             // #745: the hits of the new analysis are the detected ones of the Compare view (a selection: inside its range only)
+            if switch("DS_ARA_PAGE_FAULT").as_deref() == Some("no-job-end") {
+                continue; // the fault: the end of a job of the page leaves the detected copy as it was
+            }
+            ended.push(name.clone());
             self.page.set_detected(
                 &name,
                 ev["events"].as_array().map_or(&[][..], Vec::as_slice),
@@ -1905,7 +1917,7 @@ impl DocService {
             list.sort_by(f64::total_cmp);
             self.detected.insert(seq, list);
         }
-        Ok(())
+        Ok(ended)
     }
 
     /// The page changed the project (an edit, a job of the page): read the events of every
