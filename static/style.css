@@ -739,8 +739,11 @@ body.host .hostCount { margin-left: 8px; color: var(--dim); font-size: 10px; whi
 
 /* #674: short texts in the status line and the Inspector (one block; the elements of the DAW are made by state.js, tracks.js and hostdefaults.js in host mode only).
    The step chip at the right end of the status line; the info icon with "N audio files" next to the role; the menu of the button Defaults. */
-body.host #statusbar #hostIntro { flex: none; font: inherit; font-size: 10px; line-height: 14px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 9px; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }
+body.host #statusbar #hostIntro { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--accent); cursor: pointer; }   /* #744: an icon; the step is its tooltip */
 body.host #statusbar #hostIntro:hover { background: var(--accent); color: var(--on-fill); }
+body.host .spin { transform-box: fill-box; transform-origin: 50% 50%; animation: hostSpin 1.2s linear infinite; }
+@keyframes hostSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { body.host .spin { animation: none !important; } }
 #insRowNote { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; font-size: 10px; color: var(--dim); cursor: help; white-space: nowrap; vertical-align: middle; }
 #hdInsBox { position: relative; }
 #hdMenu { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); font-size: 11px; }
@@ -754,6 +757,7 @@ body.host #statusbar #hostIntro:hover { background: var(--accent); color: var(--
 body.host .transport, body.host #playBtn, body.host #stopBtn, body.host #followBtn, body.host #snapTgl, body.host #zoomSel, body.host .timebox,
 body.host .logo, body.host #dirtyDot { display: none !important; }
 body.host.hostLow #inspectorBtn { display: none; }
+body.host #auditionTabBtn { display: none; }   /* #744: the strip keeps 8 controls; Audition on Tab stays in the host menu and on U */
 /* the document line sits in the status bar (hostLineInit in state.js moves it): one slim text, no row of its own; the zero-track state shows the text of the lanes instead */
 body.host #statusbar .hstLine { flex: 0 1 auto; min-width: 0; padding: 0; background: none; border: 0; font-size: inherit; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; gap: 8px; }
 body.host #statusbar .hstLine .hstText { overflow: hidden; text-overflow: ellipsis; }
@@ -791,3 +795,15 @@ body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { col
 #hitBox { position: fixed; z-index: 30; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(255, 224, 102, 0.9); background: rgba(255, 224, 102, 0.1); }
 /* #704: the notes of the status line in a DAW start with no separator; a dot before a note shows only when a visible text precedes it (the live text of #stSel, or the note before) */
 #stSel.live ~ #hostOutsideNote::before, #stSel.live ~ #hostLearnNote::before, #hostOutsideNote ~ #hostLearnNote::before { content: " · "; }
+
+/* #744: states as icons (host mode only). The Analyze button gets a badge, each lane a small icon at its left edge; the reason is the tooltip */
+body.host #analyzeAllBtn { position: relative; }
+body.host #analyzeAllBtn[data-state]::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; }
+body.host #analyzeAllBtn[data-state="idle"]::after { border: 1.5px dashed var(--dim); }
+body.host #analyzeAllBtn[data-state="busy"]::after { border: 1.5px solid var(--accent); border-top-color: transparent; animation: hostSpin 1s linear infinite; }
+body.host #analyzeAllBtn[data-state="done"]::after { background: var(--accent); }
+body.host .laneState { position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; pointer-events: none; color: var(--dim); opacity: .75; z-index: 2; }
+body.host .laneState svg { display: block; }
+body.host .laneState[data-state="ready"] { opacity: .35; }
+body.host .laneState[data-state="busy"] { color: var(--accent); }
+body.host .laneState[data-state="empty"] { color: var(--warn); }

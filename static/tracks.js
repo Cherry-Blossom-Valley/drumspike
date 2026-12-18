@@ -88,7 +88,7 @@ function buildTrackDOM() {
           <div class="rowResize" title="Drag: the height of this track's wave lane. Double-click: back to the Track Height"></div>
         </div>
         <div class="tlanes">
-          <canvas class="lane spike" height="34"></canvas>
+          <canvas class="lane spike" height="34"></canvas>${hostMode() ? '<span class="laneState" aria-hidden="true"></span>' : ""}
           <canvas class="lane wave"  height="120"></canvas>
           ${VL.on ? velWrapHtml() : ""}
           <div class="rowResize" title="Drag: the height of this track's wave lane. Double-click: back to the Track Height"></div>
@@ -128,6 +128,7 @@ function buildTrackDOM() {
   }
   refreshCounts();
   document.querySelectorAll(".track").forEach(r => r.classList.toggle("selTrack", r.dataset.name === S.selTrack));   // P4-39c: the first track is selected at open
+  hostStateRefresh();   // #744
   if (typeof HST !== "undefined") HST.paint();   // #578: the states of the first open again for the new DOM rows (nothing with the mode off)
   HT.rebuild(); HT.paint();   // #555: the rows of the DAW tracks again for the new DOM rows (nothing with the mode off)
   hostSelReapply();   // #562: the rows are new: the marks and the hidden tracks of the DAW selection again (nothing with the mode off)
@@ -219,6 +220,43 @@ function setupTrackDrag(row) {
     };
     window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
   });
+}
+/* #744: the state of a lane in a DAW, as an icon (data-state of .laneState) with the reason as the tooltip of the lanes: busy (a job runs),
+   ready (hits), empty (analysed, no hit found), new (not analysed yet). The tooltip names the audition gesture too (finding 6 of the role-model audit). */
+function hostLaneState(name) {
+  if (analysisRunning) return "busy";
+  const t = S.tracks[name] || {};
+  if ((S.events[name] || []).length > 0) return "ready";
+  return HOST_ANALYSED.has(name) || (t.params && t.params.weak_signal) ? "empty" : "new";
+}
+const LANE_ICONS = {
+  busy: '<svg viewBox="0 0 14 14" width="14" height="14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="20 15" class="spin"/></svg>',
+  ready: '<svg viewBox="0 0 14 14" width="14" height="14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.3 7.2l2 2 3.5-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  empty: '<svg viewBox="0 0 14 14" width="14" height="14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.6 10.4l6.8-6.8" stroke="currentColor" stroke-width="1.4"/></svg>',
+  new: '<svg viewBox="0 0 14 14" width="14" height="14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 2.2"/></svg>',
+};
+function hostLaneTip(name, st) {
+  const n = (S.events[name] || []).length;
+  const why = st === "busy" ? "Analysing: the hits of this track appear when the analysis is done."
+    : st === "ready" ? `${n} ${n === 1 ? "hit" : "hits"}.`
+    : st === "empty" ? "Analysed: no hit found. Raise the Sensitivity of this track, or check its role."
+    : "Not analysed yet: Hits > Analyze All finds the hits of this track.";
+  return `${why} Click a hit to select it, press U to hear it (Shift+U loops); double-click the spike lane to add a hit.`;
+}
+function hostLanesRefresh() {
+  if (!hostMode()) return;
+  for (const name of S.order) {
+    const row = rowOf(name);
+    if (!row) continue;
+    const st = hostLaneState(name), el = row.querySelector(".laneState");
+    if (el && el.dataset.state !== st) { el.dataset.state = st; el.innerHTML = LANE_ICONS[st]; }
+    const tip = hostLaneTip(name, st);
+    for (const c of row.querySelectorAll(".lane.spike, .lane.wave")) if (c.title !== tip) c.title = tip;
+  }
+}
+function hostStateRefresh() {   // the Analyze button and the lanes follow the tracks and the job (updateStatus and setAnalysisButtons call this)
+  if (!hostMode() || window.__hostStateFault) return;   // __hostStateFault: the fault run of the tests (the icons stay as they were)
+  hostLanesRefresh(); hostAnalyzeIcon();
 }
 function refreshCounts(track) {   // the header counts of one track, or of every track
   if (hostMode()) HT.paintCounts();   // #652: the count of the DAW track in its header
