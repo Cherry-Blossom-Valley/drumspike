@@ -60,7 +60,8 @@ def test_the_menu_items_and_the_toolbar_arrow_open_the_dialog(app, make_project)
     expect(app.locator("#exSpikes")).to_be_checked()
     expect(app.locator("#exModeTrack")).to_be_checked()
     expect(app.locator("#exAllText")).to_have_text("All tracks (2)")
-    assert app.locator("#exDest").input_value() == str(folder / "Exports")
+    assert app.locator("#exDest").input_value() == "Exports"                 # audit 7: the folder name, not the path
+    assert app.locator("#exDest").get_attribute("title") == str(folder / "Exports")   # the full path in the tooltip
     assert app.locator("#exDest").get_attribute("readonly") is not None      # read-only text, selectable for copy
     app.click("#exCancel")
     expect(app.locator("#exportModal")).to_be_hidden()
@@ -156,7 +157,8 @@ def test_choose_writes_into_the_chosen_folder_and_reset_goes_back_to_exports(app
     menu(app, "export")
     app.evaluate("p => { window.__DS_PICK__ = p; }", str(out))
     app.click("#exChoose")
-    expect(app.locator("#exDest")).to_have_value(str(out))
+    expect(app.locator("#exDest")).to_have_value("my exports")               # audit 7: the folder name
+    assert app.locator("#exDest").get_attribute("title") == str(out)         # the full path in the tooltip
     assert app.evaluate("() => window.__dialogOpts.directory") is True       # the native folder picker
     run_and_close(app)
     assert exports(folder) == []                                              # the default folder is untouched
@@ -164,7 +166,7 @@ def test_choose_writes_into_the_chosen_folder_and_reset_goes_back_to_exports(app
     expect(app.locator("#stMsg")).to_contain_text(f"to {out}")
     # the choice is kept in the project: a new dialog starts with it, and the saved document has it
     menu(app, "export")
-    expect(app.locator("#exDest")).to_have_value(str(out))
+    expect(app.locator("#exDest")).to_have_value("my exports")
     expect(app.locator("#exReplace")).to_have_text("4 files will be replaced")
     app.keyboard.press("Escape")
     assert invoke(app, "project_save", sid=sid)["saved"] is not None
@@ -173,9 +175,10 @@ def test_choose_writes_into_the_chosen_folder_and_reset_goes_back_to_exports(app
     # Reset: back to Exports/ and the field is gone from the document
     menu(app, "export")
     app.click("#exReset")
-    expect(app.locator("#exDest")).to_have_value(str(folder / "Exports"))
+    expect(app.locator("#exDest")).to_have_value("Exports")
     expect(app.locator("#exReset")).to_be_disabled()
-    expect(app.locator("#exReplace")).to_have_text("No file will be replaced.")
+    expect(app.locator("#exNotes")).to_be_hidden()                           # audit 7: the notes block hides when nothing is replaced
+    expect(app.locator("#exReplace")).to_have_text("")
     run_and_close(app)
     assert len(exports(folder)) == 4
     invoke(app, "project_save", sid=sid)
@@ -186,10 +189,10 @@ def test_choose_writes_into_the_chosen_folder_and_reset_goes_back_to_exports(app
         app.evaluate("p => { window.__DS_PICK__ = p; }", bad)
         app.click("#exChoose")
         expect(app.locator("#exProblem")).to_contain_text(why)
-        expect(app.locator("#exDest")).to_have_value(str(folder / "Exports"))
+        expect(app.locator("#exDest")).to_have_value("Exports")
     app.evaluate("() => { window.__DS_PICK__ = null; }")                       # a cancelled picker changes nothing
     app.click("#exChoose")
-    expect(app.locator("#exDest")).to_have_value(str(folder / "Exports"))
+    expect(app.locator("#exDest")).to_have_value("Exports")
     app.click("#exCancel")
 
 
@@ -200,8 +203,31 @@ def test_a_kept_folder_that_is_gone_falls_back_to_exports_with_a_note(app, make_
     invoke(app, "export_dest_set", sid=sid, dest=str(out))
     out.rmdir()
     menu(app, "export")
-    expect(app.locator("#exDest")).to_have_value(str(folder / "Exports"))
+    expect(app.locator("#exDest")).to_have_value("Exports")
     expect(app.locator("#exProblem")).to_contain_text("The folder kept for this project cannot be used")
+    app.click("#exCancel")
+
+
+def test_the_notes_block_shows_only_when_it_says_something(app, make_project):
+    """audit 7 (#763): #exNotes hides until files will be replaced; a problem or a result keeps it."""
+    sid, folder = project_with_hits(app, make_project)
+    menu(app, "export")
+    expect(app.locator("#exNotes")).to_be_hidden()                           # nothing replaced yet, no note
+    app.locator("#exMidi").uncheck()
+    app.locator("#exSpikes").uncheck()
+    expect(app.locator("#exProblem")).to_have_text("Choose at least one format.")
+    expect(app.locator("#exNotes")).to_be_visible()                          # a problem is a note: the block shows
+    app.locator("#exSpikes").check()
+    app.locator("#exMidi").check()
+    run_and_close(app)
+    menu(app, "export")
+    expect(app.locator("#exNotes")).to_be_visible()
+    expect(app.locator("#exReplace")).to_have_text("4 files will be replaced")
+    app.keyboard.press("Escape")
+    for p in (folder / "Exports").iterdir():
+        p.unlink()                                                           # the fault run: without the replace clause the block would stay hidden now
+    menu(app, "export")
+    expect(app.locator("#exNotes")).to_be_hidden()
     app.click("#exCancel")
 
 
@@ -210,7 +236,8 @@ def test_a_kept_folder_that_is_gone_falls_back_to_exports_with_a_note(app, make_
 def test_the_dialog_says_how_many_files_it_replaces_and_enter_and_escape_work(app, make_project):
     sid, folder = project_with_hits(app, make_project)
     menu(app, "export")
-    expect(app.locator("#exReplace")).to_have_text("No file will be replaced.")
+    expect(app.locator("#exNotes")).to_be_hidden()                           # audit 7: nothing replaced yet, no note
+    expect(app.locator("#exReplace")).to_have_text("")
     app.keyboard.press("Escape")                                             # Escape = Cancel: nothing is written
     expect(app.locator("#exportModal")).to_be_hidden()
     expect(app.locator("#stMsg")).to_have_text("Export cancelled")
@@ -229,7 +256,7 @@ def test_the_dialog_says_how_many_files_it_replaces_and_enter_and_escape_work(ap
     app.locator("#exSpikes").uncheck()
     expect(app.locator("#exReplace")).to_have_text("2 files will be replaced")
     app.locator("#exModeSingle").check()
-    expect(app.locator("#exReplace")).to_have_text("No file will be replaced.")   # the multi-track file is not there yet
+    expect(app.locator("#exReplace")).to_have_text("")                       # the multi-track file is not there yet (audit 7: the notes block hides)
     run_and_close(app)
     menu(app, "export")
     app.locator("#exSpikes").uncheck()
@@ -359,7 +386,10 @@ def test_the_drag_tiles_prepare_the_files_and_a_drag_calls_the_native_drag_with_
     menu(app, "export")
     midi, spikes = app.locator("#exDragMidi"), app.locator("#exDragSpikes")
     expect(midi).to_have_attribute("data-state", "preparing")
-    expect(midi.locator(".exDragN")).to_have_text("preparing…")
+    expect(midi.locator(".exDragN")).to_have_text("")                        # audit 7: the busy icon stands in the text's place
+    expect(midi.locator(".exBusy")).to_be_visible()
+    expect(midi.locator(".exDragLbl")).to_be_hidden()                        # the icon chip has no label text
+    assert midi.get_attribute("title") == "Drag the exported MIDI into your DAW"   # the sentence in the tooltip
     box = midi.bounding_box()
     app.mouse.move(box["x"] + 5, box["y"] + 5)
     app.mouse.down()
@@ -368,6 +398,7 @@ def test_the_drag_tiles_prepare_the_files_and_a_drag_calls_the_native_drag_with_
     assert app.evaluate("() => window.__DS_DRAG__ || []") == []              # not ready: no drag
     expect(midi).to_have_attribute("data-state", "ready", timeout=10000)
     expect(midi.locator(".exDragN")).to_have_text("2 files")
+    expect(midi.locator(".exBusy")).to_be_hidden()                           # the busy icon only shows while preparing
     expect(spikes).to_have_attribute("data-state", "ready")
     # #433: the tiles render into the hidden Exports/.drag folder; Exports/ gets a file only by a drag
     drag_dir = Path(invoke(app, "export_drag_prepare", sid=sid, formats=["midi"])["dir"])
