@@ -722,6 +722,12 @@ body.host .hstLine[data-state="attention"], body.host .hstLine[data-state="error
 body.host .hstLine.hstQuiet { display: none; }
 body.host .hostState { font-size: 11px; line-height: 1.35; padding: 2px 6px; margin-top: 3px; border-left: 3px solid var(--host); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 body.host .hostState[data-state="failed"], body.host .hostState[data-state="offline"] { border-left-color: var(--danger); }
+/* #751: the strip of a row header is an icon (the sentence is the tooltip; the text stays for a screen reader, clipped out of the layout) */
+body.host .hostState { position: relative; }
+body.host .hostState .hstRowText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+body.host .hostState .hstIcon { flex: none; display: inline-flex; width: 14px; height: 14px; color: var(--host); cursor: help; }
+body.host .hostState[data-state="failed"] .hstIcon, body.host .hostState[data-state="offline"] .hstIcon { color: var(--danger); }
+body.host .hostState[data-state="done"] .hstIcon { opacity: .6; }
 body.host .hstCards { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
 body.host .hostCard { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; font-size: 13px; line-height: 1.4; border: 1px solid rgba(255, 255, 255, .14); border-left: 4px solid var(--host); border-radius: 4px; }
 body.host .hostCard[data-state="failed"], body.host .hostCard[data-state="offline"] { border-left-color: var(--danger); }

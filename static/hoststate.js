@@ -153,12 +153,32 @@ HST.makeRetry = function (r) {
   return b;
 };
 
+/* #751: the strip in a row header shows the state as an icon (the sentence is its tooltip and, hidden, its text for a screen reader);
+   a card in the lanes has room and keeps its sentence. */
+const HST_I = (d, extra = "") => `<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"${extra}/>${d}</svg>`;
+const HST_ICONS = {
+  waiting: HST_I('<path d="M7 4v3.2l2 1.2" fill="none" stroke="currentColor" stroke-width="1.4"/>'),
+  asking: HST_I('<path d="M7 4v3.2l2 1.2" fill="none" stroke="currentColor" stroke-width="1.4"/>'),
+  reading: HST_I("", ' stroke-dasharray="20 15" class="spin"'),
+  analysing: HST_I("", ' stroke-dasharray="20 15" class="spin"'),
+  failed: HST_I('<path d="M7 4v3.6" stroke="currentColor" stroke-width="1.4"/><circle cx="7" cy="9.8" r=".9" fill="currentColor"/>'),
+  offline: HST_I('<path d="M3.8 10.2l6.4-6.4" stroke="currentColor" stroke-width="1.4"/>'),
+  done: HST_I('<path d="M4.3 7.2l2 2 3.5-4" fill="none" stroke="currentColor" stroke-width="1.4"/>'),
+};
+HST.icon = function (el, r) {
+  let i = el.querySelector(":scope > .hstIcon");
+  if (window.__hstIconFault) { if (i) i.remove(); return; }   // the fault run of the tests: no icon
+  if (!i) { i = document.createElement("span"); i.className = "hstIcon"; i.setAttribute("aria-hidden", "true"); el.prepend(i); }
+  if (i.dataset.state !== r.state) { i.dataset.state = r.state; i.innerHTML = HST_ICONS[r.state] || HST_ICONS.waiting; }
+};
+
 /* One state element (a strip or a card) for a row: the text, and Retry for a failed or offline row. */
 HST.fill = function (el, r) {
   el.dataset.state = r.state; el.dataset.row = r.id;
   let t = el.querySelector(".hstRowText");
   if (!t) { t = document.createElement("span"); t.className = "hstRowText"; el.prepend(t); }
   hstSet(t, HST.stripText(r));
+  if (el.classList.contains("hostState")) HST.icon(el, r);
   let b = el.querySelector(".hstRetry");
   if (r.retry && !b) el.appendChild(HST.makeRetry(r));
   else if (!r.retry && b) {

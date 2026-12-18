@@ -28,6 +28,7 @@
       <li>Drag or export the MIDI and the spikes into the DAW. Drop them at the start of the session.</li>
     </ol>
     <p>The DAW owns the tracks, the files and the tempo. To add, remove or rename a track, or to change the tempo, do it in the DAW. The DAW plays the audio: play, stop and locate in the page and in the DAW move together. The page has no mixer and no click. A plays the selected hit through the plugin while the DAW stands still.</p>
+    <p>Point at a state icon. Point at "No ARA".</p>
     <p>What stays: Analyze All and the analysis of one track, every edit of a hit, the review of doubtful hits, Learn, the zoom and the follow of the playhead, and Undo.</p>`;
   const dawList = () => hostMode() ? manifest.chapters.filter(c => DAW_CHAPTERS.includes(c.file)) : manifest.chapters;
 
