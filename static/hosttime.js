@@ -38,8 +38,10 @@ HT.apply = function (p) {
   for (const r of p.rows) {
     if (!r || typeof r.id !== "string" || !Array.isArray(r.srcs) || !Array.isArray(r.clips)) continue;
     const clips = r.clips.filter(c => c && typeof c.src === "string" && fin(c.a) && fin(c.b) && fin(c.s) && fin(c.k) && c.b > c.a && c.k > 0)
-      .map(c => ({ src: c.src, a: c.a, b: c.b, s: c.s, k: c.k }));
-    rows.push({ id: r.id, name: typeof r.name === "string" ? r.name : r.id, srcs: r.srcs.filter(x => typeof x === "string"), clips });
+      .map(c => ({ src: c.src, a: c.a, b: c.b, s: c.s, k: c.k, name: typeof c.name === "string" && c.name ? c.name : undefined }));   // #723, #725: the region name when the payload has one (the DAW clip name, plugins/ara/src/rows.rs; absent: the borders draw alone)
+    // #725: the colour of the DAW track, `#rrggbb`; anything else is no colour (the row looks as without a DAW colour)
+    const colour = typeof r.colour === "string" && /^#[0-9a-f]{6}$/i.test(r.colour) ? r.colour.toLowerCase() : undefined;
+    rows.push({ id: r.id, name: typeof r.name === "string" ? r.name : r.id, srcs: r.srcs.filter(x => typeof x === "string"), clips, colour });
   }
   if (Number.isFinite(p.gen)) HT.gen = p.gen;
   const same = JSON.stringify(rows) === JSON.stringify(HT.rows);
@@ -294,6 +296,16 @@ HT.fillOff = function () {   // a row gets its own height: its factor is a facto
   HT.waveFill = 0;
   document.documentElement.style.setProperty("--wave-h", `${baseHeights(S.trackHeight).wave}px`);
 };
+/* #725: the colour of the DAW track as a small mark at the left of the name in the header of its row (the role colour stays in the strip at the edge).
+   No text; a row of a DAW that gave no colour has no mark, and the standalone page never gets one. */
+HT.paintColour = function (row, colour) {
+  const tn = row.querySelector(".tname");
+  if (!tn) return;
+  let el = tn.querySelector(".dawColour");
+  if (!colour) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement("span"); el.className = "dawColour"; el.setAttribute("aria-hidden", "true"); tn.insertBefore(el, tn.firstChild); }
+  if (el.dataset.colour !== colour) { el.dataset.colour = colour; el.style.background = colour; }
+};
 /* The DOM: the rows of merged sources are hidden, the header of a row shows the name of the DAW track. Called after the rows changed and
    after the page built its rows again. */
 HT.paint = function () {
@@ -306,6 +318,7 @@ HT.paint = function () {
     if (nm) { const l = typeof trackLabel === "function" ? trackLabel(n) : n; if (nm.textContent !== l) { nm.textContent = l; nm.title = l; } }
     const e = on && HT.homeOf.get(n);
     row.dataset.hostRow = e ? e.id : "";
+    HT.paintColour(row, e ? e.row.colour : undefined);
     row.classList.toggle("hostMany", !!e && e.srcs.length > 1);
   }
   HT.paintCounts();

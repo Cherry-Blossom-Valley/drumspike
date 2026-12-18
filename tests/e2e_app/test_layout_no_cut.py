@@ -26,7 +26,7 @@ from layout_audit import arm, audit, describe
 from test_box_selection import BOX, box_over, drag_box
 from test_host_deliver import S_OFF, S_PREP, S_READY, err
 from test_host_firstopen import payload as states, row, give as give_states
-from test_host_page import host_open
+from test_host_page import host_open, named_rows
 from test_menus import empty_page
 from test_follow_strip import IDLE
 
@@ -391,6 +391,33 @@ def test_host_track_rows_with_the_role_ring_and_long_names(host):
 @hosted
 def test_host_rows_one_for_each_project_track(host):
     check(host, "host-rows-plain", host.wh)
+
+
+@hosted
+def test_host_the_clip_borders_and_name_tags_are_quiet_at_every_size(host):
+    # #723: the clips of the rows draw their borders and (when the payload carries the region name) their name
+    # tags; the audit must stay quiet with them on the lane at every host size. On main there are no tags.
+    host.evaluate("p => { HT.take(p); }", named_rows())
+    settle(host)
+    check(host, "host-clip-frames", host.wh)
+
+
+@hosted
+def test_host_a_row_with_the_daw_colour_and_a_long_clip_name_is_quiet_at_every_size(host):
+    # #725: the DAW track colour is a small mark in the row head, left of a long DAW track name; the clip carries a long region name.
+    # No label may be cut or overlap a control, at every host size.
+    a, b, c, d = LONG_NAMES
+    long_row = "Drum Overheads and Room Mics Stereo Bus With A Very Long DAW Track Name"
+    long_clip = "Chorus take 12 comp region with a very long name so that the name tag of the clip is cut with an ellipsis"
+    host.evaluate("p => { HT.take(p); }", {"gen": 1, "song_end": 12.0, "gone": [], "rows": [
+        {"id": "q1", "name": long_row, "colour": "#e8553d", "srcs": [a, b], "clips": [
+            {"src": a, "a": 0.0, "b": 3.0, "s": 0.0, "k": 1.0, "name": long_clip}, {"src": b, "a": 1.0, "b": 3.0, "s": 10.0, "k": 1.0, "name": "Fill"}]},
+        {"id": "q2", "name": "Toms", "colour": "#3d8be8", "srcs": [c], "clips": [{"src": c, "a": 0.0, "b": 3.0, "s": 4.0, "k": 1.0}]},
+        {"id": "s3", "name": d, "srcs": [d], "clips": [{"src": d, "a": 0.0, "b": 6.0, "s": 0.0, "k": 1.0}]}]})
+    settle(host)
+    marks = host.evaluate("() => [...document.querySelectorAll('#lanesScroll .track:not(.hostMerged)')].map(r => [r.dataset.name, !!r.querySelector('.tname .dawColour')])")
+    assert marks == [[a, True], [c, True], [d, False]], marks
+    check(host, "host-daw-colour", host.wh)
 
 
 @hosted

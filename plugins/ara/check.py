@@ -7879,6 +7879,85 @@ def stage_editor_song_rows() -> bool:
     return print_parts("", song_edit_parts(song_edit_run("editor-song-edit", "edit"), song_edit_run("editor-song-base", "base"))) and ok
 
 
+# ---- #725: the row shows the colour of the DAW track and the clips show their names; a change in the DAW reaches the open page
+
+# The test host (mode `song`, four sources on two DAW tracks, as SONG_ARGS) gives the tracks a colour (floats 0 to 1) and the regions a name. After the page's first report the
+# host makes the first DAW track green and renames the region of source 1. The page must show the colour as the mark in the head of the row (a computed rgb) and the names as the
+# tags of the clips, before and after, from the payload the plugin sends (`#rrggbb`, a field only when the DAW gave one). The run with no colour and no name is the payload as before.
+COLOUR_BASE = ["--seq-names", "Kick", "Snare", "--seq-of", "0", "0", "1", "1", "--regions-all", "0,1.5,0", "--regions-step", "2"]
+COLOUR_ARGS = COLOUR_BASE + ["--seq-colours", "1,0,0", "0,0,1", "--region-names", "take A", "take B", "take C", "-",
+                             "--recolour-seq", "0=0,1,0", "--rename-region", "1=Renamed take"]
+
+
+def colour_run(label: str, env: dict | None = None, args: list | None = None) -> dict:
+    rc, _summary, rows = run_phase(label, "song", CLAP, env, args or COLOUR_ARGS)
+    return {"rc": rc, "rows": rows}
+
+
+def colour_parts(run: dict, none: bool = False) -> dict:
+    names = ("editor-colour-payload", "editor-colour-mark", "editor-colour-tags", "editor-colour-no-round")
+    first = (page_reports(run["rows"], "song") or [None])[0]
+    after = (page_reports(run["rows"], "song-after") or [None])[0]
+    if first is None or after is None:
+        return {n: (False, f"no usable run (rc={run['rc']}, {len(page_reports(run['rows'], 'song'))} first and {len(page_reports(run['rows'], 'song-after'))} second report)") for n in names}
+
+    def col(rep):
+        return [r.get("colour") for r in rep["rows"]["rows"]]
+
+    def cnames(rep):
+        return [[c.get("name") for c in r["clips"]] for r in rep["rows"]["rows"]]
+
+    def fields(rep):   # the payload has the fields only when the DAW gave them
+        return any("colour" in r or any("name" in c for c in r["clips"]) for r in rep["rows"]["rows"])
+    rounds = [r for r in run["rows"] if r.get("event") == "round_start"]
+    parts: dict = {}
+    if none:
+        parts["editor-colour-payload"] = (not fields(first) and not fields(after),
+                                          f"a DAW that gave no colour and no name: the payload has no colour and no clip name field (colours {col(first)}, names {cnames(first)})")
+        parts["editor-colour-mark"] = (first["page"]["marks"] == [None, None] and after["page"]["marks"] == [None, None],
+                                       f"the heads of the rows have no colour mark ({first['page']['marks']}, then {after['page']['marks']})")
+        parts["editor-colour-tags"] = (first["page"]["tags"] == [[], []],
+                                       f"the clips of a DAW with no region names draw no name tag ({first['page']['tags']})")
+        parts["editor-colour-no-round"] = (run["rc"] == 0, f"the run ended with rc {run['rc']}")
+        return parts
+    parts["editor-colour-payload"] = (
+        col(first) == ["#ff0000", "#0000ff"] and col(after) == ["#00ff00", "#0000ff"] and cnames(first) == [["take A", "take B"], ["take C", None]]
+        and cnames(after) == [["take A", "Renamed take"], ["take C", None]],
+        f"the rows of the plugin carry the colours {col(first)} and then {col(after)} (want ['#ff0000', '#0000ff'] and ['#00ff00', '#0000ff']: the DAW made the first track green) "
+        f"and the clip names {cnames(first)} and then {cnames(after)} (want take A, take B / take C / none, and 'Renamed take' for the region renamed in the DAW)")
+    parts["editor-colour-mark"] = (
+        first["page"]["marks"] == ["rgb(255, 0, 0)", "rgb(0, 0, 255)"] and after["page"]["marks"] == ["rgb(0, 255, 0)", "rgb(0, 0, 255)"],
+        f"the heads of the rows show the colour marks {first['page']['marks']} and, after the DAW changed a colour, {after['page']['marks']} "
+        f"(want rgb(255, 0, 0), rgb(0, 0, 255) and then rgb(0, 255, 0), rgb(0, 0, 255))")
+    parts["editor-colour-tags"] = (
+        first["page"]["tags"] == [["take A", "take B"], ["take C"]] and after["page"]["tags"] == [["take A", "Renamed take"], ["take C"]],
+        f"the clips draw the name tags {first['page']['tags']} and, after the rename in the DAW, {after['page']['tags']} (want take A, take B / take C and then take A, Renamed take / take C)")
+    parts["editor-colour-no-round"] = (
+        len(rounds) == 1, f"{len(rounds)} analysis round(s) in the whole run: a colour or a name changed in the DAW starts none")
+    return parts
+
+
+def stage_editor_song_colour() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-song-colour", False, "no host")
+    ok = print_parts("", colour_parts(colour_run("editor-song-colour")))
+    return print_parts("", colour_parts(colour_run("editor-song-colour-none", args=COLOUR_BASE), none=True)) and ok
+
+
+def stage_editor_song_colour_fault() -> bool:
+    ok = True
+    for label, part, what in (
+        ("no-update", "editor-colour-mark", "a new colour of the DAW track is not taken: the page keeps the old mark"),
+        ("no-clip-name", "editor-colour-tags", "the rows carry no region name: the clips draw no name tag"),
+        ("no-clip-rename", "editor-colour-tags", "a new name of a region is not taken: the page keeps the old tag"),
+    ):
+        parts = colour_parts(colour_run(f"editor-song-colour-fault-{label}", {"DS_ARA_COLOUR_FAULT": label}))
+        ok = fault_part(f"editor-song-colour-fault-{label}", parts, part, what) and ok
+    parts = colour_parts({"rc": 2, "rows": []})
+    return pass_fail("editor-song-colour-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     "a run with no page report fails with 'no usable run'") and ok
+
+
 # ---- #644: the page in a DAW shows the bars and beats of the DAW song
 
 # The test host with `--musical tempo` has this tempo (src/bin/ara-host.rs TEMPO_ENTRIES, BAR_SIGNATURES): song 0 s = quarter 0, 10 s = quarter 20, 40 s = quarter 70
@@ -8053,6 +8132,100 @@ def stage_editor_leftovers_fault() -> bool:
     parts = leftovers_parts({"rc": 2, "rows": [], "summary": {}})
     return pass_fail("editor-leftovers-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
                      "a run with no page report fails with 'no usable run'") and ok
+
+
+# ---- #740: hear a hit in the plugin page (audition, as in Melodyne)
+
+# Mode `audition` (src/editor/driver.js) with the transport `audition` of the test host (it stands still until the page's first report, then plays from
+# song 0): two sources (the kick and the hat, both 48 kHz mono, so the host's own sum of the clips is exact). With the host standing still the page
+# auditions the selected hit (the command Audition Hit) and the hit that Tab steps to (Audition on Tab); after each request the driver waits until the
+# plugin says the preview has ended. The host keeps every sample the plugin wrote and judges it (`audition_out`): each window is in the output as the exact
+# run of samples of the source (the track of the page is the source of the host), nothing else sounds, and while the host plays the output is the sum of the
+# clips alone: the page sent no request and said so, and a request that reaches the plugin itself is refused.
+AUDITION_FILES = [FILES[0], FILES[3]]
+
+
+def audition_run(label: str, env: dict | None = None) -> dict:
+    files = [str(FIXTURES / f) for f in AUDITION_FILES]
+    rc, summary, rows = run_phase(label, "audition", CLAP, env, ["--transport", "audition"], files=files)
+    out = [x for x in host_lines(label) if x.get("event") == "audition_out"]
+    return {"rc": rc, "summary": summary, "rows": rows, "out": out[-1] if out else None}
+
+
+def audition_parts(run: dict) -> dict:
+    rows, out = run["rows"], run["out"]
+    first = (page_reports(rows, "audition") or [None])[0]
+    after = (page_reports(rows, "audition-after") or [None])[0]
+    names = ["editor-audition-heard", "editor-audition-tab", "editor-audition-once", "editor-audition-playing", "editor-audition-refused", "editor-audition-own-audio"]
+    if first is None or after is None or out is None:
+        why = f"no usable run (rc={run['rc']}, {len(page_reports(rows, 'audition'))} first and {len(page_reports(rows, 'audition-after'))} second report, host verdict {out is not None})"
+        return {n: (False, why) for n in names}
+    keys = [safe_name(stem_of(f)) for f in AUDITION_FILES]
+    stopped = [c for c in first.get("calls", []) if c.get("phase") == "stopped"]
+    heard = out.get("heard", [])
+    parts: dict = {}
+    # each request of the stopped host: answered played, and the output holds the exact window of the audio of its track (a run of samples, bit for bit)
+    why = []
+    for k, c in enumerate(stopped):
+        h = heard[k] if k < len(heard) else {"found": []}
+        sources = [f["source"] for f in h["found"]]
+        want = keys.index(c["track"]) if c.get("track") in keys else -1
+        if not c.get("played"):
+            why.append(f"request {k + 1} ({c.get('track')}) was answered {c.get('reason')!r}")
+        elif want not in sources:
+            why.append(f"request {k + 1} ({c.get('track')}): the output holds no run of samples that equals the window {c.get('start')} to {c.get('end')} s of its audio (found in source(s) {sources or 'none'}, want {want})")
+    parts["editor-audition-heard"] = (
+        len(stopped) == 2 and not why,
+        f"with the host standing still the plugin wrote the window of each of the {len(stopped)} requests (want 2) sample for sample into its output: {'; '.join(why) or 'all found'} "
+        f"({out.get('stopped_nonzero')} samples sounded in {out.get('stopped_frames')} frames)")
+    tab = first.get("tab") or {}
+    second = stopped[1] if len(stopped) > 1 else {}
+    span = second.get("end", 0) - second.get("start", 0)
+    parts["editor-audition-tab"] = (
+        first.get("tab_on") is True and bool(tab) and second.get("track") == tab.get("track") and (abs(span - 0.28) < 1e-6 or second.get("start") == 0),
+        f"Audition on Tab on ({first.get('tab_on')}): the Tab step to {tab} sent its own request for that track with a window of 280 ms ({second.get('track')}, {second.get('start')} to {second.get('end')} s); "
+        f"status lines {first.get('msg1')!r} and {first.get('msg2')!r}")
+    parts["editor-audition-once"] = (
+        out.get("stray_nonzero") == 0 and first["idle1"]["idle"] and first["idle2"]["idle"] and (out.get("stopped_nonzero") or 0) > 0,
+        f"the preview plays once and ends: {out.get('stray_nonzero')} samples outside the two windows (want 0); the plugin said idle after {first['idle1']['ms']} and {first['idle2']['ms']} ms (want true, true: {first['idle1']['idle']}, {first['idle2']['idle']})")
+    bad = out.get("playing_bad")
+    parts["editor-audition-playing"] = (
+        after.get("saw_playing") is True and (out.get("playing_frames") or 0) >= 24000 and (out.get("playing_nonzero") or 0) > 0 and bad == 0,
+        f"while the host plays the output is the sum of the clips alone: the page saw the host play {after.get('saw_playing')}, {out.get('playing_frames')} frames judged, "
+        f"{out.get('playing_nonzero')} of them sound, {bad} differ from the clips (first at {out.get('playing_first_bad')}); no preview is mixed in")
+    direct = after.get("direct") or {}
+    parts["editor-audition-refused"] = (
+        after.get("page_sent") == 0 and after.get("msg3") == "the DAW plays: no preview" and direct.get("played") is False and direct.get("reason") == "daw-playing"
+        and after.get("active_after") is False,
+        f"while the host plays the page sent {after.get('page_sent')} request(s) (want 0) and said {after.get('msg3')!r}; a request that reached the plugin was answered "
+        f"played {direct.get('played')} {direct.get('reason')!r} (want false 'daw-playing'); a preview active afterwards: {after.get('active_after')} (want false)")
+    closes = [r for r in rows if r.get("event") == "editor_close"]
+    tcmds = closes[-1].get("transport_commands") if closes else None
+    jserr = [r for r in rows if r.get("event") == "page_report" and r.get("kind") == "js_error"]
+    parts["editor-audition-own-audio"] = (
+        tcmds == 0 and not jserr,
+        f"the page ran {tcmds} command(s) of the app's own audio transport (want 0) and {len(jserr)} JavaScript error row(s) (want 0)")
+    return parts
+
+
+def stage_editor_audition() -> bool:
+    if _reference() is None or not HOST.exists():
+        return pass_fail("editor-audition", False, "no reference or host")
+    return print_parts("", audition_parts(audition_run("editor-audition")))
+
+
+def stage_editor_audition_fault() -> bool:
+    ok = True
+    for label, env, part, what, reason in (
+        ("no-voice", {"DS_ARA_AUDITION_FAULT": "no-voice"}, "editor-audition-heard", "a request is answered and no preview voice starts", "holds no run of samples"),
+        ("mix", {"DS_ARA_AUDITION_FAULT": "mix-while-playing"}, "editor-audition-playing", "the preview is mixed in while the host plays", "differ from the clips"),
+        ("mix-refused", {"DS_ARA_AUDITION_FAULT": "mix-while-playing"}, "editor-audition-refused", "the plugin takes a request while the host plays", "played True"),
+    ):
+        parts = audition_parts(audition_run(f"editor-audition-fault-{label}", env))
+        ok = fault_reason(f"editor-audition-fault-{label}", parts, part, what, reason) and ok
+    parts = audition_parts({"rc": 2, "rows": [], "summary": {}, "out": None})
+    return pass_fail("editor-audition-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     "a run with no page report and no verdict of the host fails with 'no usable run'") and ok
 
 
 # ---- M1d4 (#578): clear states at the first open
@@ -8566,13 +8739,13 @@ HK_FLAG_CMD = 1 << 20
 # of the key, the group of an absent command). The check proves the keys are what the stage says they are.
 HK_TABLE = [
     ("space", "Space", "page", None), ("space-repeat", None, None, None), ("page-key", "KeyG", "page", None),
-    ("page-add-hit", "KeyH", "page", None), ("absent-key", "KeyU", "absent", "audio"), ("absent-key-cmd", "KeyE", "absent", "files"),
+    ("page-add-hit", "KeyH", "page", None), ("absent-key", "KeyC", "absent", "audio"), ("absent-key-cmd", "KeyE", "absent", "files"),
     ("no-command", "KeyQ", "none", None), ("no-command-shift", "KeyQ", "none", None), ("no-command-cmd", "KeyJ", "none", None),
     ("no-command-option", "KeyX", "none", None), ("page-key-cmd", "KeyZ", "page", None), ("escape", "Escape", "page", None),
     ("return", "Enter", "page", None), ("arrow-left", "ArrowLeft", "page", None), ("function-key", "F5", "none", None),
     ("control-key", "KeyL", "none", None), ("cmd-s", "KeyS", "absent", ""), ("cmd-w", "KeyW", "absent", ""),
     ("slow-delete", "Backspace", "none", None), ("slow-move", "ArrowLeft", "none", None),
-    ("marker-field-on", "F13", "none", None), ("field-letter", "KeyU", "absent", "audio"), ("field-space", "Space", "page", None),
+    ("marker-field-on", "F13", "none", None), ("field-letter", "KeyC", "absent", "audio"), ("field-space", "Space", "page", None),
     ("field-cmd-absent", "KeyE", "absent", "files"), ("field-cmd-none", "KeyJ", "none", None),
     ("field-option-at", "KeyL", "none", None), ("field-option-lbracket", "Digit5", "none", None),
     ("field-option-rbracket", "Digit6", "none", None), ("field-delete", "Backspace", "page", None), ("field-undo", "KeyZ", "page", None),
@@ -8699,7 +8872,7 @@ def hostkeys_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
     fs = by_step.get("field-space", {})
     in_field = [c for c in calls if fs and abs(c["at"] - fs.get("at", 0)) <= 1500]
     space_ok = (kinds.count("play") == 1 and len(plays) == 1 and near and not space_key and space_page.get("prevented") is True
-                and not held and not in_field and bool(fs) and fs.get("value") == "u "
+                and not held and not in_field and bool(fs) and fs.get("value") == "c "
                 and any(r["kind"] == "play" and r.get("playing_after") is True for r in reqs))
     space_ev = (f"the space bar gave exactly one play request to the host (host requests {kinds}: the play within {plays[0]['at'] - t0 if plays else None} ms of the key), through "
                 f"B.hostTransport; a held space bar (repeating key down) gave no second request, a space typed into the text field gave none and typed its space "
@@ -8723,19 +8896,19 @@ def hostkeys_parts(rc: int, rows: list, rec: dict, krec: dict) -> dict:
         if want is None and msg in say:
             bad_text.append(f"{page_steps[i]}: shows {msg!r}, want no group text")
     text_ok = not bad_text
-    text_ev = (f"a key of an absent command showed the text of its group ({groups.get('audio')!r} for U, {groups.get('files')!r} for Cmd+E, 'the host owns this' for Cmd+S and Cmd+W, "
+    text_ev = (f"a key of an absent command showed the text of its group ({groups.get('audio')!r} for C, {groups.get('files')!r} for Cmd+E, 'the host owns this' for Cmd+S and Cmd+W, "
                f"also with a field in focus); the page keys, the keys of no command and a letter typed into the field showed none" if text_ok else
                f"the text of the key of an absent command is missing or wrong: {bad_text}")
     # --- field: no key reaches the host, the field takes its characters (also Option+L, Option+5, Option+6 of a German layout) and undoes
     field_steps = [t[0] for t in HK_TABLE if t[0].startswith("field-")]
     in_host = hk_step_keys(krec, *field_steps)
     val = {st: (by_step.get(st) or {}).get("value") for st in field_steps}
-    want_val = {"field-letter": "u", "field-space": "u ", "field-option-at": "u @", "field-option-lbracket": "u @[", "field-option-rbracket": "u @[]", "field-delete": "u @["}
+    want_val = {"field-letter": "c", "field-space": "c ", "field-option-at": "c @", "field-option-lbracket": "c @[", "field-option-rbracket": "c @[]", "field-delete": "c @["}
     off = {st: (val.get(st), w) for st, w in want_val.items() if val.get(st) != w}
-    undone = val.get("field-undo") is not None and val.get("field-undo") != "u @["
+    undone = val.get("field-undo") is not None and val.get("field-undo") != "c @["
     field_ok = not in_host and not off and undone and rep.get("host_mode") is True
     field_ev = (f"with a text field of the page in focus {len(field_steps)} keys were posted (letter, space, Cmd+E, Cmd+J, Option+L, Option+5, Option+6, Delete, Cmd+Z): the field took its characters "
-                f"('u', 'u ', 'u @', 'u @[', 'u @[]'), Delete took the last one, Cmd+Z undid the typing (value {val.get('field-undo')!r}); 0 key events reached the host" if field_ok else
+                f"('c', 'c ', 'c @', 'c @[', 'c @[]'), Delete took the last one, Cmd+Z undid the typing (value {val.get('field-undo')!r}); 0 key events reached the host" if field_ok else
                 f"with a text field in focus a key reached the host or the field did not behave: {len(in_host)} host events ({'; '.join(hk_show(k) for k in in_host[:4])}), "
                 f"values off (got, want) {off}, Cmd+Z {'undid' if undone else 'did not undo'} the typing (value {val.get('field-undo')!r})")
     # --- focus: a REAL click outside gives the keys to the host (its views refuse the first responder), a real click in the page takes them back
@@ -10710,7 +10883,7 @@ def round_restore_facts(label: str, filtered: bool, extra: dict | None = None) -
     older, post = OUT / f"{label}-older.araarchive", OUT / f"{label}-post.araarchive"
     rc, _t, _l = host_run(
         f"{label}-store", CLAP,
-        ["store", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--wait", HOST_WAIT],
+        ["store", "--files", *fixture_args(FILES[:3]), "--pids", *LIVE_PIDS, "--archive", str(older), "--wait", HOST_WAIT, "--wait-edit"],   # #732: store after the hand edit reached the document, not after a time
         f"cache-{label}-store", extra={"DS_ARA_SCENARIO": "hand-edit"},
     )
     edit = next((r for r in report_rows(f"{label}-store") if r.get("event") == "hand_edit"), {})
@@ -11893,6 +12066,8 @@ STAGES = {
     "editor-names": stage_editor_names,
     "editor-song-rows": stage_editor_song_rows,
     "editor-song-rows-fault": stage_editor_song_rows_fault,
+    "editor-song-colour": stage_editor_song_colour,
+    "editor-song-colour-fault": stage_editor_song_colour_fault,
     "editor-bars": stage_editor_bars,
     "delivery": stage_delivery,
     "host-tempo-exports": stage_host_tempo_exports,
@@ -11912,6 +12087,8 @@ STAGES = {
     "editor-names-fault": stage_editor_names_fault,
     "editor-leftovers": stage_editor_leftovers,
     "editor-leftovers-fault": stage_editor_leftovers_fault,
+    "editor-audition": stage_editor_audition,
+    "editor-audition-fault": stage_editor_audition_fault,
     "editor-firstopen": stage_editor_firstopen,
     "editor-firstopen-fault": stage_editor_firstopen_fault,
     "editor-roles": stage_editor_roles,
@@ -11977,7 +12154,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

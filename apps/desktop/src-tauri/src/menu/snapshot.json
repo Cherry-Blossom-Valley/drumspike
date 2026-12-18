@@ -238,7 +238,8 @@
     {"id":"nudge_value_down","menu":null,"title":"Nudge Value Down","menu_key":null,"page_keys":["Option+Cmd+NumpadMinus"],"cubase":[]},
     {"id":"zoom_keep","menu":null,"title":"Keep the Zoom","menu_key":null,"page_keys":["Option+Shift+E"],"cubase":[]},
     {"id":"deselect","menu":null,"title":"Deselect the Hit","menu_key":null,"page_keys":["Escape"],"cubase":null},
-    {"id":"review_ok","menu":null,"title":"Confirm Doubtful Hit and Go to the Next","menu_key":null,"page_keys":["Y"],"cubase":null}
+    {"id":"review_ok","menu":null,"title":"Confirm Doubtful Hit and Go to the Next","menu_key":null,"page_keys":["Y"],"cubase":null},
+    {"id":"host_zoom_selection","menu":null,"title":"Zoom to DAW Selection","menu_key":null,"page_keys":["W"],"cubase":null}
   ],
   "modes": [
     {"modes":"follow","items":[["smooth","follow_smooth"],["page","follow_page"],["off","follow_off"]]},

@@ -71,6 +71,7 @@ pub fn at_rate(a: &Arc<SourceAudio>, rate: f64) -> Arc<SourceAudio> {
 /// Read the test switch. Called by `activate`, never by the audio thread.
 pub fn read_switches() {
     let v = crate::test_switch("DS_ARA_RENDER_FAULT").unwrap_or_default();
+    read_audition_switch();
     FAULT.store(
         match v.as_str() {
             "silent" => 1,
@@ -87,6 +88,11 @@ pub fn read_switches() {
 /// `channel` the output channel. A mono source goes to every output channel; a source with more channels gives
 /// channel `c` to output channel `c` and nothing to a channel it does not have. Allocation free.
 pub fn add_channel(table: &Table, rate: f64, pos_s: f64, channel: usize, dst: &mut [f32]) {
+    add_channel_gain(table, rate, pos_s, channel, dst, 1.0);
+}
+
+/// [`add_channel`] with a gain on the added samples (the preview voice, #740). A gain of 1.0 adds the samples as they are.
+pub fn add_channel_gain(table: &Table, rate: f64, pos_s: f64, channel: usize, dst: &mut [f32], gain: f32) {
     let fault = FAULT.load(Ordering::Relaxed);
     if fault == 1 || !rate.is_finite() || rate <= 0.0 || !pos_s.is_finite() {
         return;
@@ -120,9 +126,196 @@ pub fn add_channel(table: &Table, rate: f64, pos_s: f64, channel: usize, dst: &m
                 ((clip.start_mod + (s - cs) as f64 / rate) * a.rate).round() as i64
             } - shift;
             if j >= 0 && (j as usize) < data.len() {
-                dst[(s - s0) as usize] += data[j as usize];
+                dst[(s - s0) as usize] += data[j as usize] * gain;
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- the preview voice (#740)
+
+/// The preview voice: one hit window of one source, played once through the output while the host does not play
+/// (audition, as in Melodyne). It is one more voice next to the clips: a table of one clip with its own start (the first
+/// frame is played frame 0), its end (`len`) and its gain. A new preview replaces the one that plays; the host playing
+/// ends it. The audio thread reads atomics and the table through [`Published`]: no lock, no allocation.
+///
+/// Several plugin instances may call `process` (a renderer per DAW track): the first one that sees a new preview claims
+/// it (`claimed_by`), the others stay silent. A preview that no instance claims within [`PREVIEW_CLAIM_US`] is dropped, so
+/// it does not play late when a host starts to process much later.
+pub struct Preview {
+    table: Published,
+    active: std::sync::atomic::AtomicBool,
+    claimed_by: AtomicU64,
+    played: AtomicU64,
+    len: AtomicU64,
+    gain_bits: AtomicU32,
+    expires_us: AtomicU64,
+    /// Serialises the control threads that start or stop a preview.
+    control: std::sync::Mutex<()>,
+}
+
+/// How long a new preview waits for an instance that processes (microseconds).
+pub const PREVIEW_CLAIM_US: u64 = 1_000_000;
+
+static PREVIEW: std::sync::OnceLock<Preview> = std::sync::OnceLock::new();
+/// `DS_ARA_AUDITION_FAULT`: 1 = `no-voice` (a request is answered but no voice starts), 2 = `mix-while-playing`
+/// (the voice is not ended and not refused while the host plays).
+static AUDITION_FAULT: AtomicU32 = AtomicU32::new(0);
+
+/// The preview of the process (a control thread makes it; the audio thread only reads it once it exists).
+pub fn preview() -> &'static Preview {
+    PREVIEW.get_or_init(Preview::new)
+}
+
+/// The preview if a request made it; the audio thread never makes it (the make allocates).
+pub fn preview_if_made() -> Option<&'static Preview> {
+    PREVIEW.get()
+}
+
+/// Read the test switch of the preview. Called by `activate` and by the request, never by the audio thread.
+pub fn read_audition_switch() {
+    let v = crate::test_switch("DS_ARA_AUDITION_FAULT").unwrap_or_default();
+    AUDITION_FAULT.store(
+        match v.as_str() {
+            "no-voice" => 1,
+            "mix-while-playing" => 2,
+            _ => 0,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// The fault run `mix-while-playing`: a request is not refused while the host plays.
+pub fn audition_fault_mixes() -> bool {
+    AUDITION_FAULT.load(Ordering::Relaxed) == 2
+}
+
+/// A window `[start_s, end_s)` of a source in source seconds, cut out sample by sample (the first frame of the preview is
+/// the source sample `round(start_s * rate)`), at the rate `rate` of the process. `None` when the window holds no sample.
+/// Allocates; a control thread only.
+pub fn preview_audio(a: &Arc<SourceAudio>, start_s: f64, end_s: f64, rate: f64) -> Option<Arc<SourceAudio>> {
+    if !(start_s.is_finite() && end_s.is_finite() && a.rate.is_finite() && a.rate > 0.0 && end_s > start_s) {
+        return None;
+    }
+    let n = a.frames() as i64;
+    let i0 = ((start_s.max(0.0) * a.rate).round() as i64).clamp(0, n);
+    let i1 = ((end_s * a.rate).round() as i64).clamp(0, n);
+    if i1 <= i0 {
+        return None;
+    }
+    let cut = Arc::new(SourceAudio {
+        rate: a.rate,
+        channels: a
+            .channels
+            .iter()
+            .map(|c| c[i0 as usize..i1 as usize].to_vec())
+            .collect(),
+    });
+    Some(at_rate(&cut, rate))
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        Preview {
+            table: Published::new(),
+            active: std::sync::atomic::AtomicBool::new(false),
+            claimed_by: AtomicU64::new(0),
+            played: AtomicU64::new(0),
+            len: AtomicU64::new(0),
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            expires_us: AtomicU64::new(0),
+            control: std::sync::Mutex::new(()),
+        }
+    }
+
+    /// Start a preview of `audio` (already at the process rate) with `gain`; it replaces the one that plays. The caller is
+    /// a control thread. `now_us` is the time of the request ([`crate::transport::now_us`]).
+    pub fn start(&self, audio: Arc<SourceAudio>, gain: f32, now_us: u64) {
+        let _one = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        self.active.store(false, Ordering::SeqCst);
+        let len = audio.frames() as u64;
+        let dur = len as f64 / audio.rate;
+        self.table.publish(Table {
+            clips: vec![Clip {
+                start_play: 0.0,
+                start_mod: 0.0,
+                dur_mod: dur,
+                dur_play: dur,
+                audio,
+            }],
+        });
+        self.len.store(len, Ordering::SeqCst);
+        self.played.store(0, Ordering::SeqCst);
+        self.gain_bits.store(gain.to_bits(), Ordering::SeqCst);
+        self.claimed_by.store(0, Ordering::SeqCst);
+        self.expires_us
+            .store(now_us.saturating_add(PREVIEW_CLAIM_US), Ordering::SeqCst);
+        self.active.store(true, Ordering::SeqCst);
+    }
+
+    /// End the preview that plays (the page asked, or the host plays). The caller is a control thread.
+    pub fn stop(&self) {
+        let _one = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        self.active.store(false, Ordering::SeqCst);
+    }
+
+    /// A preview plays or waits for its instance.
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// The frames of the preview played so far.
+    pub fn played(&self) -> u64 {
+        self.played.load(Ordering::SeqCst)
+    }
+
+    /// The audio thread, once per block before the channels: does instance `id` play the preview in this block? Ends the
+    /// preview when the host plays (unless the fault run mixes it), drops one that nobody claimed in time, and lets the
+    /// first instance claim a new one. Atomics only.
+    pub fn begin_block(&self, id: u64, now_us: u64, daw_plays: bool) -> bool {
+        if !self.active.load(Ordering::SeqCst) {
+            return false;
+        }
+        if daw_plays && AUDITION_FAULT.load(Ordering::Relaxed) != 2 {
+            self.active.store(false, Ordering::SeqCst);
+            return false;
+        }
+        let by = self.claimed_by.load(Ordering::SeqCst);
+        if by == 0 {
+            if now_us > self.expires_us.load(Ordering::SeqCst) {
+                self.active.store(false, Ordering::SeqCst);
+                return false;
+            }
+            return self
+                .claimed_by
+                .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+        }
+        by == id
+    }
+
+    /// The audio thread, once per channel of a block for which [`Preview::begin_block`] answered true: add the next
+    /// samples of the preview to `dst`.
+    pub fn add_channel(&self, rate: f64, channel: usize, dst: &mut [f32]) {
+        let played = self.played.load(Ordering::SeqCst);
+        let gain = f32::from_bits(self.gain_bits.load(Ordering::SeqCst));
+        self.table
+            .with(|t| add_channel_gain(t, rate, played as f64 / rate, channel, dst, gain));
+    }
+
+    /// The audio thread, once after the channels of a block that played the preview: move on by `frames`; the preview ends
+    /// after its last frame.
+    pub fn end_block(&self, frames: usize) {
+        let played = self.played.fetch_add(frames as u64, Ordering::SeqCst) + frames as u64;
+        if played >= self.len.load(Ordering::SeqCst) {
+            self.active.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -370,5 +563,96 @@ mod tests {
         }
         stop.store(true, Ordering::SeqCst);
         assert!(reader.join().unwrap() > 0);
+    }
+
+    /// #740: the blocks of one instance `id` while the host stops: what the preview adds, block by block.
+    fn play_preview(pv: &Preview, id: u64, rate: f64, blocks: usize, block: usize, daw_plays: bool) -> Vec<f32> {
+        let mut out = Vec::new();
+        for _ in 0..blocks {
+            let mut buf = vec![0f32; block];
+            let on = pv.begin_block(id, 0, daw_plays);
+            if on {
+                pv.add_channel(rate, 0, &mut buf);
+                pv.end_block(block);
+            }
+            out.extend(buf);
+        }
+        out
+    }
+
+    #[test]
+    fn a_preview_plays_its_window_once_and_ends() {
+        let a = audio(100.0, 1000); // sample i holds i + 1
+        let cut = preview_audio(&a, 2.0, 2.5, 100.0).expect("a window");
+        assert_eq!(cut.frames(), 50);
+        let pv = Preview::new();
+        pv.start(cut, 1.0, 0);
+        let out = play_preview(&pv, 7, 100.0, 12, 7, false);
+        assert_eq!(
+            out[0], 201.0,
+            "the first frame is the source sample at the window start"
+        );
+        assert_eq!(out[49], 250.0, "the last frame is the last sample of the window");
+        assert!(out[50..].iter().all(|v| *v == 0.0), "nothing after the window");
+        assert!(!pv.is_active(), "the preview has ended");
+        assert_eq!(pv.played(), 56, "the blocks that played it counted whole blocks");
+    }
+
+    #[test]
+    fn a_preview_takes_a_gain_and_a_new_preview_replaces_the_one_that_plays() {
+        let a = audio(100.0, 1000);
+        let pv = Preview::new();
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 0.5, 0);
+        let first = play_preview(&pv, 1, 100.0, 1, 10, false);
+        assert_eq!(first[3], 2.0, "sample 4 at gain 0.5");
+        pv.start(preview_audio(&a, 5.0, 5.2, 100.0).unwrap(), 1.0, 0);
+        let second = play_preview(&pv, 1, 100.0, 3, 10, false);
+        assert_eq!(second[0], 501.0, "the new preview starts at its own first frame");
+        assert!(second[20..].iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn the_host_playing_ends_the_preview_and_the_fault_mixes_it() {
+        let a = audio(100.0, 1000);
+        let pv = Preview::new();
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
+        let out = play_preview(&pv, 1, 100.0, 2, 10, true);
+        assert!(out.iter().all(|v| *v == 0.0), "no preview while the host plays");
+        assert!(!pv.is_active(), "the host playing ended it");
+        assert!(
+            play_preview(&pv, 1, 100.0, 2, 10, false).iter().all(|v| *v == 0.0),
+            "it does not come back"
+        );
+        AUDITION_FAULT.store(2, Ordering::Relaxed);
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
+        let mixed = play_preview(&pv, 1, 100.0, 1, 10, true);
+        AUDITION_FAULT.store(0, Ordering::Relaxed);
+        assert_eq!(mixed[0], 1.0, "the fault run mixes the preview while the host plays");
+    }
+
+    #[test]
+    fn one_instance_claims_a_preview_and_a_preview_nobody_claims_is_dropped() {
+        let a = audio(100.0, 1000);
+        let pv = Preview::new();
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
+        assert!(pv.begin_block(1, 10, false), "the first instance claims it");
+        assert!(!pv.begin_block(2, 10, false), "a second instance stays silent");
+        assert!(pv.begin_block(1, 20, false));
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
+        assert!(!pv.begin_block(3, PREVIEW_CLAIM_US + 1, false), "too late: dropped");
+        assert!(!pv.is_active());
+    }
+
+    #[test]
+    fn a_window_outside_the_source_has_no_preview() {
+        let a = audio(100.0, 100);
+        assert!(preview_audio(&a, 5.0, 6.0, 100.0).is_none());
+        assert!(preview_audio(&a, 0.5, 0.5, 100.0).is_none());
+        assert!(preview_audio(&a, f64::NAN, 1.0, 100.0).is_none());
+        assert_eq!(
+            preview_audio(&a, -1.0, 0.5, 100.0).unwrap().frames(),
+            50,
+            "a window before the start is cut at the start"
+        );
     }
 }

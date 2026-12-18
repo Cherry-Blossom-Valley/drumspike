@@ -155,6 +155,15 @@ static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SEQ_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SEQ_OF: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static REGION_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// #725 `--seq-colours <r,g,b>...` (floats 0 to 1, `-`: none): the colour of the DAW track j; `--recolour-seq <j>=<r,g,b>` (mode `song`) changes it
+/// after the page's first report (`updateRegionSequenceProperties`); `--rename-region <i>=<name>` (mode `song`) renames the playback region i
+/// (`updatePlaybackRegionProperties`). The table holds the colour the host has NOW, so every update of a sequence carries it.
+static SEQ_COLOURS: Mutex<Vec<Option<[f32; 3]>>> = Mutex::new(Vec::new());
+
+fn parse_colour(v: &str) -> Option<[f32; 3]> {
+    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (p.len() == 3).then(|| [p[0], p[1], p[2]])
+}
 /// `--rename-seq <j>=<name>` in the modes `restore`: the names arrive AFTER the restore (a real host may make
 /// them late), and `--linger-ms <n>`: the host keeps pumping that long at the end (a late round would show).
 static RENAMES_AFTER_RESTORE: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
@@ -192,6 +201,8 @@ static CANCEL_READ_PHASE: Mutex<Option<String>> = Mutex::new(None);
 /// How long `analyse` waits for the plugin (seconds; `--wait N` changes it, the check gives
 /// the new document modes a short bound so a broken plugin fails fast).
 static WAIT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(300);
+/// `store --wait-edit` (#732): the archive is taken after the hand edit of the scenario `hand-edit` reached the document (its `hand_edit` and `page_sync` rows), not at the end of the analysis.
+static WAIT_EDIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SAMPLE_RATE: f64 = 48_000.0;
 
 /// One audio source of the host: the samples per channel, loaded from the WAV.
@@ -1185,14 +1196,25 @@ fn name_of_arg(list: &Mutex<Vec<String>>, i: usize) -> Option<CString> {
         .map(|n| CString::new(n.as_str()).unwrap())
 }
 
-fn sequence_props(name: Option<&CString>, order: i32) -> ARARegionSequenceProperties {
+/// The properties of region sequence `order`; `colour` must outlive the call (the struct points at it).
+fn sequence_props(name: Option<&CString>, order: i32, colour: Option<&ARAColor>) -> ARARegionSequenceProperties {
     ARARegionSequenceProperties {
         structSize: std::mem::size_of::<ARARegionSequenceProperties>(),
         name: name.map_or(std::ptr::null(), |n| n.as_ptr()),
         orderIndex: order,
         musicalContextRef: std::ptr::null_mut(),
-        color: std::ptr::null(),
+        color: colour.map_or(std::ptr::null(), |c| c as *const ARAColor),
     }
+}
+
+fn colour_of_seq(j: usize) -> Option<ARAColor> {
+    SEQ_COLOURS
+        .lock()
+        .unwrap()
+        .get(j)
+        .copied()
+        .flatten()
+        .map(|[r, g, b]| ARAColor { r, g, b })
 }
 
 /// The region sequence `j` of the host: made on first use (inside the edit cycle), by `createRegionSequence`.
@@ -1203,7 +1225,8 @@ unsafe fn ensure_sequence(inst: Inst, state: *mut HostState, j: usize) -> ARAReg
     }
     if st.sequences.get(j).is_some_and(|r| r.is_null()) {
         let name = name_of_arg(&SEQ_NAMES, j);
-        let props = sequence_props(name.as_ref(), j as i32);
+        let colour = colour_of_seq(j);
+        let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
         let dc = iface_of(inst);
         let r = (dc.createRegionSequence.expect("createRegionSequence"))(
             dc_ref_of(inst),
@@ -1226,7 +1249,8 @@ unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &st
     } else {
         Some(CString::new(name).unwrap())
     };
-    let props = sequence_props(name.as_ref(), j as i32);
+    let colour = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
     let dc = iface_of(inst);
     // a host changes its model inside an edit cycle
     if let Some(f) = dc.beginEditing {
@@ -1241,6 +1265,53 @@ unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &st
         "{{\"event\":\"host_sequence_renamed\",\"index\":{j},\"name\":{:?}}}",
         name.map(|n| n.to_string_lossy().into_owned())
     );
+}
+
+/// #725: the colour of the DAW track `j` changes (`updateRegionSequenceProperties`; the name and the order stay).
+unsafe fn recolour_sequence(inst: Inst, state: *mut HostState, j: usize, colour: [f32; 3]) {
+    let r = ensure_sequence(inst, state, j);
+    {
+        let mut t = SEQ_COLOURS.lock().unwrap();
+        if t.len() <= j {
+            t.resize(j + 1, None);
+        }
+        t[j] = Some(colour);
+    }
+    let name = name_of_arg(&SEQ_NAMES, j);
+    let c = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), j as i32, c.as_ref());
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updateRegionSequenceProperties
+        .expect("updateRegionSequenceProperties"))(dc_ref_of(inst), r, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_sequence_recoloured\",\"index\":{j},\"colour\":{colour:?}}}");
+}
+
+/// #725: the playback region `i` gets a new name (`updatePlaybackRegionProperties`, the times stay).
+unsafe fn rename_region(inst: Inst, state: *mut HostState, i: usize, name: &str) {
+    let st = &mut *state;
+    let (Some(reg), Some(meta)) = (st.regions.get(i).copied(), st.region_meta.get_mut(i)) else {
+        eprintln!("--rename-region {i}: no such region");
+        return;
+    };
+    meta.name = Some(CString::new(name).unwrap());
+    let (a, d, p) = meta.times;
+    let props = playback_props_for(&*state, i, a, d, p);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), reg, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_region_renamed\",\"region\":{i},\"name\":{name:?}}}");
 }
 
 /// M1d1 (mode `leftovers`): the host replaces the samples of source `k` (the same length and rate, other content) and tells the plugin
@@ -1984,6 +2055,10 @@ fn main() {
         .filter_map(|v| v.parse().ok())
         .collect();
     *REGION_NAMES.lock().unwrap() = args_list(&rest, "--region-names");
+    *SEQ_COLOURS.lock().unwrap() = args_list(&rest, "--seq-colours")
+        .iter()
+        .map(|v| parse_colour(v))
+        .collect();
     *RENAMES_AFTER_RESTORE.lock().unwrap() = args_list(&rest, "--rename-seq")
         .iter()
         .filter_map(|v| {
@@ -2032,6 +2107,7 @@ fn main() {
     if let Some(w) = args_value(&rest, "--wait").and_then(|v| v.parse::<u64>().ok()) {
         WAIT_SECS.store(w, Ordering::SeqCst);
     }
+    WAIT_EDIT.store(rest.iter().any(|a| a == "--wait-edit"), Ordering::SeqCst);
     let mut files = args_list(&rest, "--files");
     if files.is_empty() {
         files = args_value(&rest, "--file").into_iter().collect();
@@ -3122,6 +3198,19 @@ fn run_store(bundle: &str, files: &[String], archive: Option<String>, old_call: 
     let rc = with_document(bundle, files, &full_regions, Vec::new(), &|inst, state, pairs| unsafe {
         analyse(inst, pairs)?;
         print_notes(inst, state, pairs);
+        if WAIT_EDIT.load(Ordering::SeqCst) {
+            // #732: the hand edit runs after the round ends, on the plugin's own thread; wait on its rows (an event), as `restore-live` does, then let the sync settle
+            let t0 = Instant::now();
+            while (!report_has_row("hand_edit") || !report_has_row("page_sync"))
+                && t0.elapsed() < Duration::from_secs(WAIT_SECS.load(Ordering::SeqCst))
+            {
+                pump_for(inst, 50);
+            }
+            if !report_has_row("hand_edit") || !report_has_row("page_sync") {
+                return Err("the hand edit did not reach the document in time".into());
+            }
+            pump(inst); // the rows are the events; one more pump hands the host the updates of the sync
+        }
         // one writer; the plugin writes its state blob through the archive controller
         let dc = iface_of(inst);
         let dc_ref = dc_ref_of(inst);

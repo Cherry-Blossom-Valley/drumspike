@@ -248,7 +248,13 @@ pub struct Backend {
     /// M1c2: the file of the document that lists the folders the user chose in the sheet (`deliver::FOLDERS_FILE` in the
     /// folder of the document); `None` for an editor with no document.
     pub export_folders: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    /// #740: the audition of a hit window `(track, start, end, gain)` (source seconds): the length of the preview in seconds,
+    /// or the reason there is none (`DocShared::start_audition`).
+    pub audition: AuditionFn,
 }
+
+/// The audition request of the page (#740).
+pub type AuditionFn = Arc<dyn Fn(&str, f64, f64, f32) -> Result<f64, &'static str> + Send + Sync>;
 
 /// The source indexes of a track and their longest length in seconds.
 pub type TrackInfoFn = Arc<dyn Fn(&str) -> (Vec<usize>, f64) + Send + Sync>;
@@ -718,7 +724,7 @@ fn poll_channel(sh: &Arc<Shared>, id: &str, total: std::time::Duration) -> Vec<V
 
 /// The commands that `call::run` leaves to the desktop shell (`SHELL_ONLY` of
 /// `crates/app/src/call.rs`), plus the one command of the drag plugin. Each has an answer.
-const SHELL_COMMANDS: [&str; 50] = [
+const SHELL_COMMANDS: [&str; 51] = [
     "plugin_report",
     "plugin_defaults_get",
     "plugin_defaults_save_role",
@@ -741,6 +747,7 @@ const SHELL_COMMANDS: [&str; 50] = [
     "plugin_host_play",
     "plugin_host_stop",
     "plugin_host_locate",
+    "plugin_host_audition",
     "window_call_next",
     "window_call_result",
     "about_info",
@@ -1155,6 +1162,7 @@ fn shell_command(sh: &Arc<Shared>, cmd: &str, args: &Value) -> Option<Answer> {
         "plugin_host_play" => host_request(sh, crate::playback::Kind::Play, args),
         "plugin_host_stop" => host_request(sh, crate::playback::Kind::Stop, args),
         "plugin_host_locate" => host_request(sh, crate::playback::Kind::Locate, args),
+        "plugin_host_audition" => audition_command(sh, args),
         "plugin_report" => {
             session().log(json!({"event": "page_shell_report", "what": args}).to_string());
             session().write_out();
@@ -1227,6 +1235,42 @@ Until then NOTICE of the repository and the licence table in plugins/ara/README.
         ),
         _ => return None,
     })
+}
+
+/// #740: the page asks to hear a hit window of a track (`{track, start, end, gain?}`, source seconds) or to end the preview
+/// (`{stop: true}`), or asks whether one sounds (`{state: true}`, answer `{active, frames}`). The answer is `{played, reason, seconds}`: the plugin mixes the preview into its output only while the
+/// host does not play (the DAW plays the audio then). Every request writes one row `audition` for the check.
+fn audition_command(sh: &Arc<Shared>, args: &Value) -> Answer {
+    if args.get("stop").and_then(Value::as_bool).unwrap_or(false) {
+        crate::render::preview().stop();
+        return Answer::json(200, &json!({"played": false, "reason": "stopped", "seconds": 0.0}));
+    }
+    if args.get("state").and_then(Value::as_bool).unwrap_or(false) {
+        // whether a preview sounds or waits for its instance (the check waits for its end on this, never on a time)
+        let pv = crate::render::preview_if_made();
+        return Answer::json(
+            200,
+            &json!({"active": pv.is_some_and(|p| p.is_active()), "frames": pv.map_or(0, |p| p.played())}),
+        );
+    }
+    let track = args.get("track").and_then(Value::as_str).unwrap_or("");
+    let (start, end) = (
+        args.get("start").and_then(Value::as_f64).unwrap_or(f64::NAN),
+        args.get("end").and_then(Value::as_f64).unwrap_or(f64::NAN),
+    );
+    let gain = args.get("gain").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 2.0) as f32;
+    let r = (sh.backend.audition)(track, start, end, gain);
+    let (played, reason, seconds) = match r {
+        Ok(s) => (true, "playing", s),
+        Err(why) => (false, why, 0.0),
+    };
+    session().log(
+        json!({"event": "audition", "editor": sh.n, "track": track, "start": start, "end": end, "played": played,
+            "reason": reason, "seconds": seconds, "daw_plays": crate::transport::daw_plays()})
+        .to_string(),
+    );
+    session().write_out();
+    Answer::json(200, &json!({"played": played, "reason": reason, "seconds": seconds}))
 }
 
 /// #644: the answer of `plugin_host_tempo`. `map` is the tempo map of the host in song seconds (the page draws bars and beats
@@ -1641,6 +1685,12 @@ fn host_offer(sh: &Arc<Shared>) -> Answer {
 /// `{ok, reason, song_s, confirm_ms}`.
 fn host_request(sh: &Arc<Shared>, kind: crate::playback::Kind, args: &Value) -> Answer {
     use crate::playback::{plan, Fault, HostAt, Plan};
+    if kind == crate::playback::Kind::Play {
+        // #740: the DAW plays the audio now: a preview that still sounds ends (the audio thread ends it too)
+        if let Some(pv) = crate::render::preview_if_made() {
+            pv.stop();
+        }
+    }
     let fault = Fault::read();
     let offer = (sh.backend.playback_offer)();
     // M1b8: the page shows song time: its time IS the song position, whatever track it has selected
@@ -2490,6 +2540,7 @@ fn backend_of(plugin: &Plugin) -> Backend {
                 states: Arc::new(|| crate::firstopen::States::default().to_json(0, "unbound")),
                 retry: Arc::new(|_| json!({"ok": false, "started": [], "refused": []})),
                 export_folders: Arc::new(|| None),
+                audition: Arc::new(|_, _, _, _| Err("no-source")),
             }
         }
     }
@@ -2776,6 +2827,7 @@ mod tests {
             "plugin_host_play",
             "plugin_host_stop",
             "plugin_host_locate",
+            "plugin_host_audition",
             "selftest_clock",
             "selftest_menu",
         ] {
@@ -2825,6 +2877,7 @@ mod tests {
                     "plugin_host_play",
                     "plugin_host_stop",
                     "plugin_host_locate",
+                    "plugin_host_audition",
                     "plugin_pick_folder",
                     "plugin_host_tempo",
                     "plugin_defaults_get",

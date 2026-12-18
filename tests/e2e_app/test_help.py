@@ -89,7 +89,7 @@ def test_the_shortcuts_section_lists_every_keymap_row_and_follows_the_preset(app
         return app.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#keymapTable tr[data-cmd]')]
             .map(r => [r.dataset.cmd, r.children[0].textContent]))""")
     got = rows()
-    want = app.evaluate("() => Object.fromEntries(DSKeys.COMMANDS.map(c => [c.id, true]))")
+    want = app.evaluate("() => Object.fromEntries(DSKeys.COMMANDS.filter(c => !c.host_only).map(c => [c.id, true]))")   # #724: a host_only row is in the help of host mode only
     assert set(got) == set(want), set(want) ^ set(got)   # one row per keymap row
     before = got
     # switch the preset and re-open: the shown keys change with it

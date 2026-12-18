@@ -46,6 +46,7 @@ body {
 body:not(.host) .zoomBtns { display: none; }   /* #688: the Zoom select is the one zoom control of the standalone page; the buttons are for host mode, where #689 hides the select */
 .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px;
+  font-family: inherit; line-height: 14px;   /* #730: the page font stack, not the UA form-control font; a fixed line box, so the row height does not depend on the host's font metrics */
   transition: box-shadow .3s, border-color .3s; }
 @keyframes btnflash { 0% { box-shadow: 0 0 0 4px rgba(77,163,255,0.55); border-color: var(--accent); } 100% { box-shadow: 0 0 0 0 rgba(77,163,255,0); } }
 .btn.flash { animation: btnflash .45s ease-out; }
@@ -148,6 +149,7 @@ canvas.mxCan { width: 240px; height: 40px; display: block; border-radius: 3px; }
 .tstrip { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
 .tname { font-weight: 600; font-size: 12px; line-height: 16px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
 .tname .tnm { overflow: hidden; text-overflow: ellipsis; }
+.tname .dawColour { flex: none; width: 8px; height: 8px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .25); }   /* #725: the DAW track colour (host mode only) */
 /* 0.9.3: the role icon of the track header (inline SVG, no image files, no external fonts).
    #9: an instrument drawing right-aligned in the header's free area, sized with the track
    height (--tart-size, set in setTrackHeight); hidden at Small. A role change swaps it
@@ -181,6 +183,12 @@ canvas.lane.vel.onStalk { cursor: pointer; }
    the lane's scale text. */
 .velWrap { position: relative; }
 .velLabel { position: absolute; left: 4px; top: 5px; font: 10px sans-serif; color: rgba(138,147,163,0.9); pointer-events: auto; }
+/* #723: the name tag of a clip in the wave lane of a DAW row. A DOM span (like the velocity label), not canvas text: a
+   long name is cut with an ellipsis and the full name is its title. The layer never takes a click (pointer-events: none);
+   only the tags do, so the lane keeps its gestures. */
+.clipTags { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.clipTags .clipTag { position: absolute; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: 9px sans-serif; line-height: 12px; color: var(--dim); background: var(--well); padding: 0 2px; pointer-events: auto; }
 /* P4-40b: the lane cursor says what a click does. Select: the arrow over a hit (ew-resize: it drags), crosshair on the lane; Option: a plus (add);
    Option+Shift over a hit: an eraser cross (delete). The classes come from app.js (curApply). */
 canvas.spike.onHit { cursor: ew-resize; }
@@ -397,7 +405,9 @@ body.host.hostLow .empty-state.hostEmpty { padding: 12px 24px; }
 #esRecentClear[hidden] { display: none; }
 
 /* P3-14e: icon toggles, the zoom dropdown, the track header context menu */
-.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; }
+.zoomSel { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; font-size: 11px; font-family: inherit; line-height: 14px; }
+/* #735: every button and the Zoom select of the top bar have one height. #730 had pinned the five glyph buttons to 27 to 32 px (the heights the macOS page happened to have), which left the row uneven. */
+#topbar .btn, #topbar .zoomSel { box-sizing: border-box; height: 28px; padding-top: 0; padding-bottom: 0; }
 .btn.tgl { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .btn.tgl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .btn.tgl:has(input:checked), .btn.tgl.on { background: var(--accent); color: var(--on-fill); border-color: var(--accent); }
@@ -639,7 +649,7 @@ body.host .track.hostHidden, body.host .track.hostMerged { display: none; }   /*
 /* #673: the one handle of the top bar: grip, the name of the chosen kind, a state dot; the chevron button is joined to it and opens the menu of the kinds. */
 .dlvBar { display: inline-flex; align-items: center; margin-left: 6px; }
 .dlvBar .dlvTop { align-items: center; gap: 6px; max-width: none; border-radius: 4px 0 0 4px; }
-body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px; min-height: 26px; box-sizing: border-box; }
+body.host .dlvBar .dlvTop { padding: 4px 8px; font-size: 12px; line-height: 14px; min-height: 28px; box-sizing: border-box; }
 .dlvTop .dlvG { display: block; width: 8px; height: 12px; color: var(--dim); }
 .dlvTop .dlvG svg { display: block; width: 100%; height: 100%; }
 .dlvTop .dlvL { font-weight: 600; color: var(--text); }

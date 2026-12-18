@@ -205,7 +205,7 @@ def test_every_absent_group_calls_no_command_through_its_controls_and_keys(host_
               f"{n_keys} keys pressed, {n_menus} menu ids")
     assert len(groups) > 0 and n_controls > 0 and n_keys > 0 and n_menus > 0
     # Gate 4: a flow that the page still has says what the host owns
-    flows = {"audio": "audition(false)", "process": "DSShell.quitFlow()", "files": "exportAgain()",
+    flows = {"audio": "toggleClick()", "process": "DSShell.quitFlow()", "files": "exportAgain()",
              "agent": "toggleTraining()", "tracks": "removeTrack(S.order[0])"}
     for g in groups:
         text = host_app.evaluate("async f => { setMsg(''); await eval(f); return document.querySelector('#stMsg').textContent; }",
@@ -638,7 +638,8 @@ def test_a_boot_error_does_not_stop_the_analysis_watch(page, warm_page):
 
 
 def test_tab_steps_silently_with_audition_on_tab_saved_in_host_mode(host_app, make_project):
-    """S3: a saved ui.auditionTab true must not make a Tab step call audition (which says "the host plays the audio")."""
+    """S3 (#740): a saved ui.auditionTab true makes a Tab step audition through the plugin, never through the app's own transport (the bridge
+    has no host: the audition answers "not played" and no transport_ command runs)."""
     analyzed(host_app, make_project(tracks=FOUR, seconds=6.0))
     host_app.evaluate("() => { SETTINGS().ui.auditionTab = true; setMsg(''); }")
     n0 = len(host_app.invokes)
@@ -661,3 +662,98 @@ def test_the_window_growing_keeps_what_the_user_did_while_it_was_low(host_app, m
     host_app.set_viewport_size({"width": 1600, "height": 1000})
     host_app.wait_for_function("() => !document.body.classList.contains('hostLow')")
     assert host_app.evaluate("() => [S.inspector, S.overviewOn, S.trackHeight]") == [False, True, "medium"]   # inspector stays closed; the others come back
+
+
+# #723: the clips of a DAW row show their borders and their name in the lane. The payload here carries region names,
+# which plugins/ara/src/rows.rs does not send yet (the delivery note says so): the page draws the tag when the
+# payload has one and the borders alone when it has none.
+LONG_CLIP = "Chorus take 12 comp region with a very long name so that the name tag of the clip is cut with an ellipsis and the tooltip keeps the whole name"
+TINY_CLIP = { "src": "Snare Top", "a": 1.0, "b": 1.05, "s": 11.9, "k": 1.0, "name": "tiny" }   # narrower than the tag: the tag hides
+
+
+def named_rows(gen=1):
+    """Drums: the long-name clip of Kick In at song 0, Fill (Snare Top) at song 10 and a tiny clip at 11.9; Toms has no name."""
+    a, b, c, d = [n for n, *_ in FOUR]
+    return {"gen": gen, "song_end": 12.0, "gone": [], "rows": [
+        {"id": "q1", "name": "Drums", "srcs": [a, b], "clips": [
+            {"src": a, "a": 0.0, "b": 3.0, "s": 0.0, "k": 1.0, "name": LONG_CLIP},
+            {"src": b, "a": 1.0, "b": 3.0, "s": 10.0, "k": 1.0, "name": "Fill"}, dict(TINY_CLIP)]},
+        {"id": "q2", "name": "Toms", "srcs": [c], "clips": [{"src": c, "a": 0.0, "b": 3.0, "s": 4.0, "k": 1.0}]},
+        {"id": "s3", "name": d, "srcs": [d], "clips": [{"src": d, "a": 0.0, "b": 6.0, "s": 0.0, "k": 1.0}]}]}
+
+
+def test_host_a_row_shows_the_daw_track_colour_as_a_small_mark_and_a_new_colour_reaches_the_open_page(host_app, make_project):
+    """#725: the colour of the DAW track is a small mark in the header of its row (no text, the role strip stays); a new colour of the
+    payload (the plugin sends one when the DAW changes it) repaints it, a payload with none removes it; the page with no host colour looks as before."""
+    host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
+    a, b, c, d = [n for n, *_ in FOUR]
+    rows = named_rows()
+    mark = """() => Object.fromEntries([...document.querySelectorAll('#lanesScroll .track:not(.hostMerged)')].map(r => {
+      const m = r.querySelector('.tname .dawColour'), s = r.querySelector('.tstrip');
+      return [r.dataset.name, m ? { bg: getComputedStyle(m).backgroundColor, text: m.textContent, w: m.offsetWidth, h: m.offsetHeight, strip: getComputedStyle(s).backgroundColor } : null]; }))"""
+    before = host_app.evaluate(mark)
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a] is None, "no colour in the payload: no mark"
+    strip = host_app.evaluate(mark)  # the role colours, to compare after the marks
+    rows["rows"][0]["colour"] = "#e8553d"
+    rows["rows"][1]["colour"] = "#3d8be8"
+    rows["gen"] = 2
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    got = host_app.evaluate(mark)
+    assert got[a]["bg"] == "rgb(232, 85, 61)" and got[c]["bg"] == "rgb(61, 139, 232)", got
+    assert got[a]["text"] == "" and (got[a]["w"], got[a]["h"]) == (8, 8), "a small mark with no text"
+    assert got[d] is None, "a row with no colour has no mark"
+    assert host_app.evaluate("() => document.querySelectorAll('.tname .dawColour').length") == 2
+    # the DAW changes the colour: the same page, the next payload
+    rows["rows"][0]["colour"] = "#10c040"
+    rows["gen"] = 3
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a]["bg"] == "rgb(16, 192, 64)"
+    assert host_app.evaluate("() => document.querySelectorAll('.tname .dawColour').length") == 2, "the mark is changed, not added again"
+    # the DAW takes the colour away
+    del rows["rows"][0]["colour"]
+    rows["gen"] = 4
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a] is None
+    # a payload colour that is not #rrggbb is no colour
+    rows["rows"][0]["colour"] = "red"
+    rows["gen"] = 5
+    host_app.evaluate("p => { HT.take(p); }", rows)
+    assert host_app.evaluate(mark)[a] is None
+    # the mode off: no mark anywhere, and the standalone rows (no host colour) are what they were
+    host_app.evaluate("() => { HT.rows = []; HT.gen = 0; HT.rebuild(); HT.paint(); }")
+    assert host_app.evaluate("() => document.querySelectorAll('.tname .dawColour').length") == 0
+    assert before == host_app.evaluate(mark), "the rows look as before the host gave rows"
+    assert strip is not None
+
+
+def border_at(page, row, song_t):
+    """True when the spike lane of the row has a line of the clip colour at the song time (the alpha of a pixel of the column)."""
+    return page.evaluate("""([n, t]) => {
+      const c = document.querySelector(`.track[data-name="${CSS.escape(n)}"] canvas.spike`), dpr = GEO.dpr, W = laneWidth();
+      const x = Math.round(tToX(t, W) * dpr), d = c.getContext('2d').getImageData(Math.max(0, Math.min(c.width - 1, x)), Math.floor(c.height * 0.6), 1, 1).data;
+      return d[3] > 100; }""", [row, song_t])
+
+
+def test_host_clips_show_their_borders_and_name_tags_in_the_lane(host_app, make_project):
+    host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
+    host_app.evaluate("p => { HT.take(p); }", named_rows())
+    host_app.evaluate("() => setView(0, 12)")
+    host_app.wait_for_function("() => !FR.raf && FR.flags === 0")
+    a, b, c, d = [n for n, *_ in FOUR]
+    # the two borders of every clip: the start and the end of the Kick In clip (song 0 to 3), the Fill clip (10, its end 12 is the edge of the view) and the Toms clip (4 to 7)
+    for row, t in [(a, 0.0), (a, 3.0), (a, 10.0), (c, 4.0), (c, 7.0)]:
+        assert border_at(host_app, row, t), f"no clip border at song {t} in {row}"
+    assert not border_at(host_app, a, 3.5), "a line between the clips of the row"
+    # the name tags: the full name as the title, a long name cut with an ellipsis, no tag on a clip without a name or a narrow one
+    st = host_app.evaluate(f"""() => {{
+      const tags = row => [...document.querySelector(`.track[data-name="${{CSS.escape(row)}}"]`).querySelectorAll('.clipTag')]
+        .map(e => ({{ text: e.textContent, title: e.title, cut: e.scrollWidth > e.clientWidth, shown: e.offsetHeight > 0 }}));
+      return {{ drums: tags({a!r}), toms: tags({c!r}) }}; }}""")
+    assert st["drums"] == [{"text": LONG_CLIP, "title": LONG_CLIP, "cut": True, "shown": True},
+                           {"text": "Fill", "title": "Fill", "cut": False, "shown": True}], st
+    assert st["toms"] == [], "a clip without a name shows the borders only"
+    # with the mode off the lanes stay as they were: no layer, no border
+    host_app.evaluate("() => { HT.rows = []; HT.gen = 0; HT.rebuild(); HT.paint(); setView(0, 12); }")
+    host_app.wait_for_function("() => !FR.raf && FR.flags === 0")
+    assert host_app.evaluate("() => !document.querySelector('.clipTags') && !HT.on()")

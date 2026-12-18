@@ -58,6 +58,7 @@ function hostMenuHidden(id) {
    audit never see them; the panel adds them at the end of the group. */
 const HM_EXTRA = [{ id: "host_load_preset", group: "Track", title: "Load Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openLoad() },   /* #577: the presets of the plugin (an action, no check mark) */
   { id: "host_save_preset", group: "Track", title: "Save Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openSave() },
+  { id: "host_zoom_selection", group: "View", sub: "Waveform Zoom", title: "Zoom to DAW Selection", action: true, keyOf: "host_zoom_selection", enabled: () => !!S.sid, run: () => DSHostSel.zoom() },   /* #724: the key is the row host_zoom_selection of the table; the item is never greyed for a missing range, the status line says why */
   { id: "host_follow_selection", group: "View", title: "Follow the DAW Selection", checked: () => DSHostSel.follows(), run: () => DSHostSel.setFollow(!DSHostSel.follows()) }];
 
 /* The entries of the panel: [{name, items: [{id, title, keys, check, checked, enabled, sub, arg}]}], one group per menu of the
@@ -131,6 +132,12 @@ function hmFold(name) {
   return [row, body];
 }
 
+/* #724: the key of a host-only item is read from its row of the table (the preset of the moment), never typed in this file. */
+function hmExtraKey(x) {
+  const c = x.keyOf && DSKeys.COMMANDS.find(r => r.id === x.keyOf), k = c && DSKeys.keysOf(c, DSKeys.preset)[0];
+  return k ? DSKeys.display(k) : "";
+}
+
 function hmRender(groupName) {   // level 0: the menus (a menu of one item is that item); level 1: the items of one menu, a sub-group as a fold
   const p = HM.panel, groups = hostMenuModel();
   p.textContent = "";
@@ -151,14 +158,15 @@ function hmRender(groupName) {   // level 0: the menus (a menu of one item is th
   back.onclick = () => { hmRender(null); hmFocus(p.querySelector(`[data-group="${CSS.escape(groupName)}"]`)); };
   p.appendChild(back);
   /* #562: the host-only items come first in the group, so the last item of a group stays the last item of the table */
-  for (const x of HM_EXTRA.filter(e => e.group === groupName)) {
-    const b = hmEl("button", "hmItem", ""); b.type = "button"; b.tabIndex = -1; b.setAttribute("role", x.action ? "menuitem" : "menuitemcheckbox"); b.dataset.host = x.id;
+  const extraBtn = x => {
+    const b = hmEl("button", "hmItem" + (x.sub ? " hmSub" : ""), ""); b.type = "button"; b.tabIndex = -1; b.setAttribute("role", x.action ? "menuitem" : "menuitemcheckbox"); b.dataset.host = x.id;
     if (!x.action) b.setAttribute("aria-checked", String(x.checked()));
     if (x.enabled && !x.enabled()) b.setAttribute("aria-disabled", "true");
-    b.appendChild(hmEl("span", "hmMark", !x.action && x.checked() ? "✓" : "")); b.appendChild(hmEl("span", "hmTitle", x.title)); b.appendChild(hmEl("span", "hmKeys", ""));
+    b.appendChild(hmEl("span", "hmMark", !x.action && x.checked() ? "✓" : "")); b.appendChild(hmEl("span", "hmTitle", x.title)); b.appendChild(hmEl("span", "hmKeys", hmExtraKey(x)));
     b.onclick = () => { if (x.enabled && !x.enabled()) return; hostMenuClose(true); x.run(); };
-    p.appendChild(b);
-  }
+    return b;
+  };
+  for (const x of HM_EXTRA.filter(e => e.group === groupName && !e.sub)) p.appendChild(extraBtn(x));
   let sub, body, afterSub = false;
   for (const it of g ? g.items : []) {
     if (it.sub !== sub) {
@@ -168,6 +176,11 @@ function hmRender(groupName) {   // level 0: the menus (a menu of one item is th
     const b = hmItemBtn(it, it.sub ? "hmSub" : afterSub ? "hmApart" : "");   // the first row after a sub-group stands apart: it is not a member of it
     if (!it.sub) afterSub = false;
     (body || p).appendChild(b);
+  }
+  /* #724: a host-only item with `sub` is the first row of that fold (the View level stays short: no menu is over 1.5 panel heights) */
+  for (const x of HM_EXTRA.filter(e => e.group === groupName && e.sub)) {
+    const fold = p.querySelector(`.hmFold[data-sub="${CSS.escape(x.sub)}"]`);
+    if (fold) fold.nextElementSibling.prepend(extraBtn(x));
   }
 }
 
