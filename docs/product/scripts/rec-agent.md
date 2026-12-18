@@ -27,7 +27,7 @@ hand-placed kick hit 3 (2.4997 s) stays where it is and the report line names it
 the track's clear hits put it 3 samples later) and its reason is on screen. The move scene
 zooms to 10 ms (px_per_sample well over 2) and holds 2 s on each side of the move; the before
 and after pictures share the window, and the frame diff must change pixels only in the two
-marker columns. The Settings scene opens the Agent category first and rewrites the two texts
+marker columns. The Settings scene opens the Detector plug-ins category first and rewrites the two texts
 the app prints with host paths (the install target and the `claude mcp add` line's binary)
 into their neutral forms with `show_text`, immediately after the app writes them.
 
@@ -52,7 +52,7 @@ hit before it touches one. You watch all of it in the window.
 
 > Caption: the set up: install the skill, run the one mcp line. The Settings sheet shows the Agent fine-tune skill row: the Install click turns the status to installed, and the Copy click answers copied on the status line.
 
-Once, you set it up. In Settings, open the Agent category. In the fine-tune skill row, press
+Once, you set it up. In Settings, open the Detector plug-ins category. In the fine-tune skill row, press
 Install, and the skill is copied next to your Claude skills. Under it is the one line that
 tells Claude Code how to reach Drum Spike; press Copy, paste it into a terminal, run it once.
 That is the whole set up.

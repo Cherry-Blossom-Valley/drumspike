@@ -12,30 +12,30 @@
   <button id="inspectorBtn" class="btn icon tgl" aria-pressed="false" title="View &gt; Show Inspector (Option+I): show or hide the Inspector"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><rect x="0.75" y="0.75" width="14.5" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="1.5" y="1.5" width="4.5" height="11" fill="currentColor"/></svg></button>
   <div class="logo"><img id="brandIcon" class="brandIcon" src="/brand/drumspike-icon.svg" alt="Drum Spike" width="30" height="30" draggable="false"> <span id="dirtyDot" class="dirtyDot hidden" title="unsaved changes">●</span></div>
   <div class="sep"></div>
-  <button id="addTracksBtn" class="btn icon" title="File &gt; Add Tracks… (Shift+Cmd+I): pick audio files and add them as tracks">⬆</button>
+  <button id="addTracksBtn" class="btn icon" title="File &gt; Add Tracks… (Shift+Cmd+I): pick audio files and add them as tracks" aria-label="Add tracks"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M8 12V3M4.2 6.6L8 2.8l3.8 3.8M2 12.5h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="analyzeAllBtn" class="btn icon" title="Hits &gt; Analyze All: detect the hits of every track"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M1 8.5h2l1.5-4 2 7 2-5.5 1.5 2.5H15" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="1.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="1.5" r="1.2" fill="currentColor"/></svg></button>
-  <button id="exportAllBtn" class="btn icon" title="File &gt; Export… (Cmd+E): choose what to export (MIDI, spike WAV) and where">⬇</button>
+  <button id="exportAllBtn" class="btn icon" title="File &gt; Export… (Cmd+E): choose what to export (MIDI, spike WAV) and where" aria-label="Export"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M8 2v9M4.2 7.4L8 11.2l3.8-3.8M2 13h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="sep"></div>
   <div class="tgroup zoomBtns" title="Zoom around the playhead (View menu; Cmd+] and Cmd+[, also T and R, + and -)">
     <button class="btn icon zBtn" data-z="out" title="Zoom out around playhead (-)">−</button>
     <button class="btn icon zBtn" data-z="in" title="Zoom in around playhead (+)">＋</button>
   </div>
-  <select id="zoomSel" class="zoomSel" title="View &gt; Zoom Presets (keys 1 to 6): the span of the view, centred on the playhead. Zoom around the playhead: Cmd+] and Cmd+[, also + and -.">
-    <option value="" selected>Zoom</option>
+  <span class="zoomWrap"><span class="zoomIcon"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><circle cx="6.5" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.6 9.1L13.5 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><select id="zoomSel" class="zoomSel" aria-label="Zoom" title="View &gt; Zoom Presets (keys 1 to 6): the span of the view, centred on the playhead. Zoom around the playhead: Cmd+] and Cmd+[, also + and -.">
+    <option value="" selected></option>
     <option value="full">Full</option>
     <option value="30">30 s</option>
     <option value="5">5 s</option>
     <option value="0.5">500 ms</option>
     <option value="0.05">50 ms</option>
     <option value="0.005">5 ms</option>
-  </select>
+  </select></span>
   <span id="ampLbl" class="ampLbl hidden" title="View &gt; Waveform Zoom (Option+Cmd+] and [): the amplitude zoom of the wave lanes. Control+Option+Cmd+[ or Option+A: back to 1x">Amp 1x</span>
-  <label class="btn icon tgl" id="snapTgl" title="Hits &gt; Snap Playhead to Hits (J): a click near a hit puts the playhead exactly on it (10 px or 30 ms)">
-    <input type="checkbox" id="snapChk" checked><span aria-hidden="true">🧲</span>
+  <label class="btn icon tgl" id="snapTgl" aria-label="Snap playhead to hits" title="Hits &gt; Snap Playhead to Hits (J): a click near a hit puts the playhead exactly on it (10 px or 30 ms)">
+    <input type="checkbox" id="snapChk" checked><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M3 12V7a5 5 0 0 1 10 0v5M3 9.5h3M10 9.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </label>
-  <button id="followBtn" class="btn icon tgl" data-mode="smooth" title="Transport &gt; Follow Playhead (F turns it on and off). A click cycles: smooth (the timeline glides, the playhead stays at 25 %), page (a new page at the edge), off.">⇢</button>
+  <button id="followBtn" class="btn icon tgl" data-mode="smooth" title="Transport &gt; Follow Playhead (F turns it on and off). A click cycles: smooth, page, off." aria-label="follow playhead: smooth"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h10M8.5 3.5L12 7l-3.5 3.5"/></g></svg></button>
   <div class="sep"></div>
-  <button id="clickBtn" class="btn icon" title="Transport &gt; Metronome Click (C): a beep on every hit of the audible tracks (pitch per role in Drum Spike &gt; Settings)">🎵</button>
+  <button id="clickBtn" class="btn icon" title="Transport &gt; Metronome Click (C): a beep on every hit of the audible tracks (pitch per role in Drum Spike &gt; Settings)" aria-label="Metronome click"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M5.5 12.5l1.2-10h2.6l1.2 10zM8 8.5l3-4.8M4.5 12.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="auditionTabBtn" class="btn icon tgl" aria-pressed="false" title="Transport &gt; Audition on Tab (U turns it on and off): Tab plays the hit it steps to (Settings &gt; Audition on Tab)"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M4.6 5.4C4.6 2.6 6.9 1.1 9.3 1.6c2.4.5 3.8 2.4 3.3 4.8-.3 1.4-1.4 2.3-2.4 3.3-.8.8-1.3 1.6-1.3 2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M7.2 5.2c.1-1 1-1.6 1.9-1.2.9.4 1.2 1.4.8 2.2-.3.6-.8.8-1.2 1.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
   <div class="transport">
     <button id="playBtn" class="btn icon" title="Transport &gt; Play/Stop (Space)">▶</button>
@@ -54,7 +54,7 @@
       </div>
     </div>
   </div>
-  <button id="feedbackBtn" class="btn" title="Send Feedback (#164): report a bug, an improvement or anything else to the Cherry Blossom Valley feedback gateway. The preview shows exactly what is sent; counts only, never a path.">Feedback</button>
+  <button id="feedbackBtn" class="btn icon" aria-label="Send feedback" title="Send Feedback: report a bug or an idea. The preview shows exactly what is sent."><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M2 2.5h12v7.5H8.5L5 12.8V10H2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 </header>
 
 <div id="overviewWrap">
@@ -66,75 +66,68 @@
     <div class="setHead"><h3>Settings</h3></div>
     <div class="setBody">
       <div class="setCats" id="setCats" role="tablist" aria-label="Settings categories">
-        <button type="button" class="setCatBtn" id="setCat-audio" data-cat="audio" role="tab">Audio</button>
+        <button type="button" class="setCatBtn" id="setCat-sound" data-cat="sound" role="tab">Sound</button>
         <button type="button" class="setCatBtn" id="setCat-keyboard" data-cat="keyboard" role="tab">Keyboard</button>
         <button type="button" class="setCatBtn" id="setCat-view" data-cat="view" role="tab">View</button>
-        <button type="button" class="setCatBtn" id="setCat-audition" data-cat="audition" role="tab">Audition and click</button>
-        <button type="button" class="setCatBtn" id="setCat-pitches" data-cat="pitches" role="tab">Pitches</button>
-        <button type="button" class="setCatBtn" id="setCat-plugins" data-cat="plugins" role="tab">Detector plug-ins</button>
-        <button type="button" class="setCatBtn" id="setCat-agent" data-cat="agent" role="tab">Agent</button>
+        <button type="button" class="setCatBtn" id="setCat-plugins" data-cat="plugins" role="tab">Detector plug-ins<span id="setCatAgentSfx"> and agent</span></button>
       </div>
       <div class="setPage" id="setPage">
-        <div class="setCat" id="setAudio" data-cat="audio">
-          <div class="ptitle">Audio output</div>
-          <div class="prow">
-            <label for="setOutput">Output device</label>
-            <div class="pctl pctlWide"><select id="setOutput" title="Where Drum Spike plays. System default follows the macOS Sound setting."></select></div>
+        <div class="setCat" id="setSound" data-cat="sound">
+          <div id="setAudio">
+            <div class="ptitle">Audio output</div>
+            <div class="prow">
+              <label for="setOutput">Output device</label>
+              <div class="pctl pctlWide"><select id="setOutput" title="Where Drum Spike plays. System default follows the macOS Sound setting."></select></div>
+            </div>
+            <div class="phint hidden" id="setOutputNow"></div>
+            <div class="setWarnSlot"><div class="phint setWarn hidden" id="setOutputNote"></div></div>
           </div>
-          <div class="phint" id="setOutputNow"></div>
-          <div class="setWarnSlot"><div class="phint setWarn hidden" id="setOutputNote"></div></div>
+          <div id="setAudition">
+            <div class="ptitle">Metronome click</div>
+            <div class="prow">
+              <label for="setClickVol" title="Plays a short beep on every hit of audible tracks during playback. The pitch is set per role below, so you can hear which lane plays.">Click volume</label>
+              <div class="pctl pctlWide"><input type="range" id="setClickVol" min="0" max="100" value="22"></div>
+            </div>
+          </div>
+          <div id="setPitchCat">
+            <div class="ptitle">Click pitches (Hz)</div>
+            <div id="setPitches"></div>
+          </div>
         </div>
         <div class="setCat" id="setKeys" data-cat="keyboard">
           <div class="ptitle">Keys</div>
           <div class="prow">
-            <label for="setKeyPreset">Key preset</label>
+            <label for="setKeyPreset" title="Pro Tools is the default set. Cubase changes the keys of the hits, the zoom, the nudge, mute, solo and the transport (Help > Keyboard Shortcuts lists them).">Key preset</label>
             <div class="pctl pctlWide"><select id="setKeyPreset" title="Which key set the page and the menu use. Help > Keyboard Shortcuts lists the keys of the active preset."></select></div>
           </div>
-          <div class="phint" title="Pro Tools is the default set. Cubase changes the keys of the hits, the zoom, the nudge, mute, solo and the transport (Help > Keyboard Shortcuts lists them).">Pro Tools is the default set.</div>
         </div>
         <div class="setCat" id="setView" data-cat="view">
           <div class="ptitle">View</div>
           <div class="prow">
-            <label for="setZoomTall">Zoom Toggle expands track height</label>
+            <label for="setZoomTall" title="E zooms to the selected range (or hit). When this is on, E also doubles the height of the track that holds it; E again puts the zoom, the scroll position and the heights back.">Zoom Toggle expands track height</label>
             <div class="pctl"><input type="checkbox" id="setZoomTall"></div>
           </div>
-          <div class="phint" title="E zooms to the selected range (or hit). When this is on, E also doubles the height of the track that holds it; E again puts the zoom, the scroll position and the heights back.">E zooms to the selected range or hit.</div>
           <div class="ptitle">Tab navigation</div>
           <div class="prow">
-            <label for="setTabMode">Tab moves to</label>
+            <label for="setTabMode" title="A deactivated hit (cut, bleed, filtered) keeps its grey state when it is selected: a dashed grey line with the selection ring, and the counter and the info line say &quot;deactivated&quot;.">Tab moves to</label>
             <div class="pctl pctlWide"><select id="setTabMode" title="Which hits the Tab and Option+Tab keys step to. Active hits only skips the deactivated (grey) hits; all found hits visits them too."><option value="active">active hits only</option><option value="all">all found hits</option></select></div>
           </div>
-          <div class="phint" title="A deactivated hit (cut, bleed, filtered) keeps its grey state when it is selected: a dashed grey line with the selection ring, and the counter and the info line say &quot;deactivated&quot;.">A deactivated hit stays grey when selected.</div>
-        </div>
-        <div class="setCat" id="setAudition" data-cat="audition">
-          <div class="ptitle">Audition</div>
-          <div class="phint" title="A plays the selected hit on its track alone (30 ms before to 250 ms after); Shift+A loops until Escape or Space; a range selection loops the range. When this is on, Tab and the other keys that step to a hit also play it.">A plays the selected hit alone. Shift+A loops it.</div>
-          <div class="ptitle">Metronome click</div>
-          <div class="prow">
-            <label for="setClickVol">Click volume</label>
-            <div class="pctl pctlWide"><input type="range" id="setClickVol" min="0" max="100" value="22"></div>
-          </div>
-          <div class="phint" title="Plays a short beep on every hit of audible tracks during playback. The pitch is set per role in the Pitches category, so you can hear which lane plays.">A short beep on every hit of audible tracks.</div>
-        </div>
-        <div class="setCat" id="setPitchCat" data-cat="pitches">
-          <div class="ptitle">Click pitches (Hz)</div>
-          <div id="setPitches"></div>
         </div>
         <div class="setCat" id="setPluginsCat" data-cat="plugins">
           <div class="ptitle">Detector plug-ins</div>
           <div id="setPlugins"><span class="phint">No detector plug-ins installed.</span></div>
           <div class="phint" title="A plug-in is one folder per plug-in in ~/Library/Application Support/Drum Spike/Detectors/. The licence text of every plug-in is shown here before its first use in a project.">One folder per plug-in in Application Support/Drum Spike/Detectors.</div>
-        </div>
-        <div class="setCat" id="setAgentSkill" data-cat="agent">
-          <div class="ptitle">Agent fine-tune skill</div>
-          <div class="prow">
-            <label id="setSkillStatus">Checking ...</label>
-            <button type="button" id="setSkillInstall" class="btn mini">Install</button>
-          </div>
-          <div class="phint" title="Lets an AI agent such as Claude Code fine-tune the hits of one song for you, hit by hit. Install copies the skill to ~/.claude/skills/drumspike-finetune. Then run this line once in a terminal. Keep the Drum Spike window open with the song in it: the agent works in that window and you watch it there. The line is per user: it registers the server for every folder.">Install the skill, then run the line once in a terminal.</div>
-          <div class="prow">
-            <code id="setSkillCmd" class="skillCmd"></code>
-            <button type="button" id="setSkillCopy" class="btn mini">Copy</button>
+          <div id="setAgentSkill">
+            <div class="ptitle">Agent fine-tune skill</div>
+            <div class="prow">
+              <label id="setSkillStatus">Checking ...</label>
+              <button type="button" id="setSkillInstall" class="btn mini">Install</button>
+            </div>
+            <div class="phint" title="Lets an AI agent such as Claude Code fine-tune the hits of one song for you, hit by hit. Install copies the skill to ~/.claude/skills/drumspike-finetune. Then run this line once in a terminal. Keep the Drum Spike window open with the song in it: the agent works in that window and you watch it there. The line is per user: it registers the server for every folder.">Install the skill, then run the line once in a terminal.</div>
+            <div class="prow">
+              <code id="setSkillCmd" class="skillCmd"></code>
+              <button type="button" id="setSkillCopy" class="btn mini">Copy</button>
+            </div>
           </div>
         </div>
       </div>

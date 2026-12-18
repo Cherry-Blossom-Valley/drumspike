@@ -497,7 +497,7 @@ def guide_pictures(page, work, out, wanted):
     # 15 (#468): the Settings window with the category Agent: the fine-tune skill row and the MCP line
     menu(page, "settings", wait=False)
     page.wait_for_selector("#settingsModal:not(.hidden)")
-    page.click("#setCat-agent")
+    page.click("#setCat-plugins")
     page.wait_for_selector("#setAgentSkill.active")
     page.wait_for_function("() => !document.querySelector('#setSkillStatus').textContent.includes('Checking')",
                            timeout=60000)

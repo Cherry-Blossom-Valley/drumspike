@@ -158,8 +158,7 @@ const HOST_ABSENT = [
     menu: ["click", "mute_track", "solo_track", "reset_mix", "half_speed"],   // #559: the host has no half speed (a play request carries no speed)
     commands: ["transport_play", "transport_stop", "transport_seek", "transport_status", "transport_mix", "transport_clicks",
       "transport_master", "track_set_mix", "outputs_list", "output_select"],
-    controls: ["#clickBtn", ".master", ".tctl", ".meter", "#setCat-audio", "#setCat-audition",
-      "#setCat-pitches", "#setAudio", "#setAudition", "#setPitchCat"] },
+    controls: ["#clickBtn", ".master", ".tctl", ".meter", "#setCat-sound", "#setSound"] },
   { group: "process", say: "the host owns the window",
     menu: ["quit", "about"],
     commands: ["quit_app", "open_paths_take", "about_info", "about_third_party", "open_link"],
@@ -173,7 +172,7 @@ const HOST_ABSENT = [
     menu: ["training_mode", "confirm_hit"],
     commands: ["window_call_next", "window_call_result", "agent_skill_status", "agent_skill_install", "feedback_send",
       "training_status", "training_hand_placed"],
-    controls: ["#feedbackBtn", "#fbModal", "#setCat-agent", "#setAgentSkill", "#stTraining"] },
+    controls: ["#feedbackBtn", "#fbModal", "#setCatAgentSfx", "#setAgentSkill", "#stTraining"] },
   { group: "tracks", say: "the host owns the tracks",
     menu: ["tracks_remove"],
     commands: ["tracks_add", "tracks_remove", "tracks_restore", "tracks_reorder", "track_rename", "tracks_scan"],

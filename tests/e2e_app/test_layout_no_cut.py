@@ -273,7 +273,7 @@ def test_the_settings_dialog_in_every_category(plain):
     menu(plain, "settings")
     plain.wait_for_function("() => !document.querySelector('#settingsModal').classList.contains('hidden')")
     cats = plain.evaluate("() => [...document.querySelectorAll('#settingsModal .setCatBtn')].map(b => b.dataset.cat)")
-    assert len(cats) >= 6, cats
+    assert cats == ["sound", "keyboard", "view", "plugins"], cats   # #760
     for cat in cats:
         plain.click(f"#setCat-{cat}")
         plain.wait_for_timeout(100)

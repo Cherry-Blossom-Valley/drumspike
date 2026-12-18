@@ -99,7 +99,7 @@ def test_export_spikes_button_writes_the_file_of_the_core_with_the_time_referenc
 
 def test_the_dialog_writes_midi_and_spikes_of_the_tracks_with_hits(app, bext_project):
     open_project(app, bext_project)
-    assert app.evaluate("() => document.querySelector('#exportAllBtn').textContent") == "⬇"
+    assert app.evaluate("() => document.querySelector('#exportAllBtn svg') !== null && document.querySelector('#exportAllBtn').textContent.trim() === ''")   # #760: an SVG icon
     assert "Export" in app.evaluate("() => document.querySelector('#exportAllBtn').title")
     analyse(app)
     pin_frozen_snare(app)

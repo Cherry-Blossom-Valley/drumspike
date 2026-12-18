@@ -8,17 +8,14 @@ from playwright.sync_api import expect
 from app_support import menu, settings_cat
 from test_plugins import install_plugin
 
-CATS = ["audio", "keyboard", "view", "audition", "pitches", "plugins", "agent"]
+CATS = ["sound", "keyboard", "view", "plugins"]   # #760: four categories
 # every pre-existing #set* control id and the category that holds it (the ids the tests, the
 # record scenarios and DSAgent read)
 CONTROL_IN_CAT = {
-    "audio": ["#setOutput", "#setOutputNow", "#setOutputNote"],
+    "sound": ["#setOutput", "#setOutputNote", "#setClickVol", "#setPitches"],
     "keyboard": ["#setKeyPreset"],
     "view": ["#setZoomTall", "#setTabMode"],
-    "audition": ["#setClickVol"],   # #688: the Audition and Click checkboxes left Settings (the toolbar buttons stay)
-    "pitches": ["#setPitches"],
-    "plugins": ["#setPlugins"],
-    "agent": ["#setAgentSkill", "#setSkillStatus", "#setSkillInstall", "#setSkillCmd", "#setSkillCopy"],
+    "plugins": ["#setPlugins", "#setAgentSkill", "#setSkillStatus", "#setSkillInstall", "#setSkillCmd", "#setSkillCopy"],
 }
 
 
@@ -91,19 +88,19 @@ def test_every_input_and_select_in_the_dialog_has_a_bound_label_or_aria_label(ap
 
 def test_esc_closes_and_the_last_category_is_restored_after_reopen(app):
     menu(app, "settings")
-    settings_cat(app, "agent")
-    assert app.evaluate("() => document.querySelector('#setCat-agent').classList.contains('active')")
+    settings_cat(app, "plugins")
+    assert app.evaluate("() => document.querySelector('#setCat-plugins').classList.contains('active')")
     app.keyboard.press("Escape")
     expect(app.locator("#settingsModal")).to_be_hidden()
     menu(app, "settings")
     expect(app.locator("#settingsModal")).to_be_visible()
-    assert app.evaluate("() => document.querySelector('#setCat-agent').classList.contains('active')")
-    assert app.evaluate("() => localStorage.getItem('dsg_setcat')") == "agent"
+    assert app.evaluate("() => document.querySelector('#setCat-plugins').classList.contains('active')")
+    assert app.evaluate("() => localStorage.getItem('dsg_setcat')") == "plugins"
     # another category, then Done, keeps the same rule
-    settings_cat(app, "audio")
+    settings_cat(app, "sound")
     app.click("#settingsDone")
     menu(app, "settings")
-    assert app.evaluate("() => document.querySelector('#setCat-audio').classList.contains('active')")
+    assert app.evaluate("() => document.querySelector('#setCat-sound').classList.contains('active')")
     app.keyboard.press("Escape")
     expect(app.locator("#settingsModal")).to_be_hidden()
 
@@ -113,7 +110,7 @@ def test_the_rows_stay_label_left_control_right_at_both_viewports(app, vw, vh):
     """The row grid holds at both sizes: the control column starts right of the label column."""
     app.set_viewport_size({"width": vw, "height": vh})
     menu(app, "settings")
-    settings_cat(app, "audition")
+    settings_cat(app, "sound")
     row = app.evaluate("""() => { const r = document.querySelector('#settingsModal .setCat.active .prow');
         const l = r.querySelector('label').getBoundingClientRect();
         const c = r.querySelector('.pctl').getBoundingClientRect(); return [l.right, c.left]; }""")

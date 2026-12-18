@@ -156,6 +156,9 @@ function renderAudioOutput(a) {
   sel.value = a.choice || "";
   $("#setOutputNow").textContent = a.current ? `Plays on: ${fmtDevice(a.current)}` :
     `Plays on: ${a.choice && (a.devices || []).some(d => d.name === a.choice) ? a.choice : (def ? def.name : "the system default")} (opens at the next play)`;
+  const now = $("#setOutputNow");   // #760: the line repeats the select while the choice is System default; it shows for a chosen device only, and is the select's tooltip always
+  sel.title = `Where Drum Spike plays. System default follows the macOS Sound setting. ${now.textContent}.`;
+  now.classList.toggle("hidden", !a.choice);
   const note = $("#setOutputNote"); note.textContent = a.note || ""; note.classList.toggle("hidden", !a.note);
 }
 function refreshAudioOutput() {
