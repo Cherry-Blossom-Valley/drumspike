@@ -199,6 +199,7 @@ def test_the_menu_keys_run_in_the_web_page_and_stay_out_in_the_app(app, make_pro
     app.keyboard.press("Tab")
     app.keyboard.press("Shift+Tab")                                       # #299: no longer Previous Hit
     assert js(app, "() => [S.sel.track, S.playhead]") == ["Snare Top", 2.0]
+    app.evaluate("() => document.activeElement && document.activeElement.blur()")   # #762: Shift+Tab is native focus again and reaches the Sample field in the status bar; a key in a field is the field's
     app.keyboard.press("Alt+Tab")
     assert js(app, "() => S.playhead") == 1.0
     n = app.invokes.count("project_save")

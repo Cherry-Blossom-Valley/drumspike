@@ -779,7 +779,7 @@ body.host #statusbar .hstLine .hstRetryAll { flex: none; }
 /* no empty texts in a DAW: "no selection" and "No hit selected" say nothing; the hit info is Hit, Time and Velocity, the rest is its tooltip (HT.infoTip) */
 body.host #stSel { display: none; }   /* the Hit field of the info line says it; the track name is in its tooltip */
 body.host #ilFields > .ilf:not(.ilKeep) { display: none; }
-@media (max-width: 1280px) { #ilFields > .ilf:not(.ilKeep):not(.ilEdit) { display: none; } }   /* #762: in the status bar a narrow standalone window has room for Hit, Time, Sample and Velocity only (Sample is an input: the edit stays) */
+@media (max-width: 1280px) { #ilFields > .ilf:not(.ilKeep):not(.ilEdit):not(#ilDoubtF):not(#ilMatchF) { display: none; } }   /* #762: in the status bar a narrow standalone window has room for Hit, Time, Sample and Velocity only (Sample is an input: the edit stays) */
 /* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
 body.host .hostCount { display: none; }
 /* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */
