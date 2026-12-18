@@ -13,8 +13,9 @@ from test_host_firstopen import payload, row
 from test_host_page import FOUR, analyzed, host_open
 
 HIDDEN = ["#playBtn", "#stopBtn", "#followBtn", "#snapTgl", "#zoomSel", "#timeDisplay", "#sampleDisplay", "#brandIcon"]
+HOST_ONLY_HIDDEN = [".zBtn[data-z=out]", ".zBtn[data-z=in]"]   # #745: hidden in both modes (the standalone has the Zoom select); zoom is in the menu and on keys
 # the ids of the menu panel that make each hidden action reachable (the commands of static/keymap.js)
-REACHABLE = {"#playBtn": "play_stop", "#stopBtn": "stop_return", "#followBtn": "follow_smooth", "#snapTgl": "snap", "#zoomSel": "zoom_full",
+REACHABLE = {"#playBtn": "play_stop", "#stopBtn": "stop_return", "#followBtn": "follow_smooth", "#snapTgl": "snap", "#zoomSel": "zoom_full", ".zBtn[data-z=out]": "zoom_out", ".zBtn[data-z=in]": "zoom_in",
              "#timeDisplay": "counter_seconds", "#sampleDisplay": "counter_samples"}
 
 CONTROLS = """() => { const vis = e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
@@ -58,12 +59,12 @@ def strip(host_app, make_project):
 def test_the_top_bar_shows_at_most_8_controls_in_host_mode(strip):
     got = strip.evaluate(CONTROLS)
     assert len(got) <= 8, got
-    for sel in HIDDEN:
+    for sel in HIDDEN + HOST_ONLY_HIDDEN:
         assert strip.locator(sel).first.is_hidden(), f"{sel} is in the strip: {got}"
     assert strip.locator("#dirtyDot").is_hidden()
-    # the Inspector toggle goes below the low-height limit; Analyze, Export, Zoom - and + and the menu stay
+    # the Inspector toggle goes below the low-height limit; Analyze, Compare, Export and the menu stay (#745: zoom is in the menu and on keys)
     assert strip.locator("#inspectorBtn").is_hidden()
-    for sel in ("#hostMenuBtn", "#analyzeAllBtn", "#exportAllBtn", ".zBtn[data-z=out]", ".zBtn[data-z=in]"):
+    for sel in ("#hostMenuBtn", "#analyzeAllBtn", "#compareBtn", "#exportAllBtn"):
         assert strip.locator(sel).is_visible(), sel
 
 
