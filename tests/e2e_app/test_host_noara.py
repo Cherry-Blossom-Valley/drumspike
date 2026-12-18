@@ -80,6 +80,76 @@ def test_a_states_answer_with_no_mode_shows_nothing_and_a_later_answer_without_i
     assert noara.locator("#noAraLine").count() == 0 and shown(noara, "#analyzeAllBtn")
 
 
+# #754: the commands that need tracks say the line instead of doing nothing
+GONE = ["analyze_all", "analyze_track", "reanalyze_selection", "export", "export_again", "learn_this", "learn_not", "learn_forget_this",
+        "learn_filter", "learn_forget"]
+SERVICE = ("analyze_start", "reanalyze_selection", "export_midi", "export_spikes", "export_layer", "track_learn_mark", "track_learn_flip",
+           "track_learn_forget", "track_learn_forget_at", "track_learn_remove", "track_learn_set")
+LINE = "No ARA: insert as ARA extension"
+
+
+def panel_ids(page):
+    return page.evaluate("() => DSHostMenu.model().flatMap(g => g.items.map(i => i.id))")
+
+
+def msg(page):
+    return page.evaluate("() => document.querySelector('#stMsg').textContent")
+
+
+def press_all(page):
+    """Cmd+E, the key of Re-analyze Selection and Learn This, and every refused command through its menu event."""
+    for key in ("Meta+E", "Shift+R", "K"):
+        page.evaluate("() => setMsg('')")
+        page.keyboard.press(key)
+        page.wait_for_timeout(150)
+        yield key, msg(page)
+    for cid in GONE:
+        page.evaluate("() => setMsg('')")
+        page.evaluate("id => DSShell.menu({ id })", cid)
+        page.wait_for_timeout(100)
+        yield cid, msg(page)
+
+
+def test_no_ara_mode_takes_the_commands_that_need_tracks_out_of_the_menu_and_the_keys_say_the_line(noara):
+    assert all(c in panel_ids(noara) for c in ("analyze_all", "export", "learn_this"))   # before the answer: as on main
+    noara.evaluate("p => HST.take(p)", states("no-ara"))
+    noara.wait_for_selector("#noAraLine")
+    assert [c for c in GONE if c in panel_ids(noara)] == []
+    n0 = len(noara.invokes)
+    got = list(press_all(noara))
+    assert all(text == LINE for _, text in got), got
+    assert calls_after(noara, n0) == []
+
+
+def calls_after(page, n0):
+    return [c for c in page.invokes[n0:] if c in SERVICE or c.startswith("export")]
+
+
+def test_fault_run_with_the_hook_off_the_keys_do_not_say_the_line(noara):
+    noara.evaluate("p => HST.take(p)", states("no-ara"))
+    noara.wait_for_selector("#noAraLine")
+    noara.evaluate("() => { window.__refused = NOA_REFUSED.splice(0); }")   # the hook off
+    try:
+        got = list(press_all(noara))
+        assert any(text != LINE for _, text in got), got   # the test above fails here: it needs every text to be the line
+        assert [c for c in GONE if c not in panel_ids(noara) and c != "export_again"] == []   # Export Again is never in a DAW panel
+    finally:
+        noara.evaluate("() => NOA_REFUSED.push(...window.__refused)")
+
+
+def test_with_the_mode_off_the_menu_and_the_keys_are_as_on_main(noara):
+    noara.evaluate("p => HST.take(p)", states("no-ara"))
+    noara.wait_for_selector("#noAraLine")
+    noara.evaluate("p => HST.take(p)", {**states(), "gen": 2})
+    assert noara.locator("#noAraLine").count() == 0
+    ids = panel_ids(noara)
+    assert all(c in ids for c in ("analyze_all", "analyze_track", "export", "learn_this"))
+    noara.evaluate("() => setMsg('')")
+    noara.keyboard.press("Shift+R")
+    noara.wait_for_timeout(150)
+    assert msg(noara) != LINE
+
+
 def test_the_standalone_page_shows_nothing_of_it(app, make_project):
     open_project(app, make_project(tracks=FOUR, seconds=6.0))
     app.evaluate("p => HST.take(p)", states("no-ara"))

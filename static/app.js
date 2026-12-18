@@ -774,6 +774,7 @@ const KEY_RUN = {
 function runKey(id, ev) {
   const f = KEY_RUN[id] || DSShell.handlers[id];
   if (!f) return false;
+  if (typeof noaraRefuses === "function" && noaraRefuses(id)) return true;   // #754: a plugin with no ARA document
   try {
     const r = f({ id, shift: !!(ev && ev.shiftKey), key: ev ? DSKeys.keyOf(ev) : null });
     if (r && typeof r.catch === "function") r.catch(e => setMsg(`${id} failed: ${e.message}`, "error"));

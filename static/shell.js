@@ -510,6 +510,7 @@
     try {
       const h = handlers[p.id];
       if (!h) return false;
+      if (typeof noaraRefuses === "function" && noaraRefuses(p.id)) return false;   // #754: no ARA document: the line text, no command (before hostOwned: Export Again is host-owned too)
       if (hostOwned(p.id)) return false;   // #509: the host owns this command; the item is absent in host mode
       if (DSKeys.menuRepeat(p.id)) { ok = true; return true; }   // #317: the page already ran this Tab key's command
       if (modalOpen()) { setMsg("answer the open dialog first"); return false; }
