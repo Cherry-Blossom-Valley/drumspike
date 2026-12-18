@@ -165,5 +165,6 @@ def test_a_tall_window_keeps_the_inspector_and_the_overview(host_app, make_proje
     settle(host_app)
     assert not host_app.evaluate("() => document.body.classList.contains('hostStrip') || document.body.classList.contains('hostLow')")
     assert host_app.locator("#inspectorBtn").is_visible() and host_app.locator("#inspector").is_visible() and host_app.locator("#overviewWrap").is_visible()
-    assert len(host_app.evaluate(CONTROLS)) <= 8
+    # #740: the DAW page has the Audition on Tab button too (test_host_audition), so nine controls
+    assert len(host_app.evaluate(CONTROLS)) <= 9
     shoot(host_app, "strip-1600x900-tall.png")
