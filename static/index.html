@@ -12,15 +12,15 @@
   <button id="inspectorBtn" class="btn icon tgl" aria-pressed="false" title="View &gt; Show Inspector (Option+I): show or hide the Inspector"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><rect x="0.75" y="0.75" width="14.5" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="1.5" y="1.5" width="4.5" height="11" fill="currentColor"/></svg></button>
   <div class="logo"><img id="brandIcon" class="brandIcon" src="/brand/drumspike-icon.svg" alt="Drum Spike" width="30" height="30" draggable="false"> <span id="dirtyDot" class="dirtyDot hidden" title="unsaved changes">●</span></div>
   <div class="sep"></div>
-  <button id="addTracksBtn" class="btn icon" title="File &gt; Add Tracks… (Shift+Cmd+I): pick audio files and add them as tracks" aria-label="Add tracks"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M8 12V3M4.2 6.6L8 2.8l3.8 3.8M2 12.5h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button id="addTracksBtn" class="btn icon" title="Add Tracks… (Shift+Cmd+I): add audio files as tracks" aria-label="Add tracks"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M8 12V3M4.2 6.6L8 2.8l3.8 3.8M2 12.5h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="analyzeAllBtn" class="btn icon" title="Hits &gt; Analyze All: detect the hits of every track"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M1 8.5h2l1.5-4 2 7 2-5.5 1.5 2.5H15" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="1.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="1.5" r="1.2" fill="currentColor"/></svg></button>
-  <button id="exportAllBtn" class="btn icon" title="File &gt; Export… (Cmd+E): choose what to export (MIDI, spike WAV) and where" aria-label="Export"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M8 2v9M4.2 7.4L8 11.2l3.8-3.8M2 13h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button id="exportAllBtn" class="btn icon" title="Export… (Cmd+E): choose what to export and where" aria-label="Export"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M8 2v9M4.2 7.4L8 11.2l3.8-3.8M2 13h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="sep"></div>
   <div class="tgroup zoomBtns" title="Zoom around the playhead (View menu; Cmd+] and Cmd+[, also T and R, + and -)">
     <button class="btn icon zBtn" data-z="out" title="Zoom out around playhead (-)">−</button>
     <button class="btn icon zBtn" data-z="in" title="Zoom in around playhead (+)">＋</button>
   </div>
-  <span class="zoomWrap"><span class="zoomIcon"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><circle cx="6.5" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.6 9.1L13.5 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><select id="zoomSel" class="zoomSel" aria-label="Zoom" title="View &gt; Zoom Presets (keys 1 to 6): the span of the view, centred on the playhead. Zoom around the playhead: Cmd+] and Cmd+[, also + and -.">
+  <span class="zoomWrap"><span class="zoomIcon"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><circle cx="6.5" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.6 9.1L13.5 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><select id="zoomSel" class="zoomSel" aria-label="Zoom" title="Zoom preset: the span of the view (keys 1 to 6)">
     <option value="" selected></option>
     <option value="full">Full</option>
     <option value="30">30 s</option>
@@ -29,19 +29,19 @@
     <option value="0.05">50 ms</option>
     <option value="0.005">5 ms</option>
   </select></span>
-  <span id="ampLbl" class="ampLbl hidden" title="View &gt; Waveform Zoom (Option+Cmd+] and [): the amplitude zoom of the wave lanes. Control+Option+Cmd+[ or Option+A: back to 1x">Amp 1x</span>
-  <label class="btn icon tgl" id="snapTgl" aria-label="Snap playhead to hits" title="Hits &gt; Snap Playhead to Hits (J): a click near a hit puts the playhead exactly on it (10 px or 30 ms)">
+  <span id="ampLbl" class="ampLbl hidden" title="Amplitude zoom of the wave lanes (Option+A: back to 1x)">Amp 1x</span>
+  <label class="btn icon tgl" id="snapTgl" aria-label="Snap playhead to hits" title="Snap the playhead to the nearest hit (J)">
     <input type="checkbox" id="snapChk" checked><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M3 12V7a5 5 0 0 1 10 0v5M3 9.5h3M10 9.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </label>
-  <button id="followBtn" class="btn icon tgl" data-mode="smooth" title="Transport &gt; Follow Playhead (F turns it on and off). A click cycles: smooth, page, off." aria-label="follow playhead: smooth"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h10M8.5 3.5L12 7l-3.5 3.5"/></g></svg></button>
+  <button id="followBtn" class="btn icon tgl" data-mode="smooth" title="Follow the playhead: a click changes the mode (F: on or off)" aria-label="follow playhead: smooth"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h10M8.5 3.5L12 7l-3.5 3.5"/></g></svg></button>
   <div class="sep"></div>
-  <button id="clickBtn" class="btn icon" title="Transport &gt; Metronome Click (C): a beep on every hit of the audible tracks (pitch per role in Drum Spike &gt; Settings)" aria-label="Metronome click"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M5.5 12.5l1.2-10h2.6l1.2 10zM8 8.5l3-4.8M4.5 12.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-  <button id="auditionTabBtn" class="btn icon tgl" aria-pressed="false" title="Transport &gt; Audition on Tab (U turns it on and off): Tab plays the hit it steps to (Settings &gt; Audition on Tab)"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M4.6 5.4C4.6 2.6 6.9 1.1 9.3 1.6c2.4.5 3.8 2.4 3.3 4.8-.3 1.4-1.4 2.3-2.4 3.3-.8.8-1.3 1.6-1.3 2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M7.2 5.2c.1-1 1-1.6 1.9-1.2.9.4 1.2 1.4.8 2.2-.3.6-.8.8-1.2 1.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+  <button id="clickBtn" class="btn icon" title="Metronome click: a beep on every audible hit (C)" aria-label="Metronome click"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M5.5 12.5l1.2-10h2.6l1.2 10zM8 8.5l3-4.8M4.5 12.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button id="auditionTabBtn" class="btn icon tgl" aria-pressed="false" title="Audition on Tab: Tab plays the hit it steps to (U)"><svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><path d="M4.6 5.4C4.6 2.6 6.9 1.1 9.3 1.6c2.4.5 3.8 2.4 3.3 4.8-.3 1.4-1.4 2.3-2.4 3.3-.8.8-1.3 1.6-1.3 2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M7.2 5.2c.1-1 1-1.6 1.9-1.2.9.4 1.2 1.4.8 2.2-.3.6-.8.8-1.2 1.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
   <div class="transport">
     <button id="playBtn" class="btn icon" title="Transport &gt; Play/Stop (Space)">▶</button>
-    <button id="stopBtn" class="btn icon" title="Transport &gt; Stop and Return: stop, the playhead goes back to where playback started (Shift+Return: Go to Playback Start)">■</button>
+    <button id="stopBtn" class="btn icon" title="Stop and return the playhead to where playback started">■</button>
     <div class="timebox">
-      <span id="timeDisplay" class="time" title="Main counter. Click: exchange the counters (View &gt; Main Counter &gt; Exchange Counters)">0.000000 s</span>
+      <span id="timeDisplay" class="time" title="Main counter. Click: exchange the counters.">0.000000 s</span>
       <span id="sampleDisplay" class="samplenote" title="Sub counter: samples at the rate of the selected track, else of the first track">0 smp</span>
     </div>
     <div class="master" title="Master volume and level (P3-16)">
@@ -379,10 +379,10 @@
   <div id="relinkBar" class="hidden"><span id="relinkText"></span><button id="relinkFind" class="btn mini primary" title="Pick the folder that holds the audio now: Drum Spike finds the files by name, size and content">Find moved audio…</button><button id="relinkDismiss" class="btn mini" title="Hide this bar">Not now</button></div>
   <div id="playheadOverlay" title="playhead"></div>
   <div id="mapRulers" class="hidden">
-    <div class="mrow hidden" data-ruler="tempo"><div class="thead">Tempo<button id="tempoDetectBtn" class="mBtn" type="button" title="Detect Tempo: suggest a tempo map from the kick and snare hits (also Track &gt; Detect Tempo)">Detect</button></div><div class="mclip"><canvas class="mcan" title="Tempo steps. Double-click: add a step or edit a value. Click a value, then Delete: remove it."></canvas></div></div>
-    <div class="mrow hidden" data-ruler="meter"><div class="thead">Meter</div><div class="mclip"><canvas class="mcan" title="Meter changes. Double-click: add a change at a bar or edit a value (for example 7/8). Click a value, then Delete: remove it."></canvas></div></div>
-    <div class="mrow hidden" data-ruler="beats"><div class="thead">Bars|Beats</div><div class="mclip"><canvas class="mcan" title="Bars and beats from the tempo and meter map. Click: playhead. Drag the bar-1 marker to move bar 1, or double-click it to type its time."></canvas></div></div>
-    <div class="mrow hidden" data-ruler="markers"><div class="thead">Markers</div><div class="mclip"><canvas class="mcan" title="Review markers (M sets one at the selected hit or the playhead). Click: playhead. Click a marker: select it (Delete removes it). Double-click a marker: its note."></canvas></div></div>
+    <div class="mrow hidden" data-ruler="tempo"><div class="thead">Tempo<button id="tempoDetectBtn" class="mBtn" type="button" title="Detect Tempo: suggest a tempo map from the kick and snare hits">Detect</button></div><div class="mclip"><canvas class="mcan" title="Tempo steps. Double-click: add or edit. Delete: remove the clicked value."></canvas></div></div>
+    <div class="mrow hidden" data-ruler="meter"><div class="thead">Meter</div><div class="mclip"><canvas class="mcan" title="Meter changes. Double-click: add or edit. Delete: remove the clicked value."></canvas></div></div>
+    <div class="mrow hidden" data-ruler="beats"><div class="thead">Bars|Beats</div><div class="mclip"><canvas class="mcan" title="Bars and beats. Click: playhead. Drag the bar-1 marker to move bar 1."></canvas></div></div>
+    <div class="mrow hidden" data-ruler="markers"><div class="thead">Markers</div><div class="mclip"><canvas class="mcan" title="Review markers (M sets one). Click: playhead. Double-click a marker: its note."></canvas></div></div>
     <input id="mapEdit" class="hidden" type="text" spellcheck="false" autocomplete="off" aria-label="Edit the tempo, meter or bar 1 value">
   </div>
   <div id="rulerRow">
@@ -397,8 +397,8 @@
 <footer id="statusbar">
   <span id="stSel">no selection</span>
   <span id="stSpeed" class="hidden" title="Half-speed playback (Shift+Space): one octave down; Space or Shift+Space stops">half speed</span>
-  <span id="stTraining" class="hidden" title="View > Training Mode: every hit move, add, delete and Learn mark is logged with its audio context"></span>
-  <span id="stReview" class="hidden" title="Doubtful hits reviewed / found. Y confirms the selected one and goes to the next; D and Shift+D step"></span>   <!-- #697 -->
+  <span id="stTraining" class="hidden" title="Training Mode: every hit edit is logged with its audio context"></span>
+  <span id="stReview" class="hidden" title="Doubtful hits reviewed / found. Y: confirm and go to the next"></span>   <!-- #697 -->
   <div id="infoLine" class="infoLine" role="group" aria-label="Info line">   <!-- #762: in the status bar; empty while no hit is selected -->
   <span id="ilFields" class="ilFields hidden">
     <span class="ilf"><i>Track</i><b id="ilTrack"></b></span>
@@ -409,16 +409,16 @@
     <span class="ilf"><i>Origin</i><b id="ilOrigin"></b></span>
     <span class="ilf"><i>Offset</i><b id="ilOffset" title="Distance from the detected position, in samples"></b></span>
     <span class="ilf hidden" id="ilLearnF"><i>Learn</i><b id="ilLearn" title="This hit is an example of the track's Learn marks"></b></span>
-    <span class="ilf hidden" id="ilDoubtF"><i>Doubt</i><b id="ilDoubt" title="Why the review queue (Hits > Next Doubtful Hit, D) counts this hit as doubtful: its confidence (0 to 1, doubtful under 0.5) and the reasons"></b></span>
-    <span class="ilf hidden" id="ilMatchF"><i>Match</i><b id="ilMatch" title="How well the layer's one-shot matches the close mic at this hit (0 to 1, Layer > Measure); uncertain under 0.5; flip: this hit matches better inverted"></b></span>
+    <span class="ilf hidden" id="ilDoubtF"><i>Doubt</i><b id="ilDoubt" title="Why this hit is doubtful: its confidence (0 to 1, under 0.5) and the reasons (D: next)"></b></span>
+    <span class="ilf hidden" id="ilMatchF"><i>Match</i><b id="ilMatch" title="How well the layer's one-shot matches this hit (0 to 1; under 0.5: uncertain)"></b></span>
   </span>
-  <span id="ilSel" class="ilSel hidden" title="The range selection (drag in a wave lane): K Learn This, Shift+K Not This, Escape clears it"></span>
+  <span id="ilSel" class="ilSel hidden" title="The range selection: K Learn This, Shift+K Not This, Escape clears it"></span>
   </div>
   <span class="spacer"></span>
   <span id="stDet"></span>
   <span id="stMsg"></span>
-  <span id="stStale" class="hidden" title="The project file changed on disk since Drum Spike read it (another app, a sync tool or a restored backup)"><button id="stReload" class="btn mini" title="Close the project without saving and open the file from disk">Reload from disk</button><button id="stSaveAnyway" class="btn mini" title="Write the open project over the file on disk (the file on disk goes to Backups/)">Save anyway</button></span>   <!-- #121 -->
-  <span id="stEvFail" class="hidden" title="The edited hits did not reach the project: the step that needed them did not run. Retry sends them again, Discard drops them."><button id="stEvRetry" class="btn mini" title="Send the edited hits to the project again">Retry</button><button id="stEvDiscard" class="btn mini" title="Drop the edited hits (the project keeps the hits it has stored)">Discard</button></span>   <!-- #249 R02: a refused event write -->
+  <span id="stStale" class="hidden" title="The project file changed on disk since Drum Spike read it"><button id="stReload" class="btn mini" title="Close the project without saving and open the file from disk">Reload from disk</button><button id="stSaveAnyway" class="btn mini" title="Write the open project over the file on disk (the file on disk goes to Backups/)">Save anyway</button></span>   <!-- #121 -->
+  <span id="stEvFail" class="hidden" title="The edited hits did not reach the project. Retry sends them again."><button id="stEvRetry" class="btn mini" title="Send the edited hits to the project again">Retry</button><button id="stEvDiscard" class="btn mini" title="Drop the edited hits (the project keeps the hits it has stored)">Discard</button></span>   <!-- #249 R02: a refused event write -->
   <div id="progressWrap" class="hidden"><svg id="progressDone" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.3 7.2l2 2 3.5-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg><div id="progressTrack"><div id="progressBar"></div></div><span id="progressText"></span><button id="progressCancel" class="btn mini hidden" title="Stop the job. Nothing is changed.">Cancel</button></div>   <!-- the job progress sits in the status bar, not over the ruler -->
 </footer>
 

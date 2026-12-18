@@ -126,7 +126,7 @@ function setCounter(mode) {   // View > Main Counter: "seconds", "samples", "bar
   if (!(mode in COUNTER_PAIRS)) return;
   SETTINGS().ui.counter = mode; if (hostMode()) SETTINGS().ui.counterChosen = true; saveSettings();
   FR.head[2] = FR.head[3] = null; invalidate(F.HEAD);
-  $("#timeDisplay").title = `Main counter (${mode}${mode === "timecode" ? ", 30 fps" : ""}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
+  $("#timeDisplay").title = `Main counter (${mode}${mode === "timecode" ? ", 30 fps" : ""}). Click: exchange the counters.`;
   DSShell.sync();
 }
 function exchangeCounters() { setCounter(counterPair(counterMode()) || "seconds"); }

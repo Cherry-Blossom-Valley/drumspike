@@ -47,6 +47,17 @@ hits over 62.5 s; these keys take you through them fast.
    Click it to move fast over a long session.
 9. Press `M` for **Edit > Set Marker at Selection** to drop a marker at the selected hit or at
    the playhead. **Transport > Next Marker** (`Option+M`) comes back to it later.
+10. The tooltips of the toolbar are one sentence and the key. The rest is here.
+    **Transport > Follow Playhead On/Off** (`F`) turns the follow on and off. It has three
+    modes, Smooth, Page and Off; a click on the button goes to the next mode. **Hits > Snap Playhead to Hits**
+    (`J`) puts the playhead exactly on a hit when you click within 10 px or 30 ms of it.
+    **Transport > Metronome Click** (`C`) beeps on every hit of the audible tracks; the pitch
+    per role is in **Drum Spike > Settings…**. **Transport > Audition on Tab** (`U`) plays the
+    hit that Tab steps to; the same switch is in **Drum Spike > Settings…**.
+    **Transport > Stop and Return** puts the playhead back where the play started
+    (**Transport > Go to Playback Start** is `Shift+Return`). **Detect** in the tempo row is
+    also **Track > Detect Tempo…**. Right-click a track header for Export…, Re-analyze and
+    Reset Volume and Pan.
 
 The keys of this chapter are the Pro Tools preset, the default. Drum Spike also has a Cubase
 preset: **Drum Spike > Settings…** (`Cmd+,`) opens the Settings window; pick the category
