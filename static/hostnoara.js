@@ -10,13 +10,12 @@ const NOA = { on: false, line: null, watch: null, style: null };
 const NOA_LABEL = "No ARA: insert as ARA extension";
 const NOA_HOWTO = [
   "The DAW loaded Drum Spike as a plain effect. Drum Spike needs ARA to read your audio clips, so it has nothing to show here.",
-  "Insert it as an ARA extension of an audio clip:",
-  "LUNA: add it as an extension of the clip, not as an insert.",
-  "Pro Tools: use the ARA extension of the clip, not an insert slot.",
-  "Studio One: select the audio event, then add Drum Spike as an event extension.",
-  "Logic Pro: Logic has no ARA support for this plugin; use the Drum Spike app.",
-  "REAPER: add it to the FX chain of the audio item (item FX), not of the track.",
-  "Cubase: select the audio event, then add Drum Spike as an audio extension.",
+  "Load it as the ARA plugin of an audio track or clip:",
+  "LUNA: load it as the ARA plugin of the audio track.",
+  "Studio One: select the audio event and add Drum Spike as its ARA extension.",
+  "Cubase: select the audio event, then Audio > Extensions > Drum Spike.",
+  "REAPER: add it as track FX or item FX with ARA on (Preferences > Plug-ins > ARA).",
+  "Pro Tools and Logic Pro: they do not load this VST3/CLAP build; use the Drum Spike app.",
 ].join("\n");
 const NOA_CSS = `
 body.noara #addTracksBtn, body.noara #analyzeAllBtn, body.noara #exportAllBtn, body.noara #exportAllBtn + .sep, body.noara #hstLine, body.noara #hostIntro,
