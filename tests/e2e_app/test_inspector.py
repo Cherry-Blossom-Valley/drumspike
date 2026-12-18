@@ -12,7 +12,6 @@ from playwright.sync_api import expect
 from app_support import inspect_track, invoke, load_project, menu, open_project, wait_until
 from test_frames import PROBE, READS, settle
 from test_menus import with_hits
-from test_mixer import drag as drag_control
 from test_relink import moved_project
 
 GEO_CHECK = """() => { const sc = document.querySelector('#lanesScroll'), sr = sc.getBoundingClientRect(), y0 = sc.scrollTop - sr.top - sc.clientTop, bad = [];
@@ -31,12 +30,6 @@ def settings_json(page):
 
 def js(page, expr, arg=None):
     return page.evaluate(expr, arg) if arg is not None else page.evaluate(expr)
-
-
-def drag(page, sel, dx):
-    """A drag on a control after it is scrolled into view (the Inspector scrolls when it is taller than the window)."""
-    page.locator(sel).scroll_into_view_if_needed()
-    drag_control(page, sel, dx)
 
 
 def test_the_inspector_opens_and_closes_by_menu_and_key_and_keeps_its_state(app, make_project):
@@ -97,7 +90,9 @@ def test_the_inspector_shows_the_selected_track_and_an_empty_state(app, make_pro
     ins = inspect_track(app, "Kick In")
     expect(ins.locator("#insEmpty")).to_be_hidden()
     expect(ins.locator("#insName")).to_have_value("Kick In")
-    expect(ins.locator("#insRole")).to_have_text("kick · C1 (36)")
+    expect(ins.locator("#insRole")).to_have_count(0)                          # #758: the role and the note are in the Track section only
+    expect(ins.locator("#insRoleSel")).to_have_value("kick")
+    expect(ins.locator(".pNoteNum")).to_have_value("36")
     colours = js(app, """() => [getComputedStyle(document.querySelector('#insColor')).backgroundColor,
         getComputedStyle(document.querySelector(".track[data-name='Kick In'] .tstrip")).backgroundColor]""")   # P3-14c: the colour strip
     assert colours[0] == colours[1] and colours[0] != "rgba(0, 0, 0, 0)"
@@ -118,13 +113,14 @@ def test_the_inspector_shows_the_selected_track_and_an_empty_state(app, make_pro
     expect(ins.locator("#insName")).to_have_value("Kick In")
     ins.locator(".pNoteNum").fill("40")                                       # the note in the Output section: the role line follows
     ins.locator(".pNoteNum").blur()
-    expect(ins.locator("#insRole")).to_have_text("kick · E1 (40)")
+    expect(ins.locator(".pNoteNum")).to_have_attribute("title", "E1")
     expect(app.locator(".track[data-name='Kick In'] .nnote")).to_have_text("E1")
     # the parameters are the track's own: a second track shows its own values
     ins.locator(".pGap").fill("33")
     ins.locator(".pGap").blur()
     inspect_track(app, "Snare Top")
-    expect(ins.locator("#insRole")).to_have_text("snare · D1 (38)")
+    expect(ins.locator("#insRoleSel")).to_have_value("snare")
+    expect(ins.locator(".pNoteNum")).to_have_value("38")
     expect(ins.locator("#insDetected")).to_have_text("0")
     expect(ins.locator(".pGap")).to_have_value("20")
     inspect_track(app, "Kick In")
@@ -137,7 +133,8 @@ def test_the_inspector_shows_the_selected_track_and_an_empty_state(app, make_pro
     open_project(app, make_project(tracks=(("Tom 1", "tom", 48),)))
     expect(ins.locator("#insEmpty")).to_be_hidden()
     inspect_track(app, "Tom 1")
-    expect(ins.locator("#insRole")).to_have_text("tom · C2 (48)")
+    expect(ins.locator("#insRoleSel")).to_have_value("tom")
+    expect(ins.locator(".pNoteNum")).to_have_value("48")
 
 
 def test_an_offline_track_shows_its_state_and_a_relink_button(app, make_project, tmp_path):
@@ -206,34 +203,6 @@ def test_the_track_name_is_edited_in_the_inspector(app, make_project):
     expect(app.locator("#stMsg")).to_have_text("renamed Kick Inside to Kick", timeout=15000)
     app.keyboard.press("Tab")
     assert js(app, "() => S.sel.track") == "Kick"
-
-
-def test_the_inspector_mirrors_volume_and_pan(app, make_project):
-    sid = open_project(app, make_project())
-    ins = inspect_track(app, "Kick In")
-    assert app.text_content("#inspector [data-for=vol]") == "0.0" and app.text_content("#inspector [data-for=pan]") == "C"   # P3-14c: C, L50, R50
-    header = app.locator(".track[data-name='Kick In']")
-    drag(app, "#inspector .mslider.vol", -30)                                  # the Inspector's fader
-    db = js(app, "() => S.tracks['Kick In'].volume_db")
-    assert db < 0
-    text = app.text_content("#inspector [data-for=vol]")
-    assert text == header.locator("[data-for=vol]").text_content() == f"{db:.1f}"   # the header shows the same value
-    wait_until(lambda: invoke(app, "tracks_get", sid=sid)["tracks"]["Kick In"]["volume_db"] == db, msg="kept in the project")
-    drag(app, ".track[data-name='Kick In'] .mslider.pan", 12)                 # the header's pan: the Inspector follows
-    pan = js(app, "() => S.tracks['Kick In'].pan")
-    assert pan > 0
-    assert app.text_content("#inspector [data-for=pan]") == header.locator("[data-for=pan]").text_content() == f"R{round(pan * 100)}"
-    app.dblclick("#inspector .mslider.pan")                                   # a double-click resets
-    assert js(app, "() => S.tracks['Kick In'].pan") == 0
-    assert app.text_content("#inspector [data-for=pan]") == header.locator("[data-for=pan]").text_content() == "C"
-    menu(app, "reset_mix")                                                    # Track > Reset Volume and Pan: both views
-    assert js(app, "() => S.tracks['Kick In'].volume_db") == 0
-    assert app.text_content("#inspector [data-for=vol]") == header.locator("[data-for=vol]").text_content() == "0.0"
-    inspect_track(app, "Snare Top")                                           # another track: its own values
-    app.evaluate("() => setTrackMix('Snare Top', -6, -0.25)")
-    assert app.text_content("#inspector [data-for=vol]") == "-6.0" and app.text_content("#inspector [data-for=pan]") == "L25"
-    wait_until(lambda: invoke(app, "tracks_get", sid=sid)["tracks"]["Snare Top"]["pan"] == -0.25, msg="the pan in the project")
-    app.evaluate("() => setTrackMix('Snare Top', 0, 0)")
 
 
 def test_the_lanes_shrink_by_the_inspector_width_with_no_layout_read_in_a_frame(app, make_project):

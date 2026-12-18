@@ -44,7 +44,7 @@ function buildParamsPanel(div, name, p) {
     <div class="pbody">
       <div class="prow pNoteRow">
         <label>MIDI note ${info("General MIDI note of every hit: kick C1 (36), snare D1 (38), toms C2–G2, closed hat D#1, crash C#2.")}</label>
-        <div class="pctl"><input type="text" class="pNote" value="${nameFromNote(t.note)}" style="width:70px"><input type="number" class="pNoteNum" min="0" max="127" value="${t.note}" style="width:70px"></div>
+        <div class="pctl"><input type="number" class="pNoteNum" min="0" max="127" value="${t.note}" style="width:70px" title="${nameFromNote(t.note)}" aria-label="MIDI note (the name is in the tooltip)"></div>
       </div>
       ${sec("detection", "Detection", `
       <div class="prow">
@@ -66,10 +66,9 @@ function buildParamsPanel(div, name, p) {
       ${sec("velocity", "Velocity", `
       <div class="prow hgLoudRow">
         <div class="pctl pctlWide hgCol">
-          <div class="hgWrap hgLoudWrap" title="Peak level of every hit (dBFS). Drag the floor (velocity 20) and the ceiling (127). One undo step on release.">
+          <div class="hgWrap hgLoudWrap">
             <canvas class="hgCanvas hgLoudCanvas"></canvas>
           </div>
-          <span class="phint hgLoudInfo"></span>
         </div>
       </div>
       <div class="prow pVelRow">
@@ -135,7 +134,6 @@ function buildParamsPanel(div, name, p) {
         </div>
       </div>
       <div class="insAdvTitle">Mix</div>
-      <div class="insMixSlot"></div>
       <div class="insAdvTitle">Layer</div>
       ${lyHTML()}
       <div class="insAdvTitle">Track file</div>
@@ -233,9 +231,8 @@ function buildParamsPanel(div, name, p) {
     const txt = ev.target.value.trim();
     hgVelCommit(name, p, p.vel_lo_db, p.vel_hi_db, txt === "" ? null : Math.min(0, +txt));
   };
-  const noteName = div.querySelector(".pNote"), noteNum = div.querySelector(".pNoteNum");
-  noteName.onchange = () => { const n = noteFromName(noteName.value); if (n!==null) { t.note = n; noteNum.value = n; saveMetaNote(name); refreshHeadNote(name);} else noteName.value = nameFromNote(t.note); };
-  noteNum.onchange = () => { const n = Math.max(0, Math.min(127, +noteNum.value)); t.note = n; noteName.value = nameFromNote(n); saveMetaNote(name); refreshHeadNote(name); };
+  const noteNum = div.querySelector(".pNoteNum");   // #758: one note input, the number; the name is its tooltip
+  noteNum.onchange = () => { const n = Math.max(0, Math.min(127, +noteNum.value)); t.note = n; noteNum.value = n; noteNum.title = nameFromNote(n); saveMetaNote(name); refreshHeadNote(name); };
   const reBtn = div.querySelector(".bReanalyze");
   const reTip = reBtn.title;
   // #688: a detection setting that changed since the last run puts a dot on Re-analyze (the sentence about it is the tooltip; the panel keeps no longer-lived state)
@@ -325,37 +322,35 @@ function syncInspector(force) {   // after a change of the selected track (updat
   INS.name = name;
   $("#insEmpty").classList.toggle("hidden", !!name);
   $("#insBody").classList.toggle("hidden", !name);
-  if (!name) { insMixHome(); $("#insParams").textContent = ""; return; }
+  if (!name) { insAdvHome(); $("#insParams").textContent = ""; return; }
   const t = S.tracks[name];
   const nm = $("#insName"), shown = t.display_name || name;   // #558: a host shows the name of its track; the key stays the name
   nm.value = shown; nm.dataset.name = name; nm.dataset.shown = shown;
   if (hostMode()) { nm.readOnly = true; nm.title = "Track name: the host names the tracks"; }   // #539
   $("#insColor").style.background = t.color || "#888";
-  insRoleLine(); insCounts(); insSource(); insRoleControls();
+  insCounts(); insSource(); insRoleControls();
   t.params = t.params || {};
   for (const [k, v] of Object.entries(defaultParams(t.role))) if (t.params[k] === undefined) t.params[k] = v;   // a track that holds only a shift (track_shift_set) has no floor or ceiling
-  insMixHome();   // the mix box and the file rows leave the panel before the panel is rebuilt
+  insAdvHome();   // the file rows leave the panel before the panel is rebuilt
   buildParamsPanel($("#insParams"), name, t.params);
-  $("#insParams .insMixSlot").appendChild($("#insMixBox"));
   insAdvFill();   // #699: the hit counts, the file and its state sit in the fold Advanced
   insHostNote();   // #652, #699: the MIDI note next to the role (in a DAW and in the app)
   $("#insParams .bReanalyze").disabled = analysisRunning;
   insFlags();
   if (hostMode()) hdInspectorSync();   // #577: Save as default and Reset to default for the role of the row (host mode only)
   insSecApply();   // P4-25: open state per section, summaries
-  for (const el of document.querySelectorAll("#inspector .mslider")) el._show();
 }
 /* #652 finding 3: the role and the note of a track are set in one place, the section Track (open, first). The controls of the note are built
    with the panel (their handlers stay): they move into a row of the section Track after the panel is built. #699: in the app too. */
 function insHostNote() {
-  const ctl = document.querySelector("#insParams .pNote");
+  const ctl = document.querySelector("#insParams .pNoteNum");
   if (!ctl) return;
   let row = document.getElementById("insHostNoteRow");
   if (!row) {
     row = document.createElement("div"); row.className = "insRow"; row.id = "insHostNoteRow";
     row.innerHTML = '<span class="insLab">Note</span><span class="insVal"></span>';
-    const at = document.getElementById("insRoleSrcRow");
-    at.parentNode.insertBefore(row, at);
+    const at = document.getElementById("insRoleRow");
+    at.after(row);
   }
   const val = row.querySelector(".insVal"), pctl = ctl.closest(".pctl"), old = pctl.closest(".prow");
   val.textContent = ""; val.appendChild(pctl); old.classList.add("hidden");
@@ -380,7 +375,6 @@ function hostOpenRole(name) {
   const sel = document.getElementById("insRoleSel");
   if (sel) { sel.scrollIntoView({ block: "nearest" }); sel.focus({ preventScroll: true }); }
 }
-function insRoleLine() { const t = S.tracks[INS.name]; if (t) $("#insRole").textContent = roleLineText(t); }   // P3-18: "· follows k in" when the track follows
 function insCounts() {
   const evs = hostMode() && HT.on() && HT.rowHits(INS.name) ? HT.rowHits(INS.name).map(h => h.ev) : S.events[INS.name] || [], man = evs.filter(isManual).length;   // #652: in a DAW the hits of the DAW track (HT.rowHits)
   $("#insDetected").textContent = String(evs.length - man);
@@ -432,7 +426,6 @@ function insSecLoad() {
   const o = insStoreGet("dsg_ins_sec");
   if (o && typeof o === "object") for (const k of INS_SEC_ORDER) if (typeof o[k] === "boolean") INSSEC.open[k] = o[k];
 }
-function insMixHome() { const m = $("#insMixBox"); if (m && m.parentNode !== $("#insBody")) $("#insBody").appendChild(m); insAdvHome(); }
 function insSums() {
   const n = INS.name, t = S.tracks[n]; if (!t) return {};
   const p = t.params || {};
@@ -468,7 +461,7 @@ function insSecToggle(id, all) {
   if (all) for (const k of INS_SEC_ORDER) INSSEC.open[k] = on; else INSSEC.open[id] = on;
   insStoreSet("dsg_ins_sec", INSSEC.open);
   insSecApply();
-  if (on) { hgDraw(); if (INS.name && INSSEC.open.advanced) { lnHistDraw(INS.name); lyViewDraw(INS.name); } for (const el of document.querySelectorAll("#inspector .mslider")) el._show(); }   // a canvas or slider in a closed section had no size
+  if (on) { hgDraw(); if (INS.name && INSSEC.open.advanced) { lnHistDraw(INS.name); lyViewDraw(INS.name); } }   // a canvas in a closed section had no size
 }
 function insWidthSet(w, save) {
   w = Math.max(INS_W.min, Math.min(INS_W.max, Math.round(+w) || INS_W.def));
@@ -520,10 +513,4 @@ function setupInspector() {   // once, at boot: the name field, the Relink butto
     setTrackRole(o.name, o.role, { note: o.suggest_note, source: o.role_source });
   };
   $("#inspectorBtn").onclick = () => toggleInspector();   // P4-25: the toolbar button, the same as View > Show Inspector
-  bindMixSlider($("#inspector .mslider.vol"), { label: "Volume", get: () => trackVol(INS.name),
-    set: v => { if (INS.name) setTrackMix(INS.name, v, null); }, reset: () => { if (INS.name) setTrackMix(INS.name, 0, null); },
-    toPos: volPos, fromPos: posVol, fmt: fmtDb });
-  bindMixSlider($("#inspector .mslider.pan"), { get label() { return (S.tracks[INS.name] || {}).play_channels === 2 ? "Balance" : "Pan"; },
-    get: () => trackPan(INS.name), set: v => { if (INS.name) setTrackMix(INS.name, null, v); }, reset: () => { if (INS.name) setTrackMix(INS.name, null, 0); },
-    toPos: p => (p + 1) / 2, fromPos: x => x * 2 - 1, fmt: fmtPan });
 }

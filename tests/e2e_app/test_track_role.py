@@ -27,7 +27,10 @@ def src_tip(app):
 
 def expect_src(app, text):
     # setTrackRole paints the hint after trReload, so S.tracks changes before the hint does: wait on the hint itself
-    expect(app.locator("#insRoleSrc")).to_have_text(text)
+    if text == "from the name":   # #758: an icon; the words are its label
+        expect(app.locator("#insRoleSrc")).to_have_attribute("aria-label", text)
+    else:
+        expect(app.locator("#insRoleSrc")).to_have_text(text)
 
 
 def offer(app):
@@ -64,9 +67,9 @@ def test_a_matched_name_tells_the_words(app, make_project):
     app.evaluate("() => { INSSEC.open.track = true; insSecApply(); }")
     app.wait_for_function(
         "() => document.querySelector('#insRoleSel') && document.querySelector('#insRoleSel').value === 'kick'")
-    assert src_text(app) == "from the name"   # #674: the matched words are the tooltip
+    assert src_text(app) == "Aa" and app.locator("#insRoleSrc").get_attribute("aria-label") == "from the name"   # #674: the matched words are the tooltip; #758: an icon
     assert src_tip(app) == "The role comes from the name: kick = kick."
-    expect(app.locator("#insRoleSrc")).to_have_class("phint insRoleHint")
+    expect(app.locator("#insRoleSrc")).to_have_class("phint insRoleHint insIcon")
 
 
 def test_undo_restores_the_matched_name_hint(app, make_project):

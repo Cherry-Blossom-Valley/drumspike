@@ -18,7 +18,7 @@ the kick in, sample-exact, with velocities from its own signal.
    of the source track instead. The follower takes the change at once, and the next analysis
    of the source refreshes it too. The velocity comes from the follower's own signal, so the
    softness of the sub mic stays.
-4. The track row and the Inspector show `· follows <name>`, so you always see which track
+4. The track row shows `· follows <name>` and the Inspector shows the lead track in Hits from, so you always see which track
    leads. A track follows one other track, a source cannot follow another track, and if the
    source is removed the follower detects on its own again.
 5. For a layer, select the track and open the Inspector and unfold Advanced. The Layer group takes one WAV or

@@ -45,15 +45,16 @@ function mixTip(el, text) {
 function hideMixTip() { const t = $("#mixTip"); if (t) t.classList.add("hidden"); }
 /* One control: a horizontal slider (div). o = {get, set(v), reset, toPos, fromPos, fmt, label, commit}. */
 function bindMixSlider(el, o) {
-  let dragging = false;
+  let dragging = false, over = false;
+  const out = () => el.parentElement && el.parentElement.querySelector(`[data-for="${el.dataset.ctl}"]`);
+  const live = () => { const o = out(); if (o) o.classList.toggle("live", dragging || over); };   // #758: the number under a header slider shows while it is dragged or pointed at
   const show = () => {
     const v = o.get(), p = clamp01(o.toPos(v));
     el.querySelector(".mknob").style.left = `${p * 100}%`;
     const f = el.querySelector(".mfill"); if (f) f.style.width = `${p * 100}%`;
     el.dataset.value = o.fmt(v);
     el.title = `${o.label} ${o.fmt(v)}. Drag (Option: fine); double-click or Option-click: reset`;
-    const out = el.parentElement && el.parentElement.querySelector(`[data-for="${el.dataset.ctl}"]`);
-    if (out) out.textContent = o.fmt(v);
+    const n = out(); if (n) n.textContent = o.fmt(v);
   };
   el._show = show;
   el.addEventListener("mousedown", ev => {
@@ -61,7 +62,7 @@ function bindMixSlider(el, o) {
     ev.preventDefault(); ev.stopPropagation();
     const w = el.clientWidth || 1;
     let x0 = ev.clientX, pos = clamp01(o.toPos(o.get())), moved = false;
-    dragging = true;
+    dragging = true; live();
     const mv = e2 => {
       const dx = e2.clientX - x0; x0 = e2.clientX;
       if (!dx) return;
@@ -71,7 +72,7 @@ function bindMixSlider(el, o) {
     };
     const up = e2 => {
       document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true);
-      dragging = false; hideMixTip();
+      dragging = false; live(); hideMixTip();
       if (!moved && e2.altKey) { o.reset(); show(); }
     };
     document.addEventListener("mousemove", mv, true); document.addEventListener("mouseup", up, true);
@@ -79,8 +80,8 @@ function bindMixSlider(el, o) {
   });
   el.addEventListener("click", ev => ev.stopPropagation());   // not a click on the header (track selection)
   el.addEventListener("dblclick", ev => { ev.preventDefault(); ev.stopPropagation(); o.reset(); show(); });
-  el.addEventListener("mouseenter", () => mixTip(el, `${o.label} ${o.fmt(o.get())}`));
-  el.addEventListener("mouseleave", () => { if (!dragging) hideMixTip(); });
+  el.addEventListener("mouseenter", () => { over = true; live(); mixTip(el, `${o.label} ${o.fmt(o.get())}`); });
+  el.addEventListener("mouseleave", () => { over = false; live(); if (!dragging) hideMixTip(); });
   show();
 }
 /* Sends: one call in flight per target; a change during the call sends the latest value after it. */

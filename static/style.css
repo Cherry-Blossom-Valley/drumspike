@@ -175,6 +175,7 @@ canvas.mxCan { width: 240px; height: 40px; display: block; border-radius: 3px; }
 .tctl .mval { width: auto; text-align: left; line-height: 10px; }
 .tctl .mval[data-for="vol"] { grid-column: 3; }
 .tctl .mval[data-for="pan"] { grid-column: 4; }
+.tctl .mval:not(.live) { visibility: hidden; }   /* #758: the slider shows the value; the number only while it is dragged or pointed at (the space stays) */
 .tlanes { flex: 1; position: relative; min-width: 0; contain: layout paint; }
 canvas.lane { display: block; width: 100%; image-rendering: pixelated; }   /* P4-1: see #lanesGLStrip */
 canvas.spike { height: var(--spike-h, 34px); cursor: crosshair; border-bottom: 1px dashed rgba(255,255,255,0.06); }   /* P3-14c: the heights come from setTrackHeight */
@@ -243,7 +244,6 @@ canvas.spike.onHit { cursor: ew-resize; }
   padding: 2px 4px; font: inherit; font-size: 13px; font-weight: 600; }
 #insName:hover { border-color: var(--line); }
 #insName:focus { border-color: var(--accent); background: var(--panel2); }
-#insRole { margin: 2px 0 0 19px; }
 .insRow { display: flex; align-items: center; gap: 6px; padding: 2px 0; min-width: 0; }
 .insLab { color: var(--dim); width: 56px; flex: none; }
 .insVal { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -252,11 +252,6 @@ canvas.spike.onHit { cursor: ew-resize; }
 #inspector .prow { grid-template-columns: 1fr; gap: 2px; padding: 3px 0; }
 #inspector .pctl input[type=number], #inspector .pctl input[type=text] { width: 70px; }
 #inspector .pactions { flex-wrap: wrap; }
-#inspector .insMix { margin-top: 4px; }
-#inspector .insMixRow { display: flex; align-items: center; gap: 5px; }   /* #689: Level and Pan have a label */
-#inspector .insMixRow .mlab { font-size: 10px; color: var(--dim); }
-#inspector .insMixRow .mslider.vol { width: 80px; }
-#inspector .insMixRow .mval { width: 34px; }
 /* P4-25: collapsible sections, the width handle */
 .insSec { border-top: 1px solid var(--line); margin: 0 -10px; padding: 0 10px; }
 .insSec:first-of-type { margin-top: 8px; }
@@ -272,7 +267,6 @@ canvas.spike.onHit { cursor: ew-resize; }
 .insSec:not(.open) > .insSecBody { display: none; }
 .insSecBody { padding: 0 0 6px 11px; }
 #insParams > .pbody { max-width: none; }
-.insMixSlot { margin-top: 6px; }
 #insHandle { flex: none; width: 1px; margin-right: -1px; cursor: col-resize; position: relative; z-index: 3; touch-action: none; }   /* no layout width: the lanes get the rest exactly */
 #insHandle::before { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 6px; }
 #insHandle:hover::before, #insHandle.drag::before { background: var(--accent); opacity: .5; }
@@ -292,7 +286,9 @@ canvas.spike.onHit { cursor: ew-resize; }
 .phint.lyWarn { color: var(--warn); font-weight: 600; }
 /* 0.9.1: the role select of the Inspector, dark like the other selects; the hint line under it */
 #insRoleSel { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; font-size: 11px; max-width: 220px; }
-.insRoleHint { padding-left: 62px; white-space: normal; }
+#insRoleRow .insVal { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; overflow: visible; white-space: normal; }
+.insRoleHint { white-space: normal; }
+.insRoleHint.insIcon { font-size: 10px; font-weight: 600; border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; cursor: help; }
 .punit { font-size: 9px; color: var(--dim); }
 .pctl { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pctl input[type=number], .pctl input[type=text] {
@@ -805,7 +801,6 @@ body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { col
 .insAdvSlot:empty { display: none; }
 #insParams .pVelRow .pctl { flex-wrap: wrap; }
 #insParams .pVelRow .stepper input[type=number] { width: 56px; }
-#insParams .insMixSlot .insMix { margin: 0; }
 
 /* #697 */
 #stReview { flex: none; font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--warn); border-radius: 9px; color: var(--warn); font-variant-numeric: tabular-nums; }
