@@ -83,3 +83,28 @@ def test_open_recent_and_clear_recent_are_one_small_row(start):
 def test_the_host_page_keeps_the_empty_state_as_on_main(host_app):
     assert not host_app.evaluate("() => document.body.classList.contains('noProj')")
     assert host_app.locator("#esNew, #esOpen, #esRecentClear").count() == 0
+
+
+def test_the_status_bar_is_empty_on_the_empty_start(app, make_project):
+    open_project(app, make_project())
+    app.evaluate("() => setMsg('Opened Song 1')")
+    empty_page(app)
+    assert app.locator("#stMsg").text_content() == ""
+    assert app.locator("#stMsg").get_attribute("title") in ("", None)
+
+
+def test_a_histogram_request_that_outlives_its_project_says_nothing_and_none_starts_without_one(app, make_project):
+    open_project(app, make_project())
+    app.evaluate("""() => { window.__hg = 0; window.__hgOrig = B.histograms; setInspector(true, false);
+      S.selTrack = S.order[0]; if (HG.name == null) HG.name = S.order[0];
+      B.histograms = () => { window.__hg++; return new Promise((_, rej) => setTimeout(() => rej(new Error('no such project')), 400)); }; }""")
+    app.evaluate("() => { hgLoad(); }")   # in flight ...
+    empty_page(app)                        # ... when the project closes
+    app.wait_for_timeout(700)
+    assert app.evaluate("() => window.__hg") == 1
+    assert "histograms" not in app.locator("#stMsg").text_content()
+    assert app.locator("#stMsg").text_content() == ""
+    app.evaluate("() => { hgLoad(); }")   # no project: no request
+    app.wait_for_timeout(100)
+    assert app.evaluate("() => window.__hg") == 1
+    app.evaluate("() => { B.histograms = window.__hgOrig; }")

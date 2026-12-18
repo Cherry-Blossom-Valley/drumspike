@@ -57,7 +57,7 @@ function buildTrackDOM() {
   const scroll = $("#lanesScroll"); releaseCanvases(scroll); scroll.innerHTML = "";
   MT.tracks = {};   // P3-16: the meters of the old rows are gone
   document.body.classList.toggle("noProj", !S.sid && !hostMode());   // #759: the start screen shows only the empty state
-  if (!S.sid) { renderNoProject(scroll); return; }
+  if (!S.sid) { if (!hostMode()) setMsg(""); renderNoProject(scroll); return; }   // #759: no stale "Opened …"/"Closed …" on the empty start
   if (!S.order.length && hostMode()) { renderHostEmpty(scroll); return; }   // #539
   if (!S.order.length) {
     // #688: three words and an icon; the way to add tracks is the tooltip

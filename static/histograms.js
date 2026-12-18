@@ -59,7 +59,7 @@ function hgAttach(div, name, p) {   // buildParamsPanel: the controls of this tr
 }
 function hgApiEvents(name) { return (S.events[name] || []).map(e => ({ t: e.t })); }
 async function hgLoad() {   // the data of the shown track: on a track change, after an analysis, an edit or a re-pick
-  const name = HG.name, gen = ++HG.gen;
+  const name = HG.name, gen = ++HG.gen, sid = S.sid;
   if (!name || !S.sid || !S.inspector || !S.tracks[name] || S.tracks[name].offline) { HG.d = null; hgDraw(); return; }
   const evs = S.events[name] || [];
   try {
@@ -68,7 +68,7 @@ async function hgLoad() {   // the data of the shown track: on a track change, a
     HG.d = d; HG.lv = new Map();
     const st = d.detection.state; HG.kept = st === "ok" ? true : st === "missing" || st === "no_model" ? false : HG.kept;
     evs.forEach((e, i) => HG.lv.set(e.id, d.loudness.levels[i]));
-  } catch (e) { if (gen === HG.gen) { HG.d = null; if (!S.peakErr[name]) setMsgBg(`histograms: ${errText(e)}`); } }   // P4-39c: the first track is selected at open; a file the lane already calls unsupported has no second message
+  } catch (e) { if (gen === HG.gen) { HG.d = null; if (S.sid === sid && !S.peakErr[name]) setMsgBg(`histograms: ${errText(e)}`); } }   // P4-39c: a file the lane already calls unsupported has no second message; #759: a request that outlived its project says nothing
   hgDraw();
 }
 function hgScheduleRefresh(track) {   // refreshCounts: the hits of the shown track changed (not by a drag of this card)
