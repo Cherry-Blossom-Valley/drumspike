@@ -50,8 +50,8 @@ hits over 62.5 s; these keys take you through them fast.
 
 The keys of this chapter are the Pro Tools preset, the default. Drum Spike also has a Cubase
 preset: **Drum Spike > Settings…** (`Cmd+,`) opens the Settings window; pick the category
-Keyboard and set the row Key preset. The Settings categories are Audio, Keyboard, View,
-Audition and click, Pitches, Detector plug-ins and Agent. **Help > Keyboard Shortcuts** lists all
+Keyboard and set the row Key preset. The Settings categories are Sound, Keyboard, View
+and Detector plug-ins (the Agent skill sits there too). **Help > Keyboard Shortcuts** lists all
 keys of the current preset. **Drum Spike > About Drum Spike** shows the Cherry Blossom Valley logo,
 the licence line and links to the website and the source code.
 

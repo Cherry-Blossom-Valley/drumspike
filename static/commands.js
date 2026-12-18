@@ -577,13 +577,18 @@ function halfSpeedPlayStop(key) {   // #559: absent in host mode (the host plays
     : appPlay(0.5, key === "Option+Shift+Space" ? key : null);
 }
 function stopAndReturn() { const p = S.playStartPos; auStop(true); pause(); S.playhead = p; invalidate(F.HEAD); updateStatus(); }
-const FOLLOW_ICON = { smooth: "⇢", page: "⇥", off: "⊘" };   // P3-14e: the follow button shows the mode
+const FOLLOW_SVG = (inner) => `<svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</g></svg>`;
+const FOLLOW_ICON = {   // P3-14e: the follow button shows the mode; #760: as SVG of the toolbar set
+  smooth: FOLLOW_SVG('<path d="M2 7h10M8.5 3.5L12 7l-3.5 3.5"/>'),
+  page: FOLLOW_SVG('<path d="M2 7h8M6.5 3.5L10 7l-3.5 3.5M13.5 2.5v9"/>'),
+  off: FOLLOW_SVG('<circle cx="8" cy="7" r="4.6"/><path d="M4.7 10.3l6.6-6.6"/>'),
+};
 let lastFollow = "smooth";   // the mode that Follow Playhead On/Off (F) turns back on
 function setFollow(mode) {
   if (!["smooth", "page", "off"].includes(mode)) return;
   if (mode !== "off") lastFollow = mode;
   S.followMode = mode; S.followHold = false;
-  const fb = $("#followBtn"); fb.dataset.mode = mode; fb.textContent = FOLLOW_ICON[mode];
+  const fb = $("#followBtn"); fb.dataset.mode = mode; fb.innerHTML = FOLLOW_ICON[mode];
   fb.classList.toggle("on", mode !== "off"); fb.setAttribute("aria-label", `follow playhead: ${mode}`);
   DSShell.sync();
 }
@@ -667,10 +672,10 @@ function showModal(id) {   // Settings and Keyboard Shortcuts: Escape or the but
 }
 /* #387: the Settings dialog is a preferences window: a category list on the left, one category's
    rows on the right. The last open category is remembered per app home (localStorage). */
-const SET_CATS = ["audio", "keyboard", "view", "audition", "pitches", "plugins", "agent"];
-const HOST_SET_CATS = ["keyboard", "view", "plugins"];   // #539: the categories of Settings that a host mode page keeps (the audio, the audition and click, the pitches and the agent are absent)
+const SET_CATS = ["sound", "keyboard", "view", "plugins"];   // #760: Audio, Audition and click and Pitches are one category; the agent skill sits in the plug-ins pane
+const HOST_SET_CATS = ["keyboard", "view", "plugins"];   // #539: the categories of Settings that a host mode page keeps (the sound and the agent skill are absent)
 function settingsShowCat(cat) {
-  if (!SET_CATS.includes(cat) || (hostMode() && !HOST_SET_CATS.includes(cat))) cat = hostMode() ? "keyboard" : "audio";
+  if (!SET_CATS.includes(cat) || (hostMode() && !HOST_SET_CATS.includes(cat))) cat = hostMode() ? "keyboard" : "sound";
   document.querySelectorAll("#settingsModal .setCat").forEach(s => s.classList.toggle("active", s.dataset.cat === cat));
   document.querySelectorAll("#setCats .setCatBtn").forEach(b => {
     const on = b.dataset.cat === cat;
@@ -683,7 +688,7 @@ function settingsShowCat(cat) {
 function settingsOpenCat() {
   const saved = localStorage.getItem("dsg_setcat");
   if (hostMode()) return HOST_SET_CATS.includes(saved) ? saved : "keyboard";
-  return SET_CATS.includes(saved) ? saved : "audio";
+  return SET_CATS.includes(saved) ? saved : "sound";   // a saved "audio", "audition" or "pitches" (before #760) opens Sound
 }
 function settingsClose() {
   const m = $("#settingsModal");

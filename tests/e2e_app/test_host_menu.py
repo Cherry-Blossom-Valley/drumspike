@@ -137,7 +137,7 @@ def test_the_settings_open_from_the_menu_with_only_the_categories_of_host_mode(h
     """Gate 2: Settings opens, the audio categories are absent, the view settings work, and the page calls no command of an
     absent group (the audio output list, the agent skill) on the way."""
     host_open(host_app, make_project(tracks=FOUR, seconds=6.0))
-    host_app.evaluate("() => localStorage.setItem('dsg_setcat', 'audio')")   # the last open category was an absent one
+    host_app.evaluate("() => localStorage.setItem('dsg_setcat', 'sound')")   # the last open category was an absent one
     before = len(host_app.invokes)
     shoot_open = lambda: open_menu(host_app)
     shoot_open()
@@ -147,7 +147,7 @@ def test_the_settings_open_from_the_menu_with_only_the_categories_of_host_mode(h
     host_app.wait_for_selector("#settingsModal:not(.hidden)")
     cats = host_app.evaluate("() => [...document.querySelectorAll('#setCats .setCatBtn')].filter(b => b.checkVisibility({ visibilityProperty: true })).map(b => b.dataset.cat)")
     assert "keyboard" in cats and "view" in cats and "plugins" in cats
-    assert not {"audio", "audition", "pitches", "agent"} & set(cats), cats
+    assert not {"sound"} & set(cats), cats
     assert host_app.evaluate("() => document.querySelector('#setCats .setCatBtn.active').dataset.cat") in cats   # not the hidden one it had
     host_app.click("#setCat-view")
     host_app.check("#setZoomTall")
