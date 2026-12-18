@@ -155,10 +155,10 @@ const HOST_OWNED = ["new", "open", "open_recent", "recent_clear", "close", "save
    calibration controls (#579: the audio-spike types Audio and Both work in a DAW, in song time). */
 const HOST_ABSENT = [
   { group: "audio", say: "the host plays the audio",
-    menu: ["audition", "audition_tab", "click", "mute_track", "solo_track", "reset_mix", "half_speed"],   // #559: the host has no half speed (a play request carries no speed)
+    menu: ["click", "mute_track", "solo_track", "reset_mix", "half_speed"],   // #559: the host has no half speed (a play request carries no speed)
     commands: ["transport_play", "transport_stop", "transport_seek", "transport_status", "transport_mix", "transport_clicks",
       "transport_master", "track_set_mix", "outputs_list", "output_select"],
-    controls: ["#clickBtn", "#auditionTabBtn", ".master", "#insMixBox", ".tctl", ".meter", "#setCat-audio", "#setCat-audition",
+    controls: ["#clickBtn", ".master", "#insMixBox", ".tctl", ".meter", "#setCat-audio", "#setCat-audition",
       "#setCat-pitches", "#setAudio", "#setAudition", "#setPitchCat"] },
   { group: "process", say: "the host owns the window",
     menu: ["quit", "about"],
@@ -209,12 +209,15 @@ function hostApply() {
   let st = document.getElementById("hostStyle");
   hostPlaceInfoLine(on);
   for (const id of ["ilIndex", "ilTime", "ilVel"]) { const f = document.getElementById(id); if (f && f.closest(".ilf")) f.closest(".ilf").classList.toggle("ilKeep", on); }   // #689: the three fields of a hit in a DAW (style.css hides the others)
+  const ab = document.getElementById("auditionTabBtn");   // #740: in a DAW Audition on Tab has no Settings entry; the tooltip says what the plugin does
   if (!on) {
     if (st) st.remove();
     const e0 = document.getElementById("exportAllBtn");
     if (e0 && e0.dataset.title0) { e0.title = e0.dataset.title0; delete e0.dataset.title0; }
+    if (ab && ab.dataset.title0) { ab.title = ab.dataset.title0; delete ab.dataset.title0; }
     return;
   }
+  if (ab) { if (!ab.dataset.title0) ab.dataset.title0 = ab.title; ab.title = "Transport > Audition on Tab (U turns it on and off): Tab plays the hit it steps to through the plugin while the DAW stands still"; }
   if (!st) { st = document.createElement("style"); st.id = "hostStyle"; document.head.appendChild(st); }
   st.textContent = HOST_ABSENT.map(g => g.controls).flat().map(c => `body.host ${c}`).join(",\n") + " { display: none !important; }";
   const eb = document.getElementById("exportAllBtn");   // #560: the tooltip of the Export button says no "file" in a DAW (the tooltip test names the words)

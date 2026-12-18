@@ -105,6 +105,15 @@ static KEY_STEP: Mutex<String> = Mutex::new(String::new());
 static FIRST_RESPONDER: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static POSTED_KEYS: Mutex<Vec<(String, u16, u64)>> = Mutex::new(Vec::new());
 
+/// #740 (mode `audition`): the host stands still until the page's first report, then plays from song 0. The process thread
+/// keeps what the plugin wrote to its output: every sample while the host stood still, and the first `AUD_PLAY_BLOCKS` blocks
+/// of the play. The run compares them with the source audio (`audition_verdict`).
+static AUD_PLAY: AtomicBool = AtomicBool::new(false);
+static AUD_STOPPED: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+static AUD_PLAYING: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+const AUD_PLAY_BLOCKS: usize = 400;
+const AUD_STOPPED_MAX: usize = 4_000_000;
+
 fn set_step(label: &str) {
     *KEY_STEP.lock().unwrap() = label.to_string();
 }
@@ -343,7 +352,7 @@ fn hostkeys_steps() -> Vec<Action> {
         HkRepeat("space-repeat", K_SPACE, " ", " ", 0),
         Hk("page-key", 5, "g", "g", 0),
         Hk("page-add-hit", 4, "h", "h", 0),
-        Hk("absent-key", 32, "u", "u", 0),
+        Hk("absent-key", 8, "c", "c", 0), // C = the click: absent in a DAW (U plays a hit on Tab since #740)
         // Export (Cmd+E) is a command of the DAW page since #560; Export Again (Option+Cmd+E) is still absent in host mode
         Hk("absent-key-cmd", 14, "\u{b4}", "e", FLAG_COMMAND | FLAG_OPTION),
         // Q has no command in any preset (Y is the review key since #697)
@@ -362,7 +371,7 @@ fn hostkeys_steps() -> Vec<Action> {
         HkSlow("slow-delete", 51, "\u{7f}", "\u{7f}", FLAG_OPTION),
         HkSlow("slow-move", 123, "\u{f702}", "\u{f702}", FLAG_OPTION),
         Hk("marker-field-on", K_F13, "\u{f710}", "\u{f710}", 0),
-        Hk("field-letter", 32, "u", "u", 0),
+        Hk("field-letter", 8, "c", "c", 0),
         Hk("field-space", K_SPACE, " ", " ", 0),
         Hk("field-cmd-absent", 14, "\u{b4}", "e", FLAG_COMMAND | FLAG_OPTION),
         Hk("field-cmd-none", 38, "j", "j", FLAG_COMMAND),
@@ -1020,6 +1029,20 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 view: std::ptr::addr_of!((*pext).editorViewRef).read_unaligned(),
                 iface: std::ptr::addr_of!((*pext).editorViewInterface).read_unaligned(),
             });
+            if mode == "audition" {
+                // #740: the instance plays the clips of the document while the host plays (the preview must not be mixed then)
+                let rref = std::ptr::addr_of!((*pext).playbackRendererRef).read_unaligned();
+                let riface = std::ptr::addr_of!((*pext).playbackRendererInterface).read_unaligned();
+                if riface.is_null() {
+                    eprintln!("audition: the plugin gave no playback renderer interface");
+                    return 2;
+                }
+                for r in &(*doc.state).regions {
+                    if !r.is_null() {
+                        ((*riface).addPlaybackRegion.expect("addPlaybackRegion"))(rref, *r);
+                    }
+                }
+            }
         }
         if let Some(h) = view_handle {
             for spec in &sel_pre {
@@ -1170,6 +1193,7 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 // the page reports the names it got, the host renames and moves, the page reports again
                 "names" => Some("names-after"),
                 "leftovers" => Some("leftovers-after"),
+                "audition" => Some("audition-after"),
                 "firstopen" => Some("firstopen"),
                 // M1b8: the page reports the rows it got, the host renames, moves, shifts and trims, the page reports again
                 "song" => Some("song-after"),
@@ -1181,6 +1205,7 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             let boots_before = count_rows("page_report", Some("boot"));
             let names_before = count_rows("page_report", Some("names"));
             let leftovers_before = count_rows("page_report", Some("leftovers"));
+            let audition_before = count_rows("page_report", Some("audition"));
             let song_before = count_rows("page_report", Some("song"));
             let mut song_handled = false;
             let mut update_handled = false;
@@ -1488,6 +1513,13 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                             break;
                         }
                     }
+                }
+                if mode == "audition"
+                    && !AUD_PLAY.load(Ordering::SeqCst)
+                    && count_rows("page_report", Some("audition")) > audition_before
+                {
+                    // the page has heard its previews: the host plays from song 0 now (false before this report)
+                    AUD_PLAY.store(true, Ordering::SeqCst);
                 }
                 if mode == "names" && !names_handled && count_rows("page_report", Some("names")) > names_before {
                     names_handled = true;
@@ -1831,6 +1863,9 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 "{{\"event\":\"transport_script\",\"kind\":{transport_kind:?},\"segments\":[{}]}}",
                 list.join(",")
             );
+            if transport_kind == "audition" {
+                println!("{}", audition_verdict(&doc));
+            }
         }
         if playback != "none" {
             println!("{}", playback_row(&playback, snap));
@@ -1879,6 +1914,88 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The first index of `needle` in `hay`, bit for bit.
+fn find_run(hay: &[f32], needle: &[f32]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    let first = needle[0].to_bits();
+    (0..=hay.len() - needle.len()).find(|&i| {
+        hay[i].to_bits() == first
+            && hay[i..i + needle.len()]
+                .iter()
+                .zip(needle)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    })
+}
+
+/// #740: what the plugin wrote to its output, judged against the source audio. For every request of the page that was answered
+/// "played" while the host stood still: which sources hold the window `[round(start * rate), round(end * rate))` of the request
+/// as exactly the run of samples the plugin wrote (and where). Then the samples that no window explains (the preview plays once
+/// and ends), and the play: the first blocks of the play against the sum of the clips (the preview is not mixed in).
+fn audition_verdict(doc: &HostDoc) -> String {
+    let stopped = AUD_STOPPED.lock().unwrap().clone();
+    let playing = AUD_PLAYING.lock().unwrap().clone();
+    let state = unsafe { &*doc.state };
+    let calls: Vec<serde_json::Value> = rows()
+        .iter()
+        .filter(|r| r["event"] == "page_report" && r["kind"] == "audition")
+        .flat_map(|r| r["report"]["calls"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let mut covered = vec![false; stopped.len()];
+    let mut heard = Vec::new();
+    for c in calls.iter().filter(|c| c["phase"] == "stopped" && c["played"] == true) {
+        let (a, b) = (c["start"].as_f64().unwrap_or(0.0), c["end"].as_f64().unwrap_or(0.0));
+        let mut found = Vec::new();
+        for (i, src) in state.sources.iter().enumerate() {
+            let Some(ch) = src.channels.first() else { continue };
+            let rate = f64::from(src.rate);
+            let n = ch.len() as i64;
+            let (i0, i1) = (
+                ((a.max(0.0) * rate).round() as i64).clamp(0, n),
+                ((b * rate).round() as i64).clamp(0, n),
+            );
+            if i1 <= i0 {
+                continue;
+            }
+            if let Some(at) = find_run(&stopped, &ch[i0 as usize..i1 as usize]) {
+                for f in &mut covered[at..at + (i1 - i0) as usize] {
+                    *f = true;
+                }
+                found.push(serde_json::json!({"source": i, "at": at, "frames": i1 - i0}));
+            }
+        }
+        heard.push(serde_json::json!({"track": c["track"], "found": found}));
+    }
+    let stray = stopped.iter().zip(&covered).filter(|(v, c)| **v != 0.0 && !**c).count();
+    let nonzero = stopped.iter().filter(|v| **v != 0.0).count();
+    let (mut bad, mut sound, mut first_bad) = (0usize, 0usize, -1i64);
+    for (n, v) in playing.iter().enumerate() {
+        let want: f32 = state
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (a, d, p) = state.region_meta.get(i).map_or((0.0, 0.0, 0.0), |m| m.times);
+                render_expected(&s.channels, &[(a, d, p)], f64::from(s.rate), 0, n as i64)
+            })
+            .sum();
+        if *v != 0.0 {
+            sound += 1;
+        }
+        if (v - want).abs() > 1e-5 {
+            bad += 1;
+            if first_bad < 0 {
+                first_bad = n as i64;
+            }
+        }
+    }
+    serde_json::json!({"event": "audition_out", "stopped_frames": stopped.len(), "stopped_nonzero": nonzero, "stray_nonzero": stray,
+        "heard": heard, "playing_frames": playing.len(), "playing_nonzero": sound, "playing_bad": bad, "playing_first_bad": first_bad,
+        "rates": state.sources.iter().map(|s| s.rate).collect::<Vec<_>>()})
+    .to_string()
 }
 
 fn doc_pump(doc: &HostDoc) {
@@ -2012,6 +2129,11 @@ fn spawn_transport(
                     (now.0, now.1, 0)
                 }
                 "loop" => (true, 0.0, (t_ms / LOOP_MS) as usize),
+                // #740: stands still until `AUD_PLAY`, then plays from song 0
+                "audition" => {
+                    let p = AUD_PLAY.load(Ordering::SeqCst);
+                    (p, 0.0, usize::from(p))
+                }
                 // plays from 2.5 s, then the host deactivates the plugin with no stopped process call
                 "deactivate" => {
                     if t_ms >= DEACTIVATE_MS {
@@ -2067,6 +2189,19 @@ fn spawn_transport(
                 out_events: &out_events,
             };
             let _ = ((*plugin).process.expect("process"))(plugin, &process);
+            if kind == "audition" {
+                if playing {
+                    let mut kept = AUD_PLAYING.lock().unwrap();
+                    if kept.len() < AUD_PLAY_BLOCKS * FRAMES {
+                        kept.extend_from_slice(&output);
+                    }
+                } else {
+                    let mut kept = AUD_STOPPED.lock().unwrap();
+                    if kept.len() < AUD_STOPPED_MAX {
+                        kept.extend_from_slice(&output);
+                    }
+                }
+            }
             k += 1;
         }
         segments

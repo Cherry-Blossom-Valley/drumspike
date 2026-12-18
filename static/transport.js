@@ -316,8 +316,26 @@ function auStop(quiet) {   // Escape, Space, a new play: the host pauses and giv
   if (!quiet) setMsg("audition stopped");
   return true;
 }
+/* #740: in a DAW the plugin plays the hit window once through its own output while the DAW stands still (audition, as in Melodyne).
+   The page sends the track and the window in the time of the audio file; the plugin cuts the window out of the audio of the
+   track. While the DAW plays, the DAW plays the audio and the plugin mixes no preview. No loop, no layer one-shot, no half speed. */
+const HOST_AUDITION_SAYS = { "daw-playing": "the DAW plays: no preview", "no-audio": "audition: the audio is not read yet",
+  "no-source": "audition: no audio for this track", "bad-window": "audition: no window to play" };
+async function hostAudition(hit, shot) {
+  if (shot || !needProject()) return;
+  if (S.playing) { setMsg(HOST_AUDITION_SAYS["daw-playing"]); return; }   // false before its action: the page knows the DAW plays
+  const g = auTarget(hit);
+  if (!g) { setMsg("audition: select a hit or a range first"); return; }
+  try {
+    const r = await B.hostAudition({ track: g.track, start: g.t0, end: g.t1 });
+    if (r && r.played) setMsg(g.range ? `audition ${trackLabel(g.track)} ${g.t0.toFixed(3)} to ${g.t1.toFixed(3)} s` : `audition ${trackLabel(g.track)} ${g.hit.toFixed(3)} s`);
+    else setMsg(HOST_AUDITION_SAYS[r && r.reason] || "audition: no preview");
+  } catch (e) {
+    setMsg(`audition failed: ${e.message.replace(/^\d+: /, "")}`, "error");
+  }
+}
 async function audition(loop, hit, shot) {   // loop: Shift; hit: {track, t} of a step with Audition on Tab; shot: a track name whose layer one-shot plays once (P4-40e)
-  if (hostAbsent("audio")) return;   // #539: the host plays the audio; the page opens no second output
+  if (hostMode()) return hostAudition(hit, shot);   // #740: the plugin plays the preview; the page opens no second output
   if (!needProject()) return;
   let g;
   if (shot) {

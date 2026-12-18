@@ -2,7 +2,7 @@
    test switch DS_ARA_EDITOR_MODE is set (a real host sets none). It runs on the real page and
    reports to the plugin through window.ipc (rows "page_report" of the plugin's report).
    window.__DS_TEST__ = {mode, arg, fault} comes from the plugin.
-   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen. */
+   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition. */
 (function () {
   "use strict";
   var T = window.__DS_TEST__ || { mode: "ready", arg: "", fault: "" };
@@ -88,6 +88,7 @@
     if (T.mode === "delivery") deliveryRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "deliver") deliverRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "firstopen") firstopenRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
+    if (T.mode === "audition") auditionRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "leftovers") leftoversRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "selection") selectionRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "song") songRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
@@ -721,6 +722,61 @@
     post({ kind: "firstopen", mode: mode, timeline: timeline, pressed: pressed, press_at: Math.round(pressAt), answers: answers, answers2: answers2, seen_attention: seenAttention,
       before: before, after: after, edited: edited, order: S.order || [], writes: HST.writes, finished: finished });
   }
+  /* Mode audition (#740): hear a hit in the plugin page. The DAW stands still: the page auditions the selected hit (the command Audition Hit) and the hit that
+     Tab steps to (Audition on Tab); after each request the driver waits until the plugin says the preview has ended (the state of the plugin, never a time).
+     The report `audition` carries the requests with the answers and the status lines; the host then plays from song 0 (it sees the report). The driver waits
+     for the page to show the play (an event), tries Audition Hit on the page (it must send nothing and say so) and then asks the plugin itself (it must refuse),
+     and reports `audition-after`. The host judges the output of the plugin (check.py, stage editor-audition). Fault runs (DS_ARA_AUDITION_FAULT): no-voice,
+     mix-while-playing. */
+  async function auditionState() {
+    var r = await raw("plugin_host_audition", { state: true });
+    return JSON.parse(r.text);
+  }
+  async function auditionIdle(limitMs) {   // false before the action: the request has started a preview, so it is active until its window ends
+    var t0 = performance.now(), st = await auditionState();
+    while (st.active && performance.now() - t0 < limitMs) { await sleepM(25); st = await auditionState(); }
+    return { idle: !st.active, ms: Math.round(performance.now() - t0) };
+  }
+  async function auditionRun(names) {
+    var calls = [], phase = "stopped", orig = B.hostAudition;
+    B.hostAudition = async function (o) {
+      var a = await orig.call(B, o);
+      calls.push({ phase: phase, track: o.track, start: o.start, end: o.end, played: !!a.played, reason: a.reason, seconds: a.seconds });
+      return a;
+    };
+    var msgOf = function () { return document.querySelector("#stMsg").textContent; };
+    var track = names[0], index = 1, hit = S.events[track][index].t;
+    S.sel = { track: track, index: index };
+    setMsg("");
+    await audition(false);
+    var msg1 = msgOf();
+    var idle1 = await auditionIdle(6000);
+    setAuditionTab(true);
+    S.playhead = 0;
+    setMsg("");
+    var n0 = calls.length;
+    gotoEvent(1);
+    var t0 = performance.now();
+    while (calls.length === n0 && performance.now() - t0 < 6000) await sleepM(25);
+    var msg2 = msgOf();
+    var tab = S.sel ? { track: S.sel.track, index: S.sel.index } : null;
+    var idle2 = await auditionIdle(6000);
+    post({ kind: "audition", calls: calls, msg1: msg1, msg2: msg2, idle1: idle1, idle2: idle2, hit: hit, tab: tab, tab_on: !!SETTINGS().ui.auditionTab, playing: !!S.playing });
+    // the host plays now: the page shows it by the event of the transport
+    t0 = performance.now();
+    while (!S.playing && performance.now() - t0 < 10000) await sleepM(25);
+    var saw = !!S.playing;
+    phase = "playing";
+    S.sel = { track: track, index: index };
+    var n1 = calls.length;
+    setMsg("");
+    await audition(false);
+    var msg3 = msgOf(), page_sent = calls.length - n1;
+    var direct = await B.hostAudition({ track: track, start: Math.max(0, hit - 0.03), end: hit + 0.25 });   // the plugin itself, past the guard of the page
+    var st = await auditionState();
+    post({ kind: "audition-after", saw_playing: saw, msg3: msg3, page_sent: page_sent, direct: direct, calls: calls, active_after: st.active, playing: !!S.playing });
+  }
+
   /* Mode leftovers (M1d1, #575): the page shows the name of the DAW track where it names a track (progress, info line, status bar, undo label,
      follower text, export dialog, Follow menu), and after the host changed the audio of one source it says what happened. The first report
      `leftovers` carries the texts; the host then replaces the audio of a source (`--update-content-after`); the plugin analyses it again and

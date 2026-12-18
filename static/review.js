@@ -56,7 +56,7 @@ function gotoEvent(dir, forceGlobal) {
   S.playhead = HT.on() && HT.fault !== "snap-song" ? target.t : snapSample(target.t, target.track);   // snap-song: the fault run (the old rule)   // #555: a song time is not snapped to the grid of one source: the compare above finds the same hit again
   centerOn(S.playhead);
   updateStatus();   // the status bar: "track: hit n/N"; the info line has the rest
-  if (SETTINGS().ui.auditionTab && !S.playing && !hostMode()) audition(false, { track: target.track, t: target.t });   // P4-40d: Audition on Tab
+  if (SETTINGS().ui.auditionTab && !S.playing) audition(false, { track: target.track, t: target.t });   // P4-40d: Audition on Tab
 }
 
 /* ---------------- review queue (#150) ----------------

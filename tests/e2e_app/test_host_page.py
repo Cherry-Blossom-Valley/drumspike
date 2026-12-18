@@ -205,7 +205,7 @@ def test_every_absent_group_calls_no_command_through_its_controls_and_keys(host_
               f"{n_keys} keys pressed, {n_menus} menu ids")
     assert len(groups) > 0 and n_controls > 0 and n_keys > 0 and n_menus > 0
     # Gate 4: a flow that the page still has says what the host owns
-    flows = {"audio": "audition(false)", "process": "DSShell.quitFlow()", "files": "exportAgain()",
+    flows = {"audio": "toggleClick()", "process": "DSShell.quitFlow()", "files": "exportAgain()",
              "agent": "toggleTraining()", "tracks": "removeTrack(S.order[0])"}
     for g in groups:
         text = host_app.evaluate("async f => { setMsg(''); await eval(f); return document.querySelector('#stMsg').textContent; }",
@@ -638,7 +638,8 @@ def test_a_boot_error_does_not_stop_the_analysis_watch(page, warm_page):
 
 
 def test_tab_steps_silently_with_audition_on_tab_saved_in_host_mode(host_app, make_project):
-    """S3: a saved ui.auditionTab true must not make a Tab step call audition (which says "the host plays the audio")."""
+    """S3 (#740): a saved ui.auditionTab true makes a Tab step audition through the plugin, never through the app's own transport (the bridge
+    has no host: the audition answers "not played" and no transport_ command runs)."""
     analyzed(host_app, make_project(tracks=FOUR, seconds=6.0))
     host_app.evaluate("() => { SETTINGS().ui.auditionTab = true; setMsg(''); }")
     n0 = len(host_app.invokes)

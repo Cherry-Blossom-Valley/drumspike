@@ -291,6 +291,12 @@ pub fn read() -> Option<Snap> {
     None
 }
 
+/// #740: the host plays now: its last process call said "playing" and is not older than the stale time. A host that makes
+/// no process call, or none with a transport, does not play as far as the plugin knows.
+pub fn daw_plays() -> bool {
+    read().is_some_and(|s| s.playing && now_us().saturating_sub(s.seen_us) <= stale_us(s.frames, s.rate))
+}
+
 /// Held by every test that stores or reads the slot (it is process-global).
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
