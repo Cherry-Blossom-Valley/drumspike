@@ -17,6 +17,9 @@
 //! `--restore-first` (#767, with `--restore-archive`): the sources are added with no request and the archive is restored at once, as a
 //! DAW opens a saved project: no analysis ran in this process, so what the page shows comes from the archive alone.
 //! `--read-after-restore` (#771, with `--restore-first`): the host then enables the samples access of the restored sources (no request).
+//! Mode `candidates-window` (#806, with `--restore-archive --restore-first --read-after-restore --store-in-window <file>`): the page sends a write
+//! of the project (row heights, no hit changes) every 100 ms; the host stores the archive at the first row `window_page_cmd` of the plugin,
+//! a command that went through `changed_after` while the window of the candidates rebuild was open. The page reports `cw-end`.
 //! `--store-at-edit <file>`: the archive is stored the moment the page's edit report arrives
 //! (modes `edit`, `edit-destroy`, `edit-region`); `edit-destroy` then closes the editor and the
 //! document at once. `edit-region`: after the edit the host trims the region of the edited
@@ -784,6 +787,9 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     let trigger_blind = arg_flag(rest, "--trigger-blind");
     let end_on_report = arg_flag(rest, "--end-on-report");
     let store_at_edit = args_value(rest, "--store-at-edit");
+    // #806 (mode `candidates-window`, with `--restore-archive --restore-first --read-after-restore`): the host stores the archive at the
+    // first row `window_page_cmd`, a write that the page sent while the plugin holds the window of the candidates rebuild open
+    let store_in_window = args_value(rest, "--store-in-window");
     // M1b10 (mode `names`): after the page's first report the host renames region sequences
     // (`--rename-seq <j>=<name>`) and moves regions to other sequences (`--move-region <i>=<j>`)
     let renames: Vec<(usize, String)> = args_list(rest, "--rename-seq")
@@ -1229,6 +1235,8 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 "edit-round" | "open-first" | "edit-region" => Some("follow"),
                 // the page reports the names it got, the host renames and moves, the page reports again
                 "names" => Some("names-after"),
+                // #806: the page sends writes for a while, the host stores in the window; the page reports at the end
+                "candidates-window" => Some("cw-end"),
                 "leftovers" => Some("leftovers-after"),
                 "audition" => Some("audition-after"),
                 "firstopen" => Some("firstopen"),
@@ -1247,6 +1255,7 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             let mut song_handled = false;
             let mut update_handled = false;
             let mut names_handled = false;
+            let mut window_handled = false;
             let mut shift_handled = false;
             let sel_armed_before = count_rows("page_report", Some("sel-armed"));
             let sel_snap_before = count_rows("page_report", Some("sel-snap"));
@@ -1465,6 +1474,21 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                             );
                             let n = r["report"]["count"].as_i64().unwrap_or(1) as isize;
                             post_click_at(&app, &window, x, y, n);
+                        }
+                    }
+                }
+                if !window_handled && mode == "candidates-window" && count_rows("window_page_cmd", None) > 0 {
+                    window_handled = true;
+                    if let Some(path) = &store_in_window {
+                        match doc.store() {
+                            Ok(blob) => {
+                                let _ = std::fs::write(path, &blob);
+                                println!("{{\"event\":\"stored_in_window\",\"bytes\":{}}}", blob.len());
+                            }
+                            Err(e) => {
+                                failed = Some(e);
+                                break;
+                            }
                         }
                     }
                 }

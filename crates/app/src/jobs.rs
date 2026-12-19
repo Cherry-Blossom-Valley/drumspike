@@ -716,14 +716,32 @@ pub(crate) fn backup_events(op: &crate::registry::OpenProject, name: &str) -> Re
     Ok(())
 }
 
+/// What a job does with the events of its tracks (#806).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Store {
+    /// The picks replace the events (the default of the app).
+    Replace,
+    /// The hits the engineer edited stay and win over the picked ones (`keep_edited`).
+    Keep,
+    /// The detection runs and its candidates are kept, and nothing else is stored: no event, no param, no record, no
+    /// session step. A restore makes the candidates again with it (#630), so the hits of the user are never replaced.
+    CandidatesOnly,
+}
+
+impl Store {
+    fn keep(self) -> bool {
+        self == Store::Keep
+    }
+}
+
 /// Start the worker for `targets` (already checked); the job is queued before this returns.
-pub(crate) fn start(svc: &Service, sid: &str, targets: Vec<String>, progress: Option<Progress>, keep: bool) {
+pub(crate) fn start(svc: &Service, sid: &str, targets: Vec<String>, progress: Option<Progress>, mode: Store) {
     let token = svc.inner.jobs.queue(sid, &targets);
     let svc = svc.clone();
     let sid = sid.to_string();
     std::thread::spawn(move || {
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_job(&svc, &sid, &targets, &token, progress.as_ref(), keep);
+            run_job(&svc, &sid, &targets, &token, progress.as_ref(), mode);
         }));
         if let Err(payload) = run {
             // A panic in the detector must not leave the page polling a job that never ends.
@@ -746,7 +764,7 @@ pub(crate) fn start(svc: &Service, sid: &str, targets: Vec<String>, progress: Op
     });
 }
 
-fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progress: Option<&Progress>, keep: bool) {
+fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progress: Option<&Progress>, mode: Store) {
     let jobs = &svc.inner.jobs;
     // R08: a state write or a progress callback only for the active generation: a stale
     // worker (the project was closed or another job started) emits nothing.
@@ -779,7 +797,7 @@ fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progr
                 op.as_ref().expect("prepared only with a project"),
                 name,
                 p,
-                keep,
+                mode,
                 sid,
                 token,
             )
@@ -803,8 +821,10 @@ fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progr
         return;
     }
     // the session steps over the analysed tracks, after every track of the job is stored, in their fixed order
-    // (cross bleed, ghost gate, tom bleed, flam: see `steps`)
-    if let Ok(op) = op.as_ref() {
+    // (cross bleed, ghost gate, tom bleed, flam: see `steps`). A job of candidates only stores no event: no step runs.
+    if mode != Store::CandidatesOnly
+        && let Ok(op) = op.as_ref()
+    {
         for step in &crate::steps::ANALYSIS_STEPS {
             if let Some(out) = step.run(svc, op, &analysed) {
                 emit(jobs.update(sid, token, |j| step.emit(j, &out)));
@@ -946,7 +966,7 @@ fn finish_one(
     op: &Shared,
     name: &str,
     p: Prepared,
-    keep: bool,
+    mode: Store,
     sid: &str,
     token: &JobToken,
 ) -> Result<Value, String> {
@@ -965,6 +985,10 @@ fn finish_one(
     // P4-12: a new analysis runs the current refinement rule (or the configuration's pin)
     parsed.params.rule = analysis_rule(&svc.inner.config);
     if let Some(src) = follows {
+        if mode == Store::CandidatesOnly {
+            // a follower has no candidates of its own, and a job of candidates derives no hit
+            return Ok(json!({"state": "done", "candidates_only": true, "follows": src}));
+        }
         // P3-18: the hits of the source at this track's level; no detector runs
         let n = match crate::follow::derive_one(svc, op, name) {
             Ok(n) => n,
@@ -1020,6 +1044,11 @@ fn finish_one(
             eprintln!("candidates not kept for {name}: {e}");
         }
     }
+    if mode == Store::CandidatesOnly {
+        // the candidates are kept above; the events, the params and the record of the track stay as they were
+        return Ok(json!({"state": "done", "candidates_only": true, "detector": det["detector"]}));
+    }
+    let keep = mode.keep();
     // #293: a track with a Learn keeps its Learn marks through the analysis (the job owns the track)
     let learned = match &dsp {
         Some(dsp) => {

@@ -94,6 +94,7 @@
     if (T.mode === "edit-round") { await edit(names); await follow(+T.arg || names.length + 1); }
     if (T.mode === "edit-region") { var r0 = reloads; await edit(names, true); await follow(names.length, true, r0); }
     if (T.mode === "open-first") await follow(+T.arg || 4);
+    if (T.mode === "candidates-window") cwRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "names") { try { await namesRun(); } catch (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); } }
     if (T.mode === "refuse") await refuse(names);
     if (T.mode === "shell") { try { await shell(names); } catch (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); } }
@@ -1337,6 +1338,21 @@
     try { await window.__TAURI__.core.invoke("analyze_start", { sid: S.sid, tracks: names, params: null, replace: true, keep_edited: false, progress: ch }); } catch (e) { err = String(e && e.message || e); }
     // the report goes at once: the host closes the editor when it sees it; the page polls no status
     post({ kind: "analyse-started", name: name, error: err, before: before && before.text });
+  }
+
+  /* ---- #806 (mode candidates-window): the page sends one real write every 100 ms for 10 s. The write sets the height of a row to the
+     value it has (no hit changes). The plugin logs the row `window_page_cmd` for one that runs while the window of the candidates rebuild
+     is open; the host stores at the first one. The report comes at the end, the check reads the rows of the plugin. ---- */
+  async function cwRun() {
+    var t0 = performance.now();
+    while (performance.now() - t0 < 20000 && !(S.order.length >= 1 && S.sid)) await new Promise(function (r) { setTimeout(r, 100); });
+    var sent = 0, errors = [], t1 = performance.now();
+    while (performance.now() - t1 < 10000) {
+      var h = {}; h[S.order[0]] = 1.5;
+      try { await window.__TAURI__.core.invoke("row_heights_set", { sid: S.sid, heights: h }); sent++; } catch (e) { errors.push(String(e && e.message || e)); }
+      await new Promise(function (r) { setTimeout(r, 100); });
+    }
+    post({ kind: "cw-end", sent: sent, errors: errors.slice(0, 3) });
   }
 
   /* ---- #568 N6: the page sets the document data itself (the gate line "set in the page") ----

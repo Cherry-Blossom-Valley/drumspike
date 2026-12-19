@@ -246,7 +246,7 @@ fn a_stale_worker_commits_no_events() {
     // the project is closed while the track of the old worker runs in its model step
     let token = svc.inner.jobs.queue(&sid, &["kick".to_string()]);
     svc.inner.jobs.clear(&sid);
-    let e = finish_one(&svc, &op, "kick", prepared(), false, &sid, &token).unwrap_err();
+    let e = finish_one(&svc, &op, "kick", prepared(), Store::Replace, &sid, &token).unwrap_err();
     assert_eq!(e, CANCELLED_ERROR);
     {
         let g = lock(&op);
@@ -256,7 +256,7 @@ fn a_stale_worker_commits_no_events() {
     }
     // the fresh generation commits: the store runs
     let token2 = svc.inner.jobs.queue(&sid, &["kick".to_string()]);
-    let entry = finish_one(&svc, &op, "kick", prepared(), false, &sid, &token2).unwrap();
+    let entry = finish_one(&svc, &op, "kick", prepared(), Store::Replace, &sid, &token2).unwrap();
     assert_eq!(entry["state"], "done");
     {
         let g = lock(&op);
@@ -264,6 +264,51 @@ fn a_stale_worker_commits_no_events() {
         assert_eq!(tr.events.as_ref().unwrap().len(), 0, "the silence has no hits");
         assert!(tr.extra.get("detector").is_some(), "the store wrote the record");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// #806: a job of candidates only keeps the candidates and stores nothing else, so the hits of the user are never in
+/// the state of an analysis: the events, the rate and the detector record of the track are what they were.
+#[test]
+fn a_job_of_candidates_only_stores_no_event_and_no_record() {
+    use drumspike_core::project::{add_track, new_project};
+    let dir = std::env::temp_dir().join(format!("ds_jobs_cands_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let svc = Service::new(ServiceConfig::default());
+    let mut project = new_project(&dir, "Cands").unwrap();
+    add_track(&mut project, "kick", None, "kick", 36, None).unwrap();
+    let op = svc.inner.registry.register(project);
+    let sid = lock(&op).sid.clone();
+    lock(&op).track_mut("kick").unwrap().events = Some(vec![Event::new(0.5, 90), Event::new(1.25, 70)]);
+    let samples: Vec<f32> = (0..48_000).map(|i| if i % 12_000 < 200 { 0.8 } else { 0.0 }).collect();
+    let prepared = Prepared {
+        dec: crate::media::Decoded { sr: 48_000, samples },
+        role: "kick".into(),
+        parsed: parse_params(None).unwrap(),
+        follows: None,
+        dir: dir.join("Analysis/kick"),
+        source_key: CacheKey {
+            size: None,
+            mtime: None,
+            head_sha1: None,
+        },
+        mix: "ffmpeg".into(),
+    };
+    let token = svc.inner.jobs.queue(&sid, &["kick".to_string()]);
+    let entry = finish_one(&svc, &op, "kick", prepared, Store::CandidatesOnly, &sid, &token).unwrap();
+    assert_eq!(entry["state"], "done");
+    assert!(dir.join("Analysis/kick").exists(), "the candidates are kept");
+    let g = lock(&op);
+    let tr = g.project.doc.tracks().find(|(n, _)| n.as_str() == "kick").unwrap().1;
+    let ev = tr.events.as_ref().unwrap();
+    assert_eq!(ev.len(), 2, "the hits of the user stay");
+    assert!((ev[0].t - 0.5).abs() < 1e-9 && (ev[1].t - 1.25).abs() < 1e-9);
+    assert!(
+        tr.extra.get("detector").is_none() && tr.sr.is_none(),
+        "no record is stored"
+    );
+    drop(g);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

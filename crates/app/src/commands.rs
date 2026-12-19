@@ -429,6 +429,50 @@ impl Service {
         keep_edited: bool,
         replace: bool,
     ) -> Result<Value, AppError> {
+        let mode = if keep_edited {
+            jobs::Store::Keep
+        } else {
+            jobs::Store::Replace
+        };
+        self.analyze_start_mode(sid, tracks, params, detector, progress, mode, replace)
+    }
+
+    /// #806: an analysis that keeps the detection candidates of `tracks` and stores nothing else: the events, the params and
+    /// the detector record of the tracks stay as they are, and no session step (cross bleed, flam) runs. A restore makes the
+    /// candidates again with it, so the hits of the engineer never leave the project while the job runs. Same answer and
+    /// errors as [`Service::analyze_start`]; the job is polled with [`Service::analyze_status`].
+    ///
+    /// # Errors
+    ///
+    /// See [`Service::analyze_start_keep`].
+    pub fn analyze_candidates(
+        &self,
+        sid: &str,
+        tracks: Vec<String>,
+        progress: Option<Progress>,
+    ) -> Result<Value, AppError> {
+        self.analyze_start_mode(
+            sid,
+            Some(tracks),
+            None,
+            None,
+            progress,
+            jobs::Store::CandidatesOnly,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // the surface of `analyze_start_keep` and the mode
+    fn analyze_start_mode(
+        &self,
+        sid: &str,
+        tracks: Option<Vec<String>>,
+        params: Option<&serde_json::Map<String, Value>>,
+        detector: Option<&str>,
+        progress: Option<Progress>,
+        mode: jobs::Store,
+        replace: bool,
+    ) -> Result<Value, AppError> {
         let op = self.inner.registry.get_writable(sid)?;
         // R08: a duplicate start is refused: one analysis per project at a time. Cancel the
         // queued or running job first (`job_cancel`) or wait for it; a replaced generation
@@ -499,7 +543,7 @@ impl Service {
             }
             targets
         };
-        jobs::start(self, sid, targets.clone(), progress, keep_edited);
+        jobs::start(self, sid, targets.clone(), progress, mode);
         Ok(json!({"started": targets}))
     }
 

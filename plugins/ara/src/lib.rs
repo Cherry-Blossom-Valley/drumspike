@@ -1425,9 +1425,11 @@ impl DocShared {
         }
         self.tell_changed_hit_lists(&members, &cur, &all);
         *cur = all;
+        let mut notes_changed = false;
         for (s, notes) in made {
             let differs = s.notes.lock().map(|old| *old != notes).unwrap_or(false);
             if differs {
+                notes_changed = true;
                 if let Ok(mut old) = s.notes.lock() {
                     *old = notes;
                 }
@@ -1439,6 +1441,13 @@ impl DocShared {
                     }
                 }
             }
+        }
+        drop(st);
+        drop(cur);
+        // #806: the hit count of a row follows the notes on this path too (as in `apply_synced`); the line of the page kept the
+        // number of the temporary picks. The locks of the store are free first: the states take their own.
+        if notes_changed {
+            self.states_changed();
         }
         Ok(true)
     }
@@ -4808,7 +4817,7 @@ impl Session {
             Ok(done) if done.is_empty() => {}
             Ok(done) => {
                 self.log(
-                    json!({"event": "candidates_rebuilt", "doc": doc.id(),
+                    json!({"event": "candidates_rebuilt", "doc": doc.id(), "line_hits": doc.states_now()["doc"]["hits"],
                         "tracks": done.iter().map(|(n, e)| json!({"track": n, "events_json": e})).collect::<Vec<_>>()})
                     .to_string(),
                 );
@@ -9459,6 +9468,45 @@ mod tests {
         notes.insert(a.seq, vec![[1.0, 0.5]; 11]);
         doc.apply_synced(serde_json::Map::new(), notes);
         assert_eq!(pushed_hits(&doc), json!(11), "the page was told the new count");
+    }
+
+    /// #806: the record of a page edit (the request thread, before the host stores) sets the notes of a source too, and the line
+    /// "The track is ready: N hits" must show that count: it kept the number of the temporary picks of the rebuild.
+    #[test]
+    fn the_record_of_a_page_edit_tells_the_page_the_new_hit_count() {
+        use drumspike_app::{Service, ServiceConfig};
+        use drumspike_core::project::{add_track, new_project, save_project};
+        let root = std::env::temp_dir().join(format!("ds-ara-806-count-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut p = new_project(&root, "Doc").unwrap();
+        add_track(&mut p, "kick", None, "kick", 36, None).unwrap();
+        save_project(&mut p).unwrap();
+        let svc = Service::new(ServiceConfig::default());
+        svc.set_home(root.join("home"));
+        let sid = svc.project_open(&p.dir.display().to_string()).unwrap()["sid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (doc, a, _b) = first_open_doc();
+        *a.track.lock().unwrap() = Some("kick".into());
+        a.has_events.store(true, Ordering::SeqCst);
+        *a.notes.lock().unwrap() = vec![[0.1, 0.5]; 12];
+        doc.states_changed();
+        let pushed_hits = |doc: &Arc<DocShared>| -> Value {
+            let last = doc.states_pushed.lock().unwrap().clone().unwrap();
+            serde_json::from_str::<Value>(&last).unwrap()["doc"]["hits"].clone()
+        };
+        assert_eq!(pushed_hits(&doc), json!(12));
+        let hits: Vec<Value> = [0.1, 0.2, 0.3].iter().map(|t| json!({"t": t, "v": 90})).collect();
+        svc.events_set(&sid, "kick", &json!(hits)).unwrap();
+        assert!(
+            doc.record_page_edit(&svc, &sid).unwrap(),
+            "the record changed the document"
+        );
+        let n = a.notes.lock().unwrap().len();
+        assert_eq!(n, 3, "the notes follow the hits");
+        assert_eq!(pushed_hits(&doc), json!(n), "the page was told the new count");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #709: a review confirmation changes a hit's mark and no note. The host stores the archive of an audio file only when

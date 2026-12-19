@@ -63,6 +63,9 @@
 //! `restore ... --enable-access`: after the restore the host enables the samples access of
 //! every source (no request) and waits 3 s. `--fail-reads <k>:<n>` (#586): the first n reads of source k fail;
 //! `--reread <k>`: after 1.5 s the host turns the samples access of source k off and on again (a good read follows).
+//! `--store-in-window <file>` (#806): instead of the 3 s wait the host waits for the row `candidates_window` of the plugin (the
+//! window of the candidate rebuild, held open by `DS_ARA_SCENARIO=slow-candidates:<ms>`), stores the archive there into `<file>`
+//! and waits for the end of the rebuild.
 //! `restore-readd --files ... --archive <file> --readd <k>` (#586): after the restore the host destroys source k
 //! before any audio was read and adds the same file again in the same document; the access of the others is turned on.
 //!
@@ -2167,6 +2170,7 @@ fn main() {
             args_value(&rest, "--archive"),
             rest.iter().any(|a| a == "--enable-access"),
             args_value(&rest, "--reread").and_then(|v| v.parse().ok()),
+            args_value(&rest, "--store-in-window"),
         ),
         "restore-readd" => run_restore_readd(bundle, &files, &rest),
         "blocks" => run_blocks(bundle, &files, &rest),
@@ -3450,6 +3454,7 @@ fn run_restore(
     archive: Option<String>,
     with_access: bool,
     reread: Option<usize>,
+    store_in_window: Option<String>,
 ) -> i32 {
     let Some(archive) = archive else {
         eprintln!("restore: no --archive");
@@ -3503,7 +3508,36 @@ fn run_restore(
                     }
                     println!("{{\"event\":\"host_reread\",\"source\":{k}}}");
                 }
-                pump_for(inst, 3000);
+                if let Some(out) = &store_in_window {
+                    // #806: a host store (an autosave) while the plugin makes the candidates again
+                    let t0 = Instant::now();
+                    while !report_has_row("candidates_window") && t0.elapsed() < Duration::from_secs(30) {
+                        pump_for(inst, 20);
+                    }
+                    if !report_has_row("candidates_window") {
+                        return Err("time limit: the plugin opened no candidates window within 30 s".into());
+                    }
+                    let ok = (dc.storeObjectsToArchive.expect("storeObjectsToArchive"))(
+                        dc_ref,
+                        0 as ARAArchiveWriterHostRef,
+                        std::ptr::null(),
+                    );
+                    if ok == 0 {
+                        return Err("storeObjectsToArchive refused".into());
+                    }
+                    let blob = state.writers.first().cloned().unwrap_or_default();
+                    if blob.is_empty() || std::fs::write(out, &blob).is_err() {
+                        return Err(format!("{out}: no archive bytes or cannot write"));
+                    }
+                    println!("{{\"event\":\"stored_in_window\",\"bytes\":{}}}", blob.len());
+                    let t1 = Instant::now();
+                    while !report_has_row("candidates_rebuilt") && t1.elapsed() < Duration::from_secs(30) {
+                        pump_for(inst, 20);
+                    }
+                    pump_for(inst, 500);
+                } else {
+                    pump_for(inst, 3000);
+                }
             }
             let linger = LINGER_MS.load(Ordering::SeqCst);
             if linger > 0 {

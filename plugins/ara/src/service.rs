@@ -29,7 +29,11 @@
 //! `DS_ARA_FAULT=in-process` run of the check).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// #806 (the check's scenario `slow-candidates`): true while the window after the candidates job is held open. A page command
+/// that writes the project in that time logs the row `window_page_cmd` (editor.rs, `changed_after`), so the check sees it ran inside.
+pub(crate) static CANDIDATES_WINDOW: AtomicBool = AtomicBool::new(false);
 
 use drumspike_app::roles::{default_note, guess_role, guess_role_matched, role_color};
 use drumspike_app::tracks::safe_name;
@@ -2507,14 +2511,23 @@ impl DocService {
         if missing.is_empty() {
             return Ok(Vec::new());
         }
+        // #806: the job stores the candidates and no event, so the hits of the user are in the project, the archive and the
+        // page the whole time, and a cancel, a failed track or a closed document has nothing to put back.
+        // (`DS_ARA_RESTORE_FAULT=candidates-replace`: the way before, a full analysis whose picks are the events until the
+        // end, and the hits put back at the end.)
+        let replace = switch("DS_ARA_RESTORE_FAULT").as_deref() == Some("candidates-replace");
         let mut before: Vec<(String, Value)> = Vec::new();
-        for name in &names {
-            before.push((name.clone(), svc.events_get(&sid, name).map_err(err)?["events"].clone()));
+        if replace {
+            for name in &names {
+                before.push((name.clone(), svc.events_get(&sid, name).map_err(err)?["events"].clone()));
+            }
+            call_busy(false, || {
+                svc.analyze_start_keep(&sid, Some(names.clone()), None, None, None, true, false)
+            })
+            .map_err(err)?;
+        } else {
+            call_busy(false, || svc.analyze_candidates(&sid, names.clone(), None)).map_err(err)?;
         }
-        call_busy(false, || {
-            svc.analyze_start_keep(&sid, Some(names.clone()), None, None, None, true, false)
-        })
-        .map_err(err)?;
         let mut idle_since: Option<std::time::Instant> = None;
         let st = loop {
             let st = svc.analyze_status(&sid);
@@ -2537,15 +2550,27 @@ impl DocService {
                 }
             }
         };
-        // the hits go back as the archive held them (the analysis stored its own picks over them)
-        let mut put_back: Result<(), String> = Ok(());
-        for (name, events) in &before {
-            if let Err(e) = retry_busy(|| svc.events_set(&sid, name, events)) {
-                put_back = Err(format!("the hits of {name} could not be put back: {e}"));
-                break;
-            }
+        // the check's scenario: the window after the job, held open so a store of the host can run in it; the row tells the host
+        // that the window is open
+        if let Some(ms) = switch("DS_ARA_SCENARIO")
+            .and_then(|v| v.strip_prefix("slow-candidates:").and_then(|n| n.parse::<u64>().ok()))
+        {
+            // the hits as the project holds them in the window: what the page reads, and what an archive stored now holds
+            let hits: Map<String, Value> = names
+                .iter()
+                .filter_map(|n| Some((n.clone(), svc.events_get(&sid, n).ok()?["events"].clone())))
+                .collect();
+            CANDIDATES_WINDOW.store(true, Ordering::SeqCst);
+            crate::session().log(json!({"event": "candidates_window", "tracks": names, "hits": hits}).to_string());
+            crate::session().write_out();
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            CANDIDATES_WINDOW.store(false, Ordering::SeqCst);
         }
-        put_back?;
+        // the hits go back as the archive held them (the fault path stored its own picks over them)
+        for (name, events) in &before {
+            retry_busy(|| svc.events_set(&sid, name, events))
+                .map_err(|e| format!("the hits of {name} could not be put back: {e}"))?;
+        }
         let mut done = Vec::new();
         for name in &missing {
             if st["tracks"][name.as_str()]["state"] != "error" {
@@ -4625,6 +4650,110 @@ pub(crate) mod tests {
             "every hit, edited, added or deleted, is as the archive held it"
         );
         assert!(pick_count(&doc, 150.0).is_ok(), "the slider works");
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// What a reader of the service (a store of the host, the page) sees of the hits of `track` while `work` runs: every
+    /// distinct list the poller read, and the result of `work`.
+    fn hits_seen_during<T: Send>(doc: &mut DocService, work: impl FnOnce(&mut DocService) -> T) -> (Vec<Value>, T) {
+        let svc = doc.svc.clone().unwrap();
+        let sid = doc.sid.clone().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let poller = {
+            let (stop, seen) = (stop.clone(), seen.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    if let Ok(e) = svc.events_get(&sid, "kick") {
+                        let mut s = seen.lock().unwrap();
+                        if !s.contains(&e["events"]) {
+                            s.push(e["events"].clone());
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            })
+        };
+        let out = work(doc);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        stop.store(true, Ordering::SeqCst);
+        poller.join().unwrap();
+        let seen = seen.lock().unwrap().clone();
+        (seen, out)
+    }
+
+    #[test]
+    fn the_hits_of_the_user_are_in_the_project_the_whole_time_the_candidates_are_made() {
+        // #806: the analysis of the rebuild stored its picks as the events until the end; a store of the host in that
+        // window kept the picks, and the page showed them
+        let edit = |h: &mut Vec<Value>| {
+            h.remove(0);
+            h[0]["v"] = json!(7);
+        };
+        let (cache, mut doc, hits) = restored_without_candidates("candidates-window", edit);
+        let (seen, made) = hits_seen_during(&mut doc, |d| d.rebuild_candidates().unwrap());
+        assert_eq!(made.len(), 1, "the candidates were made");
+        assert_eq!(
+            seen,
+            vec![json!(hits)],
+            "every read of the hits, before, during and after the job, is the list of the archive"
+        );
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn an_edit_of_the_user_while_the_candidates_are_made_survives() {
+        // #806: add, move, delete, mark and velocity are the same call for the service (events_set): one hit added in the window
+        let (cache, mut doc, hits) = restored_without_candidates("candidates-edit", |_| {});
+        let svc = doc.svc.clone().unwrap();
+        let sid = doc.sid.clone().unwrap();
+        let mut want = hits.clone();
+        want.push(json!({"t": 3.4, "v": 99, "added": true}));
+        want.sort_by(|a, b| a["t"].as_f64().partial_cmp(&b["t"].as_f64()).unwrap());
+        // the scenario holds the window after the job open for 400 ms (only `rebuild_candidates` reads it)
+        // SAFETY: no other test reads this value, and the others compare a scenario by equality
+        unsafe { std::env::set_var("DS_ARA_SCENARIO", "slow-candidates:400") };
+        let (_, made) = hits_seen_during(&mut doc, |d| {
+            let editor = {
+                let (svc, sid, want) = (svc.clone(), sid.clone(), want.clone());
+                std::thread::spawn(move || {
+                    // the job is done, the window is open: edit as the page does
+                    for _ in 0..4000 {
+                        if svc.analyze_status(&sid)["state"] == "done" {
+                            svc.events_set(&sid, "kick", &json!(want)).unwrap();
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    panic!("the job never ended");
+                })
+            };
+            let made = d.rebuild_candidates().unwrap();
+            editor.join().unwrap();
+            made
+        });
+        unsafe { std::env::remove_var("DS_ARA_SCENARIO") };
+        assert_eq!(made.len(), 1);
+        let now = svc.events_get(&sid, "kick").unwrap()["events"].clone();
+        assert_eq!(now, json!(want), "the hit the user added in the window is still there");
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_cancelled_candidates_job_leaves_the_hits_of_the_user() {
+        let (cache, mut doc, hits) = restored_without_candidates("candidates-cancel", |h| h[0]["v"] = json!(5));
+        doc.canceller().cancel();
+        let (seen, _) = hits_seen_during(&mut doc, |d| {
+            let _ = d.rebuild_candidates();
+        });
+        assert_eq!(
+            seen,
+            vec![json!(hits)],
+            "a cancel leaves the hits as they were, at every moment"
+        );
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }

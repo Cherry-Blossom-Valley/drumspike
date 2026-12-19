@@ -2218,6 +2218,31 @@ fn changed_after(sh: &Arc<Shared>, svc: &drumspike_app::Service, cmd: &str, args
             }
         }
     }
+    if writes && crate::service::CANDIDATES_WINDOW.load(Ordering::SeqCst) {
+        // #806: a page command that writes the project ran in the window of the candidates rebuild (the check's scenario). The
+        // row holds the hits as the project holds them now, after the record: what the page reads from here on.
+        let hits: serde_json::Map<String, Value> = args
+            .get("sid")
+            .and_then(Value::as_str)
+            .map(|sid| {
+                let names: Vec<String> = svc
+                    .tracks_get(sid)
+                    .ok()
+                    .and_then(|t| {
+                        t["order"]
+                            .as_array()
+                            .map(|o| o.iter().filter_map(|n| n.as_str().map(str::to_string)).collect())
+                    })
+                    .unwrap_or_default();
+                names
+                    .into_iter()
+                    .filter_map(|n| Some((n.clone(), svc.events_get(sid, &n).ok()?["events"].clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        session().log(json!({"event": "window_page_cmd", "command": cmd, "hits": hits}).to_string());
+        session().write_out();
+    }
     if scenario() == "sync-delay" {
         // the scenario: the worker hears about the change late (it is not tied to the record
         // above): a store of the host in that time must still carry the edit
