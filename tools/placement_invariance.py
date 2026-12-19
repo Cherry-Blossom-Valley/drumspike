@@ -148,7 +148,7 @@ def window_records(hits, rng):
     t = np.arange(max(len(h["x"]) for h in hits)) / SR
     lines["50 Hz hum 2% of peak"] = ([(np.clip(h["x"] + 0.02 * hit_peak(h["x"], h["at"]) * np.sin(2 * np.pi * 50 * t[:len(h["x"])]), -1, 1).astype(np.float32), SR, h["at"] / SR) for h in hits], 1.0, 0.5)
     lines["white noise 50 dB under peak"] = ([(h["x"] + hit_peak(h["x"], h["at"]) * 10 ** (NOISE_DB / 20) * rng.standard_normal(len(h["x"])).astype(np.float32), SR, h["at"] / SR) for h in hits], 1.0, 0.5)
-    for ms in (-3, -1, 1, 3):
+    for ms in (-3, -1, 1, 3, 5, 10):  # +5 and +10 ms (#789): a detector error later than the stroke's start
         lines[f"coarse time {ms:+d} ms"] = ([(h["x"], SR, (h["at"] + ms * SR / 1000) / SR) for h in hits], 1.0, 0.5)
     lines["96 kHz resample"] = ([(upsample_96(h["x"]), 96000, h["at"] / SR) for h in hits], 0.5, 0.51)
     return base, lines
@@ -505,7 +505,7 @@ def main(argv=None):
         place = lambda records: place_with_parity(records, parity, tmp, a.rule)  # noqa: E731
         # from rule 11 on, a baseline is a property of the track: the per-excerpt offset and hum lines (an offset between
         # zero guards) are replaced by the track lines below
-        skip = BASELINE_LINES if a.rule > RULE else ()
+        skip = BASELINE_LINES if a.rule == 11 else ()
         if skip:
             print(f"window lines {', '.join(skip)}: not run for rule {a.rule}; see the track lines")
         window = measure_window_lines(hits, place, rng, skip)["lines"]
