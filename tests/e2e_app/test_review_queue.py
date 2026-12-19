@@ -86,19 +86,19 @@ def test_the_service_gives_one_confidence_per_hit(app, make_project, tmp_path):
     assert doubt == sorted(KICK_RESCUE), doubt
     for k, db in KICK_RESCUE.items():
         assert abs(conf[k]["c"] - 0.3 * (1 - db / 24)) < 0.002, (k, conf[k])
-        assert conf[k]["why"] == ["kick rescue (no model hit)"], conf[k]
-    assert conf[KICK_FLAM] == {"c": 0.5, "doubt": False, "why": ["flam second stroke"]}
+        assert conf[k]["why"] == ["quiet kick, found in a second look"], conf[k]
+    assert conf[KICK_FLAM] == {"c": 0.5, "doubt": False, "why": ["very close second stroke (flam)"]}
     assert conf[KICK_CUT]["why"] == ["not in the output"] and not conf[KICK_CUT]["doubt"]
     assert conf[0] == {"c": 1.0, "doubt": False, "why": []}
     snare = invoke(app, "track_confidence", sid=sid, name="Snare Top")["confidence"]
     assert [k for k, r in enumerate(snare) if r["doubt"]] == sorted(SNARE_ROLL)
-    assert snare[SNARE_ADDED]["why"] == ["edited by hand"]
+    assert snare[SNARE_ADDED]["why"] == ["you edited this hit"]
     # the page's list wins over the stored one: without the tags only the level counts, and only the hit 14 dB
     # under the median (the cut one, now in the output) is doubtful
     plain = [{"t": e["t"], "v": 100} for e in invoke(app, "events_get", sid=sid, name="Kick In")["events"]]
     rated = invoke(app, "track_confidence", sid=sid, name="Kick In", events=plain)["confidence"]
     assert [k for k, r in enumerate(rated) if r["doubt"]] == [KICK_CUT]
-    assert rated[KICK_CUT]["why"] == ["14 dB under the track median"], rated[KICK_CUT]
+    assert rated[KICK_CUT]["why"] == ["14 dB softer than usual"], rated[KICK_CUT]
 
 
 def test_d_visits_the_doubtful_hits_lowest_first_then_says_no_more(app, make_project, tmp_path):
@@ -115,8 +115,10 @@ def test_d_visits_the_doubtful_hits_lowest_first_then_says_no_more(app, make_pro
         assert abs(s["ph"] - t) < 1e-4
         why = app.locator("#ilDoubt").inner_text()
         expect(app.locator("#ilDoubtF")).to_be_visible()
-        assert why.startswith(f"{round(c, 3):.2f}: "), (why, c)          # the service rounds c to 3 decimals
-        assert ("kick rescue (no model hit)" if track == "Kick In" else "roll fill") in why, why
+        # #821: the line starts with the reason; the number is in the tooltip, as "confidence 0.42"
+        assert not why[:1].isdigit() and ("quiet kick" if track == "Kick In" else "fast roll") in why, why
+        tip = app.locator("#ilDoubt").get_attribute("title")
+        assert tip.startswith(f"confidence {round(c, 3):.2f}"), (tip, c)   # the service rounds c to 3 decimals
         seen.append((track, round(s["t"], 6)))
     assert len(set(seen)) == 10
     press_and_wait(app, "d", "no more doubtful hits")

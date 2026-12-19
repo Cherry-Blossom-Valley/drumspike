@@ -5,6 +5,9 @@
 //!
 //! * `track_confidence {sid, name, events?}`: `{confidence: [{c, doubt, why}], source, doubt_below}`,
 //!   one entry per hit of `events` (the page's list, else the stored one), in their order.
+//!   #821: `why` is in plain words, at most two, the strongest first ([`crate::doubt_text`], the one table of
+//!   the texts); with `training: true` each entry also has `why_technical`, every reason with its detector rule.
+//!   `c` and `doubt` do not depend on the texts.
 //!
 //! The confidence `c` (0 to 1) of a hit:
 //!
@@ -71,6 +74,7 @@ use drumspike_core::velocity::peak_db;
 use serde_json::{Value, json};
 
 use crate::Service;
+use crate::doubt_text::{self, Reason};
 use crate::error::AppError;
 use crate::export::hit_times;
 use crate::media::mix_mode;
@@ -121,58 +125,56 @@ pub fn level_factor(level_db: f64, median_db: f64) -> f64 {
 /// The Training Mode factor of one hit's placement evidence and the reasons that name it (#344),
 /// `None` for a clean hit. 0.4 for no counting edge or a spread of
 /// [`TIMING_CONFIDENCE_SAMPLES`] samples or more, 0.45 for a line that is not a line; the lowest
-/// factor applies and `why` names every reason, in the order of the ticket's list.
+/// factor applies and the reasons are all named, in the order of the ticket's list (#821: the texts
+/// are in [`crate::doubt_text`]).
 #[must_use]
-pub fn training_factor(d: &PlacementDiag, spread: Option<f64>) -> Option<(f64, Vec<String>)> {
+pub fn training_factor(d: &PlacementDiag, spread: Option<f64>) -> Option<(f64, Vec<Reason>)> {
     let mut factor = 1.0f64;
-    let mut why: Vec<String> = Vec::new();
+    let mut why: Vec<Reason> = Vec::new();
     if !d.edge {
         factor = factor.min(TRAINING_NO_EDGE);
-        why.push("no steep edge, foot fallback".into());
+        why.push(doubt_text::no_edge(TRAINING_NO_EDGE));
     }
     if d.line_noise > LINE_NOISE_MAX {
         factor = factor.min(TRAINING_NOT_A_LINE);
-        why.push(format!("line noise {:.1} % of the peak", d.line_noise * 100.0));
+        why.push(doubt_text::noisy_line(d.line_noise, TRAINING_NOT_A_LINE));
     }
     if d.line_slope.abs() > LINE_SLOPE_PER_MS_MAX {
         factor = factor.min(TRAINING_NOT_A_LINE);
-        why.push(format!(
-            "line {} {:.1} % per ms",
-            if d.line_slope.is_sign_negative() {
-                "falls"
-            } else {
-                "rises"
-            },
-            d.line_slope.abs() * 100.0
-        ));
+        why.push(doubt_text::sloping_line(d.line_slope, TRAINING_NOT_A_LINE));
     }
-    if spread.is_some_and(|s| s >= TIMING_CONFIDENCE_SAMPLES) {
-        let s = spread.unwrap_or_default();
+    if let Some(s) = spread.filter(|&s| s >= TIMING_CONFIDENCE_SAMPLES) {
         factor = factor.min(TRAINING_NO_EDGE);
-        why.push(format!(
-            "onset estimates {} samples apart",
-            if s.fract() == 0.0 {
-                (s as i64).to_string()
-            } else {
-                s.to_string()
-            }
-        ));
+        why.push(doubt_text::onset_spread(s, TRAINING_NO_EDGE));
     }
     (!why.is_empty()).then_some((factor, why))
 }
 
-/// Training Mode (#344): the placement factor times the rated `c` (rounded as [`rate`] rounds it)
-/// and the reasons into `why`; doubtful again under [`DOUBT_BELOW`]. `factor` under 1 comes with
-/// at least one reason, so a doubtful hit never ends without one.
-fn apply_placement(mut r: Value, factor: f64, why: Vec<String>) -> Value {
-    let c = r["c"].as_f64().unwrap_or(1.0) * factor;
-    if let Some(arr) = r["why"].as_array_mut() {
-        for w in why {
-            arr.push(json!(w));
-        }
+/// The rating of one hit before the texts are written: `c`, `doubt` and every reason found.
+#[derive(Clone, Debug, PartialEq)]
+struct Rated {
+    c: f64,
+    doubt: bool,
+    reasons: Vec<Reason>,
+}
+
+impl Rated {
+    /// `{c, doubt, why}`, and `why_technical` when `technical` is set (Training Mode, #821).
+    fn to_value(&self, technical: bool) -> Value {
+        let mut v = json!({"c": self.c, "doubt": self.doubt});
+        doubt_text::write_why(&mut v, &self.reasons, technical);
+        v
     }
-    r["c"] = json!((c * 1000.0).round() / 1000.0);
-    r["doubt"] = json!(c < DOUBT_BELOW);
+}
+
+/// Training Mode (#344): the placement factor times the rated `c` (rounded as [`rate`] rounds it)
+/// and the reasons added; doubtful again under [`DOUBT_BELOW`]. `factor` under 1 comes with
+/// at least one reason, so a doubtful hit never ends without one.
+fn apply_placement(mut r: Rated, factor: f64, why: Vec<Reason>) -> Rated {
+    let c = r.c * factor;
+    r.reasons.extend(why);
+    r.c = (c * 1000.0).round() / 1000.0;
+    r.doubt = c < DOUBT_BELOW;
     r
 }
 
@@ -191,22 +193,23 @@ pub fn median(v: &[f64]) -> Option<f64> {
     })
 }
 
-/// The cap and the reason of a hit that a rule added under the model threshold, `None` for an
-/// untagged hit. The lowest cap wins when a hit has more than one tag.
+/// The cap and the mark of a hit that a rule added under the model threshold, `None` for an
+/// untagged hit. The lowest cap wins when a hit has more than one tag. The texts of the marks are in
+/// [`doubt_text::MARK_TEXTS`] (#821).
 #[must_use]
-pub fn tag_cap(e: &Value) -> Option<(f64, &'static str)> {
-    const TAGS: [(Mark, f64, &str); 7] = [
-        (Mark::Rescue, 0.3, "kick rescue (no model hit)"),
-        (Mark::Learned, 0.4, "Learn Add (under the Sensitivity)"),
-        (Mark::Roll, 0.4, "roll fill"),
-        (Mark::Flam, 0.5, "flam second stroke"),
-        (Mark::Stage8, 0.3, "stage 8: real tom stroke the reference lacks"),
-        (Mark::PairDoubt, 0.3, "much louder on the other tom mic"),
-        (Mark::KickDoubt, 0.3, "tom hit, not on the inner kick mic"),
+pub fn tag_cap(e: &Value) -> Option<(f64, Mark)> {
+    const TAGS: [(Mark, f64); 7] = [
+        (Mark::Rescue, 0.3),
+        (Mark::Learned, 0.4),
+        (Mark::Roll, 0.4),
+        (Mark::Flam, 0.5),
+        (Mark::Stage8, 0.3),
+        (Mark::PairDoubt, 0.3),
+        (Mark::KickDoubt, 0.3),
     ];
     TAGS.iter()
-        .filter(|(m, _, _)| is_marked(e, *m))
-        .map(|&(_, cap, why)| (cap, why))
+        .filter(|(m, _)| is_marked(e, *m))
+        .map(|&(m, cap)| (cap, m))
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
@@ -259,46 +262,56 @@ pub struct Margin {
 /// The rating of one hit: `{c, doubt, why}` (see the module table). `level_db` is the hit's peak
 /// level, `median_db` the track median (`None`: no level factor), `margin` the model margin
 /// (`None`: no kept activations), `gate` the verdict of the hit's candidate (`None`: no current
-/// candidate list, or no candidate of the hit in it).
+/// candidate list, or no candidate of the hit in it). `why` holds the plain texts of the info line
+/// (#821: at most two, the strongest first).
 #[must_use]
 pub fn rate(e: &Value, level_db: f64, median_db: Option<f64>, margin: Option<Margin>, gate: Option<Gate>) -> Value {
+    rate_reasons(e, level_db, median_db, margin, gate).to_value(false)
+}
+
+/// [`rate`] before the texts are written: `c`, `doubt` and every reason, plain and technical.
+fn rate_reasons(e: &Value, level_db: f64, median_db: Option<f64>, margin: Option<Margin>, gate: Option<Gate>) -> Rated {
     let r2 = |x: f64| (x * 1000.0).round() / 1000.0;
     if is_manual(e) {
-        return json!({"c": 1.0, "doubt": false, "why": ["edited by hand"]});
+        return Rated {
+            c: 1.0,
+            doubt: false,
+            reasons: vec![doubt_text::by_hand()],
+        };
     }
     if is_out(e) {
-        return json!({"c": 1.0, "doubt": false, "why": ["not in the output"]});
+        return Rated {
+            c: 1.0,
+            doubt: false,
+            reasons: vec![doubt_text::out_of_output()],
+        };
     }
     let level = median_db.map_or(1.0, |m| level_factor(level_db, m));
-    let mut why: Vec<String> = Vec::new();
-    let cap = tag_cap(e).map_or(1.0, |(cap, tag)| {
-        why.push(tag.to_string());
+    let mut why: Vec<Reason> = Vec::new();
+    let cap = tag_cap(e).map_or(1.0, |(cap, m)| {
+        why.extend(doubt_text::mark(m, cap));
         cap
     });
     // the gate that kept the hit's candidate names itself (Detector #8 package 4): a hit kept
     // only by a rescue is doubtful for the rescue's reason, not (only) the level's
-    match gate {
-        Some(Gate::Soft) => why.push("soft gate: ghost note below the level gate".into()),
-        Some(Gate::Shape) => why.push("shape rescue below the level gate".into()),
-        Some(Gate::WeakAttack) => why.push("weak flux, kept by the time-domain attack".into()),
-        _ => {}
-    }
+    why.extend(gate.and_then(doubt_text::gate));
     // the margin when the model rated the hit; the level only without one
     let c = cap * margin.map_or(level, |m| m.factor);
     let doubt = c < DOUBT_BELOW;
     if let Some(mg) = margin.filter(|m| m.factor < DOUBT_BELOW) {
-        why.push(format!(
-            "weak model peak: {:.2} for a threshold of {:.2}",
-            mg.strength, mg.threshold
-        ));
+        why.push(doubt_text::margin(mg.strength, mg.threshold, mg.factor));
     }
     if let Some(m) = median_db.filter(|_| doubt && level < DOUBT_BELOW) {
-        why.push(format!("{:.0} dB under the track median", m - level_db));
+        why.push(doubt_text::level(m - level_db, level));
     }
     if doubt && why.is_empty() {
-        why.push("low confidence".into());
+        why.push(doubt_text::unsure());
     }
-    json!({"c": r2(c), "doubt": doubt, "why": why})
+    Rated {
+        c: r2(c),
+        doubt,
+        reasons: why,
+    }
 }
 
 impl Service {
@@ -335,7 +348,8 @@ impl Service {
             None => self.events_of(sid, name)?,
         };
         if st.follows.is_some() {
-            let one = json!({"c": 1.0, "doubt": false, "why": ["follows another track"]});
+            let mut one = json!({"c": 1.0, "doubt": false});
+            doubt_text::write_why(&mut one, &[doubt_text::follows()], training);
             return Ok(json!({"confidence": vec![one; events.len()], "source": "follows", "doubt_below": DOUBT_BELOW}));
         }
         let times = hit_times(&events)?;
@@ -355,7 +369,7 @@ impl Service {
         // stored position, computed on demand like the other factors (never stored); the shift
         // comes off first, like for the levels. An edited or out-of-the-output hit keeps its
         // rating (`rate` gives it): the user decided, or it is not in the output.
-        let placements: Vec<Option<(f64, Vec<String>)>> = if !training {
+        let placements: Vec<Option<(f64, Vec<Reason>)>> = if !training {
             vec![None; times.len()]
         } else {
             events
@@ -384,9 +398,12 @@ impl Service {
             .zip(times.iter().zip(&levels))
             .zip(&gates)
             .zip(&placements)
-            .map(|(((e, (_, &l)), g), p)| match p {
-                Some((f, why)) => apply_placement(rate(e, l, med, None, *g), *f, why.clone()),
-                None => rate(e, l, med, None, *g),
+            .map(|(((e, (_, &l)), g), p)| {
+                match p {
+                    Some((f, why)) => apply_placement(rate_reasons(e, l, med, None, *g), *f, why.clone()),
+                    None => rate_reasons(e, l, med, None, *g),
+                }
+                .to_value(training)
             })
             .collect();
         let source = "level";
@@ -488,15 +505,9 @@ mod tests {
     fn tag_cap_takes_the_lowest_cap_of_the_tags() {
         assert_eq!(tag_cap(&json!({"t": 1.0})), None);
         assert_eq!(tag_cap(&json!({"t": 1.0, "rescue": false})), None);
-        assert_eq!(
-            tag_cap(&json!({"t": 1.0, "flam": true})),
-            Some((0.5, "flam second stroke"))
-        );
-        assert_eq!(tag_cap(&json!({"t": 1.0, "roll": true})), Some((0.4, "roll fill")));
-        assert_eq!(
-            tag_cap(&json!({"t": 1.0, "stage8": true})),
-            Some((0.3, "stage 8: real tom stroke the reference lacks"))
-        );
+        assert_eq!(tag_cap(&json!({"t": 1.0, "flam": true})), Some((0.5, Mark::Flam)));
+        assert_eq!(tag_cap(&json!({"t": 1.0, "roll": true})), Some((0.4, Mark::Roll)));
+        assert_eq!(tag_cap(&json!({"t": 1.0, "stage8": true})), Some((0.3, Mark::Stage8)));
         assert_eq!(
             tag_cap(&json!({"t": 1.0, "pair_doubt": true})).map(|c| c.0),
             Some(0.3),
@@ -508,15 +519,9 @@ mod tests {
             "#816: the kick-out doubt caps under DOUBT_BELOW"
         );
         assert_eq!(tag_cap(&json!({"t": 1.0, "learned": true})).unwrap().0, 0.4);
-        // the info line shows the text of a doubtful hit: no ticket number in it
-        for m in Mark::ALL {
-            if let Some((_, text)) = tag_cap(&json!({"t": 1.0, m.key(): true})) {
-                assert!(!text.contains('#'), "{text}");
-            }
-        }
         assert_eq!(
             tag_cap(&json!({"t": 1.0, "flam": true, "rescue": true})),
-            Some((0.3, "kick rescue (no model hit)"))
+            Some((0.3, Mark::Rescue))
         );
     }
 
@@ -569,11 +574,11 @@ mod tests {
         // a weak model peak: doubtful, and the reason names it
         let r = rate(&json!({"t": 1.0}), -10.0, Some(-10.0), weak, None);
         assert_eq!((r["c"].as_f64(), r["doubt"].as_bool()), (Some(0.2), Some(true)));
-        assert_eq!(r["why"], json!(["weak model peak: 0.36 for a threshold of 0.30"]));
+        assert_eq!(r["why"], json!(["the app is unsure this is a hit"]));
         // 18 dB under the median, no activations: level 0.25
         let r = rate(&json!({"t": 1.0}), -28.0, Some(-10.0), None, None);
         assert_eq!(r["c"].as_f64(), Some(0.25));
-        assert_eq!(r["why"], json!(["18 dB under the track median"]));
+        assert_eq!(r["why"], json!(["18 dB softer than usual"]));
         // a quiet hit (30 dB under the median, a ghost note) with a strong model peak is not doubtful
         let r = rate(&json!({"t": 1.0}), -40.0, Some(-10.0), strong, None);
         assert_eq!((r["c"].as_f64(), r["doubt"].as_bool()), (Some(1.0), Some(false)));
@@ -583,21 +588,18 @@ mod tests {
         assert_eq!(r["c"].as_f64(), Some(0.2));
         assert_eq!(
             r["why"],
-            json!([
-                "weak model peak: 0.36 for a threshold of 0.30",
-                "18 dB under the track median"
-            ])
+            json!(["the app is unsure this is a hit", "18 dB softer than usual"])
         );
         // a rescue hit without activations: the cap times the level
         let r = rate(&json!({"t": 1.0, "rescue": true}), -16.0, Some(-10.0), None, None);
         assert_eq!(r["c"].as_f64(), Some(0.225));
-        assert_eq!(r["why"], json!(["kick rescue (no model hit)"]));
-        // and with activations: the cap times the margin
+        assert_eq!(r["why"], json!(["quiet kick, found in a second look"]));
+        // and with activations: the cap times the margin; the strongest reason (the lowest factor) comes first
         let r = rate(&json!({"t": 1.0, "flam": true}), -10.0, Some(-10.0), weak, None);
         assert_eq!(r["c"].as_f64(), Some(0.1));
         assert_eq!(
             r["why"],
-            json!(["flam second stroke", "weak model peak: 0.36 for a threshold of 0.30"])
+            json!(["the app is unsure this is a hit", "very close second stroke (flam)"])
         );
         let r = rate(&json!({"t": 1.0, "flam": true}), -10.0, Some(-10.0), strong, None);
         assert_eq!((r["c"].as_f64(), r["doubt"].as_bool()), (Some(0.5), Some(false)));
@@ -620,30 +622,38 @@ mod tests {
 
     #[test]
     fn the_candidate_gate_names_itself_in_why() {
-        // a soft-rescued ghost note: the why names the soft gate, then the level evidence
+        // a soft-rescued ghost note: the why names the level (the stronger reason) and the soft gate
         let r = rate(&json!({"t": 1.0}), -28.0, Some(-10.0), None, Some(Gate::Soft));
         assert_eq!(r["c"].as_f64(), Some(0.25));
         assert_eq!(r["doubt"], json!(true));
         assert_eq!(
             r["why"],
-            json!([
-                "soft gate: ghost note below the level gate",
-                "18 dB under the track median"
-            ])
+            json!(["18 dB softer than usual", "very soft hit, a ghost note"])
         );
         // a shape rescue names itself too
         let r = rate(&json!({"t": 1.0}), -10.0, Some(-10.0), None, Some(Gate::Shape));
-        assert_eq!(r["why"], json!(["shape rescue below the level gate"]));
+        assert_eq!(r["why"], json!(["quiet hit that sounds like a louder one"]));
         assert_eq!(r["doubt"], json!(false));
         // a weak loud hit kept by its attack
         let r = rate(&json!({"t": 1.0}), -10.0, Some(-10.0), None, Some(Gate::WeakAttack));
-        assert_eq!(r["why"], json!(["weak flux, kept by the time-domain attack"]));
+        assert_eq!(r["why"], json!(["soft attack"]));
         // a loud hit at the flux threshold (the level gate) and no verdict add no line
         let r = rate(&json!({"t": 1.0}), -10.0, Some(-10.0), None, Some(Gate::Level));
         assert_eq!((r["c"].as_f64(), r["doubt"].as_bool()), (Some(1.0), Some(false)));
         assert_eq!(r["why"], json!([]));
         let r = rate(&json!({"t": 1.0}), -28.0, Some(-10.0), None, None);
-        assert_eq!(r["why"], json!(["18 dB under the track median"]));
+        assert_eq!(r["why"], json!(["18 dB softer than usual"]));
+        // #821: Training Mode asks for the technical texts, in a separate key; c and doubt are the same
+        let t = rate_reasons(&json!({"t": 1.0}), -28.0, Some(-10.0), None, Some(Gate::Soft));
+        assert_eq!(
+            t.to_value(true)["why_technical"],
+            json!([
+                "soft gate: ghost note below the level gate",
+                "18 dB under the track median"
+            ])
+        );
+        assert_eq!((t.c, t.doubt), (0.25, true));
+        assert!(t.to_value(false).get("why_technical").is_none());
     }
 
     #[test]
@@ -661,6 +671,10 @@ mod tests {
 
     #[test]
     fn training_factor_names_every_reason_and_takes_the_lowest_factor() {
+        // the technical texts of the reasons (the plain ones are in doubt_text)
+        let training_factor = |d: &PlacementDiag, s: Option<f64>| {
+            super::training_factor(d, s).map(|(f, r)| (f, doubt_text::technical(&r)))
+        };
         let clean = PlacementDiag {
             edge: true,
             line_noise: 0.0,
@@ -732,27 +746,28 @@ mod tests {
     #[test]
     fn apply_placement_multiplies_c_names_the_reason_and_redraws_doubt() {
         // a confident hit turns doubtful and keeps the reason
-        let r = apply_placement(
-            json!({"c": 1.0, "doubt": false, "why": []}),
-            0.4,
-            vec!["no steep edge, foot fallback".into()],
-        );
+        let rated = |c: f64, doubt: bool, reasons: Vec<Reason>| Rated { c, doubt, reasons };
+        let r = apply_placement(rated(1.0, false, vec![]), 0.4, vec![doubt_text::no_edge(0.4)]);
         assert_eq!(
-            r,
-            json!({"c": 0.4, "doubt": true, "why": ["no steep edge, foot fallback"]})
+            r.to_value(true),
+            json!({"c": 0.4, "doubt": true, "why": ["start of the hit is hard to place"],
+                   "why_technical": ["no steep edge, foot fallback"]})
         );
         // c rounds as rate rounds it
-        let r = apply_placement(json!({"c": 0.333, "doubt": false, "why": []}), 0.4, vec!["x".into()]);
-        assert_eq!(r["c"], json!(0.133));
-        // an already doubtful hit keeps its earlier reasons
+        let r = apply_placement(rated(0.333, false, vec![]), 0.4, vec![doubt_text::no_edge(0.4)]);
+        assert_eq!(r.c, 0.133);
+        // an already doubtful hit keeps its earlier reasons; the plain list shows the strongest two
         let r = apply_placement(
-            json!({"c": 0.25, "doubt": true, "why": ["18 dB under the track median"]}),
+            rated(0.25, true, vec![doubt_text::level(18.0, 0.25)]),
             0.4,
-            vec!["no steep edge, foot fallback".into()],
+            vec![doubt_text::no_edge(0.4)],
         );
+        assert_eq!((r.c, r.doubt), (0.1, true));
         assert_eq!(
-            r,
-            json!({"c": 0.1, "doubt": true, "why": ["18 dB under the track median", "no steep edge, foot fallback"]})
+            r.to_value(true),
+            json!({"c": 0.1, "doubt": true,
+                   "why": ["18 dB softer than usual", "start of the hit is hard to place"],
+                   "why_technical": ["18 dB under the track median", "no steep edge, foot fallback"]})
         );
     }
 }

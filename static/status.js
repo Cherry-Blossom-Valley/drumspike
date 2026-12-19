@@ -118,6 +118,7 @@ function toggleTraining() {
    in samples. Return applies a field, Escape cancels; each edit is one undo step (move or setv). Texts are written only
    when they changed (no layout read). */
 var IL = {};   // the last texts written, key -> text
+const DOUBT_TIP = "Why this hit is doubtful, in plain words (D: next doubtful hit)";   // #821: the title of the Doubt field before a rating (the same text as static/index.html)
 function ilSet(id, text, prop) {
   const k = id + (prop || "");
   if (IL[k] === text) return;
@@ -161,6 +162,8 @@ function drawInfo() {
   const box2 = $("#ilOrigin"); if (box2.dataset.o !== o.origin) box2.dataset.o = o.origin;
   const why = rqWhy(e), df = $("#ilDoubtF");   // #150: why the review queue counts the hit as doubtful
   ilSet("ilDoubt", why);
+  const dc = $("#ilDoubt"), conf = rqConf(e);   // #821: the number is the tooltip; a DAW strip shows it in the tooltip line of the field (HT.infoTip)
+  if (dc.dataset.conf !== conf) { dc.dataset.conf = conf; dc.title = conf ? `${conf} (under 0.50 is doubtful). D: next doubtful hit` : DOUBT_TIP; }
   if (df.classList.contains("hidden") === !!why) df.classList.toggle("hidden", !why);
   const lm = lyLayer(S.sel.track) ? lyMatchOf(S.sel.track, e.t) : null, mf = $("#ilMatchF");   // P4-7b: the layer match of the hit
   ilSet("ilMatch", lm ? `${lm.match === null ? "-" : lm.match.toFixed(2)}${lm.uncertain ? " uncertain" : ""}${lm.sign !== null && LY.align[S.sel.track] && lm.sign !== (LY.align[S.sel.track].polarity === "inverted" ? -1 : 1) ? " flip" : ""}` : "");

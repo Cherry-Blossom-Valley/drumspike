@@ -172,9 +172,17 @@ async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the n
   if (!nx) { setMsg(at >= 0 ? "all doubtful hits reviewed" : "no doubtful hits"); return; }
   rqSelect(nx);
 }
-function rqWhy(e) {   // the info line text of a doubtful hit whose rating is current, else ""
+function rqRated(e) {   // the current rating of a doubtful hit, else null
   const a = e && RQ.at.get(e);
-  return a && a.key === rqKey(e) && a.r && a.r.doubt ? `${a.r.c.toFixed(2)}: ${a.r.why.join("; ")}` : "";
+  return a && a.key === rqKey(e) && a.r && a.r.doubt ? a.r : null;
+}
+function rqWhy(e) {   // #821: the info line text of a doubtful hit, the reasons in plain words (the service sends at most two), else ""
+  const r = rqRated(e);
+  return r ? r.why.join("; ") : "";
+}
+function rqConf(e) {   // #821: the confidence of a doubtful hit, for the tooltip: "confidence 0.42", else ""
+  const r = rqRated(e);
+  return r ? `confidence ${r.c.toFixed(2)}` : "";
 }
 
 /* ---------------- other mics under the selected hit (#157) ----------------

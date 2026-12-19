@@ -255,7 +255,8 @@ HT.infoTip = function () {
     if (el.classList.contains("ilKeep") || el.classList.contains("hidden")) continue;
     const lab = el.querySelector("i"), inp = el.querySelector("input"), b = el.querySelector("b");
     const v = inp ? inp.value : b ? b.textContent : "";
-    if (lab && v) lines.push(`${lab.textContent}: ${v}`);
+    const conf = b && b.dataset.conf ? ` (${b.dataset.conf})` : "";   // #821: the Doubt field's confidence is in the tooltip, not in the line
+    if (lab && v) lines.push(`${lab.textContent}: ${v}${conf}`);
   }
   const tip = lines.join("\n");
   if (box.title !== tip) box.title = tip;

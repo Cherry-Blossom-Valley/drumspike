@@ -20,11 +20,12 @@ estimates that disagree.
    `doubtful hit 3 of 17`.
 2. Press `Shift+D` for **Hits > Previous Doubtful Hit** to step back. With no doubtful hit
    left, the status line says `no more doubtful hits`.
-3. Read the info line under the toolbar, above the lanes: the Doubt field says the confidence of the hit and the
-   reasons, for example `0.25: 18 dB under the track median`. A hit that the level gate alone
-   would have refused names the rescue that kept it, for example `soft gate: ghost note below
-   the level gate`, `shape rescue below the level gate` or `weak flux, kept by the time-domain
-   attack`. This tells you what to check.
+3. Read the info line under the toolbar, above the lanes: the Doubt field says in plain words why the hit is
+   doubtful, for example `18 dB softer than usual`. It shows the strongest reason first and at most two, for example
+   `very soft hit, a ghost note` or `very close second stroke (flam)`. A hit that the level gate alone would have
+   refused says what you hear: `very soft hit, a ghost note`, `quiet hit that sounds like a louder one` or
+   `soft attack`. Hold the pointer over the field for the confidence, for example `confidence 0.25`. This tells
+   you what to check.
 4. Check the hit: press `A` for **Hits > Audition Hit**, and look at the attack in the lane
    (chapter 4). A doubtful hit that is a real hit stays as it is; one that is not, you delete
    with Delete, or nudge with `Left` and `Right` (chapter 7). Edit the hit and its
@@ -34,6 +35,6 @@ estimates that disagree.
 The review queue only points at hits. It never changes the detection, and a hit you do not
 touch keeps its place in the exports.
 
-![The review queue at a doubtful hit: the playhead on the hit, the Doubt field in the info line names the rescue that kept the hit and the level under the track median.](img/09-doubtful-hits.png)
+![The review queue at a doubtful hit: the playhead on the hit, the Doubt field in the info line says in plain words why the hit is doubtful.](img/09-doubtful-hits.png)
 
 Next: [bleed and the hard cases](10-bleed.md).

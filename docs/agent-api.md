@@ -278,7 +278,9 @@ Option+M and Option+Shift+M.
 
 `track_confidence {sid, name, events?, training?}` rates each hit of `events` (else the stored hits) and answers
 `{confidence, source, doubt_below}`: one `{c, doubt, why}` per hit, in their order. `c` is 0 to 1, and a
-hit under `doubt_below` (0.5) is doubtful; `why` lists the reasons. The value is computed on each call and
+hit under `doubt_below` (0.5) is doubtful; `why` lists the reasons in plain words, the strongest first and at most
+two (the text of the info line, one table in `crates/app/src/doubt_text.rs`). With `training: true` each entry also
+has `why_technical`: every reason with the detector rule behind it, as before. The value is computed on each call and
 never stored; the detection results do not change. `source` is `level` (the level only) or `follows`. A hit that
 the user added or moved, or that is not in the output, is never doubtful. A hit that a rule added under
 the level threshold (Learn Add, flam) gets the cap of its tag times its level. With `training: true`
@@ -331,7 +333,8 @@ The helpers that change the document (`move`, `confirm`, `undo`, `apply`) refuse
 `training_mode` while Training Mode is off; turn it on first with that command. The skill `skills/drumspike-finetune` uses them.
 
 - `hits(track)`: the hits as `{index, t, sample, v, added, edited, flam, bleed}`; with Training Mode on each also has
-  `confidence`, `doubt` and `why` (the reasons of the review queue, `track_confidence` with `training: true`).
+  `confidence`, `doubt`, `why` (the plain reasons of the review queue) and `why_technical` (the detector rules behind
+  them; `track_confidence` with `training: true`).
 - `look(track, index, opts?)`: selects the hit and sets the sample-zoom view (0.9 ms before, 0.6 ms after, the amplitude
   zoom to the local peak; `opts.before_ms`, `opts.after_ms`, `opts.amp` override; the page never shows less than 2 ms),
   waits for the draw and answers `{sample, start, hit_at, samples, trainingView, judge, ...}`. `samples` is the window as
@@ -386,7 +389,7 @@ The helpers that change the document (`move`, `confirm`, `undo`, `apply`) refuse
   record says precision `sample`. Answers `{moved, index, from, to}`.
 - `confirm(track, index)`: Hits > Confirm Hit for a reviewed, unchanged hit. `undo()`: Edit > Undo; an undo writes no record.
 - `plan(track, from, to)`: `look` over the hit indices `from` to `to` without moving; one row per hit with `index`, `id`,
-  `sample`, `suggest`, `spread`, `verdict`, `confidence`, `line_ok`, `pattern_off`, `pattern_agrees`, `why`, `queue_doubt` and `queue_why`. `line_ok` is the
+  `sample`, `suggest`, `spread`, `verdict`, `confidence`, `line_ok`, `pattern_off`, `pattern_agrees`, `why`, `queue_doubt` and `queue_why` (plain; `queue_why_technical` too with Training Mode on). `line_ok` is the
   judge's verdict (`suggest` is not `null`); `why` says why it is not. `queue_doubt` and `queue_why` are the review queue's doubt:
   a reason to look, not a block (on some kits the queue doubts most kicks). Use chunks of about 100 hits.
 - `audit(track)` (#408, #447): every hit of the track whose shape `verdict` is `late`, and every hit whose two opinions
