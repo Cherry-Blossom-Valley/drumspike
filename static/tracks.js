@@ -753,6 +753,8 @@ function insRoleSourceText(t) {
   }
   if (s === "scheme") return { text: "from the name", title: m ? `The role comes from the name: ${m} = ${t.role}.` : "The role comes from the name." };
   if (s === "fuzzy") return { text: "guessed: check it", title: m ? `The role is guessed from the name: ${m} ≈ ${t.role}. Check it.` : "The role is guessed from the name. Check it." };   // #285
+  if (hostMode() && s === "guess" && t.role && t.role !== "other")   // #788: the plugin guesses the role from the DAW track name: the quiet "Aa" hint, not the warning
+    return { text: "from the name", title: m ? `The role comes from the DAW track name: ${m} = ${t.role}.` : "The role comes from the DAW track name." };
   if (s === "none" || s === "guess") return none;
   return t.role === "other" ? none : { text: "from the name", title: "The role comes from the name." };
 }
@@ -779,10 +781,11 @@ function insRoleControls(offer) {   // the role select, the source hint and the 
   insRowNote(INS.name);
   const src = insRoleSourceText(t), srcEl = $("#insRoleSrc");
   const icon = src.text === "from the name" || src.text === "from the clip name";   // #758: "from the name" is an icon next to the role; the words are its tooltip and its label; #772: the clip name is the same icon with a dashed frame
-  srcEl.textContent = icon ? "Aa" : src.text; srcEl.title = src.title;
-  srcEl.classList.toggle("insIcon", icon);
+  const choose = hostMode() && src.warn;   // #788: in a DAW "choose the role" is an icon "?" (the words are its label and tooltip)
+  srcEl.textContent = icon ? "Aa" : choose ? "?" : src.text; srcEl.title = src.title;
+  srcEl.classList.toggle("insIcon", icon || choose);
   srcEl.classList.toggle("insIconClip", src.text === "from the clip name");
-  if (icon) srcEl.setAttribute("aria-label", src.text); else srcEl.removeAttribute("aria-label");
+  if (icon || choose) srcEl.setAttribute("aria-label", src.text); else srcEl.removeAttribute("aria-label");
   srcEl.classList.toggle("lyWarn", !!src.warn);
   // #285: the Name pattern field of #232 is gone; the hint above names the matched words.
   const orow = $("#insNoteOfferRow");
