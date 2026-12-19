@@ -4,8 +4,8 @@
 #
 #   ./check.sh deps    fetch the third-party parts into .deps (the ARA SDK 2.3.0 API
 #                      headers for bindgen, the ARA examples with their companion SDKs
-#                      for the independent test host, clap-wrapper 0.17.0 + the patches
-#                      of patches/, pluginval 1.0.4 with a pinned SHA-256,
+#                      for the independent test host, clap-wrapper 0.18.0 (pinned commit; no patch)
+#                      and the ARA examples patch of patches/, pluginval 1.0.4 with a pinned SHA-256,
 #                      clap-validator 0.4.1) and both macOS Rust targets. DS_ARA_DEPS
 #                      overrides the folder.
 #   ./check.sh build   (M1d1: two variants of the plugin crate: the gate variant with the cargo
@@ -56,6 +56,8 @@ VERSION=$(/usr/bin/awk -F'"' '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version
 [[ -n $VERSION ]] || { echo "FAIL: no version in Cargo.toml"; exit 2; }
 # SHA-256 of https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
 PLUGINVAL_SHA256=3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f
+# the commit of the tag v0.18.0 of https://github.com/free-audio/clap-wrapper
+CLAP_WRAPPER_COMMIT=c3a2531a5e66572b4246fc64271e2103d0de37bb
 rc=0
 
 deps() {
@@ -102,14 +104,11 @@ deps() {
   # the hard check after the apply: git apply --check skips preimage files that do not
   # exist (exit 0 on an empty tree), so the marker is the proof, fresh or already applied
   grep -q 'spike:' $ex/CMakeLists.txt || { echo "ARA_Examples: the patch is neither applicable nor applied"; return 1; }
+  # clap-wrapper 0.18.0, pinned by the commit of the tag (the tag is checked against it)
   if [[ ! -d $DEPS/clap-wrapper ]]; then
-    git clone --depth 1 --branch v0.17.0 https://github.com/free-audio/clap-wrapper $DEPS/clap-wrapper || return 1
+    git clone --depth 1 --branch v0.18.0 https://github.com/free-audio/clap-wrapper $DEPS/clap-wrapper || return 1
   fi
-  if git -C $DEPS/clap-wrapper apply --check $PWD/patches/clap-wrapper-0.17.0.patch 2>/dev/null; then
-    git -C $DEPS/clap-wrapper apply $PWD/patches/clap-wrapper-0.17.0.patch || return 1
-  elif ! grep -q 'spike: the ARA test host passes nullptr' $DEPS/clap-wrapper/src/wrapasvst3.cpp; then
-    echo "clap-wrapper: the patch is neither applicable nor applied"; return 1
-  fi
+  [[ $(git -C $DEPS/clap-wrapper rev-parse HEAD) == $CLAP_WRAPPER_COMMIT ]] || { echo "clap-wrapper: HEAD is not $CLAP_WRAPPER_COMMIT (0.18.0)"; return 1; }
   if [[ ! -x $DEPS/pluginval.app/Contents/MacOS/pluginval ]]; then
     curl -sL -o $DEPS/pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip || return 1
     local got
