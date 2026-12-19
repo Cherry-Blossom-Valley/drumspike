@@ -29,7 +29,11 @@
 //! `DS_ARA_FAULT=in-process` run of the check).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// #806 (the check's scenario `slow-candidates`): true while the window after the candidates job is held open. A page command
+/// that writes the project in that time logs the row `window_page_cmd` (editor.rs, `changed_after`), so the check sees it ran inside.
+pub(crate) static CANDIDATES_WINDOW: AtomicBool = AtomicBool::new(false);
 
 use drumspike_app::roles::{default_note, guess_role, guess_role_matched, role_color};
 use drumspike_app::tracks::safe_name;
@@ -2556,9 +2560,11 @@ impl DocService {
                 .iter()
                 .filter_map(|n| Some((n.clone(), svc.events_get(&sid, n).ok()?["events"].clone())))
                 .collect();
+            CANDIDATES_WINDOW.store(true, Ordering::SeqCst);
             crate::session().log(json!({"event": "candidates_window", "tracks": names, "hits": hits}).to_string());
             crate::session().write_out();
             std::thread::sleep(std::time::Duration::from_millis(ms));
+            CANDIDATES_WINDOW.store(false, Ordering::SeqCst);
         }
         // the hits go back as the archive held them (the fault path stored its own picks over them)
         for (name, events) in &before {

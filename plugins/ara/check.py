@@ -2791,12 +2791,15 @@ def stage_doc_restore_empty_cache_candidates_fault() -> bool:
 
 def stage_restore_candidates_window(fault: str | None = None) -> bool:
     """#806: the plugin makes the candidates again after a restore with an empty cache. The analysis is slowed
-    (`DS_ARA_SCENARIO=slow-candidates:<ms>` holds the window after the job open and writes the row `candidates_window`), and
-    the host stores the archive in that window (`ara-host restore --store-in-window`). The archive holds the hits of the restored
-    archive (a hand edit included) and not the picks of the analysis, the hits that the page would read in the window are the
-    same, the end of the rebuild changes none, and the line of the page shows the count of the notes.
-    Fault run (`candidates-replace`): the way before, the picks are the events of the project until the end: the archive of the window
-    holds other hits, and the check must refuse it (on a healthy run)."""
+    (`DS_ARA_SCENARIO=slow-candidates:<ms>` holds the window after the job open and writes the row `candidates_window`).
+    The restore runs with the page open (mode `candidates-window`, `--restore-archive --restore-first --read-after-restore`, as a DAW opens a
+    saved project). The page sends a real write of the project (`row_heights_set`, no hit changes) every 100 ms; it goes through `changed_after`
+    and the record of the plugin, and the plugin writes the row `window_page_cmd` for one that ran inside the window. The host stores the
+    archive at the first such row. The archive holds the hits of the restored archive (a hand edit included) and not the picks of the analysis,
+    the hits that the page reads after its command are the same, the end of the rebuild changes none, and the line of the page shows the
+    count of the notes. The stage fails when no command ran inside the window.
+    Fault run (`candidates-replace`): the way before, the picks are the events of the project until the end: the archive of the window and
+    the page after its command hold other hits, and the check must refuse both (`archive-hits` AND `page-hits`)."""
     label = "restore-candidates-window" + ("-fault" if fault else "")
     if not HOST.exists() or not CLAP.exists():
         return pass_fail(label, False, "no host or no CLAP: run check.sh build first")
@@ -2816,34 +2819,53 @@ def stage_restore_candidates_window(fault: str | None = None) -> bool:
     if window.exists():
         window.unlink()
     env = {"DS_ARA_SCENARIO": "slow-candidates:1500", **({"DS_ARA_RESTORE_FAULT": "candidates-replace"} if fault else {})}
-    f = readd_run(label, edited, FILES, env, host_args=["--store-in-window", str(window)])
+    rc, _summary, all_rows = run_phase(
+        label, "candidates-window", CLAP, env,
+        ["--restore-archive", str(edited), "--restore-first", "--read-after-restore", "--store-in-window", str(window)],
+    )
     stored = json.loads(window.read_text()) if window.exists() else {}
-    rows = event_rows(label, "candidates_window")
-    rebuilt = event_rows(label, "candidates_rebuilt")
-    failed = event_rows(label, "candidates_failed")
-    page = rows[0].get("hits", {}) if rows else {}
+    rows = [r for r in all_rows if r.get("event") == "candidates_window"]
+    cmds = [r for r in all_rows if r.get("event") == "window_page_cmd"]
+    rebuilt = [r for r in all_rows if r.get("event") == "candidates_rebuilt"]
+    failed = [r for r in all_rows if r.get("event") == "candidates_failed"]
+    ends = page_reports(all_rows, "cw-end")
+    # the order of the report file: the window opened, then a page command ran inside it, then the rebuild ended
+    idx = {k: next((i for i, r in enumerate(all_rows) if r.get("event") == k), None) for k in ("candidates_window", "window_page_cmd", "candidates_rebuilt")}
+    in_order = None not in idx.values() and idx["candidates_window"] < idx["window_page_cmd"] < idx["candidates_rebuilt"]
+    page = cmds[0].get("hits", {}) if cmds else {}
+    healthy = rc == 0 and bool(ends) and not ends[0].get("errors") and ends[0].get("sent", 0) > 0
     final = {t["track"]: json.loads(t["events_json"]) for r in rebuilt for t in r.get("tracks", [])}
     line = rebuilt[-1].get("line_hits") if rebuilt else None
     got_notes = sum(len(s.get("notes") or []) for s in stored.get("sources", []))
     parts = {
         "window-opened": (len(rows) == 1 and bool(stored), f"{len(rows)} window row(s), an archive of {len(json.dumps(stored))} bytes was stored in it"),
         "archive-hits": (stored.get("events") == eblob["events"], f"the archive of the window holds the hits of the restored archive: {stored.get('events') == eblob['events']}"),
-        "page-hits": (all(page.get(t) == eblob["events"][t] for t in tracks), f"the hits of the page in the window equal the hits before: {all(page.get(t) == eblob['events'][t] for t in tracks)}"),
+        "page-command-in-window": (
+            in_order and bool(cmds) and all(r.get("command") == "row_heights_set" for r in cmds),
+            f"{len(cmds)} write(s) of the page went through changed_after inside the window (commands {sorted({r.get('command') for r in cmds})}), "
+            f"order of the rows window < command < rebuilt: {in_order}",
+        ),
+        "page-hits": (
+            bool(cmds) and all(page.get(t) == eblob["events"][t] for t in tracks),
+            f"the hits of the page after its command in the window equal the hits before: {bool(cmds) and all(page.get(t) == eblob['events'][t] for t in tracks)}",
+        ),
         "end-hits": (all(final.get(t) == eblob["events"][t] for t in tracks) and not failed, f"the hits after the rebuild equal the hits before: {all(final.get(t) == eblob['events'][t] for t in tracks)}, {len(failed)} failure row(s)"),
         "line-count": (line == want_notes and got_notes == want_notes, f"the line shows {line} hits, the notes hold {want_notes} (the archive of the window {got_notes})"),
     }
     ok = True
     for name, (good, evidence) in parts.items():
         ok = bool(good) and ok
-        print(f"    {'ok  ' if good else ('refused' if fault else 'FAIL')} {label}:{name}: {evidence}")
+        refused = fault and name in ("archive-hits", "page-hits")
+        print(f"    {'ok  ' if good else ('refused' if refused else 'FAIL')} {label}:{name}: {evidence}")
     if fault:
         return pass_fail(
             label,
-            f["healthy"] and parts["window-opened"][0] and not parts["archive-hits"][0],
-            f"the picks of the analysis were the events in the window and the archive stored there lost the hits: the restore ran healthy ({f['healthy']}), "
-            f"the window opened ({parts['window-opened'][0]}), and the check refused the archive ({not parts['archive-hits'][0]})",
+            healthy and parts["window-opened"][0] and parts["page-command-in-window"][0] and not parts["archive-hits"][0] and not parts["page-hits"][0],
+            f"the picks of the analysis were the events in the window: the run ended healthy ({healthy}), the window opened ({parts['window-opened'][0]}), "
+            f"a page command ran inside it ({parts['page-command-in-window'][0]}), and the check refused the archive ({not parts['archive-hits'][0]}) "
+            f"AND the hits of the page ({not parts['page-hits'][0]})",
         )
-    return pass_fail(label, ok and f["healthy"], f"{len(parts)} parts, the restore ran healthy ({f['healthy']})")
+    return pass_fail(label, ok and healthy, f"{len(parts)} parts, the run ended healthy ({healthy})")
 
 
 def stage_restore_candidates_window_fault() -> bool:
