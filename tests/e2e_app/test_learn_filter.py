@@ -119,7 +119,7 @@ def test_the_first_shift_k_turns_the_filter_on_and_the_marked_hit_goes_grey(lrf)
     mark_hit(app, 1.0, "Shift+K")
     learn = learn_of(app, sid)
     assert learn["on"] is True and learn["auto"] is True
-    assert "Learn filter on" in app.locator("#stMsg").inner_text()
+    assert "Learn filter on" in (app.locator("#stMsg").get_attribute("title") or "")   # #823: in the tooltip when the line has "Learn takes N out"
     grey = grey_times(app)
     assert near(grey, 1.0), grey                                  # the marked hit is grey
     assert not any(near(grey, t, 0.005) for t in REAL), grey      # no real hit goes (one Forget This: near copies only)

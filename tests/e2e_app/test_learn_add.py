@@ -42,7 +42,8 @@ def test_k_on_an_empty_range_adds_a_learned_hit_and_the_example(lrf):
     assert len(added) == 1 and 5.0 <= added[0]["t"] <= 5.4
     assert added[0].get("added") is True
     assert len(learn_of(page, sid)["marks"]) == 1          # the example is stored
-    assert "Added 1 hit" in page.locator("#stMsg").inner_text()
+    assert "1 hit added and learned" in page.locator("#stMsg").inner_text()   # #823: the line is short, the time is in the tooltip
+    assert "Added at " in page.locator("#stMsg").get_attribute("title")
 
 
 def test_remove_example_takes_the_added_hits_away(lrf):
@@ -113,5 +114,5 @@ def test_a_k_add_on_a_busy_track_keeps_every_detected_hit_and_the_filter_off(bus
     assert len(now) == len(before) + 1 + len(add_rule), (len(before), len(now), len(add_rule))
     times = [e["t"] for e in now]
     assert all(any(abs(t - e["t"]) < 1e-9 for t in times) for e in before), "every detected hit stays"
-    text = page.locator("#stMsg").inner_text()
+    text = page.locator("#stMsg").get_attribute("title") or ""   # #823: the explanation is in the tooltip
     assert "Learn adds " in text and "Learn filter on" not in text, text
