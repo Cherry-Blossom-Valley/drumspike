@@ -668,3 +668,22 @@ fn phase_strokes() -> Vec<(f64, f64)> {
     }
     v
 }
+
+/// #790: a frame anchored at a grid centre IS the grid frame (the anchored rows use the grid's window, FFT and
+/// filterbank), and a delayed signal gives the delayed frame.
+#[test]
+fn an_anchored_frame_at_a_grid_centre_is_the_grid_frame() {
+    let sr = 48_000u32;
+    let x = resample_to_44100(&tom_strokes(sr, 2.0, &[(0.3, 0.0), (1.0, -12.0)], 30.0, 80.0, 1.0), sr).unwrap();
+    let spec = features(&x, Chain::Cli);
+    for i in [5usize, 31, 60] {
+        let row = frame_row(&x, (i * HOP) as i64, Chain::Cli);
+        let grid = &spec[i * N_BANDS..(i + 1) * N_BANDS];
+        assert!(row.iter().zip(grid).all(|(a, b)| (a - b).abs() < 1e-4), "frame {i}");
+    }
+    let mut y = vec![0f32; 100];
+    y.extend_from_slice(&x);
+    let a = frame_row(&x, 20_000, Chain::Cli);
+    let b = frame_row(&y, 20_100, Chain::Cli);
+    assert!(a.iter().zip(&b).all(|(p, q)| (p - q).abs() < 1e-5));
+}

@@ -113,8 +113,9 @@ pub enum PhaseRule {
     /// peak, the peak test on one frame of flux). The product default.
     #[default]
     Frame,
-    /// Version 1: the same decisions on quantities that do not depend on the phase: shape and level over the
-    /// frames `i..=i+2` together, the peak test on the sum of two frames of flux. Not the default.
+    /// Version 1: the same decisions on frames anchored at the hit instead of at the grid: the flux, the shape
+    /// and the level of a candidate are read at the frame phase (within a quarter hop of the grid frame)
+    /// where the grid flux is largest. Not the default.
     Invariant,
 }
 
