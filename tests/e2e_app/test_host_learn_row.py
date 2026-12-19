@@ -129,9 +129,10 @@ def test_forget_this_on_one_clip_takes_the_same_kind_of_hit_out_of_the_other_aud
     row = learn_of(host, sid, B)["row"]
     assert [(e["from"], e["kind"]) for e in row] == [(A, "not")] and learn_of(host, sid, B)["on"] is True
     assert top(host) == ["group", [A, B], n0 + 1], "one undo step that holds the step of each audio file"
-    text = host.locator("#stMsg").inner_text()
+    line, text = host.locator("#stMsg").inner_text(), host.locator("#stMsg").get_attribute("title")   # #823: the counts of the files are the tooltip
     assert "audio file 1:" in text and "audio file 2:" in text and "hits out of Drums" in text, text
-    assert A not in text and B not in text, "the key of a file shows nowhere: " + text
+    assert "audio file" not in line, line
+    assert A not in text and B not in text and A not in line and B not in line, "the key of a file shows nowhere: " + text
     host.evaluate("() => undo()")
     host.wait_for_function("(n) => S.undo.length === n", arg=n0)
     idle(host)
@@ -756,7 +757,7 @@ def test_a_second_ask_that_stores_the_copy_is_a_step_of_the_action_and_the_file_
         click_dialog(big, "Keep")
     big.unroute("**/invoke/track_learn_adopt")
     assert len([a for a in asked if a["rewritten"]]) == 1 and len(asked) == 2, asked
-    text = big.locator("#stMsg").inner_text()
+    text = big.locator("#stMsg").get_attribute("title")
     assert "audio file 2:" in text and "not applied" not in text, text
     assert big.evaluate("() => Object.keys(LN.refused).length") == 0 and big.evaluate("() => document.getElementById('hostLearnNote')") is None
     assert big.evaluate("() => S.undo.length") == n0 + 1, "ONE undo entry for the action, no hidden push"

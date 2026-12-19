@@ -224,11 +224,25 @@ function lnHint(learn) {   // P4-6c: the hint of the Learn section: Forget This 
   const c = lnCounts(learn);
   return learn && learn.on === true && learn.auto === true && c.this === 0 && c.not > 0 ? LN_HINT_NOT : "";
 }
-function lnResult(r) {   // P4-6c: the hits and the grey hits after a Learn change, for the status line
-  if (r && r.filter_error) return ` (the filter applies on the next Re-analyze: ${r.filter_error})`;
+/* #823: a Learn step says one short line in the status line: the result first, at most one next step. The explanation is
+   the tooltip of the line (lnSay): the reason of a refused filter, the counts, the hints. A failure stays in the line. */
+const LN_NEXT_REANALYZE = "Re-analyze to apply";
+const LN_NEXT_FILTER = "Tick Filter to use it";
+function lnResult(r) {   // P4-6c: the short result after a Learn change for the line: the grey hits, or the one next step of a refused filter
+  if (r && r.filter_error) return `. ${LN_NEXT_REANALYZE}`;
+  if (!r || !r.filter) return "";
+  return `. Learn takes ${lnOutCounts(r.track).learnOut} out`;
+}
+function lnMore(r) {   // #823: what lnResult leaves out, for the tooltip: the reason of a refused filter, the counts of the Learn row, the hint
+  if (r && r.filter_error) return `The filter applies on the next Re-analyze: ${r.filter_error}`;
   if (!r || !r.filter) return "";
   const c = lnOutCounts(r.track), hint = lnHint(r.learn);
-  return `. ${countOf(c.live, "hit")}, Learn takes ${c.learnOut} out${hint ? `. ${hint}` : ""}`;   // the same counts as the Learn row
+  return `${countOf(c.live, "hit")}, Learn takes ${c.learnOut} out${hint ? `. ${hint}` : ""}`;   // the same counts as the Learn row
+}
+function lnSay(line, more, lvl) {   // #823: the short line, and the whole text (line, then the explanations) as its tooltip
+  setMsg(line, lvl);
+  const extra = (Array.isArray(more) ? more : [more]).filter(Boolean);
+  if (extra.length) setMsgDetail([line, ...extra].join(". "));
 }
 /* P4-35: Learn guard. One Learn step (mark, remove, flip, forget, filter on or off) that takes out many more hits than
    before gets a dialog: Keep, or Undo (the normal undo step of that change). The counts come from the service's answer
@@ -486,16 +500,22 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     lnSetSel(null);
     const w = lnWhat(r), off = !r.learn || r.learn.on !== true;
     const matchHint = kind === "not" && r.learn && r.learn.on && !lnHint(r.learn) ?   // P4-37b: how strict the current Match is (not next to the "Forget This alone" hint)
-      `. The current Match takes ${lnOutCounts(r.track).learnOut} similar ${lnOutCounts(r.track).learnOut === 1 ? "hit" : "hits"} out - drag the Match line in the histogram for more or fewer` : "";
-    const pre = routed ? `Learned on ${trackLabel(r.track)} (${trackLabel(name)} follows it): ` : `${trackLabel(name)}: `;
-    const rowTail = (answers.length > 1 ? `. ${lnRowText(answers)}` : "") + (peerErr ? `. ${peerErr}` : "");   // #587: a refused file stays in the message
+      `The current Match takes ${lnOutCounts(r.track).learnOut} similar ${lnOutCounts(r.track).learnOut === 1 ? "hit" : "hits"} out - drag the Match line in the histogram for more or fewer` : "";
+    const pre = `${trackLabel(r.track)}: `;   // #823: the track once; a follower says in the tooltip that it is routed
+    const via = routed ? `${trackLabel(name)} follows ${trackLabel(r.track)}` : "";
+    // #587: a refused file stays in the line (the failure); the counts of the files are the tooltip
+    const rowMore = answers.length > 1 ? lnRowText(answers) : "";
+    const fail = peerErr ? `. ${peerErr}` : "";
     const lvl = peerErr ? "error" : undefined;
-    if (r.added_hit != null && r.learn) {   // P4-38b: K on a missed hit added it: the status says what the Add rule does from here (P4-38d: with the filter off too, which a K-add never turns on)
-      const tail = `. Learn adds ${lnAddCount(r.track, lnAddOf(r.track))} similar hits (Add ${lnAddOf(r.track).toFixed(2)})`;
-      setMsg(`${pre}Added 1 hit at ${r.added_hit.toFixed(3)} s and learned it${r.filter_error ? ` (the filter applies on the next Re-analyze: ${r.filter_error})` : ""}${tail}${rowTail}`, lvl);
+    if (r.added_hit != null && r.learn) {   // P4-38b: K on a missed hit added it: the tooltip says what the Add rule does from here (P4-38d: with the filter off too, which a K-add never turns on)
+      const adds = `Learn adds ${lnAddCount(r.track, lnAddOf(r.track))} similar hits (Add ${lnAddOf(r.track).toFixed(2)})`;
+      lnSay(`${pre}1 hit added and learned${r.filter_error ? `. ${LN_NEXT_REANALYZE}` : ""}${fail}`,
+        [via, `Added at ${r.added_hit.toFixed(3)} s`, r.filter_error ? `The filter applies on the next Re-analyze: ${r.filter_error}` : "", adds, rowMore], lvl);
       return;
     }
-    setMsg(`${pre}${kind === "this" ? "learned" : "Forget This on"} ${w.n} ${w.n === 1 ? "hit" : "hits"}${r.flipped ? `, ${r.flipped} changed kind` : ""} (${w.c.this} learn, ${w.c.not} forget)${r.filter_on ? ", Learn filter on" : ""}${lnResult(r)}${off && kind === "this" ? `. ${LN_HINT_OFF}` : ""}${matchHint}${rowTail}`, lvl);
+    const next = r.filter_error ? "" : off && kind === "this" ? `. ${LN_NEXT_FILTER}` : "";   // at most one next step in the line (a refused filter has its own, in lnResult)
+    lnSay(`${pre}${kind === "this" ? `${countOf(w.n, "hit")} learned` : `Forget This on ${countOf(w.n, "hit")}`}${r.filter_on ? ", Learn filter on" : ""}${lnResult(r)}${next}${fail}`,
+      [via, r.flipped ? `${r.flipped} changed kind` : "", `${w.c.this} learn, ${w.c.not} forget`, lnMore(r), off && kind === "this" ? LN_HINT_OFF : "", matchHint, rowMore], lvl);
   });
 }
 function lnTrackFor() { return S.selTrack || (LN.sel && LN.sel.track) || (LN.mark && LN.mark.track) || (S.sel && S.sel.track) || null; }
@@ -510,7 +530,7 @@ function learnForget() {   // Hits > Forget Examples of Track
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Forget Examples"); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track) lnSetMark(null);
-    setMsg(`${trackLabel(r.track)}: forgot ${r.examples} ${r.examples === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
+    lnSay(`${trackLabel(r.track)}: forgot ${countOf(r.examples, "example")}${lnResult(r)}`, [r.examples === 1 ? "Undo brings it back" : "Undo brings them back", lnMore(r)]);
   });
 }
 function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the example at the selected range or hit, else the selected mark bar
@@ -536,7 +556,7 @@ function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the e
     lnPush(r, before, "Remove Example", a.hit !== undefined ? a.hit : a.t0); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track && !(r.learn && r.learn.marks.some(m => m.id === LN.mark.id))) lnSetMark(null);
     if (a.hit === undefined) lnSetSel(null);
-    setMsg(`${trackLabel(r.track)}: forgot ${r.removed} ${r.removed === 1 ? "example (Undo brings it back)" : "examples (Undo brings them back)"}${lnResult(r)}`);
+    lnSay(`${trackLabel(r.track)}: forgot ${countOf(r.removed, "example")}${lnResult(r)}`, [r.removed === 1 ? "Undo brings it back" : "Undo brings them back", lnMore(r)]);
   });
 }
 function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete with the bar selected
@@ -547,7 +567,7 @@ function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete wit
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Remove Example"); lnGuard(r);
     if (LN.mark && LN.mark.id === id) lnSetMark(null);
-    setMsg(`${trackLabel(r.track)}: removed ${r.removed} ${r.removed === 1 ? "example" : "examples"}${lnResult(r)}`);
+    lnSay(`${trackLabel(r.track)}: removed ${countOf(r.removed, "example")}${lnResult(r)}`, lnMore(r));
   });
 }
 function learnFlip(track, id) {
@@ -556,7 +576,7 @@ function learnFlip(track, id) {
     const r = await B.learnFlip(S.sid, track, id);
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Flip Example"); lnGuard(r);
-    setMsg(`${trackLabel(r.track)}: mark ${id} is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`);
+    lnSay(`${trackLabel(r.track)}: example is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`, [`Mark ${id}`, lnMore(r)]);
   });
 }
 function lnDeleteMark() {   // Delete with a mark bar selected (and no hit): true when it took the key
@@ -705,7 +725,7 @@ function lnSetLearn(name, change, msg) {   // P4-6c: one change of the learn obj
     const r = await B.learnSet(S.sid, target, next);
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "on" in change ? `Learn Filter ${change.on ? "On" : "Off"}` : "Learn Settings"); if ("on" in change) lnGuard(r);   // filter on or off asks; a threshold or Auto change is an explicit choice
-    setMsg(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`);
+    lnSay(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`, lnMore(r));
   });
 }
 function lnHistSetThreshold(name, th) {   // the release of a threshold drag: the threshold is the engineer's now (auto off)
