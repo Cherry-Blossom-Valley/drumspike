@@ -54,7 +54,8 @@ fn a_rule_set_reads_its_two_pins_by_their_variable_names() {
         RuleSet {
             delta: DeltaRule::Absolute,
             tempo: TempoRule::Corroborated,
-            phase: PhaseRule::Frame
+            phase: PhaseRule::Frame,
+            tom_pair: TomPairRule::Off
         }
     );
     // #790: the phase pin is off unless it names version 1 or later
@@ -67,6 +68,20 @@ fn a_rule_set_reads_its_two_pins_by_their_variable_names() {
     );
     for v in [0, 1] {
         assert_eq!(PhaseRule::from_version(v).version(), v);
+    }
+    // #777: the tom pair doubt pin is off unless it names version 1 or later
+    assert_eq!(TomPairRule::default(), TomPairRule::CURRENT);
+    assert_eq!(TomPairRule::from_pin(None), TomPairRule::Off);
+    assert_eq!(TomPairRule::from_pin(Some("x")), TomPairRule::Off);
+    assert_eq!(TomPairRule::from_pin(Some("0")), TomPairRule::Off);
+    assert_eq!(TomPairRule::from_pin(Some(" 1 ")), TomPairRule::Doubt);
+    assert_eq!(
+        RuleSet::from_lookup(lookup(&[("DRUMSPIKE_TOM_PAIR_RULE", "1")])).tom_pair,
+        TomPairRule::Doubt
+    );
+    assert_eq!(RuleSet::from_lookup(lookup(&[])).tom_pair, TomPairRule::Off);
+    for v in [0, 1] {
+        assert_eq!(TomPairRule::from_version(v).version(), v);
     }
 }
 

@@ -145,6 +145,44 @@ impl PhaseRule {
     }
 }
 
+/// The tom pair doubt rule (#777 part A, `DRUMSPIKE_TOM_PAIR_RULE`). Two tom mics that the bleed rule counts as one
+/// shared pair never explain each other, so the weaker copy of one stroke stays a normal hit on the second mic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TomPairRule {
+    /// Version 0: no doubt mark; every answer is as before. The product default until the real-session check.
+    #[default]
+    Off,
+    /// Version 1: a hit on a shared pair whose partner mic is clearly dominant gets a doubt mark and comes into the
+    /// review queue. The hit stays in the output; its time and velocity do not change.
+    Doubt,
+}
+
+impl TomPairRule {
+    /// The rule of a new analysis.
+    pub const CURRENT: TomPairRule = TomPairRule::Off;
+
+    /// The version number (0 or 1).
+    #[must_use]
+    pub fn version(self) -> u32 {
+        match self {
+            TomPairRule::Off => 0,
+            TomPairRule::Doubt => 1,
+        }
+    }
+
+    /// The rule of a version number: 1 and later is [`TomPairRule::Doubt`], else [`TomPairRule::Off`].
+    #[must_use]
+    pub fn from_version(v: u32) -> TomPairRule {
+        if v >= 1 { TomPairRule::Doubt } else { TomPairRule::Off }
+    }
+
+    /// The rule of a pin text (`DRUMSPIKE_TOM_PAIR_RULE`): unset or not a number is version 0.
+    #[must_use]
+    pub fn from_pin(v: Option<&str>) -> TomPairRule {
+        TomPairRule::from_version(v.map_or(0, |v| v.trim().parse().unwrap_or(0)))
+    }
+}
+
 /// The rule versions of one analysis or tempo detection that the project does not record yet.
 /// [`Default`] is the current version of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -155,6 +193,8 @@ pub struct RuleSet {
     pub tempo: TempoRule,
     /// The onset frame-phase rule (#790).
     pub phase: PhaseRule,
+    /// The tom pair doubt rule (#777).
+    pub tom_pair: TomPairRule,
 }
 
 impl RuleSet {
@@ -166,6 +206,7 @@ impl RuleSet {
             delta: DeltaRule::from_pin(get("DRUMSPIKE_DELTA_RULE").as_deref()),
             tempo: TempoRule::from_pin(get("DRUMSPIKE_TEMPO_RULE").as_deref()),
             phase: PhaseRule::from_pin(get("DRUMSPIKE_DETECT_PHASE_RULE").as_deref()),
+            tom_pair: TomPairRule::from_pin(get("DRUMSPIKE_TOM_PAIR_RULE").as_deref()),
         }
     }
 

@@ -43,6 +43,8 @@
 use drumspike_core::detect::tom_bleed::{
     Off, PairMic, RULE_VERSION, SourceKind, SourceMic, TomBleedParams, TomMic, tom_bleed_with, tom_pairs,
 };
+use drumspike_core::detect::tom_pair::{DoubtMic, pair_doubts};
+use drumspike_core::rules::TomPairRule;
 use serde_json::{Map, Value, json};
 
 use crate::error::AppError;
@@ -202,18 +204,22 @@ fn decide(svc: &Service, mics: &[Mic], srcs: &[Mic], tgt: &[(usize, u32)]) -> (D
     // the rule's answer: per mic the marks, or the reason it is off
     // fix round 3: `shared` names the pairs of mics counted as one drum (a hot preamp on a mic that hears a drum)
     let srcs: &[Mic] = if version >= SOURCES_FROM { srcs } else { &[] };
-    let (outcome, shared, used): (Marks, Vec<String>, Vec<String>) = if version == 0 {
-        (Err(OffRule::plain(String::new())), Vec::new(), Vec::new())
+    let (outcome, shared, used, merged): RuleRun = if version == 0 {
+        (Err(OffRule::plain(String::new())), Vec::new(), Vec::new(), Vec::new())
     } else {
         rule(svc, mics, srcs, &names)
     };
     let pairs = pair_outcome(svc, mics, tgt, &outcome);
+    let doubts = (svc.inner.config.rules.tom_pair == TomPairRule::Doubt && !merged.is_empty())
+        .then(|| pair_doubt_rule(svc, mics, tgt, &merged, &outcome, &pairs))
+        .flatten();
     (
         Decision {
             outcome,
             shared,
             used,
             pairs,
+            doubts,
         },
         version,
         names,
@@ -236,7 +242,7 @@ pub(crate) fn plan_hits(svc: &Service, op: &Shared, name: &str, v: u32, hits: &[
     let v = tgt.iter().find(|&&(t, _)| t == i)?.1;
     let (d, _, _) = decide(svc, &mics, &srcs, &tgt);
     let (marks, pair_marks) = marks_of(&d, i, v);
-    mark_hits(typed.iter_mut(), marks, pair_marks);
+    mark_hits(typed.iter_mut(), marks, pair_marks, d.doubts.as_ref().map(|m| &m[i]));
     serde_json::to_value(&typed).ok()?.as_array().cloned()
 }
 
@@ -256,13 +262,16 @@ fn marks_of(d: &Decision, i: usize, v: u32) -> (Option<&Vec<Vec<&'static str>>>,
 }
 
 /// Mark the hits of one mic: `Bleed` and `by` on a hit that a rule marks (an edited hit never), the marks of an earlier
-/// run off the others. Answers the hits removed, and those removed by the pair rule alone.
+/// run off the others. Answers the hits removed, those removed by the pair rule alone and (#777) those that got a
+/// doubt mark. A hit that stays in the output gets [`Mark::PairDoubt`] when `doubts` says so (an edited hit never);
+/// every other hit loses an old one, so a run with the switch off takes the marks of an earlier run off.
 fn mark_hits<'a>(
     hits: impl Iterator<Item = &'a mut drumspike_core::project::Event>,
     marks: Option<&Vec<Vec<&'static str>>>,
     pair_marks: Option<&Vec<bool>>,
-) -> (usize, usize) {
-    let (mut removed, mut pair_removed) = (0, 0);
+    doubts: Option<&Vec<bool>>,
+) -> (usize, usize, usize) {
+    let (mut removed, mut pair_removed, mut doubted) = (0, 0, 0);
     for (j, e) in hits.enumerate() {
         let by_pair = pair_marks.is_some_and(|m| m[j]);
         let mut by: Vec<&str> = marks.map_or_else(Vec::new, |m| m[j].clone());
@@ -279,8 +288,14 @@ fn mark_hits<'a>(
             clear(e, Mark::Bleed);
             e.extra.shift_remove("by");
         }
+        if !on && !edited(e) && doubts.is_some_and(|d| d[j]) {
+            mark(e, Mark::PairDoubt);
+            doubted += 1;
+        } else {
+            clear(e, Mark::PairDoubt);
+        }
     }
-    (removed, pair_removed)
+    (removed, pair_removed, doubted)
 }
 
 /// The pair rule's answer per mic, or why it is off; `None` when no target runs version 3 or more.
@@ -292,12 +307,17 @@ struct Decision {
     shared: Vec<String>,
     used: Vec<String>,
     pairs: Pairs,
+    /// #777: per mic, per hit, the tom pair doubt marks; `None` when the switch is off, no shared pair exists or a
+    /// signal cannot be read.
+    doubts: Option<Vec<Vec<bool>>>,
 }
 
-/// What [`apply`] wrote: per target the removed hits (all, and by the pair rule alone) and the tracks it changed.
+/// What [`apply`] wrote: per target the removed hits (all, and by the pair rule alone), the doubt marks and the tracks
+/// it changed.
 struct Applied {
     tracks: Map<String, Value>,
     pair_tracks: Map<String, Value>,
+    doubt_tracks: Map<String, Value>,
     changed: Vec<String>,
 }
 
@@ -367,6 +387,7 @@ fn apply(op: &Shared, mics: &[Mic], tgt: &[(usize, u32)], d: &Decision) -> Appli
     let (outcome, shared, used, pairs) = (&d.outcome, &d.shared, &d.used, &d.pairs);
     let mut tracks = Map::new();
     let mut pair_tracks = Map::new();
+    let mut doubt_tracks = Map::new();
     let mut changed = Vec::new();
     let mut g = lock(op);
     for &(i, v) in tgt {
@@ -377,7 +398,12 @@ fn apply(op: &Shared, mics: &[Mic], tgt: &[(usize, u32)], d: &Decision) -> Appli
             continue; // the hits changed while the rule ran: they keep what they have
         }
         let (marks, pair_marks) = marks_of(d, i, v);
-        let (removed, pair_removed) = mark_hits(tr.events.iter_mut().flatten(), marks, pair_marks);
+        let (removed, pair_removed, doubted) = mark_hits(
+            tr.events.iter_mut().flatten(),
+            marks,
+            pair_marks,
+            d.doubts.as_ref().map(|m| &m[i]),
+        );
         if let Some(Value::Object(det)) = tr.extra.get_mut("detector") {
             if v == 0 {
                 det.shift_remove("bleed_rule");
@@ -398,6 +424,9 @@ fn apply(op: &Shared, mics: &[Mic], tgt: &[(usize, u32)], d: &Decision) -> Appli
                 if v >= PAIRS_FROM {
                     rec["pairs"] = pair_record(pairs, pair_removed);
                 }
+                if d.doubts.is_some() {
+                    rec["pair_doubt"] = json!({"marked": doubted});
+                }
                 det.insert("bleed".into(), rec);
             }
         }
@@ -405,12 +434,16 @@ fn apply(op: &Shared, mics: &[Mic], tgt: &[(usize, u32)], d: &Decision) -> Appli
         if v >= PAIRS_FROM {
             pair_tracks.insert(mics[i].name.clone(), json!(pair_removed));
         }
+        if d.doubts.is_some() {
+            doubt_tracks.insert(mics[i].name.clone(), json!(doubted));
+        }
         changed.push(mics[i].name.clone());
     }
     g.mark_dirty();
     Applied {
         tracks,
         pair_tracks,
+        doubt_tracks,
         changed,
     }
 }
@@ -418,7 +451,10 @@ fn apply(op: &Shared, mics: &[Mic], tgt: &[(usize, u32)], d: &Decision) -> Appli
 /// The session's outcome `{rule, on, reason, played, tracks}` with `shared`, `sources` and `pairs` when present.
 fn session_outcome(version: u32, names: &[String], d: &Decision, applied: Applied) -> Value {
     let Applied {
-        tracks, pair_tracks, ..
+        tracks,
+        pair_tracks,
+        doubt_tracks,
+        ..
     } = applied;
     let (outcome, shared, used, pairs) = (&d.outcome, &d.shared, &d.used, &d.pairs);
     let (on, reason, played) = match outcome {
@@ -449,6 +485,9 @@ fn session_outcome(version: u32, names: &[String], d: &Decision, applied: Applie
         );
         rec["tracks"] = Value::Object(pair_tracks);
         out["pairs"] = rec;
+    }
+    if d.doubts.is_some() {
+        out["pair_doubt"] = json!({"tracks": doubt_tracks});
     }
     out
 }
@@ -559,6 +598,69 @@ fn pair_rule(
     Ok(tom_pairs(&input, sr, &TomBleedParams::default()))
 }
 
+/// #777 part A: the tom pair doubt rule ([`drumspike_core::detect::tom_pair::pair_doubts`]) over the shared pairs
+/// `merged` (mic indices). The output hits are those out of the cut, rule CD's marks and the pair rule's marks (as
+/// [`pair_rule`] counts them); a target is a hit of a mic that runs version 1 or more and is not edited. `None` when a
+/// signal cannot be read or the rates differ: the rule marks nothing then and the hits keep what they have.
+fn pair_doubt_rule(
+    svc: &Service,
+    mics: &[Mic],
+    tgt: &[(usize, u32)],
+    merged: &[(usize, usize)],
+    outcome: &Marks,
+    pairs: &Pairs,
+) -> Option<Vec<Vec<bool>>> {
+    let versions: Vec<u32> = (0..mics.len())
+        .map(|i| tgt.iter().find(|&&(t, _)| t == i).map_or(0, |&(_, v)| v))
+        .collect();
+    let decoded: Vec<_> = mics
+        .iter()
+        .map(|m| m.audio.decode(&svc.inner.media, mix_mode(&m.mix)).ok())
+        .collect::<Option<_>>()?;
+    let sr = decoded.first().map_or(0, |d| d.sr);
+    if decoded.iter().any(|d| d.sr != sr) {
+        return None;
+    }
+    let cd: Option<Vec<Vec<bool>>> = outcome
+        .as_ref()
+        .ok()
+        .map(|(by, _)| by.iter().map(|m| m.iter().map(|h| !h.is_empty()).collect()).collect());
+    let output: Vec<Vec<bool>> = mics
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            (0..m.times.len())
+                .map(|j| {
+                    let by_cd = match (versions[i], &cd) {
+                        (0, _) => m.bled[j],
+                        (_, Some(b)) => b[i][j],
+                        (_, None) => false,
+                    };
+                    let by_pair = versions[i] >= PAIRS_FROM && matches!(pairs, Some(Ok(pm)) if pm[i][j]);
+                    !m.cut[j] && !((by_cd || by_pair) && !m.edited[j])
+                })
+                .collect()
+        })
+        .collect();
+    let target: Vec<Vec<bool>> = mics
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (0..m.times.len()).map(|j| versions[i] >= 1 && !m.edited[j]).collect())
+        .collect();
+    let input: Vec<DoubtMic> = mics
+        .iter()
+        .zip(&decoded)
+        .enumerate()
+        .map(|(i, (m, d))| DoubtMic {
+            signal: &d.samples,
+            times: &m.times,
+            output: &output[i],
+            target: &target[i],
+        })
+        .collect();
+    Some(pair_doubts(&input, merged, sr, &TomBleedParams::default()))
+}
+
 /// Per mic, per hit: the core rules that mark the hit by name ([`drumspike_core::detect::tom_bleed::TomBleed::by`]).
 type RuleBy = Vec<Vec<Vec<&'static str>>>;
 
@@ -579,15 +681,21 @@ impl OffRule {
     }
 }
 
+/// What [`rule`] answers: the marks, the notes of the shared pairs, the sources read and (#777) the shared pairs as mic
+/// indices.
+type RuleRun = (Marks, Vec<String>, Vec<String>, Vec<(usize, usize)>);
+
 /// [`rule_marks`] with the notes of the shared pairs counted as one drum ("t3 and t4 hear one drum: counted as one")
 /// and the names of the kick and snare sources the rule read (version 2).
-fn rule(svc: &Service, mics: &[Mic], srcs: &[Mic], names: &[String]) -> (Marks, Vec<String>, Vec<String>) {
+fn rule(svc: &Service, mics: &[Mic], srcs: &[Mic], names: &[String]) -> RuleRun {
     let mut shared = Vec::new();
     let mut used = Vec::new();
-    let marks = rule_marks(svc, mics, srcs, names, &mut shared, &mut used);
-    (marks, shared, used)
+    let mut merged = Vec::new();
+    let marks = rule_marks(svc, mics, srcs, names, &mut shared, &mut used, &mut merged);
+    (marks, shared, used, merged)
 }
 
+/// `merged` receives the shared pairs counted as one drum (mic indices), whether the rule is on or off.
 fn rule_marks(
     svc: &Service,
     mics: &[Mic],
@@ -595,6 +703,7 @@ fn rule_marks(
     names: &[String],
     shared: &mut Vec<String>,
     used: &mut Vec<String>,
+    merged: &mut Vec<(usize, usize)>,
 ) -> Marks {
     let unknown: Vec<&str> = mics
         .iter()
@@ -649,6 +758,7 @@ fn rule_marks(
     used.extend(src_dec.iter().map(|(m, _)| m.name.clone()));
     let r =
         tom_bleed_with(&input, &sources, sr, &TomBleedParams::default()).map_err(|e| OffRule::plain(e.to_string()))?;
+    merged.extend(r.merged.iter().copied());
     shared.extend(
         r.merged
             .iter()

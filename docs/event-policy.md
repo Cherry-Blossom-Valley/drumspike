@@ -17,6 +17,7 @@ two sides cannot drift.
 | `learned` | Learn Add / Learn sweep / analysis | a Learn example |
 | `flam` | flam.rs (second stroke) | flam stroke |
 | `roll`, `rescue`, `stage8` | older projects; carried in `extra` | carried, no output effect; confidence cap (confidence.rs) |
+| `pair_doubt` | tom pair doubt rule (tom_bleed.rs, #777; only with `DRUMSPIKE_TOM_PAIR_RULE=1`) | carried, no output effect; confidence cap 0.3 (confidence.rs), so the hit enters the review queue |
 | `keep` | Hits > Toggle Hit Active on a deactivated hit (edit.rs `toggle` op, #242) | the user's per-hit override: the hit stays in the output whatever the rules marked |
 | `deactivated` | Hits > Toggle Hit Active on an active hit (edit.rs `toggle` op, #242) | the user's per-hit override: the hit leaves the output |
 | `reviewed` | Y on a doubtful hit (edit.rs `review` op, #706) | the engineer confirmed it; no gate reads it, no export byte depends on it; a move, velocity edit or restore takes it off |

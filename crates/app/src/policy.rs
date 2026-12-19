@@ -39,11 +39,14 @@ pub enum Mark {
     /// #706: the engineer confirmed the doubtful hit (key Y). Carried with the hit, read by no gate: no export
     /// byte depends on it. A move, a velocity edit or a restore of the hit takes it off.
     Reviewed,
+    /// #777: the tom pair doubt rule found the partner tom mic clearly dominant at this hit. The hit stays in the
+    /// output; only its confidence is capped (confidence.rs), so it comes into the review queue.
+    PairDoubt,
 }
 
 impl Mark {
     /// Every mark, in the order of the enum.
-    pub const ALL: [Mark; 11] = [
+    pub const ALL: [Mark; 12] = [
         Mark::Cut,
         Mark::Bleed,
         Mark::Filtered,
@@ -55,6 +58,7 @@ impl Mark {
         Mark::Rescue,
         Mark::Stage8,
         Mark::Reviewed,
+        Mark::PairDoubt,
     ];
 
     /// The event key of the mark.
@@ -72,6 +76,7 @@ impl Mark {
             Mark::Rescue => "rescue",
             Mark::Stage8 => "stage8",
             Mark::Reviewed => "reviewed",
+            Mark::PairDoubt => "pair_doubt",
         }
     }
 }
@@ -264,7 +269,8 @@ mod tests {
                 "roll",
                 "rescue",
                 "stage8",
-                "reviewed"
+                "reviewed",
+                "pair_doubt"
             ]
         );
         let states = [
@@ -318,7 +324,7 @@ mod tests {
                 rows += 1;
             }
         }
-        assert_eq!(rows, 77, "11 marks x 7 states");
+        assert_eq!(rows, 84, "12 marks x 7 states");
         // the order is part of the bytes: a present key keeps its place, a new one goes last,
         // a cleared one leaves the others in order
         let mut e = json!({"t": 1.0, "cut": false, "z": 2});

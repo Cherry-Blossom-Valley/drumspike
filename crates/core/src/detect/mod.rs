@@ -21,6 +21,7 @@ pub mod onset;
 pub mod peaks;
 pub mod resample;
 pub mod tom_bleed;
+pub mod tom_pair;
 
 use std::fmt;
 
