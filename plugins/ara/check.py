@@ -7564,12 +7564,13 @@ def stage_editor_selection_fault() -> bool:
 # The test host makes four region sequences (the DAW tracks): "Kick In" with a region name that must
 # lose against it, one with no name whose region has one, and two with the same name. After the page
 # reported, the host renames the first DAW track and moves the region of the second source to it.
-# The names give no role (the role follows the DAW name, see the stage editor-roles): a rename or a move here
-# changes no role, so it must start no round.
+# The names give no role, the clip names included (#772: a clip name that gives a role would win over a DAW
+# track name that gives none, see the stage editor-clip-name): a rename or a move here changes no role, so it
+# must start no round.
 NAMES_ARGS = ["--seq-names", "Drum A", "-", "Drum B", "Drum B",
-              "--region-names", "first take", "Snare Top Take", "-", "-",
+              "--region-names", "first take", "Second Take", "-", "-",
               "--rename-seq", "0=Drum Big", "--move-region", "1=0"]
-NAMES_BEFORE = ["Drum A", "Snare Top Take", "Drum B", "Drum B (2)"]
+NAMES_BEFORE = ["Drum A", "Second Take", "Drum B", "Drum B (2)"]
 NAMES_AFTER = ["Drum Big", "Drum Big (2)", "Drum B", "Drum B (2)"]
 # M1b8: the header of a row shows the name of the DAW track; two sources of one DAW track show one name (the plugin's display names keep the number
 # for the file names of the export)
