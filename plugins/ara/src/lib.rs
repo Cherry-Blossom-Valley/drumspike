@@ -753,6 +753,9 @@ struct DocShared {
     /// refusal and when the project failed to open (P2). Two restores that overlap count
     /// twice, so the apply of the first one does not release the window of the second.
     restore_pending: AtomicUsize,
+    /// #797: a restored track took the role of its label and its hits are not found again yet: the next round with its audio does it (a
+    /// source whose audio is read later asks for that round when its repair ends).
+    role_owed: AtomicBool,
     /// #568 B1: what the service held when a field of the restore was refused, in the shape of
     /// a read. The record and the round keep the copy of such a field while a read still
     /// answers the value of the refusal — no change of the user, the refusal left the service
@@ -798,6 +801,8 @@ struct DocShared {
     role_touches: AtomicUsize,
     /// M1b10: the display names that the page was last told (track name to display name).
     shown_names: Mutex<HashMap<String, String>>,
+    /// #795: the tracks that have a DAW track order, in that order, as the page was last told (a move of a DAW track tells the page again).
+    shown_order: Mutex<Vec<String>>,
     /// M1c1: the host refs of the musical contexts in the order the host made them, and what the plugin read of the
     /// timeline of the first one (the tempo map for the export).
     contexts: Mutex<Vec<(usize, i32)>>,
@@ -1040,6 +1045,7 @@ impl DocShared {
             row_heights: Mutex::new(serde_json::Map::new()),
             tempo_map: Mutex::new(None),
             restore_pending: AtomicUsize::new(0),
+            role_owed: AtomicBool::new(false),
             doc_refused: Mutex::new(DocRefused::default()),
             kept_seq: Mutex::new(HashMap::new()),
             round_regions: Mutex::new(HashMap::new()),
@@ -1052,6 +1058,7 @@ impl DocShared {
             name_computes: AtomicUsize::new(0),
             role_touches: AtomicUsize::new(0),
             shown_names: Mutex::new(HashMap::new()),
+            shown_order: Mutex::new(Vec::new()),
             contexts: Mutex::new(Vec::new()),
             stretched: Mutex::new(std::collections::HashSet::new()),
             play_len: Mutex::new(HashMap::new()),
@@ -2329,6 +2336,37 @@ impl DocShared {
         names::display_names(&self.name_views(), names::Fault::read())
     }
 
+    /// #795: the place of the DAW track of every track that has one, by track name (the rule of `names.rs`). The page lists the tracks in
+    /// this order; `DS_ARA_NAMES_FAULT=no-order` gives none.
+    fn daw_order(&self) -> HashMap<String, i32> {
+        names::daw_order(&self.name_views(), names::Fault::read())
+    }
+
+    /// #795: the tracks that have a DAW track order, in the order of the DAW tracks (two sources of one DAW track by the creation index).
+    fn daw_order_list(&self) -> Vec<String> {
+        let views = self.name_views();
+        let map = names::daw_order(&views, names::Fault::read());
+        let mut with: Vec<&names::TrackView> = views.iter().filter(|t| map.contains_key(&t.track)).collect();
+        with.sort_by_key(|t| (map[&t.track], t.seq));
+        with.into_iter().map(|t| t.track.clone()).collect()
+    }
+
+    /// #795: whether the DAW tracks changed their order since the page was told last (a new or a gone track is no move: it has its own
+    /// reload). The state is read and set under one lock; a change of the list is a row `track_order` in the report.
+    fn daw_order_moved(&self) -> bool {
+        let list = self.daw_order_list();
+        let mut shown = self.shown_order.lock().unwrap_or_else(|e| e.into_inner());
+        if *shown == list {
+            return false;
+        }
+        let moved = names::order_moved(&shown, &list);
+        *shown = list.clone();
+        drop(shown);
+        session()
+            .log_deferred(json!({"event": "track_order", "doc": self.id(), "order": list, "moved": moved}).to_string());
+        moved
+    }
+
     /// #772: the tracks whose display name is a clip name, with the name of their DAW track.
     fn daw_names(&self) -> HashMap<String, String> {
         names::clip_daw_names(&self.name_views(), names::Fault::read())
@@ -2346,6 +2384,8 @@ impl DocShared {
         // M1b13: a region or a sequence changed: the tracks that the host's selection names may be others now
         self.selection_changed();
         self.rows_changed();
+        // #795: a DAW track moved: the page lists the tracks in the new order (a reload of its project; no analysis round)
+        let moved = self.daw_order_moved();
         // computed and compared under the lock: the main thread and the worker cannot leave the older map
         // in place of the newer, and no change goes without its announcement
         let now = {
@@ -2353,6 +2393,10 @@ impl DocShared {
             self.name_computes.fetch_add(1, Ordering::SeqCst);
             let now: HashMap<String, String> = self.display_names().into_iter().filter(|(k, v)| k != v).collect();
             if *shown == now {
+                drop(shown);
+                if moved && announce && crate::test_switch("DS_ARA_NAMES_FAULT").as_deref() != Ok("no-reload") {
+                    self.announce_reload_page(&[]);
+                }
                 return;
             }
             *shown = now.clone();
@@ -3227,6 +3271,10 @@ impl Session {
                     doc: s.doc.clone(),
                     tries: 0,
                 });
+                // #797: the audio of a track that took the role of its label is here now: the round that finds its hits again
+                if s.doc.role_owed.load(Ordering::SeqCst) {
+                    let _ = send(session(), Msg::Touch(s.doc.clone()));
+                }
                 Repair::Done
             }
             // no row (the restore has not reached the service, no such track, no file) or a track that is not ok
@@ -3791,6 +3839,9 @@ impl Session {
         }
         doc.region_gen.fetch_add(1, Ordering::SeqCst);
         doc.wake_prep();
+        if !result.partial() {
+            doc.role_owed.store(false, Ordering::SeqCst); // #797: the round had every audio: the hits are found again
+        }
         if let Ok(mut rr) = doc.round_regions.lock() {
             // the regions of the snapshots the notes were made with (R6), not of the live ones
             for (seq, r) in &result.regions {
@@ -4624,6 +4675,13 @@ impl Session {
                     }
                 }
                 doc.page.mark_lists_changed(&result.project_tracks); // #692 (path 3)
+                if !result.redetect.is_empty() {
+                    // #797: a track took the role of its label. The settings of the document (the archive) hold it now, and one round
+                    // finds the hits of the track again (a role that is the same after a second restore asks for none)
+                    doc.role_owed.store(true, Ordering::SeqCst);
+                    doc.refresh_settings();
+                    let _ = send(session(), Msg::Touch(doc.clone()));
+                }
                 let mut row = json!({
                     "event": "doc_restored",
                     "doc": id,
@@ -4842,6 +4900,10 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
         daw_names: {
             let p = doc.clone();
             Arc::new(move || p.daw_names())
+        },
+        daw_order: {
+            let p = doc.clone();
+            Arc::new(move || p.daw_order())
         },
         tempo: Arc::new(move || p5.song_tempo()),
         stretched: Arc::new(move || p6.stretched_tracks()),
@@ -10015,6 +10077,73 @@ mod tests {
         // a rename or a region change that moves no selection sends nothing
         doc.names_touched();
         assert_eq!(selection_events(&doc).len(), 2);
+    }
+
+    fn reload_events(doc: &Arc<DocShared>) -> usize {
+        doc.page.log.poll(0, std::time::Duration::from_millis(1))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "plugin-reload")
+            .count()
+    }
+
+    /// #795: three sources on three DAW tracks with the places `places` (sequence ids 7, 8, 9; tracks "k", "s", "t"; the DAW track
+    /// names are the track names, so no display name changes).
+    fn order_doc(places: [i32; 3]) -> (Arc<DocShared>, Vec<Arc<SourceState>>) {
+        let doc = DocShared::new();
+        for (i, (id, name)) in [(7u64, "k"), (8, "s"), (9, "t")].into_iter().enumerate() {
+            doc.sequences.lock().unwrap().insert(
+                id,
+                SeqInfo {
+                    name: Some(name.into()),
+                    order: Some(places[i]),
+                    colour: None,
+                },
+            );
+        }
+        // the document holds its sources weakly: the caller keeps them
+        let sources = [(7u64, "k"), (8, "s"), (9, "t")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, t))| named_source(&doc, i, t, id, 1))
+            .collect();
+        (doc, sources)
+    }
+
+    #[test]
+    fn the_daw_track_order_gives_the_page_order_and_a_move_of_a_daw_track_tells_the_page_once_with_no_round() {
+        // rule 1 and 5 of #795: places 2, 0, 1 give the page order s, t, k
+        let (doc, _sources) = order_doc([2, 0, 1]);
+        assert_eq!(doc.daw_order_list(), ["s", "t", "k"]);
+        assert_eq!(doc.daw_order()["k"], 2);
+        doc.names_touched(); // the first list: no move, the page reads it with its first tracks_get
+        assert_eq!(reload_events(&doc), 0);
+        // the host moves its tracks: places 1, 2, 0 (an updateRegionSequenceProperties of each sequence)
+        for (id, place) in [(7u64, 1), (8, 2), (9, 0)] {
+            doc.sequences.lock().unwrap().get_mut(&id).unwrap().order = Some(place);
+        }
+        doc.names_touched();
+        assert_eq!(doc.daw_order_list(), ["t", "k", "s"]);
+        assert_eq!(reload_events(&doc), 1, "the page is told once");
+        doc.names_touched();
+        assert_eq!(reload_events(&doc), 1, "the same order again tells nothing");
+        assert_eq!(
+            doc.role_touches.load(Ordering::SeqCst),
+            0,
+            "no source counts as changed: no round"
+        );
+    }
+
+    #[test]
+    fn a_host_that_gives_no_order_gives_no_daw_order_and_no_reload() {
+        // rule 3 of #795: orderIndex i32::MAX (none given) and a struct too short (None)
+        let (doc, _sources) = order_doc([i32::MAX, i32::MAX, i32::MAX]);
+        assert!(doc.daw_order().is_empty());
+        assert!(doc.daw_order_list().is_empty());
+        doc.sequences.lock().unwrap().get_mut(&8).unwrap().order = None;
+        doc.names_touched();
+        assert_eq!(reload_events(&doc), 0);
     }
 
     fn region_events(doc: &Arc<DocShared>) -> Vec<Value> {

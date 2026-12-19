@@ -1139,8 +1139,7 @@ impl Service {
         let neighbours: Vec<f64> = hit_times(events)?.into_iter().map(|h| h - dt).collect();
         // #800: one prepared rule per track, not one estimate (and one hash of the track) per hit
         let prepared = self.prepared_rule(&d, rule);
-        let r = prepared
-            .refine(&d.samples, t, d.sr, &neighbours, parsed.params.window, FM_PEAK_DB);
+        let r = prepared.refine(&d.samples, t, d.sr, &neighbours, parsed.params.window, FM_PEAK_DB);
         Ok(match r.rise {
             Some(_) => (r.t + dt, true),
             None => (t + dt, false),

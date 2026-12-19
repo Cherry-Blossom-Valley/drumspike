@@ -159,6 +159,13 @@ static REGION_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// after the page's first report (`updateRegionSequenceProperties`); `--rename-region <i>=<name>` (mode `song`) renames the playback region i
 /// (`updatePlaybackRegionProperties`). The table holds the colour the host has NOW, so every update of a sequence carries it.
 static SEQ_COLOURS: Mutex<Vec<Option<[f32; 3]>>> = Mutex::new(Vec::new());
+/// #795 `--seq-order <n>...`: the `orderIndex` of the DAW track j (default j); `--reorder-seq <j>=<n>...` (mode `names`) gives DAW tracks new places after the
+/// page's first report (`updateRegionSequenceProperties`). The table holds the place the host has NOW, so every update of a sequence carries it.
+static SEQ_ORDER: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+fn order_of_seq(j: usize) -> i32 {
+    SEQ_ORDER.lock().unwrap().get(j).copied().unwrap_or(j as i32)
+}
 
 fn parse_colour(v: &str) -> Option<[f32; 3]> {
     let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -1226,7 +1233,7 @@ unsafe fn ensure_sequence(inst: Inst, state: *mut HostState, j: usize) -> ARAReg
     if st.sequences.get(j).is_some_and(|r| r.is_null()) {
         let name = name_of_arg(&SEQ_NAMES, j);
         let colour = colour_of_seq(j);
-        let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
+        let props = sequence_props(name.as_ref(), order_of_seq(j), colour.as_ref());
         let dc = iface_of(inst);
         let r = (dc.createRegionSequence.expect("createRegionSequence"))(
             dc_ref_of(inst),
@@ -1250,7 +1257,7 @@ unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &st
         Some(CString::new(name).unwrap())
     };
     let colour = colour_of_seq(j);
-    let props = sequence_props(name.as_ref(), j as i32, colour.as_ref());
+    let props = sequence_props(name.as_ref(), order_of_seq(j), colour.as_ref());
     let dc = iface_of(inst);
     // a host changes its model inside an edit cycle
     if let Some(f) = dc.beginEditing {
@@ -1267,6 +1274,32 @@ unsafe fn rename_sequence(inst: Inst, state: *mut HostState, j: usize, name: &st
     );
 }
 
+/// #795: the DAW track `j` gets the place `order` (`updateRegionSequenceProperties`; the name and the colour stay).
+unsafe fn reorder_sequence(inst: Inst, state: *mut HostState, j: usize, order: i32) {
+    let r = ensure_sequence(inst, state, j);
+    {
+        let mut t = SEQ_ORDER.lock().unwrap();
+        while t.len() <= j {
+            let k = t.len() as i32;
+            t.push(k);
+        }
+        t[j] = order;
+    }
+    let name = name_of_arg(&SEQ_NAMES, j);
+    let colour = colour_of_seq(j);
+    let props = sequence_props(name.as_ref(), order, colour.as_ref());
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updateRegionSequenceProperties
+        .expect("updateRegionSequenceProperties"))(dc_ref_of(inst), r, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    println!("{{\"event\":\"host_sequence_reordered\",\"index\":{j},\"order\":{order}}}");
+}
+
 /// #725: the colour of the DAW track `j` changes (`updateRegionSequenceProperties`; the name and the order stay).
 unsafe fn recolour_sequence(inst: Inst, state: *mut HostState, j: usize, colour: [f32; 3]) {
     let r = ensure_sequence(inst, state, j);
@@ -1279,7 +1312,7 @@ unsafe fn recolour_sequence(inst: Inst, state: *mut HostState, j: usize, colour:
     }
     let name = name_of_arg(&SEQ_NAMES, j);
     let c = colour_of_seq(j);
-    let props = sequence_props(name.as_ref(), j as i32, c.as_ref());
+    let props = sequence_props(name.as_ref(), order_of_seq(j), c.as_ref());
     let dc = iface_of(inst);
     if let Some(f) = dc.beginEditing {
         f(dc_ref_of(inst));
@@ -2055,6 +2088,10 @@ fn main() {
         .filter_map(|v| v.parse().ok())
         .collect();
     *REGION_NAMES.lock().unwrap() = args_list(&rest, "--region-names");
+    *SEQ_ORDER.lock().unwrap() = args_list(&rest, "--seq-order")
+        .iter()
+        .filter_map(|v| v.parse().ok())
+        .collect();
     *SEQ_COLOURS.lock().unwrap() = args_list(&rest, "--seq-colours")
         .iter()
         .map(|v| parse_colour(v))

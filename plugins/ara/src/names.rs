@@ -67,6 +67,8 @@ pub struct Fault {
     pub clip_over_track: bool,
     /// #772: the first clip that gives a role decides, also when other clips give another role.
     pub clip_any: bool,
+    /// #795: the order of the DAW tracks is not given to the page (the page keeps the order of the document).
+    pub no_order: bool,
 }
 
 impl Fault {
@@ -95,6 +97,10 @@ impl Fault {
             },
             Ok("clip-any") => Fault {
                 clip_any: true,
+                ..Fault::default()
+            },
+            Ok("no-order") => Fault {
+                no_order: true,
                 ..Fault::default()
             },
             _ => Fault::default(),
@@ -244,6 +250,39 @@ pub fn display_names(tracks: &[TrackView], fault: Fault) -> HashMap<String, Stri
         out.insert(t.track.clone(), shown);
     }
     out
+}
+
+/// #795: the place of the DAW track of every track, by track name: the `orderIndex` of the region sequence of the first region. A track
+/// whose host gave no order (no region, no sequence, a struct too short, `i32::MAX`) is not in the map.
+#[must_use]
+pub fn daw_order(tracks: &[TrackView], fault: Fault) -> HashMap<String, i32> {
+    if fault.no_order {
+        return HashMap::new();
+    }
+    tracks
+        .iter()
+        .filter_map(|t| {
+            let o = first_region(t)?.sequence_order.filter(|o| *o != i32::MAX)?;
+            Some((t.track.clone(), o))
+        })
+        .collect()
+}
+
+/// #795: the track names in the order of the DAW tracks. The sort is stable: two sources on one DAW track, and every track the host gave
+/// no order, keep their places among themselves (a track with no order goes after the ones with one). An empty map changes nothing.
+pub fn sort_by_daw_order(names: &mut [String], order: &HashMap<String, i32>) {
+    if order.is_empty() {
+        return;
+    }
+    names.sort_by_key(|n| order.get(n).copied().unwrap_or(i32::MAX));
+}
+
+/// #795: whether the tracks that are in both lists changed their order (a track that is new or gone is no move: its own reload tells the page).
+#[must_use]
+pub fn order_moved(old: &[String], new: &[String]) -> bool {
+    let a: Vec<&String> = old.iter().filter(|n| new.contains(n)).collect();
+    let b: Vec<&String> = new.iter().filter(|n| old.contains(n)).collect();
+    a != b
 }
 
 #[cfg(test)]
@@ -559,5 +598,97 @@ mod tests {
             },
         );
         assert_eq!(any["aa11"], "Kick In");
+    }
+    // ---- #795: the page lists the tracks in the order of the DAW tracks
+
+    fn on_daw_track(track: &str, seq: usize, order: Option<i32>) -> TrackView {
+        let mut r = region(0.0, seq as u64 + 1, None, None);
+        r.sequence_order = order;
+        track_of(track, seq, vec![r])
+    }
+
+    fn names_of(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn the_page_order_is_the_order_of_the_daw_tracks_whatever_order_the_tracks_were_made_in() {
+        // rule 1: the host gave orderIndex 2, 0, 1 to the sources made first, second and third
+        let t = [
+            on_daw_track("aa", 0, Some(2)),
+            on_daw_track("bb", 1, Some(0)),
+            on_daw_track("cc", 2, Some(1)),
+        ];
+        let map = daw_order(&t, Fault::default());
+        let mut order = names_of(&["aa", "bb", "cc"]);
+        sort_by_daw_order(&mut order, &map);
+        assert_eq!(order, names_of(&["bb", "cc", "aa"]));
+        // a restore puts the tracks in yet another order: the DAW order wins
+        let mut restored = names_of(&["cc", "aa", "bb"]);
+        sort_by_daw_order(&mut restored, &map);
+        assert_eq!(restored, names_of(&["bb", "cc", "aa"]));
+    }
+
+    #[test]
+    fn two_sources_on_one_daw_track_keep_their_order_among_themselves() {
+        // rule 2
+        let t = [
+            on_daw_track("aa", 0, Some(3)),
+            on_daw_track("bb", 1, Some(1)),
+            on_daw_track("cc", 2, Some(1)),
+        ];
+        let map = daw_order(&t, Fault::default());
+        let mut order = names_of(&["cc", "aa", "bb"]);
+        sort_by_daw_order(&mut order, &map);
+        assert_eq!(order, names_of(&["cc", "bb", "aa"]), "cc stays before bb as it was");
+    }
+
+    #[test]
+    fn a_host_that_gives_no_order_leaves_the_order_as_it_is() {
+        // rule 3: no orderIndex (a struct too short, None) and i32::MAX (the host gave none) change nothing
+        let t = [
+            on_daw_track("aa", 0, None),
+            on_daw_track("bb", 1, Some(i32::MAX)),
+            track_of("cc", 2, vec![]),
+        ];
+        let map = daw_order(&t, Fault::default());
+        assert!(map.is_empty(), "{map:?}");
+        let mut order = names_of(&["cc", "aa", "bb"]);
+        sort_by_daw_order(&mut order, &map);
+        assert_eq!(order, names_of(&["cc", "aa", "bb"]));
+    }
+
+    #[test]
+    fn a_track_with_an_order_goes_before_a_track_without_one() {
+        let t = [on_daw_track("aa", 0, Some(5)), on_daw_track("bb", 1, None)];
+        let map = daw_order(&t, Fault::default());
+        let mut order = names_of(&["bb", "aa"]);
+        sort_by_daw_order(&mut order, &map);
+        assert_eq!(order, names_of(&["aa", "bb"]));
+    }
+
+    #[test]
+    fn the_fault_run_gives_no_order() {
+        let t = [on_daw_track("aa", 0, Some(2)), on_daw_track("bb", 1, Some(0))];
+        let f = Fault {
+            no_order: true,
+            ..Fault::default()
+        };
+        assert!(daw_order(&t, f).is_empty());
+    }
+
+    #[test]
+    fn a_new_or_a_gone_track_is_no_move_but_a_changed_place_is() {
+        // the page needs a reload for a move; a track that comes or goes brings its own reload
+        let old = names_of(&["a", "b", "c"]);
+        assert!(!order_moved(&old, &names_of(&["a", "b", "c"])));
+        assert!(!order_moved(&[], &old), "the first list is no move");
+        assert!(!order_moved(&old, &names_of(&["a", "x", "b", "c"])), "a new track");
+        assert!(!order_moved(&old, &names_of(&["a", "c"])), "a track that left");
+        assert!(order_moved(&old, &names_of(&["b", "c", "a"])));
+        assert!(
+            order_moved(&old, &names_of(&["c", "x", "a", "b"])),
+            "a move and a new track"
+        );
     }
 }

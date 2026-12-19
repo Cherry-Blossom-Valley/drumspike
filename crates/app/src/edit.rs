@@ -327,7 +327,14 @@ pub fn snap_onset(x: &[f32], sr: u32, click: f64, neighbors: &[f64], rule: Refin
 /// [`snap_onset`] with the rule prepared for the track (#789): the baseline of versions 11 and 12 is estimated once for
 /// all the hits that one call adds.
 #[must_use]
-pub fn snap_onset_with(track: &TrackRule, x: &[f32], sr: u32, click: f64, neighbors: &[f64], peak_db: f64) -> Option<f64> {
+pub fn snap_onset_with(
+    track: &TrackRule,
+    x: &[f32],
+    sr: u32,
+    click: f64,
+    neighbors: &[f64],
+    peak_db: f64,
+) -> Option<f64> {
     let ms = SNAP_S * 1000.0;
     let win = RefineWindow { lo_ms: -ms, hi_ms: ms };
     let r = track.refine(x, click, sr, neighbors, win, peak_db);
@@ -587,8 +594,8 @@ impl Service {
             }
             let mut o = o.clone();
             let click = on_grid(num(o.as_object().expect("an add op is an object"), "t")?, sr);
-            let snapped =
-                snap_onset_with(&track_rule, &d.samples, d.sr, click - dt, &neighbors, peak_db).map(|t| on_grid(t + dt, sr));
+            let snapped = snap_onset_with(&track_rule, &d.samples, d.sr, click - dt, &neighbors, peak_db)
+                .map(|t| on_grid(t + dt, sr));
             if let Some(t) = snapped {
                 o["t"] = json!(t);
                 if o.get("v").is_none_or(Value::is_null) {

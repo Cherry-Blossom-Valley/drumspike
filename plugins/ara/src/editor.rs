@@ -232,6 +232,9 @@ pub struct Backend {
     /// #772: the tracks whose display name is the name of a clip (the DAW track name gave no role), with the name of their DAW track.
     /// The page gets it as `daw_name` and `name_from: "clip"`.
     pub daw_names: Arc<dyn Fn() -> std::collections::HashMap<String, String> + Send + Sync>,
+    /// #795: the place of the DAW track of every track (the `orderIndex` of its region sequence), by track name; a track the host gave no
+    /// order is not in the map. The answers of `tracks_get` and `project_get` list the tracks in this order.
+    pub daw_order: Arc<dyn Fn() -> std::collections::HashMap<String, i32> + Send + Sync>,
     /// M1c1: the tempo the export uses and where it came from (the ARA timeline, the process call, or none).
     pub tempo: Arc<dyn Fn() -> crate::tempo_ara::Answer + Send + Sync>,
     /// M1c1: the tracks with a region that the host stretches in time.
@@ -2008,6 +2011,7 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
                 if let Reply::Json(v) = &mut reply {
                     add_display_names(v, &(sh.backend.display_names)());
                     add_daw_names(v, &(sh.backend.daw_names)());
+                    apply_daw_order(v, &(sh.backend.daw_order)());
                 }
             }
             match reply {
@@ -2111,6 +2115,21 @@ fn add_daw_names(answer: &mut Value, daw: &std::collections::HashMap<String, Str
             obj.insert("daw_name".into(), Value::from(name.clone()));
         }
     }
+}
+
+/// #795: the DAW owns the order of the tracks: the list `order` of an answer of `tracks_get` or `project_get` is in the order of the DAW tracks.
+/// The sort is stable (two sources of one DAW track, and a host that gave no order, keep the order of the document). Only the list is
+/// changed: the document, the keys of the tracks and their hits are not touched, and no round starts.
+fn apply_daw_order(answer: &mut Value, daw: &std::collections::HashMap<String, i32>) {
+    let Some(list) = answer.get_mut("order").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    if names.len() != list.len() {
+        return;
+    }
+    crate::names::sort_by_daw_order(&mut names, daw);
+    *list = names.into_iter().map(Value::from).collect();
 }
 
 /// After a command that changes the project, or a job that ended: the events and notes of the
@@ -2624,6 +2643,7 @@ fn backend_of(plugin: &Plugin) -> Backend {
                 doc_id: "unbound".to_string(),
                 display_names: Arc::new(std::collections::HashMap::new),
                 daw_names: Arc::new(std::collections::HashMap::new),
+                daw_order: Arc::new(std::collections::HashMap::new),
                 tempo: Arc::new(|| crate::tempo_ara::choose(None, "no-document", None)),
                 stretched: Arc::new(Vec::new),
                 timestretch: Arc::new(Vec::new),
@@ -2824,6 +2844,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_answer_lists_the_tracks_in_the_order_of_the_daw_tracks() {
+        // #795: the order of the answer is the order of the DAW tracks; the keys of the tracks stay
+        let mut answer = json!({"order": ["c", "a", "b"], "tracks": {"a": {}, "b": {}, "c": {}}});
+        let daw: std::collections::HashMap<String, i32> =
+            [("a".to_string(), 2), ("b".to_string(), 0), ("c".to_string(), 1)].into();
+        apply_daw_order(&mut answer, &daw);
+        assert_eq!(answer["order"], json!(["b", "c", "a"]));
+        assert_eq!(answer["tracks"].as_object().map(serde_json::Map::len), Some(3));
+        // no order from the host: the answer is as it was; an answer with no order list is not touched
+        let mut same = json!({"order": ["c", "a", "b"]});
+        apply_daw_order(&mut same, &std::collections::HashMap::new());
+        assert_eq!(same["order"], json!(["c", "a", "b"]));
+        let mut none = json!({"tracks": {}});
+        apply_daw_order(&mut none, &daw);
+        assert_eq!(none, json!({"tracks": {}}));
+    }
 
     #[test]
     fn a_track_with_no_role_from_name_audio_or_hand_is_marked_open() {
