@@ -40,6 +40,7 @@ pub mod ara {
     #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code)]
     include!(concat!(env!("OUT_DIR"), "/ara.rs"));
 }
+pub mod cycle;
 pub mod deliver;
 pub mod editor;
 pub mod firstopen;
@@ -2550,6 +2551,7 @@ impl DocShared {
                 bpm: 111.0,
                 steps: 0,
                 reason,
+                q0: 0.0,
             };
         }
         tempo_ara::choose(m.tempo.as_ref(), &reason, transport::host_tempo())

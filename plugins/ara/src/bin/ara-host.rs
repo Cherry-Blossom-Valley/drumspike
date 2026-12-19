@@ -550,6 +550,8 @@ pub enum PbMode {
     Full,
     Ignore,
     Partial,
+    /// #817: start, stop and position, and no cycle calls (the struct ends before `requestSetCycleRange`).
+    NoCycle,
 }
 
 static PB_MODE: Mutex<PbMode> = Mutex::new(PbMode::None);
@@ -581,6 +583,8 @@ pub static PB_STATE: Mutex<PbState> = Mutex::new(PbState {
 pub struct PbReq {
     pub kind: &'static str,
     pub seconds: Option<f64>,
+    /// #817: the duration of `cycle-range`, 1 or 0 for `cycle`.
+    pub extra: Option<f64>,
     pub wall_ms: f64,
     /// The song position of the host right after the request (where it landed, or where it stands).
     pub landed: f64,
@@ -595,12 +599,81 @@ pub fn set_playback(mode: PbMode, snap: f64) {
     PB_STATE.lock().unwrap().snap = snap;
 }
 
-fn pb_note(kind: &'static str, seconds: Option<f64>) {
+/// #817: the loop of the test host. A cycle request is applied like a position request (the grid `--snap` applies to the start and the
+/// end), and the process thread reports it in the transport in beats only, through the tempo entries of the test host (as the VST3
+/// wrapper does: the seconds of the loop stay 0).
+pub struct CycleState {
+    pub active: bool,
+    pub start: f64,
+    pub dur: f64,
+}
+
+pub static PB_CYCLE: Mutex<CycleState> = Mutex::new(CycleState {
+    active: false,
+    start: 0.0,
+    dur: 0.0,
+});
+
+/// `--cycle <start>,<duration>[,off]`: the host has this loop before the page asks for anything.
+pub fn set_cycle_initial(arg: &str) {
+    let p: Vec<&str> = arg.split(',').collect();
+    if p.len() >= 2 {
+        let mut c = PB_CYCLE.lock().unwrap();
+        c.start = p[0].parse().unwrap_or(0.0);
+        c.dur = p[1].parse().unwrap_or(0.0);
+        c.active = p.get(2) != Some(&"off");
+    }
+}
+
+/// The song time of a quarter position (the inverse of the tempo entries of the test host).
+fn quarter_of_time(t: f64) -> f64 {
+    let e = tempo_entries();
+    let i = e
+        .iter()
+        .rposition(|x| x.timePosition <= t)
+        .unwrap_or(0)
+        .min(e.len() - 2);
+    let (a, b) = (&e[i], &e[i + 1]);
+    a.quarterPosition
+        + (t - a.timePosition) * (b.quarterPosition - a.quarterPosition) / (b.timePosition - a.timePosition)
+}
+
+/// The loop for the transport of a process call: `(start beats, end beats, active)` in CLAP fixed point, or `None` (no range set).
+pub fn cycle_beats_fixed() -> Option<(i64, i64, bool)> {
+    let c = PB_CYCLE.lock().unwrap();
+    (c.dur > 0.0).then(|| {
+        let fix = |q: f64| (q * 2_147_483_648.0).round() as i64;
+        (
+            fix(quarter_of_time(c.start)),
+            fix(quarter_of_time(c.start + c.dur)),
+            c.active,
+        )
+    })
+}
+
+fn pb_note(kind: &'static str, seconds: Option<f64>, extra: Option<f64>) {
     let main_thread = unsafe { pthread_main_np() == 1 };
     let mode = *PB_MODE.lock().unwrap();
     let mut st = PB_STATE.lock().unwrap();
-    if mode == PbMode::Full || mode == PbMode::Partial {
+    if mode == PbMode::Full || mode == PbMode::Partial || mode == PbMode::NoCycle {
         match kind {
+            "cycle-range" => {
+                // the grid applies to both ends, so the host lands elsewhere than it was asked
+                if let (Some(a), Some(d)) = (seconds, extra) {
+                    let g = |t: f64| {
+                        if st.snap > 0.0 {
+                            (t / st.snap).round() * st.snap
+                        } else {
+                            t
+                        }
+                    };
+                    let (s, e) = (g(a), g(a + d));
+                    let mut c = PB_CYCLE.lock().unwrap();
+                    c.start = s;
+                    c.dur = e - s;
+                }
+            }
+            "cycle" => PB_CYCLE.lock().unwrap().active = extra == Some(1.0),
             "play" => {
                 let delay = PB_DELAY_MS.load(Ordering::SeqCst);
                 if delay == 0 {
@@ -631,6 +704,7 @@ fn pb_note(kind: &'static str, seconds: Option<f64>) {
     PB_LOG.lock().unwrap().push(PbReq {
         kind,
         seconds,
+        extra,
         wall_ms,
         landed: st.song,
         playing_after: st.playing,
@@ -639,16 +713,20 @@ fn pb_note(kind: &'static str, seconds: Option<f64>) {
 }
 
 unsafe extern "C" fn pb_start(_r: ARAPlaybackControllerHostRef) {
-    pb_note("play", None);
+    pb_note("play", None, None);
 }
 unsafe extern "C" fn pb_stop(_r: ARAPlaybackControllerHostRef) {
-    pb_note("stop", None);
+    pb_note("stop", None, None);
 }
 unsafe extern "C" fn pb_position(_r: ARAPlaybackControllerHostRef, t: ARATimePosition) {
-    pb_note("locate", Some(t));
+    pb_note("locate", Some(t), None);
 }
-unsafe extern "C" fn pb_cycle_range(_r: ARAPlaybackControllerHostRef, _s: ARATimePosition, _d: ARATimeDuration) {}
-unsafe extern "C" fn pb_cycle(_r: ARAPlaybackControllerHostRef, _e: ARABool) {}
+unsafe extern "C" fn pb_cycle_range(_r: ARAPlaybackControllerHostRef, s: ARATimePosition, d: ARATimeDuration) {
+    pb_note("cycle-range", Some(s), Some(d));
+}
+unsafe extern "C" fn pb_cycle(_r: ARAPlaybackControllerHostRef, e: ARABool) {
+    pb_note("cycle", None, Some(if e != 0 { 1.0 } else { 0.0 }));
+}
 
 static PLAYBACK_FULL: SyncPtr<ARAPlaybackControllerInterface> = SyncPtr(ARAPlaybackControllerInterface {
     structSize: std::mem::size_of::<ARAPlaybackControllerInterface>(),
@@ -670,6 +748,16 @@ static PLAYBACK_PARTIAL: SyncPtr<ARAPlaybackControllerInterface> = SyncPtr(ARAPl
     requestEnableCycle: Some(pb_cycle),
 });
 
+/// #817: the struct ends before `requestSetCycleRange`: the host offers start, stop and position, no loop.
+static PLAYBACK_NO_CYCLE: SyncPtr<ARAPlaybackControllerInterface> = SyncPtr(ARAPlaybackControllerInterface {
+    structSize: std::mem::offset_of!(ARAPlaybackControllerInterface, requestSetCycleRange),
+    requestStartPlayback: Some(pb_start),
+    requestStopPlayback: Some(pb_stop),
+    requestSetPlaybackPosition: Some(pb_position),
+    requestSetCycleRange: Some(pb_cycle_range),
+    requestEnableCycle: Some(pb_cycle),
+});
+
 /// The row `playback_record`: what the host was asked, in the order it was asked, and where its
 /// transport stands now. The check compares it with the song positions it computes itself.
 pub fn playback_row(mode: &str, snap: f64) -> String {
@@ -679,9 +767,10 @@ pub fn playback_row(mode: &str, snap: f64) -> String {
         .iter()
         .map(|r| {
             format!(
-                "{{\"kind\":{:?},\"seconds\":{},\"samples\":{},\"wall_ms\":{:.3},\"landed_song\":{:.6},\"playing_after\":{},\"main_thread\":{}}}",
+                "{{\"kind\":{:?},\"seconds\":{},\"extra\":{},\"samples\":{},\"wall_ms\":{:.3},\"landed_song\":{:.6},\"playing_after\":{},\"main_thread\":{}}}",
                 r.kind,
                 r.seconds.map_or("null".to_string(), |v| format!("{v:.9}")),
+                r.extra.map_or("null".to_string(), |v| format!("{v:.9}")),
                 r.seconds.map_or("null".to_string(), |v| ((v * SAMPLE_RATE).round() as i64).to_string()),
                 r.wall_ms,
                 r.landed,
@@ -739,6 +828,33 @@ static TEMPO_ENTRIES: [ARAContentTempoEntry; 3] = [
         quarterPosition: 70.0,
     },
 ];
+/// `--quarter-offset` (#817): the same tempos, with the quarter positions 4 higher: song 0 s = quarter 4 (a host whose musical timeline
+/// does not start at quarter 0). The transport of the process calls counts the same quarters.
+static TEMPO_ENTRIES_OFFSET: [ARAContentTempoEntry; 3] = [
+    ARAContentTempoEntry {
+        timePosition: 0.0,
+        quarterPosition: QUARTER_OFFSET,
+    },
+    ARAContentTempoEntry {
+        timePosition: 10.0,
+        quarterPosition: 20.0 + QUARTER_OFFSET,
+    },
+    ARAContentTempoEntry {
+        timePosition: 40.0,
+        quarterPosition: 70.0 + QUARTER_OFFSET,
+    },
+];
+const QUARTER_OFFSET: f64 = 4.0;
+static QUARTER_OFFSET_ON: AtomicBool = AtomicBool::new(false);
+
+fn tempo_entries() -> &'static [ARAContentTempoEntry; 3] {
+    if QUARTER_OFFSET_ON.load(Ordering::SeqCst) {
+        &TEMPO_ENTRIES_OFFSET
+    } else {
+        &TEMPO_ENTRIES
+    }
+}
+
 static BAR_SIGNATURES: [ARAContentBarSignature; 2] = [
     ARAContentBarSignature {
         numerator: 4,
@@ -795,7 +911,7 @@ unsafe extern "C" fn ca_create(
 unsafe extern "C" fn ca_count(_c: ARAContentAccessControllerHostRef, r: ARAContentReaderHostRef) -> ARAInt32 {
     CA_COUNTS.fetch_add(1, Ordering::SeqCst);
     match *(r as *const ARAContentType) {
-        x if x == kARAContentTypeTempoEntries as ARAContentType => TEMPO_ENTRIES.len() as ARAInt32,
+        x if x == kARAContentTypeTempoEntries as ARAContentType => tempo_entries().len() as ARAInt32,
         x if x == kARAContentTypeBarSignatures as ARAContentType => BAR_SIGNATURES.len() as ARAInt32,
         _ => 0,
     }
@@ -807,7 +923,7 @@ unsafe extern "C" fn ca_data(
 ) -> *const c_void {
     CA_EVENTS.fetch_add(1, Ordering::SeqCst);
     match *(r as *const ARAContentType) {
-        x if x == kARAContentTypeTempoEntries as ARAContentType => TEMPO_ENTRIES
+        x if x == kARAContentTypeTempoEntries as ARAContentType => tempo_entries()
             .get(i as usize)
             .map_or(std::ptr::null(), |e| e as *const _ as *const c_void),
         x if x == kARAContentTypeBarSignatures as ARAContentType => BAR_SIGNATURES
@@ -864,6 +980,7 @@ fn host_instance(state: *mut HostState) -> ARADocumentControllerHostInstance {
             PbMode::None => (std::ptr::null_mut(), std::ptr::null()),
             PbMode::Full | PbMode::Ignore => (state as ARAPlaybackControllerHostRef, &PLAYBACK_FULL.0),
             PbMode::Partial => (state as ARAPlaybackControllerHostRef, &PLAYBACK_PARTIAL.0),
+            PbMode::NoCycle => (state as ARAPlaybackControllerHostRef, &PLAYBACK_NO_CYCLE.0),
         };
     ARADocumentControllerHostInstance {
         structSize: std::mem::size_of::<ARADocumentControllerHostInstance>(),
@@ -2082,6 +2199,7 @@ fn main() {
         },
         Ordering::SeqCst,
     );
+    QUARTER_OFFSET_ON.store(rest.iter().any(|a| a == "--quarter-offset"), Ordering::SeqCst);
     NO_PERSISTENT_ID.store(rest.iter().any(|a| a == "--no-persistent-id"), Ordering::SeqCst);
     *NAMES.lock().unwrap() = args_list(&rest, "--names");
     *PIDS.lock().unwrap() = args_list(&rest, "--pids");

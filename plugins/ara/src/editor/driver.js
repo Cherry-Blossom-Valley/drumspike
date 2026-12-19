@@ -117,6 +117,7 @@
     if (T.mode === "leftovers") leftoversRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "selection") selectionRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "song") songRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
+    if (T.mode === "cycle") cycleRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "playback") playbackRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
   });
 
@@ -396,6 +397,39 @@
     stopped = true;
     post({ kind: "playback", scenario: scenario, visibility: document.visibilityState, first_message: first, samples: rows, steps: steps, calls: tr.calls, seen: tr.seen,
       offer: tr.offer, max_dur: maxd, host_mode: !!B.hostMode, wired: typeof B.hostTransport.onPosition === "function" });
+  }
+  /* Mode cycle (M1b19, #817): the loop of the DAW in the page. The test host gives the loop in its transport (--cycle <start>,<duration>[,off], in beats
+     only, over its tempo change) and may offer the two calls of the ARA playback controller (--playback full|nocycle). The driver looks at the band of the
+     ruler (its place, its size, its tooltip, its text), then does what a user does: it selects a range of the first track and runs "Loop Selection in DAW"
+     from the item of the page menu, then looks at the band again. The host's record says what it was asked. The scenarios: full, off (the loop is off),
+     nocycle (the host offers no loop calls), notempo (the host gives no tempo map). */
+  async function cycleRun() {
+    var scenario = T.arg || "full";
+    function sleepMs(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    var tr = window.__DS_TRANSPORT__ || { delivered: 0, calls: [] };
+    for (var i = 0; i < 100 && !(tr.delivered >= 1 && tr.offer && S.sid && S.order.length); i++) await sleepMs(100);
+    await sleepMs(scenario === "full" ? 1200 : 1800);
+    function frames() { return new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r); }); }); }
+    async function look(name) {
+      await frames();
+      var c = document.getElementById("hostCycle"), st = DSHostSel.cycle(), r = c ? c.getBoundingClientRect() : null;
+      var rk = document.getElementById("rulerClip").getBoundingClientRect(), ed = document.getElementById("editor").getBoundingClientRect();
+      var W = laneWidth();
+      return { name: name, state: st, display: c ? getComputedStyle(c).display : null, left: r ? r.left - ed.left : null, width: r ? r.width : null,
+        top: r ? r.top : null, bottom: r ? r.bottom : null, ruler_top: rk.top, ruler_bottom: rk.bottom, ruler_left: rk.left - ed.left, ruler_right: rk.right - ed.left,
+        x0: st.range ? S.theadW + tToX(st.range.t0, W) : null, x1: st.range ? S.theadW + tToX(st.range.t1, W) : null, view: [S.view.t0, S.view.t1], msg: (document.getElementById("stMsg") || {}).textContent || "" };
+    }
+    try { setView(0, 16); } catch (e) { /* no view */ }
+    var before = await look("before");
+    var track = S.order[0], src = [0.8, 1.85], want = null;
+    lnSetSel(track, src[0], src[1]);
+    want = HT.on() ? HT.songRange(track, src[0], src[1]) : src;
+    var okLoop = null, threw = null;
+    try { okLoop = await DSHostSel.loopSelection(); } catch (e) { threw = String(e && e.message || e); }
+    await sleepMs(1200);
+    var after = await look("after");
+    post({ kind: "cycle", scenario: scenario, visibility: document.visibilityState, host_mode: !!B.hostMode, offer: tr.offer, want: want, ok: okLoop, threw: threw,
+      before: before, after: after, calls: tr.calls });
   }
   async function edit(names, withRole) {   // move one hit through the page's own backend call
     var dirty = [];

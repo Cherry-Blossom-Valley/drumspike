@@ -284,6 +284,8 @@ struct Shared {
     opened_head: u64,
     /// The pacing of the transport messages of this page (M1b5).
     poller: Mutex<crate::transport::Poller>,
+    /// #817: the loop range that the page was told last (`None`: no range).
+    cycle_sent: Mutex<Option<(f64, f64)>>,
     /// The row of the first transport message of this editor is written.
     transport_row: AtomicBool,
     /// M1b7: the requests of the page to the host wait here for the main thread.
@@ -291,9 +293,9 @@ struct Shared {
     /// The order of arrival of the requests of the page.
     req_seq: std::sync::atomic::AtomicU64,
     /// M1b7: the row of the first request of each kind (play, stop, locate) is written.
-    request_row: [AtomicBool; 3],
+    request_row: [AtomicBool; 4],
     /// M1b7: the row of the first refused request of each kind is written.
-    refused_row: [AtomicBool; 3],
+    refused_row: [AtomicBool; 4],
     /// M1c1: the web view (an `NSView`) for the sheet and the drag; valid while the editor is open (it lives as long as
     /// the plugin instance). Only a job on the main thread uses it, and only while `closed` is false.
     view: usize,
@@ -606,6 +608,7 @@ fn poll_transport(sh: &Arc<Shared>, total: std::time::Duration) -> Vec<Value> {
                 flags: 0,
                 frames: 0,
                 rate: 48000.0,
+                looping: Default::default(),
             });
         }
         let now = tr::now_us();
@@ -633,6 +636,11 @@ fn poll_transport(sh: &Arc<Shared>, total: std::time::Duration) -> Vec<Value> {
             );
             session().write_out();
         }
+        // #817: the loop range of the host, when it changed since the last message of this editor
+        let cycle_msg = cycle_news(sh, snap);
+        if let (None, Some(c)) = (&msg, &cycle_msg) {
+            return vec![c.clone()];
+        }
         if let Some(m) = msg {
             if !sh.transport_row.swap(true, Ordering::SeqCst) {
                 // the first transport of this page: where it came from and what the page got
@@ -646,10 +654,13 @@ fn poll_transport(sh: &Arc<Shared>, total: std::time::Duration) -> Vec<Value> {
                 );
                 session().write_out();
             }
-            return vec![
+            let mut out = Vec::new();
+            out.extend(cycle_msg);
+            out.push(
                 json!({"epoch": m.epoch, "t_ns": m.t_ns, "pos": m.pos, "playing": m.playing,
                 "why": format!("{:?}", m.why)}),
-            ];
+            );
+            return out;
         }
         let left = end.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -660,6 +671,27 @@ fn poll_transport(sh: &Arc<Shared>, total: std::time::Duration) -> Vec<Value> {
             return Vec::new(); // the editor closed during the wait
         }
     }
+}
+
+/// #817: the loop range of the host as the page should show it, as a message, when it differs from the one sent last. A host
+/// with no loop words, or a loop that is off, is "no range"; the first look of an editor sends nothing for that.
+fn cycle_news(sh: &Arc<Shared>, snap: Option<crate::transport::Snap>) -> Option<Value> {
+    let looping = snap.map(|s| s.looping).unwrap_or_default();
+    let fault = crate::cycle::Fault::read();
+    let range = if looping.active || fault.ignore_active {
+        let tempo = (sh.backend.tempo)();
+        // a map of the host only: the process-call tempo of a host whose tempo varies is no map
+        let map = tempo.map.as_ref().filter(|_| tempo.source != "transport-varies");
+        crate::cycle::range_of(looping, map, tempo.q0, fault)
+    } else {
+        None
+    };
+    let mut last = sh.cycle_sent.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == range {
+        return None;
+    }
+    *last = range;
+    Some(crate::cycle::message(range))
 }
 
 fn route(sh: &Arc<Shared>, rest: &str, query: &str, body: &[u8]) -> Answer {
@@ -730,7 +762,7 @@ fn poll_channel(sh: &Arc<Shared>, id: &str, total: std::time::Duration) -> Vec<V
 
 /// The commands that `call::run` leaves to the desktop shell (`SHELL_ONLY` of
 /// `crates/app/src/call.rs`), plus the one command of the drag plugin. Each has an answer.
-const SHELL_COMMANDS: [&str; 52] = [
+const SHELL_COMMANDS: [&str; 53] = [
     "plugin_report",
     "plugin_defaults_get",
     "plugin_defaults_save_role",
@@ -753,6 +785,7 @@ const SHELL_COMMANDS: [&str; 52] = [
     "plugin_host_play",
     "plugin_host_stop",
     "plugin_host_locate",
+    "plugin_host_cycle",
     "plugin_host_audition",
     "plugin_host_compare",
     "window_call_next",
@@ -1169,6 +1202,7 @@ fn shell_command(sh: &Arc<Shared>, cmd: &str, args: &Value) -> Option<Answer> {
         "plugin_host_play" => host_request(sh, crate::playback::Kind::Play, args),
         "plugin_host_stop" => host_request(sh, crate::playback::Kind::Stop, args),
         "plugin_host_locate" => host_request(sh, crate::playback::Kind::Locate, args),
+        "plugin_host_cycle" => host_cycle(sh, args),
         "plugin_host_audition" => audition_command(sh, args),
         "plugin_host_compare" => compare_command(sh, args),
         "plugin_report" => {
@@ -1749,33 +1783,9 @@ fn host_request(sh: &Arc<Shared>, kind: crate::playback::Kind, args: &Value) -> 
             } else {
                 run_on_main(sh, kind, calls)
             };
-            let made = match outcome {
-                HostRun::Outcome(Outcome::Made(n)) => n,
-                // a newer request passed this one: no error, the page does not react
-                HostRun::Outcome(Outcome::Superseded) => {
-                    return Answer::json(
-                        200,
-                        &json!({"ok": false, "superseded": true, "reason": "superseded", "confirm_ms": 0}),
-                    )
-                }
-                HostRun::Outcome(Outcome::Closed) => {
-                    return Answer::json(
-                        200,
-                        &json!({"ok": false, "reason": "the editor is closed", "confirm_ms": 0}),
-                    )
-                }
-                HostRun::Busy => {
-                    return Answer::json(
-                        200,
-                        &json!({"ok": false, "reason": "too many requests wait for the host", "confirm_ms": 0}),
-                    )
-                }
-                HostRun::Timeout => {
-                    return Answer::json(
-                        200,
-                        &json!({"ok": false, "reason": "the host did not take the request in time", "confirm_ms": 0}),
-                    )
-                }
+            let made = match made_of(outcome) {
+                Ok(n) => n,
+                Err(a) => return a,
             };
             if !sh.request_row[k].swap(true, Ordering::SeqCst) {
                 let rate = snap.map(|s| s.rate);
@@ -1797,6 +1807,74 @@ fn host_request(sh: &Arc<Shared>, kind: crate::playback::Kind, args: &Value) -> 
                 );
             }
             Answer::json(200, &json!({"ok": true, "song_s": song_s, "confirm_ms": confirm}))
+        }
+    }
+}
+
+/// What a request to the host's main thread did, as the answer of the page when it made no calls: a request that a newer one
+/// passed, an editor that closed, a full queue and a main thread that was too slow are answers, no errors.
+fn made_of(outcome: HostRun) -> Result<usize, Answer> {
+    use crate::playback::Outcome;
+    let say = |reason: &str, superseded: bool| {
+        let mut v = json!({"ok": false, "reason": reason, "confirm_ms": 0});
+        if superseded {
+            v["superseded"] = json!(true);
+        }
+        Answer::json(200, &v)
+    };
+    match outcome {
+        HostRun::Outcome(Outcome::Made(n)) => Ok(n),
+        HostRun::Outcome(Outcome::Superseded) => Err(say("superseded", true)),
+        HostRun::Outcome(Outcome::Closed) => Err(say("the editor is closed", false)),
+        HostRun::Busy => Err(say("too many requests wait for the host", false)),
+        HostRun::Timeout => Err(say("the host did not take the request in time", false)),
+    }
+}
+
+/// #817: the page asks the host to loop a time range of the song: `{t0, t1}` in song seconds. The same way as a locate: plan, then
+/// the calls on the main thread. The band of the page does not move now: it shows what the host reports in its transport.
+fn host_cycle(sh: &Arc<Shared>, args: &Value) -> Answer {
+    use crate::playback::{Fault, Kind, Plan};
+    let k = Kind::Cycle.index();
+    let fault = Fault::read();
+    let offer = (sh.backend.playback_offer)();
+    let time = |key: &str| args.get(key).and_then(Value::as_f64);
+    let (t0, t1) = (time("t0"), time("t1"));
+    match crate::cycle::plan(t0, t1, offer, &sh.backend.host_name, fault, crate::cycle::Fault::read()) {
+        Plan::Refuse(text) => {
+            if !sh.refused_row[k].swap(true, Ordering::SeqCst) {
+                session().log(
+                    json!({"event": "playback_unavailable", "editor": sh.n, "kind": Kind::Cycle.name(), "host": sh.backend.host_name,
+                        "offer": {"cycle_range": offer.cycle_range, "enable_cycle": offer.cycle_enable},
+                        "page_range": [t0, t1], "text": text})
+                    .to_string(),
+                );
+                session().write_out();
+            }
+            Answer::json(200, &json!({"ok": false, "reason": text, "confirm_ms": 0}))
+        }
+        Plan::Send { calls, song_s } => {
+            let calls_made = calls.clone();
+            let made = match made_of(run_on_main(sh, Kind::Cycle, calls)) {
+                Ok(n) => n,
+                Err(a) => return a,
+            };
+            if !sh.request_row[k].swap(true, Ordering::SeqCst) {
+                session().log(
+                    json!({"event": "playback_request", "editor": sh.n, "kind": Kind::Cycle.name(), "host": sh.backend.host_name,
+                        "page_range": [t0, t1], "song_seconds": song_s,
+                        "calls": calls_made.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>(), "made": made, "thread": "main"})
+                    .to_string(),
+                );
+                session().write_out();
+            }
+            if made == 0 && !fault.skip {
+                return Answer::json(
+                    200,
+                    &json!({"ok": false, "reason": "the host took no request: its document is closed", "confirm_ms": 0}),
+                );
+            }
+            Answer::json(200, &json!({"ok": true, "song_s": song_s, "confirm_ms": 0}))
         }
     }
 }
@@ -2448,14 +2526,15 @@ impl Editor {
             page_dir: page.map(|(d, _)| d),
             n,
             opened_head,
+            cycle_sent: Mutex::new(None),
             poller: Mutex::new(crate::transport::Poller::new(if transport_fault() == "flood" {
                 0
             } else {
                 crate::transport::TICK_US
             })),
             transport_row: AtomicBool::new(false),
-            request_row: [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)],
-            refused_row: [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)],
+            request_row: [(); 4].map(|()| AtomicBool::new(false)),
+            refused_row: [(); 4].map(|()| AtomicBool::new(false)),
             view: (&*self.webview.webview()) as *const wry::WryWebView as usize,
             chosen: Mutex::new(Vec::new()),
             written: Mutex::new(std::collections::HashSet::new()),
@@ -3019,6 +3098,7 @@ mod tests {
             "plugin_host_play",
             "plugin_host_stop",
             "plugin_host_locate",
+            "plugin_host_cycle",
             "plugin_host_audition",
             "plugin_host_compare",
             "selftest_clock",
@@ -3070,6 +3150,7 @@ mod tests {
                     "plugin_host_play",
                     "plugin_host_stop",
                     "plugin_host_locate",
+                    "plugin_host_cycle",
                     "plugin_host_audition",
                     "plugin_host_compare",
                     "plugin_pick_folder",
@@ -3114,6 +3195,7 @@ mod tests {
     #[test]
     fn requests_to_the_host_do_not_use_the_budget_of_the_app_commands() {
         assert!(!counts_inflight("invoke/plugin_host_locate"));
+        assert!(!counts_inflight("invoke/plugin_host_cycle"));
         assert!(!counts_inflight("invoke/plugin_host_offer"));
         assert!(counts_inflight("invoke/events_get"));
         assert!(counts_inflight("transport"));
