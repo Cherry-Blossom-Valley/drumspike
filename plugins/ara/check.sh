@@ -1,6 +1,6 @@
 #!/bin/zsh
 # The M1a gate of ticket #525 (DAW plugin: the plugin analyses the host's tracks with the
-# Drum Spike service, ARA, no editor). One self-contained script:
+# Drum Spike service, ARA; since M1b with an editor page). One self-contained script:
 #
 #   ./check.sh deps    fetch the third-party parts into .deps (the ARA SDK 2.3.0 API
 #                      headers for bindgen, the ARA examples with their companion SDKs
@@ -214,6 +214,12 @@ build_au() {
   ditto $AU $DELIVERY_AU || return 1
   rm -rf $DELIVERY_AU/Contents/PlugIns/DrumSpikeAra.clap
   cp -R $DELIVERY_CLAP $DELIVERY_AU/Contents/PlugIns/DrumSpikeAra.clap || return 1
+  # the wrapper writes "sandboxSafe" = true into the entry (no option, fixed in its build helper);
+  # the plugin starts a service process, and the role models of Logic have no such key
+  local b
+  for b in $AU $DELIVERY_AU; do
+    /usr/bin/plutil -remove AudioComponents.0.sandboxSafe $b/Contents/Info.plist || return 1
+  done
 }
 
 build() {

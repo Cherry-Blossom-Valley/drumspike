@@ -27,7 +27,7 @@ The wrapper writes the tag "ARA" into its AudioComponents entry. The gate stages
 prove the tag and run the ARATestHost on it; the test host registers the component for its own process only
 (`DS_ARA_AU_BUNDLE`, `patches/ara-examples-2.3.0-au-local.patch`), nothing goes into a plug-in folder, and `auval`
 (which needs the system registry) is not part of the gate. The `-ipc_au` run does not exist: the ARATestHost of the
-ARA SDK 2.3.0 has its IPC code switched off (`ARA_ENABLE_IPC 0`) and no `ARA_Library/IPC` folder. The commands:
+ARA SDK 2.3.0 has its IPC code switched off (`ARA_ENABLE_IPC 0`) and no `ARA_Library/IPC` folder, so there is no stage `au-conformance-ipc`. There is no `auval` stage either: it needs the system registry, so the coordinator runs `auval` by hand at install time. The commands:
 
     ./check.sh all        # deps, build, check
     ./check.sh build      # the bundles, both test hosts, service_tool

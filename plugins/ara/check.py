@@ -4952,6 +4952,8 @@ def au_tag_problems(info: dict | None) -> list[str]:
             bad.append(f"{key} is {entry.get(key)!r}, not {want!r}")
     if not entry.get("factoryFunction"):
         bad.append("no factoryFunction")
+    if entry.get("sandboxSafe") is True:
+        bad.append("sandboxSafe is true (the plugin starts a service process; the role models have no such key)")
     return bad
 
 
@@ -4995,10 +4997,13 @@ def stage_au_tag_fault() -> bool:
     wrong = json.loads(json.dumps(sample))
     wrong["AudioComponents"][0]["subtype"] = "DsXx"
     real = au_tag_problems(sample)
+    boxed = json.loads(json.dumps(sample))
+    boxed["AudioComponents"][0]["sandboxSafe"] = True
     return pass_fail(
         "au-tag-fault",
-        any('"ARA"' in b for b in cut) and any("subtype" in b for b in au_tag_problems(wrong)) and not real,
-        f"the real Info.plist with the tag taken out is refused ({'; '.join(cut)[:110]}), a wrong subtype is refused, the real entry passes ({real})",
+        any('"ARA"' in b for b in cut) and any("subtype" in b for b in au_tag_problems(wrong))
+        and any("sandboxSafe" in b for b in au_tag_problems(boxed)) and not real,
+        f"the real Info.plist with the tag taken out is refused ({'; '.join(cut)[:110]}), a wrong subtype is refused, sandboxSafe=true is refused, the real entry passes ({real})",
     )
 
 
