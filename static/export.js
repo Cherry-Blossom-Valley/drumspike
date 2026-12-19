@@ -380,7 +380,13 @@ function exSummary(r) {   // "exported 2 MIDI and 2 spike files to Exports/ in t
   const bound = typeof r.worst_error_samples === "number" && r.worst_error_samples > 0.5
     ? `; MIDI is within ${Math.ceil(r.worst_error_samples * 100) / 100} samples at this tempo and rate; the spike file is sample exact`
     : "";
-  return `exported ${what} to ${where} (${(r.elapsed_ms / 1000).toFixed(1)} s)` + bound;
+  /* #776: the bound for a DAW that follows the file's whole-microsecond tempos; label of 4 words, the reason in exFileTip */
+  const file = exFileOver(r) ? `${bound ? ", " : "; "}File-tempo DAW: ${Math.ceil(r.worst_error_samples_file * 10) / 10}` : "";
+  return `exported ${what} to ${where} (${(r.elapsed_ms / 1000).toFixed(1)} s)` + bound + file;
+}
+function exFileOver(r) { return typeof r.worst_error_samples_file === "number" && r.worst_error_samples_file > 0.5; }
+function exFileTip(r) {   // the status line's tooltip: why the second number exists
+  return exFileOver(r) ? "File-tempo DAW: samples of error in a DAW that plays the tempo values written in the MIDI file (whole microseconds per quarter note). A DAW that keeps the project's exact tempo stays within the first number." : "";
 }
 /* #151: the default-tempo notice, shared by the Export dialog and File > Export Again: a MIDI export of a
    project whose tempo map is the default map would use 120 BPM. "anyway" lets the export write; "set_tempo"
@@ -432,7 +438,7 @@ async function exRun() {
       ((r.also_updated || []).length ? `. Also updated: ${r.also_updated.length} older spike file(s) in this folder` : "");   // #274
     setMsg(msg);
     exportedFollowers(r);
-    setMsgDetail(bad.map(e => `${trackLabel(e.name)}: ${e.message}` + (e.detail ? `\n  (${e.detail})` : "")).join("\n"));
+    setMsgDetail((exFileTip(r) ? exFileTip(r) + "\n" : "") + bad.map(e => `${trackLabel(e.name)}: ${e.message}` + (e.detail ? `\n  (${e.detail})` : "")).join("\n"));
     EX.lastFile = (r.files || [])[0] || null;
     exRecord(true);   // P4-31: the project keeps what this export ran with (even with per-file errors)
     $("#exResultText").textContent = msg.replace(/^exported/, "Exported");
@@ -542,6 +548,7 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
     showProgress(100, bad.length ? `export done: ${bad.length} problems` : "export done");
     setTimeout(hideProgress, bad.length ? 8000 : 1500);
     setMsg(exSummary(r));
+    setMsgDetail(exFileTip(r));
     exportedFollowers(r);
   } catch (e) { hideProgress(); setMsg(`Export failed: ${e.message}`, "error"); }
   finally { exAgainBusy = false; EX.done++; }   // #172: done is the export-finished event

@@ -895,3 +895,75 @@ fn two_drums_on_one_note_keep_every_note_on_and_every_note_off_in_the_merged_fil
     let ons_a = smf_a.tracks[1].iter().filter(|e| matches!(e.kind, midly::TrackEventKind::Midi { message: midly::MidiMessage::NoteOn { vel, .. }, .. } if vel.as_int() > 0)).count();
     assert_eq!(ons_a, 2);
 }
+
+/// #776: `worst_error_samples_file` is what a DAW that follows the file's written `set_tempo`
+/// values sees; it is read here from the bytes alone (whole microseconds), and a tempo whose
+/// quarter is whole microseconds states the same number twice.
+#[test]
+fn the_file_tempo_bound_is_the_error_read_from_the_written_tempos() {
+    let rate = 96_000u32;
+    let map = TempoMap {
+        bpm: 97.3,
+        steps: vec![TempoStep { t: 20.0, bpm: 133.7 }, TempoStep { t: 60.0, bpm: 71.1 }],
+        ..TempoMap::default()
+    };
+    let ppq = export_ppq(rate, &map, 120.0);
+    let hits: Vec<f64> = (0..400).map(|i| 1.0 + f64::from(i) * 0.4123).collect();
+    let ev: Vec<MidiEvent> = hits.iter().map(|&t| MidiEvent { t, v: 90 }).collect();
+    let bytes = midi_bytes_map(&ev, 36, ppq, &map, 120.0, rate).unwrap();
+    let smf = Smf::parse(&bytes).unwrap();
+    let mut tempos: Vec<(i128, i128)> = vec![];
+    let mut at = 0i128;
+    for e in &smf.tracks[0] {
+        at += i128::from(e.delta.as_int());
+        if let TrackEventKind::Meta(MetaMessage::Tempo(us)) = e.kind {
+            tempos.push((at, i128::from(us.as_int())));
+        }
+    }
+    let mut ons = vec![];
+    let mut at = 0i128;
+    for e in &smf.tracks[1] {
+        at += i128::from(e.delta.as_int());
+        if let TrackEventKind::Midi {
+            message: MidiMessage::NoteOn { vel, .. },
+            ..
+        } = e.kind
+            && vel.as_int() > 0
+        {
+            ons.push(at);
+        }
+    }
+    assert_eq!(ons.len(), hits.len());
+    let secs = |tick: i128| -> f64 {
+        let mut s = 0.0;
+        for (i, &(t0, us)) in tempos.iter().enumerate() {
+            let end = tempos.get(i + 1).map_or(tick, |n| n.0.min(tick));
+            if end > t0 {
+                s += (end - t0) as f64 * us as f64 / (f64::from(ppq) * 1e6);
+            }
+        }
+        s
+    };
+    let seen = ons
+        .iter()
+        .zip(&hits)
+        .map(|(&k, &h)| (secs(k) * f64::from(rate) - (h * f64::from(rate)).round()).abs())
+        .fold(0.0_f64, f64::max);
+    let stated = worst_error_samples_file(&ev, ppq, &map, 120.0, rate).unwrap();
+    assert!(
+        (seen - stated).abs() < 1e-6,
+        "read from the file {seen}, stated {stated}"
+    );
+    assert!(
+        stated > worst_error_samples(&ev, ppq, &map, 120.0, rate).unwrap(),
+        "these tempos drift: {stated}"
+    );
+    // 100 BPM is whole microseconds per quarter: both DAW models agree
+    let exact = TempoMap {
+        bpm: 100.0,
+        ..TempoMap::default()
+    };
+    let a = worst_error_samples(&ev, 24_000, &exact, 120.0, 48_000).unwrap();
+    let b = worst_error_samples_file(&ev, 24_000, &exact, 120.0, 48_000).unwrap();
+    assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+}

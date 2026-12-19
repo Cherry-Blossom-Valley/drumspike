@@ -631,6 +631,19 @@ def test_a_map_with_three_tempo_steps_and_a_meter_change_exports_every_note_with
     assert json.loads((pdir / "Tempo.drumspike").read_text())["format"] == 1
 
 
+def test_the_stated_file_tempo_bound_holds_and_a_planted_drift_is_found(tempo_export):
+    """#776: the answer states the error of a DAW that follows the file's written tempos; the
+    checker measures it from the file. A stated bound 5 samples too small, or none, fails."""
+    pdir, res = tempo_export
+    rep = check_exports.check_project(pdir, res)
+    st = rep["stated"]
+    assert st["worst_error_samples_file"] >= st["measured_file_samples"] - 1e-6, st
+    short = dict(res, worst_error_samples_file=st["measured_file_samples"] - 5)
+    assert any("worst_error_samples_file" in p and "smaller" in p for p in problems(check_exports.check_project(pdir, short)))
+    gone = {k: v for k, v in res.items() if k != "worst_error_samples_file"}
+    assert any("worst_error_samples_file is missing" in p for p in problems(check_exports.check_project(pdir, gone)))
+
+
 def rewrite(src, dst, drop):
     """A copy of a MIDI file without the messages of track 0 for which `drop(msg)` is true (their delta
     times move to the next message, so every other event keeps its tick)."""

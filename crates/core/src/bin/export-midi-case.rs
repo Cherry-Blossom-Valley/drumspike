@@ -8,9 +8,12 @@
 //!   "rate": int (the source rate for the #441 sample anchor, default 48000),
 //!   "markers": [{"t", "note"}...] (multi only), "tracks": [{"name", "note", "rate"?, "events"}] (multi only),
 //!   "path": "..."}`
-//! and it writes the file at `path`, printing nothing on success.
+//! and it writes the file at `path`. A `single` job prints one JSON line first (#776):
+//! `{"worst_error_samples", "worst_error_samples_file"}`, the two bounds the export states.
 
-use drumspike_core::midi::{MidiEvent, MidiMarker, MidiTrack, export_midi_map, export_multi_midi};
+use drumspike_core::midi::{
+    MidiEvent, MidiMarker, MidiTrack, export_midi_map, export_multi_midi, worst_error_samples, worst_error_samples_file,
+};
 use drumspike_core::tempo::TempoMap;
 use std::io::Read;
 use std::path::Path;
@@ -78,7 +81,17 @@ fn main() {
             .unwrap_or_default();
         export_multi_midi(&tracks, &markers, path, ppq, &map, legacy_tempo)
     } else {
-        export_midi_map(&events(&job["events"]), note, path, ppq, &map, legacy_tempo, rate)
+        let ev = events(&job["events"]);
+        // #776: the two stated bounds of this export, for the checker to hold against the file
+        let stated = worst_error_samples(&ev, ppq, &map, legacy_tempo, rate)
+            .and_then(|a| worst_error_samples_file(&ev, ppq, &map, legacy_tempo, rate).map(|b| (a, b)));
+        if let Ok((a, b)) = stated {
+            println!(
+                "{}",
+                serde_json::json!({"worst_error_samples": a, "worst_error_samples_file": b})
+            );
+        }
+        export_midi_map(&ev, note, path, ppq, &map, legacy_tempo, rate)
     };
     if let Err(e) = r {
         eprintln!("{e}");

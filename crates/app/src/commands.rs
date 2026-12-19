@@ -642,9 +642,12 @@ impl Service {
             )
         });
         let worst = audio.and_then(|(sr, _)| drumspike_core::midi::worst_error_samples(&ev, ppq, &map, tempo, sr).ok());
+        let worst_file =
+            audio.and_then(|(sr, _)| drumspike_core::midi::worst_error_samples_file(&ev, ppq, &map, tempo, sr).ok());
         let mut r = json!({"path": out.display().to_string(), "size": size, "n_events": ev.len(),
                            "outside": outside, "before": before,
-                           "ticks_per_quarter": ppq, "worst_error_samples": worst});
+                           "ticks_per_quarter": ppq, "worst_error_samples": worst,
+                           "worst_error_samples_file": worst_file});
         if refreshed {
             r["followers"] = json!([name]);
         }

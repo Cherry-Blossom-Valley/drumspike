@@ -20,6 +20,7 @@ use std::time::Instant;
 use drumspike_core::io::{MappedWav, MixMode, SampleFormat, WavFormat};
 use drumspike_core::midi::{
     MidiEvent, MidiTrack, export_midi_map as write_midi, export_multi_midi, export_ppq, worst_error_samples,
+    worst_error_samples_file,
 };
 use drumspike_core::project::EXPORTS_DIR;
 use drumspike_core::spike::{
@@ -613,6 +614,8 @@ struct ExportTally {
     /// #441: the worst note-on error over the written MIDI files, in samples; `None` when no
     /// MIDI was written.
     worst_error_samples: Option<f64>,
+    /// #776: the same for a DAW that follows the file's written whole-microsecond tempos.
+    worst_error_samples_file: Option<f64>,
 }
 
 /// The facts of a written spike file.
@@ -1087,6 +1090,7 @@ impl Service {
             "warnings": tally.warnings,
             "ticks_per_quarter": tally.ticks_per_quarter,
             "worst_error_samples": tally.worst_error_samples,
+            "worst_error_samples_file": tally.worst_error_samples_file,
         });
         if jobs.iter().any(|j| j.song.is_some()) {
             // #560: the hits that the song time base left out, per track; the key exists only in a song-time export
@@ -1338,6 +1342,9 @@ impl Service {
             if let Some(w) = r.worst_error {
                 tally.worst_error_samples = Some(tally.worst_error_samples.map_or(w, |m| m.max(w)));
             }
+            if let Some(w) = r.worst_error_file {
+                tally.worst_error_samples_file = Some(tally.worst_error_samples_file.map_or(w, |m| m.max(w)));
+            }
             if r.outside > 0 {
                 tally.outside.insert(job.name.clone(), Value::from(r.outside));
             }
@@ -1430,12 +1437,18 @@ impl Service {
             Some(Ok((ev, _))) => worst_error_samples(ev, ppq, &map, EXPORT_TEMPO, j.rate).ok(),
             _ => None,
         });
+        let worst_file = jobs.iter().filter_map(|j| match &j.midi {
+            Some(Ok((ev, _))) => worst_error_samples_file(ev, ppq, &map, EXPORT_TEMPO, j.rate).ok(),
+            _ => None,
+        });
         match export_multi_midi(&tracks, &markers, &out, ppq, &map, EXPORT_TEMPO) {
             Ok(()) => {
                 tally.files.push(Value::from(out.display().to_string()));
                 tally.midi = 1;
                 tally.ticks_per_quarter = Some(ppq);
                 tally.worst_error_samples = worst.fold(None, |m: Option<f64>, w| Some(m.map_or(w, |x| x.max(w))));
+                tally.worst_error_samples_file =
+                    worst_file.fold(None, |m: Option<f64>, w| Some(m.map_or(w, |x| x.max(w))));
                 Ok(Value::from(out.display().to_string()))
             }
             Err(e) => {
@@ -1517,6 +1530,8 @@ struct TrackResult {
     sampler: Option<ShiftInfo>,
     /// #441: the worst note-on error of the written per-track MIDI file, in samples.
     worst_error: Option<f64>,
+    /// #776: the same for a DAW that follows the file's written tempos.
+    worst_error_file: Option<f64>,
 }
 
 /// #274: the spike WAV of the type this export does not write, when the folder holds one from an
@@ -1544,6 +1559,7 @@ fn export_track(job: &Job, dir: &Path, opts: &ExportOpts) -> TrackResult {
         outside: 0,
         sampler: None,
         worst_error: None,
+        worst_error_file: None,
     };
     let events = match &job.events {
         Ok(e) => e,
@@ -1566,6 +1582,7 @@ fn export_track(job: &Job, dir: &Path, opts: &ExportOpts) -> TrackResult {
                             Ok(w) => r.worst_error = Some(w),
                             Err(e) => r.errors.push(AppError::from(e)),
                         }
+                        r.worst_error_file = worst_error_samples_file(ev, ppq, &job.map, EXPORT_TEMPO, job.rate).ok();
                     }
                     Err(e) => r.errors.push(AppError::from(e)),
                 }

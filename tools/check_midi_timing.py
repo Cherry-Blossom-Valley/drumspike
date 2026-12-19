@@ -73,6 +73,11 @@ T92_SPAN = 300.0
 QUICK_SPAN = 30.0
 
 
+TEMPO_MAP_STEPS = {"bpm": 120.0, "bar1_s": 1.5,
+                   "steps": [{"t": 8.0, "bpm": 95.0}, {"t": 16.0, "bpm": 140.0}, {"t": 24.0, "bpm": 72.5}]}
+FILE_SLACK = 1e-3   # samples: the bound is a worst case over the same notes; float dust only
+
+
 def case(name, quick=False):
     """The cases: the drift case (default map, caller tempo), the stored map, the multi-track
     file; and the #466 cases at 92.000 BPM with the sample-level DAW check. `--quick` keeps
@@ -81,6 +86,13 @@ def case(name, quick=False):
     t92 = QUICK_SPAN if quick else T92_SPAN
     hits118 = [t for t in HITS if t <= drift_t]
     hits92 = [t for t in HITS92 if t <= t92]
+    # #776: a stepped tempo map at 96 kHz (whole-microsecond rounding of 95, 140 and 72.5 BPM drifts
+    # most here); the checker holds the stated file bound against the error through the file
+    hits_map = [round(t * 96_000) / 96_000 for t in HITS92 if t <= (QUICK_SPAN if quick else T92_SPAN)]
+    yield name + ": tempo map with steps, 96 kHz (#776)", {
+        "kind": "single", "events": [{"t": t, "v": 100} for t in hits_map], "note": 36, "ppq": PPQ,
+        "map": TEMPO_MAP_STEPS, "legacy_tempo": 120.0, "rate": 96_000,
+    }, {"bpm": 120.0, "hits": hits_map, "daw_ms": None, "t_max": T92_SPAN, "rate": 96_000}
     if quick:
         yield name + ": single tempo 118 (default map)", {
             "kind": "single", "events": [{"t": t, "v": 100} for t in hits118], "note": 36, "ppq": PPQ,
@@ -206,6 +218,19 @@ def check_case(label, job, tmp, bin_path, ctx):
     tempos = tempo_events(path)
     own = [tick_to_s(t, tempos, ppq) for t in ons]
     rt = [abs(t - h) for t, h in zip(own, hits)]
+    # #776: a DAW that follows the file sees `own`; its error against the hit's sample must stay
+    # within the file bound that the export states (printed by the case binary for a single file)
+    rate = ctx.get("rate", SR)
+    file_lines, file_ok = [], True
+    if r.stdout.strip():
+        stated = json.loads(r.stdout.strip().splitlines()[-1])
+        seen = max(abs(t - round(h * rate) / rate) for t, h in zip(own, hits)) * rate
+        file_ok = seen <= stated["worst_error_samples_file"] + FILE_SLACK
+        file_lines = [f"{'PASS' if file_ok else 'FAIL'} {label}: file-following DAW {seen:.3f} samples "
+                      f"(stated worst_error_samples_file {stated['worst_error_samples_file']:.3f}, "
+                      f"worst_error_samples {stated['worst_error_samples']:.3f})"]
+    if ctx["daw_ms"] is None:   # a stepped map: only the file-following check applies
+        return file_ok, file_lines
     daw = [abs(t * 60.0 / (bpm * ppq) - h) for t, h in zip(ons, hits)]
     if ctx["daw_ms"]:
         # the #434 cases: ticks for the round trip, ms for the DAW at 118.000; the round-trip
@@ -230,7 +255,7 @@ def check_case(label, job, tmp, bin_path, ctx):
             f"{'PASS' if rt_ok else 'FAIL'} {label}: round trip {rt_gate:.3f} samples (gate <= {rt_gate_limit:.2f}, integer set_tempo limit)",
             f"{'PASS' if daw_ok else 'FAIL'} {label}: DAW at 92.000 {daw_err:.3f} samples (gate <= 1)",
         ]
-    return rt_ok and daw_ok, lines
+    return rt_ok and daw_ok and file_ok, lines + file_lines
 
 
 def main():
@@ -252,7 +277,7 @@ def main():
             ok += good
             print("\n".join(lines))
     if args.quick:
-        print(f"\n{ok}/{n} cases pass (quick corpus: three representative cases over the first"
+        print(f"\n{ok}/{n} cases pass (quick corpus: four representative cases over the first"
               f" {QUICK_SPAN:.0f} s; the full corpus runs in the release check)")
     else:
         print(
