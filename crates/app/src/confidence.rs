@@ -201,16 +201,8 @@ pub fn tag_cap(e: &Value) -> Option<(f64, &'static str)> {
         (Mark::Roll, 0.4, "roll fill"),
         (Mark::Flam, 0.5, "flam second stroke"),
         (Mark::Stage8, 0.3, "stage 8: real tom stroke the reference lacks"),
-        (
-            Mark::PairDoubt,
-            0.3,
-            "tom pair: the partner tom mic is clearly louder (#777)",
-        ),
-        (
-            Mark::KickDoubt,
-            0.3,
-            "kick out: a tom hit explains it and the inner kick mic has none (#816)",
-        ),
+        (Mark::PairDoubt, 0.3, "much louder on the other tom mic"),
+        (Mark::KickDoubt, 0.3, "tom hit, not on the inner kick mic"),
     ];
     TAGS.iter()
         .filter(|(m, _, _)| is_marked(e, *m))
@@ -516,6 +508,12 @@ mod tests {
             "#816: the kick-out doubt caps under DOUBT_BELOW"
         );
         assert_eq!(tag_cap(&json!({"t": 1.0, "learned": true})).unwrap().0, 0.4);
+        // the info line shows the text of a doubtful hit: no ticket number in it
+        for m in Mark::ALL {
+            if let Some((_, text)) = tag_cap(&json!({"t": 1.0, m.key(): true})) {
+                assert!(!text.contains('#'), "{text}");
+            }
+        }
         assert_eq!(
             tag_cap(&json!({"t": 1.0, "flam": true, "rescue": true})),
             Some((0.3, "kick rescue (no model hit)"))

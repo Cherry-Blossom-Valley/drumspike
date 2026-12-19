@@ -84,7 +84,7 @@ fn a_planted_tom_copy_on_the_outer_mic_gets_a_doubt_mark_and_stays_in_the_output
     let rows = c["confidence"].as_array().unwrap();
     let planted = ev.iter().position(|e| e["kick_doubt"] == true).unwrap();
     assert!(
-        rows[planted]["why"].to_string().contains("kick out") && rows[planted]["doubt"] == true,
+        rows[planted]["why"].to_string().contains("not on the inner kick mic") && rows[planted]["doubt"] == true,
         "{c}"
     );
     // a run again keeps the mark; a hand edit takes the rule off the hit (an edited hit is never marked)

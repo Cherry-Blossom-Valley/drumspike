@@ -723,7 +723,10 @@ fn a_planted_bleed_copy_on_a_shared_pair_gets_a_doubt_mark_and_stays_in_the_outp
     let c = svc.track_confidence(&sid, "t3", None, false).unwrap();
     // (the soft own strokes of the fixture are doubtful for their level; the pair reason is the planted copy's alone)
     let rows = c["confidence"].as_array().unwrap();
-    let by_pair: Vec<bool> = rows.iter().map(|e| e["why"].to_string().contains("tom pair")).collect();
+    let by_pair: Vec<bool> = rows
+        .iter()
+        .map(|e| e["why"].to_string().contains("much louder on the other tom mic"))
+        .collect();
     assert_eq!(by_pair.iter().filter(|&&d| d).count(), 1, "{c}");
     let planted = ev.iter().position(|e| e["pair_doubt"] == true).unwrap();
     assert!(by_pair[planted] && rows[planted]["doubt"] == true, "{c}");

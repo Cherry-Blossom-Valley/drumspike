@@ -1,7 +1,7 @@
 # Tom pair doubt rule (#777 part A)
 
-Status: implemented, off by default (`DRUMSPIKE_TOM_PAIR_RULE=1` turns it on). The real-session check on the
-other host comes before the merge decision and before any default change.
+Status: implemented, off by default (`DRUMSPIKE_TOM_PAIR_RULE=1` turns it on). The real sessions on the other host
+come before any default change.
 
 ## Cause
 
@@ -79,7 +79,18 @@ Error on both sides, at 10 dB, for this generator:
   and is doubtful in `track_confidence`; with the switch off the same planted test fails (no mark, no new key);
   a run with the switch off takes an earlier mark off.
 
+## Real-session check (2026-12-19)
+
+One internal session, 9 tracks, one shared tom pair; the session's own sample tracks tell the real strokes.
+
+- Switch off: no new key in any answer. Switch on: every event is equal except for the mark.
+- 15 hits get the mark, all on the shared pair: 11 of the 16 hits with no stroke on the drum, and 4 in the ring of an
+  earlier stroke.
+- 0 of the 31 confirmed strokes of the pair are marked.
+
+The limit comes from generated cases only, so this is an independent check.
+
 ## Open
 
-The real-session check (hits marked and confirmed hits marked wrongly, switch on and off) runs on the other host
-before the merge decision. Kick-out bleed is part B of #777.
+One session is not enough for a change of the default. The sessions on the other host decide it (#777). Kick-out bleed
+has its own rule: `docs/measure/kick-out.md`.
