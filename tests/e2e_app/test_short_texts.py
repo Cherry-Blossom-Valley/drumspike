@@ -235,6 +235,11 @@ def test_the_role_source_hint_has_three_words_or_fewer_and_the_matched_words_in_
     for source, match, text, tip in SOURCES:
         page.evaluate("([s, m]) => { const t = S.tracks[INS.name]; t.role_source = s; t.role_match = m; insRoleControls(); }", [source, match])
         icon = text == "from the name"   # #758: an icon next to the role; the words are its label and tooltip
+        if mode == "host" and source == "none":   # #788: in a DAW "choose the role" is an icon "?", the words are its label and tooltip
+            assert hint.is_visible() and hint.inner_text() == "?" and hint.get_attribute("aria-label") == text
+            assert tip in hint.get_attribute("title")
+            seen.append((source, "lyWarn" in hint.get_attribute("class").split(), page.evaluate("() => getComputedStyle(document.getElementById('insRoleSrc')).color")))
+            continue
         assert hint.is_visible() and hint.inner_text() == ("Aa" if icon else text)
         assert hint.get_attribute("aria-label") == (text if icon else None)
         assert words(text) <= 3
