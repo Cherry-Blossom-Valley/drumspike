@@ -1,7 +1,7 @@
 # Kick-out doubt rule (#816)
 
-Status: implemented, off by default (`DRUMSPIKE_KICK_OUT_RULE=1` turns it on). The real-session check by the
-coordinator comes before the merge decision and before any default change.
+Status: implemented, off by default (`DRUMSPIKE_KICK_OUT_RULE=1` turns it on). The real sessions on the other host
+come before any default change.
 
 ## Cause
 
@@ -49,3 +49,11 @@ with the switch off takes an earlier mark off.
   doubt only: the reviewer decides, the hit stays in the output.
 - The windows are not tuned to named hits. The coordinator's check of one session found the same 8 outer-only
   hits at 10, 20 and 30 ms, so the match window is not a sharp limit.
+
+## Real-session check (2026-12-19)
+
+One internal session, 395 inner and 403 outer kick hits.
+
+- Switch off: every event is as before. Switch on: every event is equal except for the mark.
+- All 8 hits that only the outer mic has are marked; each falls on a tom hit.
+- 0 of the 395 hits that both mics have are marked, also not the 9 that fall on a tom hit.
