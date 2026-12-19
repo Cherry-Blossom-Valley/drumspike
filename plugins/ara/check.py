@@ -4893,7 +4893,7 @@ def stage_switches_fault() -> bool:
 
 # ---- review round 2, item 9: no unwrap and no expect in the non-test code of the plugin
 
-UNWRAP_FILES = ["src/deliver.rs", "src/editor.rs", "src/firstopen.rs", "src/lib.rs", "src/musical.rs", "src/playback.rs", "src/rows.rs", "src/service.rs", "src/state.rs", "src/tempo_ara.rs", "src/transport.rs", "src/wav.rs"]
+UNWRAP_FILES = ["src/deliver.rs", "src/editor.rs", "src/firstopen.rs", "src/lib.rs", "src/musical.rs", "src/cycle.rs", "src/playback.rs", "src/rows.rs", "src/service.rs", "src/state.rs", "src/tempo_ara.rs", "src/transport.rs", "src/wav.rs"]
 UNWRAP_PATTERN = re.compile(r"\.(unwrap|expect)\s*\(|\.unwrap_unchecked\s*\(")
 
 
@@ -7769,6 +7769,125 @@ def selection_parts(run: dict) -> dict:
         len(jobs) == 1 and len(rounds) == 1,
         f"{len(jobs)} analysis job(s) and {len(rounds)} round(s) in the whole run: a selection or a hide list of the DAW starts none")
     return parts
+
+
+# ---------------------------------------------------------------- M1b19: the loop (cycle) of the DAW in the page (#817)
+#
+# The test host gives a loop in its transport, in beats only (as the VST3 wrapper does), over its tempo change (120 BPM, then 100 BPM at 10 s):
+# song 8 s to 14 s. The band must lie at those song times, in the ruler. Then the page selects a range and runs "Loop Selection in DAW": the host's
+# record must hold the exact range (start and duration), then the switch. The host's grid (--snap 0.5) moves the loop it was asked for, so a band
+# that shows what the page asked for is told from one that shows what the host reports. Scenarios: full, off (the loop is off), nocycle (the host
+# offers no loop calls), notempo (the host gives no tempo map).
+
+CY_LOOP = (8.0, 6.0)
+CY_SNAP = 0.5
+
+
+def cycle_run(label: str, scenario: str = "full", env: dict | None = None, bundle: Path | None = None) -> tuple[int, dict, list, dict]:
+    args = ["--transport", "follow", "--arg", scenario, "--snap", str(CY_SNAP), "--playback", "nocycle" if scenario == "nocycle" else "full",
+            "--regions-all", ",".join(str(x) for x in TRANSPORT_REGION), "--musical", "no-tempo" if scenario == "notempo" else "tempo",
+            "--cycle", f"{CY_LOOP[0]},{CY_LOOP[1]}" + (",off" if scenario == "off" else "")]
+    if scenario == "offset":
+        args.append("--quarter-offset")   # the host timeline has quarter 4 at song 0
+    rc, summary, rows = run_phase(label, "cycle", bundle or CLAP, env, args, files=transport_files())
+    return rc, summary, rows, host_row(label, "playback_record")
+
+
+def cycle_unusable(names: list, rc: int, rows: list, rep: dict, rec: dict) -> dict | None:
+    if not rep or rep.get("visibility") != "visible" or not rep.get("before") or not rec:
+        why = (f"the page is {rep.get('visibility')}: the screen of this host is locked or its window occluded" if rep and rep.get("visibility") != "visible" else
+               f"no usable run: rc={rc}, page report {bool(rep)}, host record {bool(rec)}")
+        return {n: (False, why) for n in names}
+    return None
+
+
+def cycle_snapped(t: float) -> float:
+    return round(t / CY_SNAP) * CY_SNAP
+
+
+def cycle_parts(rc: int, rows: list, rec: dict, scenario: str = "full") -> dict:
+    names = {"full": ["editor-cycle-band", "editor-cycle-ruler", "editor-cycle-request", "editor-cycle-reported", "editor-cycle-row"],
+             "off": ["editor-cycle-off"], "offset": ["editor-cycle-offset"], "nocycle": ["editor-cycle-refusal"], "notempo": ["editor-cycle-no-tempo"]}[scenario]
+    reps = page_reports(rows, "cycle")
+    rep = reps[0] if reps else {}
+    bad = cycle_unusable(names, rc, rows, rep, rec)
+    if bad:
+        return bad
+    b, a, want = rep["before"], rep["after"], rep.get("want") or [None, None]
+    reqs = [r for r in rec.get("requests", []) if r["kind"].startswith("cycle")]
+    shown = lambda x: x.get("display") == "block" and bool(x["state"].get("shown"))
+    if scenario == "off":
+        ok = not shown(b) and b["state"].get("range") is None and shown(a)
+        return {names[0]: (ok, "the host loop is off although its range is set: no band; after the page asked, the host turned it on and the band shows" if ok else
+                           f"the band shows while the loop of the host is off (display {b.get('display')}, range {b['state'].get('range')}), or never appeared after the request (after: {a['state'].get('range')})")}
+    if scenario == "notempo":
+        ok = not shown(b) and b["state"].get("range") is None
+        return {names[0]: (ok, "the host gives its loop in beats and no tempo map: no band" if ok else
+                           f"a band shows with no tempo map to convert the beats: display {b.get('display')}, range {b['state'].get('range')}")}
+    if scenario == "nocycle":
+        closes = [x for x in rows if x.get("event") == "editor_close"]
+        cl = closes[-1] if closes else {}
+        jserr = [x for x in rows if x.get("event") == "page_report" and x.get("kind") == "js_error"] + [x for x in rows if x.get("event") in ("page_shell_report", "page_panic_caught", "page_record_failed")]
+        msg = a.get("msg") or ""
+        un = [x for x in rows if x.get("event") == "playback_unavailable" and x.get("kind") == "cycle"]
+        ok = (rep.get("ok") is False and "ara-host" in msg and "loop" in msg and len(msg) <= 90 and not reqs and bool(closes) and cl.get("command_errors") == 0
+              and not jserr and len(un) == 1 and shown(b))
+        return {names[0]: (ok, f"a host with no loop calls: one short line '{msg}', the host got 0 loop requests, no error row, one playback_unavailable row; the band of its loop still shows" if ok else
+                           f"the refusal is wrong: ok {rep.get('ok')}, line {msg!r}, the host got {len(reqs)} loop request(s) it does not offer, error rows {len(jserr)}, command errors {cl.get('command_errors')}, rows {len(un)}, band shown {shown(b)}")}
+    # full, offset
+    lo, hi = CY_LOOP[0], CY_LOOP[0] + CY_LOOP[1]
+    r0 = b["state"].get("range") or {}
+    t_ok = r0 and abs(r0.get("t0", 1e9) - lo) <= 0.002 and abs(r0.get("t1", 1e9) - hi) <= 0.002
+    px_ok = shown(b) and b.get("x0") is not None and abs(b["left"] - b["x0"]) <= 1.0 and abs(b["left"] + b["width"] - min(b["x1"], b["ruler_right"])) <= 3.0
+    band = (bool(t_ok and px_ok), f"the band lies at song {lo} s to {hi} s over the tempo change at 10 s: page {r0.get('t0')} to {r0.get('t1')} s, drawn at {b.get('left')} px, width {b.get('width')} px (want {b.get('x0')} to {min(b.get('x1') or 0, b.get('ruler_right') or 0)}, cut at the lane edge)" if t_ok and px_ok else
+            f"the band is off the host times: page range {r0.get('t0')} to {r0.get('t1')} s (host loop {lo} to {hi} s, beats only, tempo 120 then 100 BPM), drawn {b.get('left')} px wide {b.get('width')} (want {b.get('x0')} to {b.get('x1')})")
+    if scenario == "offset":
+        return {names[0]: (band[0], band[1].replace("the band lies at", "a host with its quarter 4 at song 0: the band lies at"))}
+    ruler_ok = (b.get("top") is not None and b["top"] >= b["ruler_top"] - 1 and b["bottom"] <= b["ruler_bottom"] + 1 and b["left"] >= b["ruler_left"] - 1
+                and b["left"] + b["width"] <= b["ruler_right"] + 1 and b["state"].get("text") == "" and bool(b["state"].get("title")))
+    ruler = (ruler_ok, f"the band lies in the ruler only (y {b.get('top')} to {b.get('bottom')}, ruler {b.get('ruler_top')} to {b.get('ruler_bottom')}), has no text and the tooltip '{b['state'].get('title')}'" if ruler_ok else
+             f"the band is outside the ruler or has text: y {b.get('top')} to {b.get('bottom')} (ruler {b.get('ruler_top')} to {b.get('ruler_bottom')}), x {b.get('left')} width {b.get('width')} (ruler {b.get('ruler_left')} to {b.get('ruler_right')}), text {b['state'].get('text')!r}, title {b['state'].get('title')!r}")
+    kinds = [r["kind"] for r in reqs]
+    exact = (len(reqs) == 2 and kinds == ["cycle-range", "cycle"] and want[0] is not None and abs(reqs[0]["seconds"] - want[0]) <= 1e-9
+             and abs(reqs[0]["extra"] - (want[1] - want[0])) <= 1e-9 and reqs[1]["extra"] == 1.0 and all(r["main_thread"] for r in reqs) and rep.get("ok") is True)
+    request = (exact, f"the host got the exact range of the page selection, start {reqs[0]['seconds']} s, duration {reqs[0]['extra']} s (page range {want[0]} to {want[1]} s), then the switch on, both on its main thread" if exact else
+               f"the host got the wrong range or no request: wrong range, host record {[(r['kind'], r['seconds'], r['extra']) for r in reqs]}, want start {want[0]} duration {None if want[0] is None else want[1] - want[0]}, ok {rep.get('ok')} {rep.get('threw')}")
+    r1 = a["state"].get("range") or {}
+    snapped = want[0] is not None and r1 and abs(r1.get("t0", 1e9) - cycle_snapped(want[0])) <= 0.002 and abs(r1.get("t1", 1e9) - cycle_snapped(want[1])) <= 0.002
+    differs = want[0] is not None and r1 and abs(r1.get("t0", 0) - want[0]) > 0.02
+    reported = (bool(snapped and differs), f"after the request the band shows what the host reports ({r1.get('t0')} to {r1.get('t1')} s, on its {CY_SNAP} s grid), not what the page asked for ({want[0]} to {want[1]} s)" if snapped and differs else
+                f"the band does not show the range the host reports: band {r1.get('t0')} to {r1.get('t1')} s, host grid gives {None if want[0] is None else (cycle_snapped(want[0]), cycle_snapped(want[1]))}, page asked {want[0]} to {want[1]}")
+    first = [x for x in rows if x.get("event") == "playback_request" and x.get("kind") == "cycle"]
+    row_ok = len(first) == 1 and first[0].get("made") == 2 and first[0].get("thread") == "main"
+    row = (row_ok, f"report row playback_request kind cycle once, 2 calls made on the main thread" if row_ok else f"the report row is missing or wrong: {len(first)} rows, {first[0] if first else None}")
+    return dict(zip(names, [band, ruler, request, reported, row]))
+
+
+def stage_editor_cycle() -> bool:
+    """M1b19 (#817): the band of the loop of the DAW, the request of the page, and the refusals, on the CLAP."""
+    ok = True
+    for which, bundle in (("clap", CLAP), ("vst3", EMBEDDED_CLAP)):
+        for scenario in ("full", "off", "offset", "nocycle", "notempo"):
+            rc, _summary, rows, rec = cycle_run(f"editor-cycle-{which}-{scenario}", scenario, None, bundle)
+            ok = print_parts(f"-{which}-{scenario}", cycle_parts(rc, rows, rec, scenario)) and ok
+    return ok
+
+
+def stage_editor_cycle_fault() -> bool:
+    ok = True
+    for label, env, scenario, part, what, reason in (
+        ("flat-tempo", {"DS_ARA_CYCLE_FAULT": "flat-tempo"}, "full", "editor-cycle-band", "the beats of the host become seconds at a flat 120 BPM", "off the host times"),
+        ("inexact", {"DS_ARA_CYCLE_FAULT": "inexact"}, "full", "editor-cycle-request", "the end of the range goes where the host expects the duration", "wrong range"),
+        ("skip", {"DS_ARA_PLAYBACK_FAULT": "skip"}, "full", "editor-cycle-request", "the plugin calls nothing and says it did", "wrong range or no request"),
+        ("no-offset", {"DS_ARA_CYCLE_FAULT": "no-offset"}, "offset", "editor-cycle-offset", "the quarter at song 0 of the host is taken as 0", "off the host times"),
+        ("ignore-active", {"DS_ARA_CYCLE_FAULT": "ignore-active"}, "off", "editor-cycle-off", "the band shows although the loop is off", "band shows while the loop"),
+        ("no-size-check", {"DS_ARA_CYCLE_FAULT": "no-size-check"}, "nocycle", "editor-cycle-refusal", "the plugin reads the loop calls beyond the struct of the host", "wrong"),
+    ):
+        rc, _summary, rows, rec = cycle_run(f"editor-fault-cycle-{label}", scenario, env)
+        ok = fault_reason(f"editor-cycle-fault-{label}", cycle_parts(rc, rows, rec, scenario), part, what, reason) and ok
+    parts = cycle_parts(2, [], {}, "full")
+    return pass_fail("editor-cycle-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     f"a run with no page report and no record of the host fails all {len(parts)} parts with 'no usable run'") and ok
 
 
 def stage_editor_selection() -> bool:
@@ -12934,6 +13053,8 @@ STAGES = {
     "editor-geometry-fault": stage_editor_geometry_fault,
     "editor-menu": stage_editor_menu,
     "editor-selection": stage_editor_selection,
+    "editor-cycle": stage_editor_cycle,
+    "editor-cycle-fault": stage_editor_cycle_fault,
     "editor-selection-fault": stage_editor_selection_fault,
     "editor-menu-fault": stage_editor_menu_fault,
     "editor-keys": stage_editor_keys,
@@ -12976,7 +13097,7 @@ ORDER = [
     "editor-playback-drag", "editor-playback-drag-fault", "editor-playback-late", "editor-playback-late-fault",
     "editor-playback-tracks", "editor-playback-tracks-fault",
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
-    "editor-selection", "editor-selection-fault",
+    "editor-selection", "editor-selection-fault", "editor-cycle", "editor-cycle-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",

@@ -10,6 +10,7 @@
   --danger: #e5534b; --danger-bg: #7a2e2e; --danger-dim: #3a1d1d;   /* an error, an offline file, a lit clip lamp (-dim: the unlit lamp) */
   --edited: #ff4fd8;   /* a hit that the user moved or added */
   --host: #36c5a0;   /* the DAW's selection and ready states (host mode) */
+  --host-cycle: #f0a830; --host-cycle-fill: rgba(240, 168, 48, 0.85);   /* #817: the loop of the DAW, amber, never the teal of its selection */
   --on-fill: #fff; --ink: #0d1015;   /* the text on a coloured fill: light on the dark fills, dark on the accent banner */
   --hover: #2b303b; --panel-sel: #20252f; --panel-pop: #1a1f28; --panel-open: #232832; --well: #11141a; --scrim: #000c;
   --thead-w: 230px;
@@ -633,6 +634,7 @@ body.host .hmApart { margin-top: 4px; border-top: 1px solid var(--line); border-
 /* #562 (DAW plugin M1b13): the page follows the selection of the DAW. Host mode only: the classes are set by static/hostsel.js and nothing sets them with the mode off. */
 #hostRange { display: none; position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 29; pointer-events: none; }   /* the bands of the range of the host: one .hostBand for each part */
 #hostRange .hostBand { position: absolute; top: 0; bottom: 0; width: 0; background: rgba(54, 197, 160, 0.16); border-left: 1px dashed var(--host); border-right: 1px dashed var(--host); }   /* teal, never the accent colour of the page's own selection */
+#hostCycle { display: none; position: absolute; z-index: 30; pointer-events: none; background: var(--host-cycle-fill); border-left: 1px solid var(--host-cycle); border-right: 1px solid var(--host-cycle); }   /* #817: the loop of the DAW, amber (the DAW selection band is teal); no text */
 body.host .track.hostSel { outline: 1px dashed var(--host); }   /* the other tracks that the DAW selected */
 body.host .track.hostSel .tname::after { content: " ·"; color: var(--host); }
 body.host .track.hostHidden, body.host .track.hostMerged { display: none; }   /* #555: the DOM rows of the other sources of a DAW track */
@@ -801,8 +803,6 @@ body.host.hostStrip #topbar .btn.icon { height: 26px; }
 body.host .thead .roleOpen { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 0; margin: 0 4px 0 0; vertical-align: -2px; border: 0; background: none; color: var(--warn); cursor: pointer; }
 body.host .thead .roleOpen svg { width: 12px; height: 12px; display: block; }
 body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { color: var(--text); }
-.dlvFirst { position: fixed; z-index: 55; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; background: var(--accent); color: var(--ink); font-size: 12px; font-weight: 700; line-height: 16px; white-space: nowrap; pointer-events: none; box-shadow: 0 3px 10px rgba(0, 0, 0, .4); }
-.dlvFirst .dlvDropI { width: 14px; height: 14px; }
 /* #699 */
 .insAdvTitle { margin: 8px 0 2px; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
 .insAdvSlot:empty { display: none; }

@@ -22,9 +22,11 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 /// CLAP seconds are fixed point: 2^31 per second.
-const SEC_FIXED: f64 = 2_147_483_648.0;
+pub const SEC_FIXED: f64 = 2_147_483_648.0;
 const FLAG_PLAYING: u32 = clap_sys::events::CLAP_TRANSPORT_IS_PLAYING;
 const FLAG_SECONDS: u32 = clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+const FLAG_BEATS: u32 = clap_sys::events::CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+const FLAG_LOOP: u32 = clap_sys::events::CLAP_TRANSPORT_IS_LOOP_ACTIVE;
 
 /// A host that makes no process call for this long while its last call said "playing" has
 /// stopped (some hosts stop the process calls of a plugin when the transport stops). With large
@@ -107,6 +109,8 @@ struct Slot {
     flags: AtomicU32,
     frames: AtomicU32,
     rate_bits: AtomicU64,
+    /// #817: the loop range of the process call, fixed point: start and end in beats, start and end in seconds.
+    loops: [AtomicI64; 4],
 }
 
 /// M1c1: the tempo of the process call (CLAP `transport.tempo` with `CLAP_TRANSPORT_HAS_TEMPO`): the newest BPM,
@@ -150,7 +154,37 @@ static SLOT: Slot = Slot {
     flags: AtomicU32::new(0),
     frames: AtomicU32::new(0),
     rate_bits: AtomicU64::new(0),
+    loops: [
+        AtomicI64::new(0),
+        AtomicI64::new(0),
+        AtomicI64::new(0),
+        AtomicI64::new(0),
+    ],
 };
+
+/// #817: the loop (cycle) range of the host as one process call carried it, raw. CLAP gives the range in beats and in
+/// seconds, each with its own flag; a host may fill only one of them (the VST3 wrapper gives beats only and leaves the
+/// seconds at 0). Fixed point, 2^31 per unit. The conversion to song seconds is in `cycle.rs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Looping {
+    /// The host says its loop is on (`CLAP_TRANSPORT_IS_LOOP_ACTIVE`).
+    pub active: bool,
+    /// Start and end in beats, when the call had a beats timeline.
+    pub beats: Option<(i64, i64)>,
+    /// Start and end in seconds, when the call had a seconds timeline and the range is not empty.
+    pub seconds: Option<(i64, i64)>,
+}
+
+/// The words of one store: what the audio thread saw in one process call.
+#[derive(Clone, Copy)]
+struct Words {
+    pos_fixed: i64,
+    flags: u32,
+    frames: u32,
+    rate: f64,
+    seen_us: u64,
+    loops: [i64; 4],
+}
 
 /// What the audio thread saw in one process call.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -171,18 +205,20 @@ pub struct Snap {
     pub flags: u32,
     pub frames: u32,
     pub rate: f64,
+    /// #817: the loop range of the host.
+    pub looping: Looping,
 }
 
 /// Store one transport for the instance `id`. Lock-free and wait-free: a failed compare-exchange
 /// means another audio thread stores right now, a fresh owner means another instance owns the
 /// slot; in both cases the call returns at once.
-fn store_at(id: u64, new_owner: u64, pos_fixed: i64, flags: u32, frames: u32, rate: f64, seen_us: u64) -> bool {
+fn store_at(id: u64, new_owner: u64, w: Words) -> bool {
     let owner = SLOT.owner.load(Ordering::Relaxed);
     if owner != 0 && owner != id {
         let last = SLOT.seen_us.load(Ordering::Relaxed);
         let fr = SLOT.frames.load(Ordering::Relaxed);
         let r = f64::from_bits(SLOT.rate_bits.load(Ordering::Relaxed));
-        if seen_us.saturating_sub(last) < stale_us(fr, r) {
+        if w.seen_us.saturating_sub(last) < stale_us(fr, r) {
             return false;
         }
     }
@@ -199,11 +235,14 @@ fn store_at(id: u64, new_owner: u64, pos_fixed: i64, flags: u32, frames: u32, ra
     }
     fence(Ordering::Release);
     SLOT.owner.store(new_owner, Ordering::Relaxed);
-    SLOT.pos_fixed.store(pos_fixed, Ordering::Relaxed);
-    SLOT.seen_us.store(seen_us, Ordering::Relaxed);
-    SLOT.flags.store(flags, Ordering::Relaxed);
-    SLOT.frames.store(frames, Ordering::Relaxed);
-    SLOT.rate_bits.store(rate.to_bits(), Ordering::Relaxed);
+    SLOT.pos_fixed.store(w.pos_fixed, Ordering::Relaxed);
+    SLOT.seen_us.store(w.seen_us, Ordering::Relaxed);
+    SLOT.flags.store(w.flags, Ordering::Relaxed);
+    SLOT.frames.store(w.frames, Ordering::Relaxed);
+    SLOT.rate_bits.store(w.rate.to_bits(), Ordering::Relaxed);
+    for (slot, v) in SLOT.loops.iter().zip(w.loops) {
+        slot.store(v, Ordering::Relaxed);
+    }
     SLOT.seq.store(s + 2, Ordering::Release);
     true
 }
@@ -233,7 +272,23 @@ pub unsafe fn note(process: *const clap_sys::process::clap_process, rate: f64, i
         0
     };
     store_tempo(id, t.flags, t.tempo);
-    store_at(id, id, pos, t.flags & !FLAG_CLEARED, pr.frames_count, rate, now_us());
+    store_at(
+        id,
+        id,
+        Words {
+            pos_fixed: pos,
+            flags: t.flags & !FLAG_CLEARED,
+            frames: pr.frames_count,
+            rate,
+            seen_us: now_us(),
+            loops: [
+                t.loop_start_beats,
+                t.loop_end_beats,
+                t.loop_start_seconds,
+                t.loop_end_seconds,
+            ],
+        },
+    );
 }
 
 /// The instance `id` was deactivated or reset: when it owns the slot, the slot is cleared, so a
@@ -243,7 +298,15 @@ pub fn clear(id: u64) {
         return;
     }
     for _ in 0..1000 {
-        if store_at(id, 0, 0, FLAG_CLEARED, 0, 0.0, now_us()) {
+        let w = Words {
+            pos_fixed: 0,
+            flags: FLAG_CLEARED,
+            frames: 0,
+            rate: 0.0,
+            seen_us: now_us(),
+            loops: [0; 4],
+        };
+        if store_at(id, 0, w) {
             return;
         }
         std::hint::spin_loop();
@@ -268,6 +331,7 @@ pub fn read() -> Option<Snap> {
         let flags = SLOT.flags.load(Ordering::Relaxed);
         let frames = SLOT.frames.load(Ordering::Relaxed);
         let rate = f64::from_bits(SLOT.rate_bits.load(Ordering::Relaxed));
+        let lp = [0, 1, 2, 3].map(|i| SLOT.loops[i].load(Ordering::Relaxed));
         fence(Ordering::Acquire);
         if SLOT.seq.load(Ordering::Relaxed) != s1 {
             continue;
@@ -286,6 +350,11 @@ pub fn read() -> Option<Snap> {
             flags,
             frames,
             rate,
+            looping: Looping {
+                active: flags & FLAG_LOOP != 0,
+                beats: (flags & FLAG_BEATS != 0).then_some((lp[0], lp[1])),
+                seconds: (flags & FLAG_SECONDS != 0 && lp[3] > lp[2]).then_some((lp[2], lp[3])),
+            },
         });
     }
     None
@@ -535,6 +604,7 @@ mod tests {
             flags: 0,
             frames: 512,
             rate: 48000.0,
+            looping: Looping::default(),
         }
     }
 
@@ -644,11 +714,14 @@ mod tests {
                         store_at(
                             1,
                             1,
-                            writer_pos_fixed(k),
-                            FLAG_SECONDS,
-                            (k + 1000) as u32,
-                            48000.0,
-                            k as u64,
+                            Words {
+                                pos_fixed: writer_pos_fixed(k),
+                                flags: FLAG_SECONDS,
+                                frames: (k + 1000) as u32,
+                                rate: 48000.0,
+                                seen_us: k as u64,
+                                loops: [0; 4],
+                            },
                         );
                     }
                 })
@@ -740,7 +813,7 @@ mod tests {
         }
         assert_eq!(allocs() - before, 0, "the audio thread's call allocated");
         // the slot holds only atomics: its size is the sum of the atomics (no Mutex, no pointer)
-        assert_eq!(std::mem::size_of::<Slot>(), 8 * 5 + 4 * 2);
+        assert_eq!(std::mem::size_of::<Slot>(), 8 * 5 + 4 * 2 + 8 * 4); // #817: and the four words of the loop
     }
 
     fn calls(id: u64, pos: f64, playing: bool, frames: u32) {

@@ -60,6 +60,7 @@ function hostMenuHidden(id) {
 const HM_EXTRA = [{ id: "host_load_preset", group: "Track", title: "Load Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openLoad() },   /* #577: the presets of the plugin (an action, no check mark) */
   { id: "host_save_preset", group: "Track", title: "Save Preset…", action: true, enabled: () => !!S.sid, run: () => DSHostDefaults.openSave() },
   { id: "host_zoom_selection", group: "View", sub: "Waveform Zoom", title: "Zoom to DAW Selection", action: true, keyOf: "host_zoom_selection", enabled: () => !!S.sid, run: () => DSHostSel.zoom() },   /* #724: the key is the row host_zoom_selection of the table; the item is never greyed for a missing range, the status line says why */
+  { id: "host_loop_selection", group: "Transport", title: "Loop Selection in DAW", action: true, enabled: () => !!S.sid, run: () => DSHostSel.loopSelection() },   /* #817: sets the loop of the DAW to the page selection */
   { id: "host_follow_selection", group: "View", title: "Follow the DAW Selection", checked: () => DSHostSel.follows(), run: () => DSHostSel.setFollow(!DSHostSel.follows()) }];
 
 /* The entries of the panel: [{name, items: [{id, title, keys, check, checked, enabled, sub, arg}]}], one group per menu of the

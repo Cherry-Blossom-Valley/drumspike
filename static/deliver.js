@@ -20,9 +20,6 @@ const DLV_KINDS = [["midi", "MIDI"], ["spike", "Spike"], ["audio", "Audio spike"
 const DLV_TOP = [["midi", "MIDI"], ["merged", "Merged MIDI"], ["spike", "Spikes"], ["audio", "Audio spikes"]];
 const DLV_KEY = "dsHostDeliverKind";   // the choice of the kind, kept in the page storage like the other host choices (dsHostFollowSel)
 const DLV_BANNER = "Drop at the session start";
-/* #700: the first-use hint under the toolbar handle: at most 8 words, with the icon of the drop position (the bar of the start, an arrow to it). It shows
-   while a handle is ready, until the first press on a ready handle (once per page, which is once per document in the plugin). */
-const DLV_FIRST = "Drag to the session start, not the clip";
 const DLV_DROP_ICON = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2v10M12 7H5M8.5 3.5L5 7l3.5 3.5"/></svg>';
 /* #592: the icons of the three kinds in a row header (inline SVG, no image files): a note, one spike on a line, a waveform. */
 const DLV_ICONS = {
@@ -85,7 +82,7 @@ DLV.arm = function (el, get, items, act) {
     if (ev.button !== 0) return;
     ev.preventDefault(); ev.stopPropagation();
     const s = get(), x0 = ev.clientX, y0 = ev.clientY;
-    if (s.state === "ready") { DLV.hintDone(); DLV.banner(true); }   // #700: the first-use hint has done its work; #673: the drop hint shows from the press on a ready handle until the end of the drag
+    if (s.state === "ready") { DLV.banner(true); }   // #673: the drop hint shows from the press on a ready handle until the end of the drag
     const off = () => { document.removeEventListener("mousemove", mv, true); document.removeEventListener("mouseup", up, true); window.removeEventListener("blur", blur); };
     const mv = e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 4) { off(); if (s.state === "ready") { DLV.closeMenu(); DLV.drag(items()); } } };
     const blur = () => { off(); DLV.banner(false); };
@@ -105,23 +102,6 @@ DLV.banner = function (on) {
   const tb = document.getElementById("topbar");
   b.style.top = (tb ? Math.round(tb.getBoundingClientRect().bottom) + 6 : 40) + "px";
   document.body.appendChild(b);
-};
-/* #700: the first-use hint: shown while it is ready and no drag has started; DLV.hintGone ends it for this page. */
-DLV.hintGone = false;
-DLV.hintDone = function () { DLV.hintGone = true; const e = document.getElementById("dlvFirst"); if (e) e.remove(); };
-DLV.hintFirst = function () {
-  let el = document.getElementById("dlvFirst");
-  const h = document.querySelector("#dlvBar .dlvTop");
-  if (!hostMode() || DLV.hintGone || !h || h.dataset.state !== "ready") { if (el) el.remove(); return; }
-  if (!el) {
-    el = document.createElement("div"); el.id = "dlvFirst"; el.className = "dlvFirst"; el.setAttribute("role", "status");
-    el.innerHTML = `<span class="dlvDropI" aria-hidden="true">${DLV_DROP_ICON}</span>`;
-    const t = document.createElement("span"); t.textContent = DLV_FIRST; el.appendChild(t);
-    document.body.appendChild(el);
-  }
-  // #704: the hint lies on the lower right of the lanes, above the status line: under the handle it hid the overview and the bar numbers of the ruler
-  const sb = document.getElementById("statusbar"), top = sb ? sb.getBoundingClientRect().top : innerHeight;
-  el.style.top = Math.max(4, Math.round(top - el.offsetHeight - 10)) + "px"; el.style.left = Math.max(4, innerWidth - el.offsetWidth - 14) + "px";
 };
 /* #679: the end of the banner after a drag. The drag call answers when the system drag STARTS (the plugin) or when it ends (the app): the page
    cannot see the drop. The banner stays until the pointer is back in the page with no button down, Escape, or 30 s. */
@@ -360,7 +340,6 @@ DLV.repaint = function () {
   document.querySelectorAll("#lanesScroll .tdel").forEach(s => (s._hs || []).forEach(h => h._paint()));
   const bar = document.getElementById("dlvBar");
   if (bar) (bar._hs || []).forEach(h => h._paint());
-  DLV.hintFirst();   // #700
 };
 
 DLV.take = function (p) {
