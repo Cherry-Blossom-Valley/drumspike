@@ -75,41 +75,33 @@ def test_the_ready_line_fades_after_its_time_and_a_repeated_state_does_not_bring
         page.evaluate("() => { HST.fadeMs = HST_FADE_MS; HST.st = null; HST.gen = -1; HST.doneAt = 0; HST.paint(); }")
 
 
-def test_the_toolbar_handle_has_a_first_use_hint_of_at_most_eight_words_that_goes_with_the_first_press(host_app, make_project):
+def test_the_drop_hint_shows_only_while_a_ready_handle_is_pressed(host_app, make_project):
+    """Owner 2026-12-19: a permanent label about the drop position is loud and unclear. At rest the page says nothing; the press shows the banner."""
     page = host_app
     host_open(page, make_project(tracks=TRACKS, seconds=6.0))
     page.evaluate("() => { setTrackHeight('large'); }")
     page.evaluate("p => { HT.take(p); }", rows_payload())
-    page.evaluate("""() => { window.__calls = []; DLV.fault = ''; DLV.hintGone = false;
+    page.evaluate("""() => { DLV.fault = '';
       B.deliverTake = async items => ({ files: items.map((it, i) => '/x/' + it.row + '_' + it.kind + i) });
       B.deliverWant = async kind => null; DLV.init(); }""")
+    at_rest = "() => [...document.querySelectorAll('body *')].filter(e => !e.children.length && e.getClientRects().length && /session start|start of the session/i.test(e.textContent)).map(e => e.textContent)"
     try:
-        assert page.locator("#dlvFirst").count() == 0, "no handle ready: no hint"
         give_deliver(page, deliver_payload())
-        page.wait_for_selector("#dlvFirst", state="visible")
-        text = page.inner_text("#dlvFirst")
-        assert text == "Drag to the session start, not the clip" and len(text.split()) <= 8
-        assert page.locator("#dlvFirst svg").count() == 1, "an icon of the drop position"
-        assert page.evaluate("() => getComputedStyle(document.getElementById('dlvFirst')).backgroundColor") == "rgb(77, 163, 255)", "an accent background: hard to miss"
-        top = page.evaluate("() => document.getElementById('lanesScroll').getBoundingClientRect().top")
-        give_deliver(page, deliver_payload(gen=2))
-        assert page.locator("#dlvFirst").count() == 1, "one hint, not one per state"
-        assert page.evaluate("() => document.getElementById('lanesScroll').getBoundingClientRect().top") == top, "the hint moves no lane"
-        # the press shows the banner (it stays), and ends the hint for good
+        page.wait_for_selector("#dlvBar .dlvTop[data-state=ready]", state="visible")
+        assert page.evaluate(at_rest) == [], "a ready handle at rest shows no drop text"
         box = page.locator("#dlvBar .dlvH").bounding_box()
-        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2); page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
         page.wait_for_selector("#dlvDrop", state="visible")
-        assert page.inner_text("#dlvDrop") == "Drop at the session start"
-        assert page.locator("#dlvFirst").count() == 0
+        assert page.evaluate(at_rest) == ["Drop at the session start"], "the check finds the text when it shows"
         page.mouse.up()
         page.wait_for_function("() => !document.getElementById('dlvDrop')")
-        give_deliver(page, deliver_payload(gen=3))
-        assert page.locator("#dlvFirst").count() == 0, "after the first press the hint does not come back"
+        assert page.evaluate(at_rest) == []
     finally:
-        page.evaluate("() => { DLV.hintGone = false; DLV.st = null; DLV.paint(); HT.rows = []; HT.gen = 0; HT.rebuild(); HT.paint(); }")
+        page.evaluate("() => { DLV.st = null; DLV.paint(); HT.rows = []; HT.gen = 0; HT.rebuild(); HT.paint(); }")
 
 
 def test_the_standalone_page_has_no_open_role_state_and_no_hint(app, make_project):
     from app_support import open_project
     open_project(app, make_project(tracks=FOUR, seconds=6.0))
-    assert app.evaluate("() => [document.querySelectorAll('.roleOpen').length, document.querySelectorAll('#dlvFirst').length]") == [0, 0]
+    assert app.evaluate("() => [document.querySelectorAll('.roleOpen').length, document.querySelectorAll('#dlvDrop').length]") == [0, 0]

@@ -31,6 +31,8 @@ pub struct Converted {
     pub map: TempoMap,
     /// Short reasons for what was left out or changed (for the report and the page).
     pub notes: Vec<&'static str>,
+    /// The quarter position at song time 0 (#817): the map counts quarters from there, a host timeline in quarters counts from its own origin.
+    pub q0: f64,
 }
 
 /// The least relative difference of two tempos that makes a step.
@@ -171,7 +173,11 @@ pub fn tempo_from_ara(entries: &[Entry], bars: &[Bar]) -> Result<Converted, &'st
         }
     }
     map.validate().map_err(|_| "tempo-range")?;
-    Ok(Converted { map, notes })
+    let q0 = {
+        let i = e.partition_point(|x| x.t <= 0.0).clamp(1, n - 1);
+        e[i - 1].q + (0.0 - e[i - 1].t) * (e[i].q - e[i - 1].q) / (e[i].t - e[i - 1].t)
+    };
+    Ok(Converted { map, notes, q0 })
 }
 
 /// The tempo the export uses, and where it came from (the answer of `plugin_host_tempo`).
@@ -186,6 +192,8 @@ pub struct Answer {
     pub steps: usize,
     /// Why the ARA timeline was not used, or what the conversion changed.
     pub reason: String,
+    /// The quarter position at song time 0 of the ARA timeline (0 for the other sources), #817.
+    pub q0: f64,
 }
 
 /// The order of the sources: the ARA timeline, then the tempo of the process call, then nothing.
@@ -198,6 +206,7 @@ pub fn choose(ara: Option<&Converted>, ara_reason: &str, transport: Option<(f64,
             bpm: c.map.bpm,
             steps: c.map.steps.len(),
             reason: c.notes.join(","),
+            q0: c.q0,
         };
     }
     if let Some((bpm, varies)) = transport.filter(|(b, _)| (4.0..=1000.0).contains(b)) {
@@ -210,6 +219,7 @@ pub fn choose(ara: Option<&Converted>, ara_reason: &str, transport: Option<(f64,
             bpm,
             steps: 0,
             reason: ara_reason.to_string(),
+            q0: 0.0,
         };
     }
     Answer {
@@ -218,6 +228,7 @@ pub fn choose(ara: Option<&Converted>, ara_reason: &str, transport: Option<(f64,
         bpm: 120.0,
         steps: 0,
         reason: ara_reason.to_string(),
+        q0: 0.0,
     }
 }
 

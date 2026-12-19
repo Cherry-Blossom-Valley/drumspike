@@ -245,6 +245,11 @@
     stop: function (pos) {
       return hostCall("stop", {}).then(function (r) { afterRequest(r, 0); });
     },
+    /* #817: set the loop range of the DAW to [t0, t1] (song seconds) and switch the loop on. A refusal rejects with its text. The band of the
+       page shows the range that the host reports in its transport, not this one. */
+    setCycle: function (t0, t1) {
+      return hostCall("cycle", { t0: t0, t1: t1 }).then(function (r) { if (!r.ok && !r.superseded) throw new Error(r.reason); });
+    },
     locate: function (t) {
       var seq = ++lastLocate;
       return hostCall("locate", { t: t }).then(function (r) {
@@ -309,6 +314,15 @@
       if (ruler && !o.locate) ruler.title = o.locate_text;
     }, function () { /* no plugin answer: the page keeps its buttons */ });
   }
+  /* #817: the loop (cycle) range of the DAW, as the plugin read it from the host transport. The newest one waits until the page can take it. */
+  function deliverCycle(c) {
+    tstate.cycle = c;
+    (function take(n) {
+      var h = lex("typeof DSHostSel === 'object' && DSHostSel.ready === true ? DSHostSel : undefined");
+      if (h && typeof h.cycleEvent === "function") { h.cycleEvent(tstate.cycle); return; }
+      if (n < 600) setTimeout(function () { take(n + 1); }, 100);
+    })(0);
+  }
   async function pollTransport() {
     for (;;) {
       var r = null;
@@ -316,6 +330,7 @@
       catch (e) { await sleep(300); continue; }
       if (!r || !r.messages) { await sleep(300); continue; }
       for (var i = 0; i < r.messages.length; i++) {
+        if (r.messages[i].cycle) { deliverCycle(r.messages[i].cycle); continue; }   // #817: the loop range of the host is no position
         if (!tstate.messages++) tstate.first_at = Date.now();
         if (tstate.log.length < 4000) tstate.log.push([Date.now(), r.messages[i].why]);
         deliverTransport(r.messages[i]);

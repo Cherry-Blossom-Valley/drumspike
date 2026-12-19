@@ -27,6 +27,8 @@ pub enum Kind {
     Play,
     Stop,
     Locate,
+    /// #817: set the loop range of the host to a time range and switch the loop on.
+    Cycle,
 }
 
 impl Kind {
@@ -35,6 +37,7 @@ impl Kind {
             Kind::Play => "play",
             Kind::Stop => "stop",
             Kind::Locate => "locate",
+            Kind::Cycle => "cycle",
         }
     }
 
@@ -52,6 +55,10 @@ pub struct Offer {
     pub stop: bool,
     /// `requestSetPlaybackPosition`.
     pub position: bool,
+    /// `requestSetCycleRange` (#817).
+    pub cycle_range: bool,
+    /// `requestEnableCycle` (#817).
+    pub cycle_enable: bool,
 }
 
 impl Offer {
@@ -60,11 +67,13 @@ impl Offer {
             Kind::Play => self.start,
             Kind::Stop => self.stop,
             Kind::Locate => self.position,
+            // a loop set from the page needs both: the range and the switch
+            Kind::Cycle => self.cycle_range && self.cycle_enable,
         }
     }
 
     pub fn any(self) -> bool {
-        self.start || self.stop || self.position
+        self.start || self.stop || self.position || self.cycle_range || self.cycle_enable
     }
 }
 
@@ -75,6 +84,10 @@ pub enum Call {
     SetPosition(f64),
     Start,
     Stop,
+    /// `requestSetCycleRange`: start and duration in song seconds (#817).
+    SetCycleRange(f64, f64),
+    /// `requestEnableCycle` (#817).
+    EnableCycle(bool),
 }
 
 /// The playback controller of one document controller, as the host gave it. The pointers stay
@@ -94,7 +107,8 @@ unsafe impl Sync for Host {}
 pub fn detail(declared: usize, needed: usize, iface_null: bool, iface_size: usize, offer: Offer) -> Value {
     json!({"host_struct_size": declared, "host_struct_size_needed": needed, "interface_given": !iface_null,
         "interface_struct_size": iface_size, "request_start": offer.start, "request_stop": offer.stop,
-        "request_set_position": offer.position})
+        "request_set_position": offer.position, "request_set_cycle_range": offer.cycle_range,
+        "request_enable_cycle": offer.cycle_enable})
 }
 
 /// Read the playback controller of the host's instance struct. The interface is optional (the
@@ -118,7 +132,22 @@ pub unsafe fn probe(host: *const ARADocumentControllerHostInstance) -> (Option<H
     }
     let size = std::ptr::addr_of!((*iface).structSize).read_unaligned();
     let slot = |off: usize, present: bool| size >= off + std::mem::size_of::<usize>() && present;
+    // the fault run `no-size-check` (DS_ARA_CYCLE_FAULT): the two cycle slots are read although the struct of the host ends before them
+    let blind = crate::test_switch("DS_ARA_CYCLE_FAULT").as_deref() == Ok("no-size-check");
+    let cslot = |off: usize, present: bool| (blind || size >= off + std::mem::size_of::<usize>()) && present;
     let offer = Offer {
+        cycle_range: cslot(
+            std::mem::offset_of!(ARAPlaybackControllerInterface, requestSetCycleRange),
+            std::ptr::addr_of!((*iface).requestSetCycleRange)
+                .read_unaligned()
+                .is_some(),
+        ),
+        cycle_enable: cslot(
+            std::mem::offset_of!(ARAPlaybackControllerInterface, requestEnableCycle),
+            std::ptr::addr_of!((*iface).requestEnableCycle)
+                .read_unaligned()
+                .is_some(),
+        ),
         start: slot(
             std::mem::offset_of!(ARAPlaybackControllerInterface, requestStartPlayback),
             std::ptr::addr_of!((*iface).requestStartPlayback)
@@ -167,6 +196,18 @@ impl Host {
                 Call::SetPosition(s) if self.offer.position => {
                     if let Some(f) = std::ptr::addr_of!((*self.iface).requestSetPlaybackPosition).read_unaligned() {
                         f(self.host_ref, s);
+                        made += 1;
+                    }
+                }
+                Call::SetCycleRange(start, dur) if self.offer.cycle_range => {
+                    if let Some(f) = std::ptr::addr_of!((*self.iface).requestSetCycleRange).read_unaligned() {
+                        f(self.host_ref, start, dur);
+                        made += 1;
+                    }
+                }
+                Call::EnableCycle(on) if self.offer.cycle_enable => {
+                    if let Some(f) = std::ptr::addr_of!((*self.iface).requestEnableCycle).read_unaligned() {
+                        f(self.host_ref, ARABool::from(on));
                         made += 1;
                     }
                 }
@@ -241,13 +282,13 @@ impl Queue {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).jobs.len()
     }
 
-    /// Which jobs of this order are dropped: a locate that has a later locate in the list.
+    /// Which jobs of this order are dropped: a locate that has a later locate in the list, and a loop request that has a later one (#817).
     pub fn superseded(kinds: &[Kind]) -> Vec<bool> {
         if crate::test_switch("DS_ARA_PLAYBACK_FAULT").as_deref() == Ok("no-supersede") {
             return vec![false; kinds.len()]; // the fault run: every locate runs
         }
         (0..kinds.len())
-            .map(|i| kinds[i] == Kind::Locate && kinds[i + 1..].contains(&Kind::Locate))
+            .map(|i| matches!(kinds[i], Kind::Locate | Kind::Cycle) && kinds[i + 1..].contains(&kinds[i]))
             .collect()
     }
 
@@ -346,6 +387,7 @@ pub fn unavailable_text(host_name: &str, offer: Offer, kind: Kind, fault: Fault)
         Kind::Play => "start of playback",
         Kind::Stop => "stop of playback",
         Kind::Locate => "a change of the playback position",
+        Kind::Cycle => "a loop range",
     };
     format!("{who} does not offer {what} to plugins")
 }
@@ -398,6 +440,8 @@ pub fn plan(
             calls: vec![Call::Stop],
             song_s: None,
         },
+        // a loop range has its own planner (`cycle::plan`): it needs two times
+        Kind::Cycle => Plan::Refuse(NO_TIME_TEXT.to_string()),
         Kind::Locate => match page_s.and_then(map) {
             Some(s) => Plan::Send {
                 calls: vec![Call::SetPosition(s)],
@@ -431,6 +475,8 @@ mod tests {
         start: true,
         stop: true,
         position: true,
+        cycle_range: true,
+        cycle_enable: true,
     };
 
     #[test]
@@ -476,6 +522,8 @@ mod tests {
             start: true,
             stop: true,
             position: false,
+            cycle_range: false,
+            cycle_enable: false,
         };
         assert!(matches!(
             plan(Kind::Locate, Some(1.0), part, "LUNA", None, Fault::default()),

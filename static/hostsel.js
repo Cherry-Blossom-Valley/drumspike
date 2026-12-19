@@ -21,8 +21,9 @@
 "use strict";
 
 const HS = { ready: false, follow: true, state: null, n: 0, applied: "", pending: null, actionSig: "", timer: 0,
-  pointer: false, pointerAt: 0, keyDown: false, keyAt: -1e9, ranges: [], band: null, btn: null, note: null, hiddenKey: "" };
+  pointer: false, pointerAt: 0, keyDown: false, keyAt: -1e9, ranges: [], band: null, btn: null, note: null, hiddenKey: "", cycle: null, cycleKey: "", cycleEl: null, rulerTitle: null };
 const HS_KEY_TAIL_MS = 300;    // a key action ends this long after its key up (the command it started may still be running)
+const HS_CYCLE_H = 5;          // #817: the height of the loop band at the foot of the ruler, px
 const HS_STUCK_MS = 20000;     // a pointer or key that was never released (the window lost the up event) stops counting
 
 /* A pointer or key action runs: the button is down in the page, or a key is down or was released a moment ago. */
@@ -89,6 +90,7 @@ function hostSelHidden(names) {
 /* The bands of the host range over the ruler and the lanes, one for each part of the range (a part for each region of the track that
    holds a piece of it). Called by drawHead (every frame that moves the view). */
 function hostSelPaint() {
+  hostCyclePaint();
   const b = HS.band;
   if (!b) return;
   if (!HS.ranges.length || !hostMode()) { b.style.display = "none"; return; }
@@ -103,6 +105,73 @@ function hostSelPaint() {
     el.style.display = "block"; el.style.left = `${S.theadW + x0}px`; el.style.width = `${Math.max(2, x1 - x0)}px`;
   });
   b.style.display = any ? "block" : "none";
+}
+
+/* #817: the loop (cycle) range of the DAW, a thin band in the ruler only, in amber (the DAW selection is teal). The plugin sends the range that the host
+   reports in its transport (plugins/ara/src/cycle.rs); the page never draws what it asked for. No range, or a range outside the view: no band. */
+function hostCycleEvent(c) {
+  if (!hostMode()) return;
+  const ok = !!c && c.active === true && Number.isFinite(c.t0) && Number.isFinite(c.t1) && c.t1 > c.t0;
+  HS.cycle = ok ? { t0: c.t0, t1: c.t1 } : null;
+  HS.cycleKey = "";
+  hostCyclePaint();
+}
+function hostCyclePaint() {
+  const el = HS.cycleEl;
+  if (!el) return;
+  const c = HS.cycle;
+  let key = "none";
+  if (c && hostMode()) {
+    const W = laneWidth(), x0 = Math.max(0, tToX(c.t0, W)), x1 = Math.min(W, tToX(c.t1, W));
+    const rc = document.getElementById("rulerClip"), ed = document.getElementById("editor");
+    if (x1 > x0 && x1 > 0 && x0 < W && rc && ed) {
+      const r = rc.getBoundingClientRect(), e = ed.getBoundingClientRect();
+      key = [S.theadW + x0, Math.max(2, x1 - x0), r.bottom - e.top].map(v => Math.round(v * 64) / 64).join("|");
+      if (key !== HS.cycleKey) {
+        const [l, w, b] = key.split("|");
+        el.style.left = `${l}px`; el.style.width = `${w}px`; el.style.top = `${Number(b) - HS_CYCLE_H}px`; el.style.height = `${HS_CYCLE_H}px`;
+      }
+    }
+  }
+  if (key === HS.cycleKey) return;
+  HS.cycleKey = key;
+  el.style.display = key === "none" ? "none" : "block";
+}
+
+/* #817: the band takes no pointer (a click, a drag or the wheel on it belongs to the ruler). Its tooltip is the ruler's own: while the pointer is inside the
+   rectangle of the band the ruler's title names the loop; anywhere else the title is the one the ruler had. */
+function hostCycleHover(ev) {
+  const ruler = ev.currentTarget, el = HS.cycleEl;
+  let inside = false;
+  if (el && el.style.display === "block" && ev.type === "mousemove") {
+    const r = el.getBoundingClientRect();
+    inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+  }
+  if (inside) { if (HS.rulerTitle === null) HS.rulerTitle = ruler.title; ruler.title = el.title; }
+  else if (HS.rulerTitle !== null) { ruler.title = HS.rulerTitle; HS.rulerTitle = null; }
+}
+
+/* #817: Loop Selection in DAW. The range selection of the page, else the window of the Audition of the selected hit, in song time; the plugin sets the
+   loop of the DAW to it and switches the loop on. A DAW that does not offer the calls answers with one short line (the status line shows it). */
+async function hostCycleSet() {
+  if (!hostMode()) return false;
+  const host = typeof B !== "undefined" && B.hostTransport;
+  if (!host || typeof host.setCycle !== "function") { setMsg("the host does not offer a loop range to plugins"); return false; }
+  const g = typeof auTarget === "function" ? auTarget(null) : null;
+  if (!g) { setMsg("select a hit or a range first"); return false; }
+  let t0, t1;
+  if (g.range) {
+    const r = HT.on() ? HT.songRange(g.track, g.t0, g.t1) : [g.t0, g.t1];
+    if (!r) { setMsg("that range lies in no clip of the DAW"); return false; }
+    [t0, t1] = r;
+  } else {
+    const h = HT.on() ? HT.songTime(g.track, g.hit) : g.hit;
+    if (h === null) { setMsg("that hit lies in no clip of the DAW"); return false; }
+    t0 = Math.max(0, h - AU_PRE); t1 = h + AU_POST;
+  }
+  const at = t => (typeof counterMode === "function" && counterMode() === "barsbeats" ? counterBarsBeats(t) : `${fmt(t, 3)} s`);   // the time format of the page's main counter
+  try { await host.setCycle(t0, t1); setMsg(`loop in the DAW: ${at(t0)} to ${at(t1)}`); return true; }
+  catch (e) { setMsg(String(e && e.message || e).replace(/^\d+: /, "")); return false; }
 }
 
 /* Scroll the view in time to the first band, when no band is in view. A band that is partly in view stays. */
@@ -240,6 +309,12 @@ function hostSelInit() {
   band.setAttribute("aria-label", "DAW time range");
   document.getElementById("editor").appendChild(band);
   HS.band = band;
+  const cyc = document.createElement("div");   // #817: the loop of the DAW; in the editor like the band, laid over the foot of the ruler
+  cyc.id = "hostCycle"; cyc.title = "Loop range of the DAW"; cyc.setAttribute("aria-label", "DAW loop range");
+  document.getElementById("editor").appendChild(cyc);
+  HS.cycleEl = cyc;
+  const ruler = document.getElementById("ruler");
+  if (ruler) { ruler.addEventListener("mousemove", hostCycleHover); ruler.addEventListener("mouseleave", hostCycleHover); }
   const note = document.createElement("span");
   note.id = "hostHiddenNote"; note.className = "hidden"; note.title = "The DAW hides these tracks; the page hides them too (View > Follow the DAW Selection turns this off)";
   const st = document.getElementById("stSel");
@@ -264,8 +339,10 @@ function hostSelInit() {
 }
 
 window.DSHostSel = {
-  init: hostSelInit, zoom: hostSelZoom, event: hostSelEvent, setFollow: hostSelSetFollow, follows: () => HS.follow, busy: hostSelBusy, reapply: hostSelReapply,
+  init: hostSelInit, zoom: hostSelZoom, cycleEvent: hostCycleEvent, loopSelection: hostCycleSet, event: hostSelEvent, setFollow: hostSelSetFollow, follows: () => HS.follow, busy: hostSelBusy, reapply: hostSelReapply,
   get ready() { return HS.ready; },
+  cycle: () => ({ range: HS.cycle, shown: !!HS.cycleEl && HS.cycleEl.style.display === "block", title: HS.cycleEl ? HS.cycleEl.title : "", text: HS.cycleEl ? HS.cycleEl.textContent : "",
+    left: HS.cycleEl ? HS.cycleEl.offsetLeft : null, width: HS.cycleEl ? HS.cycleEl.offsetWidth : null }),
   state: () => ({ follow: HS.follow, n: HS.n, range: HS.ranges[0] || null, ranges: HS.ranges, pending: !!HS.pending, applied: HS.applied, payload: HS.state,
     marked: [...document.querySelectorAll(".track.hostSel")].map(r => r.dataset.name),
     hidden: [...document.querySelectorAll(".track.hostHidden")].map(r => r.dataset.name), note: HS.note ? HS.note.textContent : "" }),
