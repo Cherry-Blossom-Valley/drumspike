@@ -14,7 +14,7 @@ use drumspike_core::project::{add_track, build_source, new_project, save_project
 use serde_json::Value;
 
 /// Remove the folders of earlier runs, once per test binary. A `ds_app_it_*` folder that is
-/// not touched for six hours belongs to no running test; each run leaves about 100 of them
+/// not touched for one hour belongs to no running test; each run leaves about 100 of them
 /// (2026-10-14: 23,317 folders, 41 GB in the temp folder of the dev machine).
 fn sweep_old_runs() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -31,19 +31,60 @@ fn sweep_old_runs() {
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.elapsed().ok());
-            if age.is_some_and(|a| a > Duration::from_secs(6 * 3600)) {
+            if age.is_some_and(|a| a > Duration::from_secs(3600)) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     });
 }
 
-/// A fresh temporary folder per test.
+/// The folders that the test of this thread made. The harness runs each test on its own
+/// thread, so the destructor of this value runs when the test ends. A test that passes loses
+/// its folders. A test that panicked keeps them for the reader: the panic hook of [`tmp`]
+/// sets `failed` on the panicking thread.
+#[derive(Default)]
+struct Cleanup {
+    dirs: Vec<PathBuf>,
+    failed: bool,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if !self.failed {
+            for d in &self.dirs {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static CLEANUP: std::cell::RefCell<Cleanup> = std::cell::RefCell::new(Cleanup::default());
+}
+
+fn mark_failed_on_panic() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = CLEANUP.try_with(|c| {
+                if let Ok(mut c) = c.try_borrow_mut() {
+                    c.failed = true;
+                }
+            });
+            prev(info);
+        }));
+    });
+}
+
+/// A fresh temporary folder per test. It is removed when the test passes (see [`Cleanup`]).
 pub fn tmp(tag: &str) -> PathBuf {
     sweep_old_runs();
+    mark_failed_on_panic();
     let d = std::env::temp_dir().join(format!("ds_app_it_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
+    CLEANUP.with(|c| c.borrow_mut().dirs.push(d.clone()));
     d
 }
 
