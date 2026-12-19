@@ -2130,9 +2130,10 @@ fn with_earlier_event(x: &[f32], peak: f64, before_ms: f64, event_db: f64, bed_d
         let t = k as f64 / sr;
         y[at + k] += (ev * (-t / 0.002).exp() * (2.0 * std::f64::consts::PI * 200.0 * t).sin()) as f32;
     }
-    for i in (at + (0.006 * sr) as usize)..on {
+    let from = at + (0.006 * sr) as usize;
+    for (i, v) in y.iter_mut().enumerate().take(on).skip(from) {
         let t = i as f64 / sr;
-        y[i] += (bed * (2.0 * std::f64::consts::PI * 311.0 * t).sin()) as f32;
+        *v += (bed * (2.0 * std::f64::consts::PI * 311.0 * t).sin()) as f32;
     }
     y
 }
