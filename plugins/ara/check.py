@@ -9108,7 +9108,8 @@ def rr_want(stored: list) -> list:
 
 
 def rr_same(got: list, want: list) -> bool:
-    return len(got) == len(want) > 0 and all(g == w for g, w in zip(got, want))
+    """Equal, and every track has a role: a run with no report is never the same as another one with no report."""
+    return len(got) == len(want) > 0 and all(g == w and g[0] is not None for g, w in zip(got, want))
 
 
 def restore_role_run(label: str, env: dict | None = None, restore: Path | None = None) -> dict:
