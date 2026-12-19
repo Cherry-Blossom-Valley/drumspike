@@ -42,11 +42,14 @@ pub enum Mark {
     /// #777: the tom pair doubt rule found the partner tom mic clearly dominant at this hit. The hit stays in the
     /// output; only its confidence is capped (confidence.rs), so it comes into the review queue.
     PairDoubt,
+    /// #816: the kick-out doubt rule found a tom hit that explains this outer kick hit while no inner kick mic has it.
+    /// The hit stays in the output; only its confidence is capped (confidence.rs).
+    KickDoubt,
 }
 
 impl Mark {
     /// Every mark, in the order of the enum.
-    pub const ALL: [Mark; 12] = [
+    pub const ALL: [Mark; 13] = [
         Mark::Cut,
         Mark::Bleed,
         Mark::Filtered,
@@ -59,6 +62,7 @@ impl Mark {
         Mark::Stage8,
         Mark::Reviewed,
         Mark::PairDoubt,
+        Mark::KickDoubt,
     ];
 
     /// The event key of the mark.
@@ -77,6 +81,7 @@ impl Mark {
             Mark::Stage8 => "stage8",
             Mark::Reviewed => "reviewed",
             Mark::PairDoubt => "pair_doubt",
+            Mark::KickDoubt => "kick_doubt",
         }
     }
 }
@@ -270,7 +275,8 @@ mod tests {
                 "rescue",
                 "stage8",
                 "reviewed",
-                "pair_doubt"
+                "pair_doubt",
+                "kick_doubt"
             ]
         );
         let states = [
@@ -324,7 +330,7 @@ mod tests {
                 rows += 1;
             }
         }
-        assert_eq!(rows, 84, "12 marks x 7 states");
+        assert_eq!(rows, 91, "13 marks x 7 states");
         // the order is part of the bytes: a present key keeps its place, a new one goes last,
         // a cleared one leaves the others in order
         let mut e = json!({"t": 1.0, "cut": false, "z": 2});

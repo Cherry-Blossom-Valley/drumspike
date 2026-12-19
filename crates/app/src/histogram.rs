@@ -710,6 +710,11 @@ impl Service {
             if let Some(bleed) = crate::tom_bleed::run_step(self, &op, &targets) {
                 out["bleed"] = bleed;
             }
+            // #816: a re-picked kick or tom changes which outer kick hits a tom explains
+            let kick_v = crate::kick_out::analysis_kick_out_rule(&self.inner.config);
+            if let Some(kick_out) = crate::kick_out::run_step(self, &op, &[(name.to_string(), kick_v)]) {
+                out["kick_out"] = kick_out;
+            }
             if let Some(flam) = crate::flam::run_step(
                 self,
                 &op,

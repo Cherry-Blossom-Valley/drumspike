@@ -98,13 +98,18 @@ fn bleed_entry(out: &Value, removed: &Value) -> Value {
     json!({"rule": out["rule"], "on": out["on"], "reason": out["reason"], "removed": removed})
 }
 
+/// The kick-out doubt rule: the session's `rule` with the track's `marked` count.
+fn kick_out_entry(out: &Value, marked: &Value) -> Value {
+    json!({"rule": out["rule"], "marked": marked})
+}
+
 /// The flam rule: the session's `rule` with the track's `added` count.
 fn flam_entry(out: &Value, added: &Value) -> Value {
     json!({"rule": out["rule"], "added": added})
 }
 
 /// The session steps of the analysis job in their fixed order (see the module documentation).
-pub(crate) const ANALYSIS_STEPS: [AnalysisStep; 4] = [
+pub(crate) const ANALYSIS_STEPS: [AnalysisStep; 5] = [
     AnalysisStep {
         id: "cross_bleed",
         analysis_version: crate::cross_bleed::analysis_cross_bleed,
@@ -123,6 +128,13 @@ pub(crate) const ANALYSIS_STEPS: [AnalysisStep; 4] = [
         run: Run::Versioned(crate::tom_bleed::run_step),
         track_entry: bleed_entry,
     },
+    // #816: after the tom bleed rule, whose output hits explain the outer kick hits; only with the switch on
+    AnalysisStep {
+        id: "kick_out",
+        analysis_version: crate::kick_out::analysis_kick_out_rule,
+        run: Run::Versioned(crate::kick_out::run_step),
+        track_entry: kick_out_entry,
+    },
     AnalysisStep {
         id: "flam",
         analysis_version: crate::flam::analysis_flam_rule,
@@ -139,14 +151,15 @@ mod tests {
     #[test]
     fn steps_keep_their_order_and_job_answer_shape() {
         let ids: Vec<&str> = ANALYSIS_STEPS.iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["cross_bleed", "ghost_gate", "bleed", "flam"]);
+        assert_eq!(ids, ["cross_bleed", "ghost_gate", "bleed", "kick_out", "flam"]);
         let outs = [
             json!({"rule": 8, "tracks": {"t1": {"removed": 2, "redetected": 1}}}),
             json!({"rule": 1, "tracks": {"s": {"cleared": 3}}}),
             json!({"rule": 5, "on": false, "reason": "r", "played": [], "tracks": {"t1": 4}}),
+            json!({"rule": 1, "tracks": {"k out": 2}}),
             json!({"rule": 2, "tracks": {"s": 1}}),
         ];
-        let mut job = json!({"tracks": {"t1": {"state": "done"}, "s": {"state": "done"}}});
+        let mut job = json!({"tracks": {"t1": {"state": "done"}, "s": {"state": "done"}, "k out": {"state": "done"}}});
         for (step, out) in ANALYSIS_STEPS.iter().zip(&outs) {
             step.emit(&mut job, out);
         }
@@ -157,8 +170,10 @@ mod tests {
                     "t1": {"state": "done", "cross_bleed": {"removed": 2, "redetected": 1},
                            "bleed": {"rule": 5, "on": false, "reason": "r", "removed": 4}},
                     "s": {"state": "done", "ghost_gate": {"cleared": 3}, "flam": {"rule": 2, "added": 1}},
+                    "k out": {"state": "done", "kick_out": {"rule": 1, "marked": 2}},
                 },
-                "cross_bleed": outs[0], "ghost_gate": outs[1], "bleed": outs[2], "flam": outs[3],
+                "cross_bleed": outs[0], "ghost_gate": outs[1], "bleed": outs[2], "kick_out": outs[3],
+                "flam": outs[4],
             })
         );
         let t1: Vec<&String> = job["tracks"]["t1"].as_object().unwrap().keys().collect();

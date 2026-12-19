@@ -16,6 +16,7 @@ pub mod attribution;
 pub mod cross_bleed;
 pub mod features;
 pub mod flam;
+pub mod kick_out;
 pub mod nmfd;
 pub mod onset;
 pub mod peaks;

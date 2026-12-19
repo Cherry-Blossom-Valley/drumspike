@@ -74,7 +74,7 @@ The module paths are the API (`drumspike_core::refine::refine_sr`). An item no c
 | `policy` | Event marks and their precedence: `Mark` with `is_marked`, `mark` and `clear`, and `is_manual`. Every mark read or write goes through `Mark`. |
 | `jobs`, `copyjob` | The analysis job over all tracks, and copy jobs. |
 | `steps` | `AnalysisStep` and the fixed list of session steps the analysis job runs (not the re-pick or Reanalyze selection). |
-| `cross_bleed`, `ghost_gate`, `tom_bleed`, `flam` | Session steps: gather the microphones, call core, apply marks. |
+| `cross_bleed`, `ghost_gate`, `tom_bleed`, `kick_out`, `flam` | Session steps: gather the microphones, call core, apply marks. |
 | `histogram`, `reanalyze`, `learn*` | Re-pick after a sensitivity change, reanalyze a selection, Learn This and Forget This. |
 | `edit`, `export`, `tracks`, `roles`, `lifecycle`, `registry`, `autosave`, `transport`, `layer`, `markers`, `tempo` | Commands on the open project. |
 | `bridge`, `cli`, `mcp`, `headless`, `agent`, `window_relay` | Adapters that drive `call`: test bridge, command line, MCP server, batch use; `window_relay` is the open window's local endpoint, the path of `agent_call`. |
@@ -138,7 +138,7 @@ One word means one thing. The code name is the place to look.
 | Hit | A refined time plus velocity plus class. Five stage types exist today. | `refine::Hit`, `backend::DetectedHit`, ... |
 | Event | A hit as stored in the project, with marks in `extra`. | `project::document::Event` |
 | Velocity | Peak dB mapped to MIDI 1..127. | `velocity` |
-| Mark | A per-event key: cut, bleed, filtered, keep, deactivated, flam, learned, roll, rescue, stage8, reviewed, pair_doubt. | `policy::Mark` |
+| Mark | A per-event key: cut, bleed, filtered, keep, deactivated, flam, learned, roll, rescue, stage8, reviewed, pair_doubt, kick_doubt. | `policy::Mark` |
 | Bleed | Sound of one drum on another drum's mic. | `detect::attribution` |
 | Cross bleed | Session rule: arrival time and level decide which mic owns a kick, snare or tom hit. | `detect::cross_bleed`, app step |
 | Tom bleed | Session rule: transfer gain between tom mics, versions 0-5. | `detect::tom_bleed` |

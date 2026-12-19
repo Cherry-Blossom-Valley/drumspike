@@ -133,7 +133,7 @@ pub fn is_bleed(e: &Value) -> bool {
 
 /// An edited hit (added, moved from `orig`, or restored: `edited: true`, as [`crate::edit::is_kept`]) or one the
 /// user keeps (#242): the rule never marks it.
-fn edited(e: &drumspike_core::project::Event) -> bool {
+pub(crate) fn edited(e: &drumspike_core::project::Event) -> bool {
     e.added == Some(true)
         || e.orig.is_some_and(|o| (o - e.t).abs() > 1e-9)
         || e.edited == Some(true)

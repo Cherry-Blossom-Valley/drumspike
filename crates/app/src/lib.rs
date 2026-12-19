@@ -34,6 +34,7 @@ pub mod headless;
 pub mod histogram;
 pub mod import;
 pub mod jobs;
+pub mod kick_out;
 pub mod lanes;
 // P4-7a and P4-7b: the one-shot layer of a track.
 pub mod layer;
@@ -305,6 +306,12 @@ mod tests {
         assert_eq!(
             with("DRUMSPIKE_TOM_PAIR_RULE", "1").rules.tom_pair,
             drumspike_core::rules::TomPairRule::Doubt
+        );
+        // #816: the kick-out doubt pin, off unless set
+        assert_eq!(none.rules.kick_out, drumspike_core::rules::KickOutRule::Off);
+        assert_eq!(
+            with("DRUMSPIKE_KICK_OUT_RULE", "1").rules.kick_out,
+            drumspike_core::rules::KickOutRule::Doubt
         );
         assert_eq!(with("DRUMSPIKE_A5_GAIN_ATTACK", "0").research.a5_gain_attack, Some(0.0));
     }

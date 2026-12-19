@@ -183,6 +183,44 @@ impl TomPairRule {
     }
 }
 
+/// The kick-out doubt rule (#816, `DRUMSPIKE_KICK_OUT_RULE`). A tom stroke reaches the outer kick mic, and a detector
+/// lists it as a kick hit that the inner kick mic does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KickOutRule {
+    /// Version 0: no doubt mark; every answer is as before. The product default until the real-session check.
+    #[default]
+    Off,
+    /// Version 1: an outer kick hit that no inner kick mic has and that a tom hit explains gets a doubt mark and comes
+    /// into the review queue. The hit stays in the output; its time and velocity do not change.
+    Doubt,
+}
+
+impl KickOutRule {
+    /// The rule of a new analysis.
+    pub const CURRENT: KickOutRule = KickOutRule::Off;
+
+    /// The version number (0 or 1).
+    #[must_use]
+    pub fn version(self) -> u32 {
+        match self {
+            KickOutRule::Off => 0,
+            KickOutRule::Doubt => 1,
+        }
+    }
+
+    /// The rule of a version number: 1 and later is [`KickOutRule::Doubt`], else [`KickOutRule::Off`].
+    #[must_use]
+    pub fn from_version(v: u32) -> KickOutRule {
+        if v >= 1 { KickOutRule::Doubt } else { KickOutRule::Off }
+    }
+
+    /// The rule of a pin text (`DRUMSPIKE_KICK_OUT_RULE`): unset or not a number is version 0.
+    #[must_use]
+    pub fn from_pin(v: Option<&str>) -> KickOutRule {
+        KickOutRule::from_version(v.map_or(0, |v| v.trim().parse().unwrap_or(0)))
+    }
+}
+
 /// The rule versions of one analysis or tempo detection that the project does not record yet.
 /// [`Default`] is the current version of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -195,6 +233,8 @@ pub struct RuleSet {
     pub phase: PhaseRule,
     /// The tom pair doubt rule (#777).
     pub tom_pair: TomPairRule,
+    /// The kick-out doubt rule (#816).
+    pub kick_out: KickOutRule,
 }
 
 impl RuleSet {
@@ -207,6 +247,7 @@ impl RuleSet {
             tempo: TempoRule::from_pin(get("DRUMSPIKE_TEMPO_RULE").as_deref()),
             phase: PhaseRule::from_pin(get("DRUMSPIKE_DETECT_PHASE_RULE").as_deref()),
             tom_pair: TomPairRule::from_pin(get("DRUMSPIKE_TOM_PAIR_RULE").as_deref()),
+            kick_out: KickOutRule::from_pin(get("DRUMSPIKE_KICK_OUT_RULE").as_deref()),
         }
     }
 

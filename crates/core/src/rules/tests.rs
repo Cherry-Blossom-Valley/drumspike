@@ -55,7 +55,8 @@ fn a_rule_set_reads_its_two_pins_by_their_variable_names() {
             delta: DeltaRule::Absolute,
             tempo: TempoRule::Corroborated,
             phase: PhaseRule::Frame,
-            tom_pair: TomPairRule::Off
+            tom_pair: TomPairRule::Off,
+            kick_out: KickOutRule::Off
         }
     );
     // #790: the phase pin is off unless it names version 1 or later
@@ -82,6 +83,20 @@ fn a_rule_set_reads_its_two_pins_by_their_variable_names() {
     assert_eq!(RuleSet::from_lookup(lookup(&[])).tom_pair, TomPairRule::Off);
     for v in [0, 1] {
         assert_eq!(TomPairRule::from_version(v).version(), v);
+    }
+    // #816: the kick-out doubt pin is off unless it names version 1 or later
+    assert_eq!(KickOutRule::default(), KickOutRule::CURRENT);
+    assert_eq!(KickOutRule::from_pin(None), KickOutRule::Off);
+    assert_eq!(KickOutRule::from_pin(Some("x")), KickOutRule::Off);
+    assert_eq!(KickOutRule::from_pin(Some("0")), KickOutRule::Off);
+    assert_eq!(KickOutRule::from_pin(Some(" 1 ")), KickOutRule::Doubt);
+    assert_eq!(
+        RuleSet::from_lookup(lookup(&[("DRUMSPIKE_KICK_OUT_RULE", "1")])).kick_out,
+        KickOutRule::Doubt
+    );
+    assert_eq!(RuleSet::from_lookup(lookup(&[])).kick_out, KickOutRule::Off);
+    for v in [0, 1] {
+        assert_eq!(KickOutRule::from_version(v).version(), v);
     }
 }
 
