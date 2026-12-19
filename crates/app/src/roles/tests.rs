@@ -229,6 +229,19 @@ fn normalize_drops_the_stereo_and_take_suffix() {
     assert_eq!(normalize("Darker Side  MIX 25.2_03.L"), "darker side mix 25 2");
 }
 
+/// #816: the outer kick mic is named by `out` or `outside`; both kick mics are one drum.
+#[test]
+fn the_outer_kick_mic_is_named_by_out_and_shares_its_drum_with_the_inner_mic() {
+    for outer in ["Kick Out", "kick out 112", "Kick Outside", "k out"] {
+        assert!(is_outer_mic(outer), "{outer}");
+    }
+    for inner in ["Kick In", "k in", "Kick In 421", "Kick", "Snare Top", "Tom 1"] {
+        assert!(!is_outer_mic(inner), "{inner}");
+    }
+    assert_eq!(drum_of("Kick In"), drum_of("Kick Out"));
+    assert!(drum_of("Kick Out").is_some());
+}
+
 #[test]
 fn tom_1_tom_2_tom_3_stay_three_different_drums() {
     // #367: a `_<digits>` suffix on a bare tom name is the drum number, not a take suffix.

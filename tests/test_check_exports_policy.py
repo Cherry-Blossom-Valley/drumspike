@@ -34,7 +34,7 @@ TABLE = json.loads((ROOT / "tests" / "fixtures" / "event-policy" / "table.json")
 def rust_mark_keys():
     """{enum name: event key} read from `Mark::key` in policy.rs."""
     keys = dict(re.findall(r'Mark::(\w+) => "(\w+)",', POLICY_RS))
-    assert len(keys) == 12, keys    # every mark of `Mark::ALL`; a new mark must enter this test
+    assert len(keys) == 13, keys    # every mark of `Mark::ALL`; a new mark must enter this test
     return keys
 
 
@@ -70,7 +70,7 @@ def test_the_checkers_is_out_agrees_with_the_policy_for_every_combination_of_mar
             assert check_exports.is_out(event) == want, subset
             checked += 1
             out_count += want
-    assert checked == 4096 and 0 < out_count < checked
+    assert checked == 8192 and 0 < out_count < checked
 
 
 @pytest.mark.parametrize("row", TABLE["rows"], ids=[r["name"] for r in TABLE["rows"]])

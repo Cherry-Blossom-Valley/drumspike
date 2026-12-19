@@ -593,6 +593,13 @@ pub fn drum_of(stem: &str) -> Option<String> {
     (!key.is_empty()).then(|| key.join(" "))
 }
 
+/// #816: true when the name puts the mic outside its drum (`Kick Out`, `Kick Outside 112`): the word `out` or
+/// `outside`. The other mics of the same [`drum_of`] are its inner mics.
+#[must_use]
+pub fn is_outer_mic(stem: &str) -> bool {
+    tokens(&normalize(stem)).iter().any(|t| t == "out" || t == "outside")
+}
+
 /// One rule of a kit preset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
