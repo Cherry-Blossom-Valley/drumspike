@@ -201,9 +201,9 @@ async function setDelete() {   // #698: the hits of the set, one undo step (a de
         step: { type: "del-many", track: src, list } };
     });
   });
-  const ok = await edMany(`Delete ${total} Hits`, jobs);
+  const ok = await edMany(`Delete ${countOf(total, "Hit")}`, jobs);
   hsetClear();
-  setMsg(ok ? `deleted ${total} hits of the selection` : "No hits deleted");
+  setMsg(ok ? `deleted ${countOf(total, "hit")} of the selection` : "No hits deleted");
   return ok > 0;
 }
 function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src, hit) (a time of the source), one call per track, one undo step (move-many)
@@ -228,8 +228,8 @@ function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src,
 }
 function setNudge(units) {   // #698: every hit of the set by units x the nudge value, one undo step
   const count = hsetCount();
-  return setMoveWith(`Nudge ${count} Hits`, (src, e) => e.t + units * nudgeSamples(S.tracks[src].sr) / S.tracks[src].sr)
-    .then(ok => { if (ok) setMsg(`Nudged ${count} hits by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
+  return setMoveWith(`Nudge ${countOf(count, "Hit")}`, (src, e) => e.t + units * nudgeSamples(S.tracks[src].sr) / S.tracks[src].sr)
+    .then(ok => { if (ok) setMsg(`Nudged ${countOf(count, "hit")} by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
 }
 /* P3-20a (A1 p. 28 "Change Nudge value"): the nudge value of the arrow, comma and period keys. 1, 10, 100 samples, 1 ms, 10 ms
    (ms at the rate of the hit's track, rounded to a sample, at least one). A view setting (app setting "nudge_value"). */

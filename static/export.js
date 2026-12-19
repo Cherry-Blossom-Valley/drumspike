@@ -427,7 +427,7 @@ async function exRun() {
     const r = hostMode() ? await exHostExport() : await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }, o);
     live = false;
     const bad = r.errors || [];
-    showProgress(100, bad.length ? `export done: ${bad.length} problems` : "export done");
+    showProgress(100, bad.length ? `export done: ${countOf(bad.length, "problem")}` : "export done");
     setTimeout(hideProgress, bad.length ? 8000 : 1500);
     const out = Object.entries(r.outside || {}).map(([k, c]) => `${k} ${c}`);   // P4-4
     const song = Object.values(r.outside_song || {}).reduce((a, c) => [a[0] + c.no_region, a[1] + c.before_start], [0, 0]);   // #560: the hits the song time left out
@@ -435,7 +435,7 @@ async function exRun() {
       (out.length ? `; hits outside the audio file, not in the spike files: ${out.join(", ")} (the MIDI files keep them; a hit before the start sits at 0 s there)` : "") +
       (song[0] + song[1] ? `; hits left out of the files: ${song[0]} in no playback region, ${song[1]} before the song start` : "") +
       exSamplerNote(r) +
-      ((r.also_updated || []).length ? `. Also updated: ${r.also_updated.length} older spike file(s) in this folder` : "");   // #274
+      ((r.also_updated || []).length ? `. Also updated: ${countOf(r.also_updated.length, "older spike file")} in this folder` : "");   // #274
     setMsg(msg);
     exportedFollowers(r);
     setMsgDetail((exFileTip(r) ? exFileTip(r) + "\n" : "") + bad.map(e => `${trackLabel(e.name)}: ${e.message}` + (e.detail ? `\n  (${e.detail})` : "")).join("\n"));
@@ -545,7 +545,7 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
     const r = await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }, o);
     live = false;
     const bad = r.errors || [];
-    showProgress(100, bad.length ? `export done: ${bad.length} problems` : "export done");
+    showProgress(100, bad.length ? `export done: ${countOf(bad.length, "problem")}` : "export done");
     setTimeout(hideProgress, bad.length ? 8000 : 1500);
     setMsg(exSummary(r));
     setMsgDetail(exFileTip(r));

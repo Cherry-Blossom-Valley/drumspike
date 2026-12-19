@@ -91,7 +91,7 @@ function showImportList(list, emptyText) {
     const row = document.createElement("div"); row.className = "imRow";
     const main = document.createElement("div");
     const nm = document.createElement("div"); nm.className = "imName"; nm.textContent = s.name;
-    const sub = document.createElement("div"); sub.className = "imSub"; sub.textContent = `${s.session_id} · ${s.tracks.length} tracks: ${s.tracks.join(", ")}`;
+    const sub = document.createElement("div"); sub.className = "imSub"; sub.textContent = `${s.session_id} · ${countOf(s.tracks.length, "track")}: ${s.tracks.join(", ")}`;
     main.append(nm, sub);
     const b = document.createElement("button"); b.className = "btn mini primary"; b.textContent = "Import";
     b.onclick = async () => {
@@ -192,7 +192,7 @@ async function findMovedAudio() {
   showRelinkResult(r, folder);
   setMsg(`found ${r.relinked} of ${r.offline} offline track${r.offline === 1 ? "" : "s"}` +
     (r.ambiguous.length ? `, ${r.ambiguous.length} ambiguous` : "") + (r.missing.length ? `, ${r.missing.length} still missing` : "") +
-    ` (${r.files_seen} files looked at in ${(r.elapsed_ms / 1000).toFixed(1)} s)`);
+    ` (${countOf(r.files_seen, "file")} looked at in ${(r.elapsed_ms / 1000).toFixed(1)} s)`);
 }
 function showRelinkResult(r, folder) {
   const n = r.ambiguous.length, m = r.missing.length;

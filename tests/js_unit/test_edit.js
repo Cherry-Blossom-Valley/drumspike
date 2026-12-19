@@ -37,6 +37,7 @@ function freshEditEnv(env) {
     suspendFollowForEdit() {},
     trainingOn: () => false,   // #343: the mode lives in status.js, which this harness does not load (the edits run with it off)
     hgSerial: (t, f) => f(),
+    countOf: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,   // util.js, which this harness does not load
   });
   env.load("state.js");
   env.load("persist.js");

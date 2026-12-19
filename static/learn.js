@@ -228,7 +228,7 @@ function lnResult(r) {   // P4-6c: the hits and the grey hits after a Learn chan
   if (r && r.filter_error) return ` (the filter applies on the next Re-analyze: ${r.filter_error})`;
   if (!r || !r.filter) return "";
   const c = lnOutCounts(r.track), hint = lnHint(r.learn);
-  return `. ${c.live} hits, Learn takes ${c.learnOut} out${hint ? `. ${hint}` : ""}`;   // the same counts as the Learn row
+  return `. ${countOf(c.live, "hit")}, Learn takes ${c.learnOut} out${hint ? `. ${hint}` : ""}`;   // the same counts as the Learn row
 }
 /* P4-35: Learn guard. One Learn step (mark, remove, flip, forget, filter on or off) that takes out many more hits than
    before gets a dialog: Keep, or Undo (the normal undo step of that change). The counts come from the service's answer
@@ -251,7 +251,7 @@ function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins
   if (!lnGuardCuts(r)) {
     if (!adds) return Promise.resolve();
     return askConfirm({ title: `Learn adds many hits to ${who}`,
-      msg: `Learn now adds ${adds} hits (before: ${r.hits_before}). The examples may be mixed up.`,
+      msg: `Learn now adds ${countOf(adds, "hit")} (before: ${r.hits_before}). The examples may be mixed up.`,
       buttons: [{ label: "Keep", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] }).then(async a => {
       if (a !== "undo") return;
       await LN.chain;   // the step is on top of the undo stack once the queue is empty
@@ -260,7 +260,7 @@ function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins
     });
   }
   return askConfirm({ title: `Learn takes many hits out of ${who}`,
-    msg: `Learn now takes ${r.learn_out_after} of ${r.hits} hits out (before: ${r.learn_out_before}). The examples may be mixed up.`,
+    msg: `Learn now takes ${r.learn_out_after} of ${countOf(r.hits, "hit")} out (before: ${r.learn_out_before}). The examples may be mixed up.`,
     buttons: [{ label: "Keep", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] }).then(async a => {
     if (a !== "undo") return;
     await LN.chain;   // the step is on top of the undo stack once the queue is empty
@@ -284,14 +284,14 @@ function lnRowText(answers) {   // the total and the count per audio file, after
   const out = answers.reduce((n, a) => n + (a.learn_out_after || 0), 0), hits = answers.reduce((n, a) => n + (a.hits || 0), 0);
   const per = answers.slice().sort((a, b) => HT.place(a.track).n - HT.place(b.track).n)
     .map(a => `audio file ${HT.place(a.track).n}: ${a.learn_out_after || 0} of ${a.hits || 0}`).join(", ");
-  return `Learn takes ${out} of ${hits} hits out of ${trackLabel(answers[0].track)} (${per})`;
+  return `Learn takes ${out} of ${countOf(hits, "hit")} out of ${trackLabel(answers[0].track)} (${per})`;
 }
 function lnRefusedLine(file, rr) {   // #607: "audio file 2 of 3 of Drums: would take out x of y hits" for the dialog
-  return rr.unchecked ? `${lnFileText(file)}: could not be checked (${rr.reason})` : rr.would_out >= (rr.would_add || 0) ? `${lnFileText(file)}: would take out ${rr.would_out} of ${rr.would_hits} hits` : `${lnFileText(file)}: would add ${rr.would_add} hits to ${rr.hits_before}`;
+  return rr.unchecked ? `${lnFileText(file)}: could not be checked (${rr.reason})` : rr.would_out >= (rr.would_add || 0) ? `${lnFileText(file)}: would take out ${rr.would_out} of ${countOf(rr.would_hits, "hit")}` : `${lnFileText(file)}: would add ${countOf(rr.would_add, "hit")} to ${rr.hits_before}`;
 }
 async function lnGuardWithRefused(answers, refused, from, markId, label, at, topEntry) {   // #607: the guard of the own file and the refused files in ONE dialog
   const own = answers[0], cuts = lnGuardCuts(own), who = lnFileText(own.track);
-  const ownLine = cuts ? `${who}: Learn takes ${own.learn_out_after} of ${own.hits} hits out (before: ${own.learn_out_before})` : `${who}: Learn adds ${lnGuardAdds(own)} hits (before: ${own.hits_before})`;
+  const ownLine = cuts ? `${who}: Learn takes ${own.learn_out_after} of ${countOf(own.hits, "hit")} out (before: ${own.learn_out_before})` : `${who}: Learn adds ${countOf(lnGuardAdds(own), "hit")} (before: ${own.hits_before})`;
   const a = await askConfirm({ title: "Learn changes many hits",
     msg: `${ownLine}. ${refused.map(x => lnRefusedLine(x.p, x.rr)).join(". ")}. The examples may be mixed up.`,
     buttons: [{ label: "Keep on all audio files", act: "all" }, { label: "Keep on this audio file only", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] });   // the default (primary) is the same choice as in the dialog of one file: Undo
@@ -344,7 +344,7 @@ function lnRowGaps() {   // the audio files of a DAW track that do not follow th
 }
 function lnRefusalText(file, rr) {   // #607: one line for a copy that the service did not store: the file and the count (or why it could not be checked)
   if (rr.unchecked) return `${lnFileText(file)}: not applied, the audio file could not be checked (${rr.reason})`;
-  const why = rr.would_out > 0 && (rr.would_out >= (rr.would_add || 0)) ? `the rule would take out ${rr.would_out} of ${rr.would_hits} hits` : `the rule would add ${rr.would_add} hits to ${rr.hits_before}`;
+  const why = rr.would_out > 0 && (rr.would_out >= (rr.would_add || 0)) ? `the rule would take out ${rr.would_out} of ${countOf(rr.would_hits, "hit")}` : `the rule would add ${countOf(rr.would_add, "hit")} to ${rr.hits_before}`;
   return `${lnFileText(file)}: not applied, ${why}`;
 }
 function lnRowUnused(track) {   // #607: the copy vectors of a file that its recipe cannot use (a vector of another length than the recipe's)
@@ -642,7 +642,7 @@ function lnHistDraw(name) {   // the Similarity histogram of the Learn row (conc
   if (info) {   // the counts under the histogram (concept 2.7): the hits, the grey ones, the Match strictness
     const { live, learnOut } = lnOutCounts(target);
     const addPart = lnHasThis(name) ? ` · Add ${lnAddOf(name).toFixed(2)} (adds ${lnAddCount(name, lnAddOf(name))})` : "";
-    info.textContent = `${live} hits · Learn takes ${learnOut} out · Match ${sc.threshold.toFixed(2)}${e.drag ? "" : lnAutoOn(target) ? " auto" : ""}${addPart}`;
+    info.textContent = `${countOf(live, "hit")} · Learn takes ${learnOut} out · Match ${sc.threshold.toFixed(2)}${e.drag ? "" : lnAutoOn(target) ? " auto" : ""}${addPart}`;
   }
   // #210: the labels live above the bars. Lay them out first (font and margins scale with dpr), so the
   // bar area can shrink by the label band and no glyph is clipped at the top of the canvas.

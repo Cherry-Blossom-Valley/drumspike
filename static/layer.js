@@ -357,7 +357,7 @@ async function lyRender(name) {
   if (!path) { setMsg(`${trackLabel(name)}: render cancelled`); return null; }
   try {
     const r = await B.layerExport(S.sid, name, path);
-    setMsg(`${trackLabel(name)}: layer rendered to ${r.path}${r.outside ? ` (${r.outside} hits outside the file)` : ""}`);
+    setMsg(`${trackLabel(name)}: layer rendered to ${r.path}${r.outside ? ` (${countOf(r.outside, "hit")} outside the file)` : ""}`);
     return r;
   } catch (e) { setMsg(`render of ${trackLabel(name)}: ${e.message}`); return null; }
 }

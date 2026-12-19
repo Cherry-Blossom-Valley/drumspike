@@ -154,12 +154,12 @@ function hgDrawSens() {
   el.gapBtn.classList.toggle("hidden", s.gapF === null);
   if (g && s.gapF !== null) {
     el.gapBtn.style.left = `${hgStrX(s.gapF, W, s.nb) - 5}px`;
-    el.gapBtn.title = `Snap into the gap: ${s.bins.slice(0, g.from).reduce((a, b) => a + b, 0)} hits`;
+    el.gapBtn.title = `Snap into the gap: ${countOf(s.bins.slice(0, g.from).reduce((a, b) => a + b, 0), "hit")}`;
   }
   const hits = HG.sens.n !== null ? HG.sens.n : (S.events[HG.name] || []).filter(e => !isManual(e)).length;
   let weak = 0; if (g) for (let v = g.from + 1; v <= Math.min(s.cur, s.max); v++) weak += s.bins[v];   // active candidates beyond the gap
   el.count.title = "";
-  el.count.textContent = `${hits} hits` + (weak ? ` · ${weak} weak` : "");
+  el.count.textContent = countOf(hits, "hit") + (weak ? ` · ${weak} weak` : "");
   HG.tip = `${s.active} of ${s.total} candidates on` + (HG.sens.weak && HG.sens.weak.to != null ? `, retry at ${HG.sens.weak.to}` : "") + `\n${sensReadout(s.cur)}`;
   hgSensTitle();
 }
@@ -490,7 +490,7 @@ function hgDrawLoud() {
     ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 8); ctx.closePath(); ctx.fill();
   }
   hgHandleLabels(ctx, W, hs);
-  HG.el.loudWrap.title = `${HG_LOUD_TIP}\n${st.n} hits · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
+  HG.el.loudWrap.title = `${HG_LOUD_TIP}\n${countOf(st.n, "hit")} · vel 20 at ${st.floor} dB · 127 at ${st.ceiling} dB · ` +
     (st.cut === null ? "no cut" : `${st.nCut} cut below ${st.cut} dB`) + ` · axis ${r.lo} to 0 dB`;
 }
 function hgLoudPointer(c) {

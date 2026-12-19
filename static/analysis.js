@@ -157,14 +157,14 @@ function startAnalysisGo(tracks) {
     const keptTotal = withEvents.reduce((a,n) => a + (S.events[n]||[]).filter(isKept).length, 0);
     if (keptTotal === 0) {
       askConfirm({ title: "Re-analyze",
-        msg: `Re-analyzing ${withEvents.length} track(s) overwrites their hits (a backup is kept). Continue?`,
+        msg: `Re-analyzing ${countOf(withEvents.length, "track")} overwrites their hits (a backup is kept). Continue?`,
         buttons: [{ act: "cancel", label: "Cancel" }, { act: "go", label: "Re-analyze", cls: "primary" }] })
         .then(a => { if (a === "go") runAnalysis(list, false); else setMsg("Re-analyze cancelled"); });
     } else {
       $("#reanalyzeMsg").innerHTML = "";
       const p = $("#reanalyzeMsg");
       p.appendChild(document.createTextNode(
-        `Re-analyzing ${withEvents.length} track(s): ` +
+        `Re-analyzing ${countOf(withEvents.length, "track")}: ` +
         withEvents.map(n => `${HT.on() ? lnFileText(n) : trackLabel(n)} (${(S.events[n]||[]).filter(isKept).length} edited)`).join(", ") + "."));
       $("#reanalyzeModal").classList.remove("hidden");
       pendingRA = list;   // runAnalysis is called by the modal buttons
