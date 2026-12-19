@@ -217,8 +217,11 @@ def measure_delay_line(excerpts, analyze, delays, head_guard=HEAD_GUARD):
             inner = np.round(base[n])[(base[n] > sr // 2) & (base[n] < len(x) - head_guard - sr // 2)]
             g = np.round(got[n] - delay)
             for b in inner:
-                j = np.abs(g - b).min() if len(g) else 10 ** 9
-                t = tot.setdefault(e["role"], {"n": 0, "exact": 0, "off1": 0, "off2": 0, "off5": 0, "lost": 0})
+                k = int(np.abs(g - b).argmin()) if len(g) else -1
+                j = abs(g[k] - b) if k >= 0 else 10 ** 9
+                side = "late" if k >= 0 and g[k] > b else "early"
+                t = tot.setdefault(e["role"], {"n": 0, "exact": 0, "off1": 0, "off2": 0, "off5": 0, "lost": 0,
+                                               **{f"{w}{m}": 0 for w in ("early", "late") for m in (1, 2, 5)}})
                 t["n"] += 1
                 if j == 0:
                     t["exact"] += 1
@@ -230,10 +233,12 @@ def measure_delay_line(excerpts, analyze, delays, head_guard=HEAD_GUARD):
                     t["off5"] += 1
                 else:
                     t["lost"] += 1
+                if 1 <= j < 960:  # cumulative: moved by >= 1, >= 2, >= 5 samples, early and late apart
+                    for m in (1, 2, 5):
+                        if j >= m:
+                            t[f"{side}{m}"] += 1
         out[f"delay {delay} sample" + ("s" if delay != 1 else "")] = {
-            role: {"n": t["n"], "exact": 100 * t["exact"] / max(t["n"], 1),
-                   "off1": 100 * t["off1"] / max(t["n"], 1), "off2": 100 * t["off2"] / max(t["n"], 1),
-                   "off5": 100 * t["off5"] / max(t["n"], 1), "lost": 100 * t["lost"] / max(t["n"], 1)}
+            role: {"n": t["n"], **{k: 100 * v / max(t["n"], 1) for k, v in t.items() if k != "n"}}
             for role, t in sorted(tot.items())}
     return out
 
@@ -254,7 +259,9 @@ def print_report(window, delay, out=sys.stdout):
             fail = True
     for line, by_role in delay.items():
         for role, m in by_role.items():
-            print(f"{line:32} {role:5} n={m['n']:4}  exact={m['exact']:5.1f}%  1off={m['off1']:4.1f}%  2-4={m['off2']:4.1f}%  5+off={m['off5']:5.1f}%  lost={m['lost']:4.1f}%", file=out)
+            print(f"{line:32} {role:5} n={m['n']:4}  exact={m['exact']:5.1f}%  1off={m['off1']:4.1f}%  2-4={m['off2']:4.1f}%  5+off={m['off5']:5.1f}%  lost={m['lost']:4.1f}%"
+                  f"  early>=1/2/5={m.get('early1', 0):.1f}/{m.get('early2', 0):.1f}/{m.get('early5', 0):.1f}%"
+                  f"  late>=1/2/5={m.get('late1', 0):.1f}/{m.get('late2', 0):.1f}/{m.get('late5', 0):.1f}%", file=out)
         if not by_role:
             print(f"FAIL: {line}: 0 hits", file=out)
             fail = True
@@ -316,16 +323,58 @@ def load_hits(measure_dir, samples_root, per, seed):
     return hits, rng
 
 
+def _helpers():
+    """tests/helpers.py: the synthetic strokes that tools/parity/make_corpus.py writes too."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+    import helpers
+    return helpers
+
+
+def synthetic_hits(per, seed):
+    """Window hits from synthetic kick strokes: `per` strokes of varied level, attack and phase.
+
+    Same cut as load_hits (PRE before, POST after), so the same lines run. Kick role only."""
+    h = _helpers()
+    rng = np.random.default_rng(seed)
+    hits = []
+    n = max(per, 5)
+    onsets = [0.5 + 0.6 * i for i in range(n)]
+    x, idx = h.synth_track(onsets, onsets[-1] + 1.0, SR,
+                           gains_db=[float(g) for g in rng.uniform(-12, -3, n)],
+                           attacks_ms=[float(a) for a in rng.uniform(0.3, 2.0, n)],
+                           phases=[float(p) for p in rng.uniform(0, 2 * np.pi, n)])
+    x = x.astype(np.float32)
+    for s in idx:
+        a, b = s - int(PRE * SR), s + int(POST * SR)
+        hits.append({"role": "kick", "x": x[a:b].copy(), "at": s - a, "sr": SR})
+    print(f"synthetic hits {len(hits)} {{'kick': {len(hits)}}}")
+    return hits, rng
+
+
+def synthetic_excerpts(seconds, seed):
+    """One synthetic kick track of `seconds`, with head room for the delay line."""
+    h = _helpers()
+    rng = np.random.default_rng(seed + 1)
+    onsets = [0.5 + 0.45 * i for i in range(int((seconds - 1.0) / 0.45))]
+    x, _ = h.synth_track(onsets, seconds, SR, gains_db=[float(g) for g in rng.uniform(-12, -3, len(onsets))])
+    x = np.concatenate([np.zeros(HEAD_GUARD), x]).astype(np.float32)
+    return [{"role": "kick", "x": x, "sr": SR, "len": int(seconds * SR)}]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("measure_dir", help="the stored tool runs: *before.json")
-    ap.add_argument("samples_root", help="<session name>/Audio Files/*.wav")
+    ap.add_argument("measure_dir", nargs="?", help="the stored tool runs: *before.json")
+    ap.add_argument("samples_root", nargs="?", help="<session name>/Audio Files/*.wav")
     ap.add_argument("--bounds", help="the bounds file: one bound per line and role")
     ap.add_argument("--per", type=int, default=40, help="hits picked per track")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--parity", default="target/release/parity")
     ap.add_argument("--service-tool", default="target/release/service_tool")
-    ap.add_argument("--delays", default="1,2,3,4,5,6,7", help="the delay line's shifts, in samples")
+    ap.add_argument("--delays", default="1,2,3,4,5,6,7,37,100,173,240,331",
+                    help="the delay line's shifts, in samples (37 and 173 are the odd counts)")
+    ap.add_argument("--synthetic", action="store_true",
+                    help="measure the synthetic corpus of tools/parity (kick-like strokes of tests/helpers.py) "
+                         "instead of real stems; MEASURE_DIR and SAMPLES_ROOT are not needed")
     ap.add_argument("--len", type=float, default=20.0, help="seconds per delay-line excerpt")
     ap.add_argument("--excerpts", type=int, default=0, help="cap the delay line's excerpt count")
     ap.add_argument("--skip-delay", action="store_true", help="skip the full-track delay line")
@@ -337,7 +386,12 @@ def main(argv=None):
         sys.exit(f"FAIL: {parity} not built: cargo build --release -p drumspike-devtools")
     if not a.skip_delay and not service_tool.is_file():
         sys.exit(f"FAIL: {service_tool} not built: cargo build --release -p drumspike-devtools")
-    hits, rng = load_hits(a.measure_dir, a.samples_root, a.per, a.seed)
+    if a.synthetic:
+        hits, rng = synthetic_hits(a.per, a.seed)
+    elif a.measure_dir and a.samples_root:
+        hits, rng = load_hits(a.measure_dir, a.samples_root, a.per, a.seed)
+    else:
+        sys.exit("FAIL: give MEASURE_DIR and SAMPLES_ROOT, or --synthetic")
     if not hits:
         sys.exit("FAIL: 0 hits collected")
     with tempfile.TemporaryDirectory(prefix="placement-inv-") as td:
@@ -346,7 +400,8 @@ def main(argv=None):
         window = measure_window_lines(hits, place, rng)["lines"]
         delay = {}
         if not a.skip_delay:
-            excerpts = pick_excerpts(a.measure_dir, a.samples_root, a.len, a.excerpts)
+            excerpts = (synthetic_excerpts(a.len, a.seed) if a.synthetic
+                        else pick_excerpts(a.measure_dir, a.samples_root, a.len, a.excerpts))
             print(f"delay-line excerpts {len(excerpts)}")
             if excerpts:
                 delays = [int(d) for d in a.delays.split(",")]
@@ -354,7 +409,10 @@ def main(argv=None):
                 delay = measure_delay_line(excerpts, analyze, delays)
     code = print_report(window, delay)
     if a.bounds:
-        bad = over_bounds(window, delay, json.load(open(a.bounds)))
+        bounds = json.load(open(a.bounds))
+        if a.synthetic:  # the synthetic corpus has its own section: baselines of generated strokes
+            bounds = bounds.get("synthetic", {})
+        bad = over_bounds(window, delay, bounds)
         for line, key, val, bound in bad:
             print(f"OVER BOUND: {line} {key} {val:.1f} > {bound}", file=sys.stderr)
         if bad:

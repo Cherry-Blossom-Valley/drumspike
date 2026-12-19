@@ -172,3 +172,85 @@ def test_the_delay_line_names_the_rule_in_its_job(tmp_path):
     assert job[0]["rule"] == 10 and job[0]["role"] == "kick", job
     inv.analyze_with_service_tool([(x, SR, "snare")], tool, tmp_path)
     assert json.loads(seen.read_text())[0]["rule"] == inv.RULE == 10
+
+
+# ---- #778: the baseline lines (synthetic corpus, bounds in the "synthetic" section)
+
+BOUNDS = json.loads((Path(__file__).resolve().parent.parent / "tools" / "placement_invariance.bounds.json").read_text())
+SYN = BOUNDS["synthetic"]
+
+
+def delay_result(shifted_by, delays=(1, 37, 100, 173, 240, 331)):
+    """The delay line on an impulse track with an analyzer that places every hit `shifted_by` too far."""
+    ex = [{"role": "kick", "x": np.concatenate([np.zeros(inv.HEAD_GUARD), _impulse_track()]), "sr": 1000, "len": 2000}]
+    calls = {"n": 0}  # the calls alternate: the base run, then the delayed run of each delay
+
+    def shifting(records):
+        calls["n"] += 1
+        pos = [np.flatnonzero(np.abs(x) > 0.5).astype(float) for x, _, _ in records]
+        return pos if calls["n"] % 2 == 1 else [p + shifted_by for p in pos]
+
+    return inv.measure_delay_line(ex, shifting, list(delays))
+
+
+def test_the_odd_and_long_delays_run_and_the_clean_analyzer_meets_the_baseline():
+    res = delay_result(0)
+    assert set(res) == {"delay 1 sample", "delay 37 samples", "delay 100 samples", "delay 173 samples",
+                        "delay 240 samples", "delay 331 samples"}
+    for line, by_role in res.items():
+        assert by_role["kick"]["n"] > 0, line
+        assert by_role["kick"]["exact"] == 100.0, line
+    assert inv.over_bounds({}, res, SYN) == []
+
+
+def test_a_planted_shift_of_3_samples_late_fails_the_delay_bounds_and_is_counted_late():
+    res = delay_result(3)
+    for line, by_role in res.items():
+        m = by_role["kick"]
+        assert m["exact"] == 0.0 and m["late1"] == 100.0 and m["late2"] == 100.0, line
+        assert m["late5"] == 0.0 and m["early1"] == 0.0, line
+    over = inv.over_bounds({}, res, SYN)
+    keys = {(line, key) for line, key, _, _ in over}
+    assert ("delay 37 samples kick", "exact") in keys and ("delay 331 samples kick", "late1") in keys
+
+
+def test_a_planted_shift_of_5_samples_early_is_counted_early_and_by_5():
+    res = delay_result(-5)
+    m = res["delay 100 samples"]["kick"]
+    assert m["early1"] == m["early2"] == m["early5"] == 100.0 and m["late1"] == 0.0
+    assert ("delay 100 samples kick", "early5") in {(line, key) for line, key, _, _ in inv.over_bounds({}, res, SYN)}
+
+
+def test_a_lost_hit_is_counted_lost_and_fails_the_bound():
+    ex = [{"role": "kick", "x": np.concatenate([np.zeros(inv.HEAD_GUARD), _impulse_track()]), "sr": 1000, "len": 2000}]
+    calls = {"n": 0}
+
+    def lose(records):  # the base run finds the hits, the delayed run finds none
+        calls["n"] += 1
+        return [np.array([]) if calls["n"] % 2 == 0 else np.flatnonzero(np.abs(x) > 0.5).astype(float)
+                for x, _, _ in records]
+    res = inv.measure_delay_line(ex, lose, [173])
+    assert res["delay 173 samples"]["kick"]["n"] > 0 and res["delay 173 samples"]["kick"]["lost"] == 100.0
+    assert ("delay 173 samples kick", "lost") in {(line, key) for line, key, _, _ in inv.over_bounds({}, res, SYN)}
+
+
+def test_the_window_baseline_has_a_bound_for_each_named_line_and_a_fault_exceeds_it():
+    names = {"DC offset 1% of peak", "50 Hz hum 2% of peak", "white noise 50 dB under peak",
+             "coarse time -3 ms", "coarse time +3 ms"}
+    assert names <= set(SYN["window"])
+    # the 3 samples planted: every hit placed 3 samples off in the changed copy
+    base = np.zeros(10)
+    got = inv.shares(base + 3.0, np.array(["kick"] * 10))
+    window = {name: {"kick": got["kick"]} for name in names}
+    over = {line for line, _, _, _ in inv.over_bounds(window, {}, SYN)}
+    assert over == {f"{name} kick" for name in names}
+
+
+def test_the_synthetic_corpus_gives_hits_on_every_line_and_a_line_with_0_hits_fails():
+    hs, rng = inv.synthetic_hits(12, 7)
+    assert len(hs) == 12 and all(h["role"] == "kick" for h in hs)
+    base, lines = inv.window_records(hs, rng)
+    assert len(base) == 12 and {"coarse time -3 ms", "coarse time +3 ms"} <= set(lines)
+    ex = inv.synthetic_excerpts(5.0, 7)
+    assert len(ex) == 1 and len(ex[0]["x"]) > 5 * inv.SR
+    assert inv.print_report({"DC offset 1% of peak": {}}, {}, out=sys.stderr) == 1
