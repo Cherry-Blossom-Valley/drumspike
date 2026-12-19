@@ -50,6 +50,11 @@ removed. The reach has to come from the stroke, not from a fixed multiple of the
    reaches 40 ms (`REACH_BACK_S`) instead of 10 ms. The floor is read from the 60 ms that end 40 ms before the answer, so the
    stroke itself does not set it. The walk stops at the midpoint to the previous hit. A walk that finds no end within the
    reach (a busy context), or a stroke under the silence limit, leaves the first answer.
+   The walk also stops at a separate earlier event (verify finding 1): going back, the 5 ms envelope falls and then rises
+   by more than 3 dB; the dip between is the end of the walk. A weak event 12, 18 or 24 ms ahead of the hit is not crossed,
+   and one long loud stroke is still walked to its start (tests in `crates/core/src/refine/tests.rs`).
+   Version 12 removes the track baseline first (offset and hum, as version 11 does), per hit and per track, so it contains
+   version 11 (verify finding 3). Version 11 alone stays reachable.
 3. Version 10 again from 10 ms (`BACK_S`) before that foot. The earlier of the two answers stands.
 
 A neighbouring hit between the coarse time and the second start would change from previous to next, so the first answer
@@ -75,8 +80,8 @@ Generated kick strokes, share of the 40 window hits moved by 1 sample or more:
 | coarse time +10 ms | 100.0 | 0.0 |
 | every other line | the version 10 value | the same value |
 
-The track lines (offset and hum on every sample) and the delay lines are the version 10 lines too: this rule does not
-address them. "Rule 10 vs this rule, unchanged audio" is 0.0 % on 81 hits through the full analysis. The bounds are the
+The track lines (offset and hum on every sample) now hold the version 11 level: generated kicks, offset 0.0 % and hum 1.2 %
+moved (rule 12 on 0533897). The delay lines are the version 10 lines. "Rule 10 vs this rule, unchanged audio" is 0.0 % on 81 hits through the full analysis. The bounds are the
 section `synthetic_rule12` of `tools/placement_invariance.bounds.json`; version 10 run against them exceeds only the line
 "coarse time +10 ms" (the fault run, `tests/test_placement_invariance.py`).
 
@@ -87,6 +92,10 @@ section `synthetic_rule12` of `tools/placement_invariance.bounds.json`; version 
 - (b) on the unchanged real excerpts, rule 12 equals rule 10 for 99.5 % of the hits or more per role (the tool line "rule 10
   vs this rule, unchanged audio" through the full analysis, without `--skip-delay`);
 - (c) before version 12 can become the default: no row worse on the hand-placed rows, identity on the reference corpus.
+
+Open (verify finding 2): on the real session the toms stay late after rule 12 (moved by 1 or more at +5 ms: kick 1.5 %,
+snare 9.7 %, tom 31.6 %). The cause is not stated: no real audio on this host, and the generated strokes have no slow tom
+attack. The coordinator's rerun on the version with finding 1 and 3 fixed comes first.
 
 A risk to watch in (b): a stroke with a long quiet lead-in noise or a bleed that the 40 ms walk crosses. The walk is bounded by
 the threshold (peak and floor) and by the midpoint to the previous hit, as version 10's is, but it reaches four times as far.
