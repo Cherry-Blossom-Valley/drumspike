@@ -557,6 +557,9 @@ pub struct RestoreResult {
     /// #693: restored tracks that took another name because a live track of another source has the name:
     /// `(creation index of the source, name of the archive, name in the project)`.
     pub renamed: Vec<(usize, String, String)>,
+    /// #797: the creation index of every restored source whose track took the role of its label (the stored role was not the user's and
+    /// the label gives another one). Its hits are found again in the next round, once.
+    pub redetect: Vec<usize>,
 }
 
 /// The service and the project of one document.
@@ -574,6 +577,9 @@ pub struct DocService {
     snaps: HashMap<usize, SourceSnapshot>,
     /// A source left the project: the tracks that are left need a round.
     dirty: bool,
+    /// #797: the sources of restored tracks that took the role of their label: the next round with their audio finds the hits again
+    /// (once; the round takes them out).
+    role_redetect: std::collections::HashSet<usize>,
     /// F6: a repointed record is in the open project but the project was not saved yet (the save failed or is due).
     save_owed: bool,
     /// #586: a record was pointed at its new file and the call that did it ended with an error (the save was busy): the
@@ -1188,6 +1194,7 @@ impl DocService {
             events: Map::new(),
             snaps: HashMap::new(),
             dirty: false,
+            role_redetect: std::collections::HashSet::new(),
             save_owed: false,
             reload_owed: false,
             failed_once: false,
@@ -1445,6 +1452,19 @@ impl DocService {
             .filter(|s| !duplicate && self.snaps.get(&s.seq).is_some_and(|old| !old.same_as(s)))
             .collect();
         let changed = self.without_role_noops(changed);
+        // #797: a restored track that took the role of its label has its hits found again in the first round that has its audio:
+        // this round (it runs even when nothing else changed). The mark is taken here, once; a source with no audio keeps it.
+        let redo: Vec<usize> = snaps
+            .iter()
+            .filter(|s| self.role_redetect.contains(&s.seq) && s.audio_problem().is_none())
+            .map(|s| s.seq)
+            .collect();
+        for seq in &redo {
+            self.role_redetect.remove(seq);
+        }
+        if !redo.is_empty() {
+            self.dirty = true; // until the round has run to its end
+        }
         if !force && new.is_empty() && changed.is_empty() && !self.dirty {
             let mut idle = JobResult::noop(self.track_names());
             idle.repair_error = repair_error;
@@ -2043,6 +2063,7 @@ impl DocService {
                 decode_counts: svc.decode_counts(),
                 dropped_copies: Vec::new(),
                 renamed: Vec::new(),
+                redetect: Vec::new(),
             });
         }
         self.restore_with(tracks, true)
@@ -2149,6 +2170,7 @@ impl DocService {
             carry_document_data(&mut doc, &document_path(&dir));
         }
         let mut dropped_copies: Vec<String> = Vec::new();
+        let mut redetect: Vec<usize> = Vec::new();
         for t in tracks {
             // the archive holds the settings of the user for this track: they come back as they were and
             // no role is guessed when the archive holds one (`DS_ARA_NAMES_FAULT=restore-guess` guesses again,
@@ -2179,6 +2201,17 @@ impl DocService {
                 let role = track["role"].as_str().unwrap_or("other").to_string();
                 let mut used = HashMap::new();
                 apply_defaults(&mut track, &role, &crate::userdefaults::current(), &mut used);
+            }
+            // #797: the role of the label (the DAW track name, else the clip name) beats a role that the user did not choose: the same path
+            // as a rename of the DAW track (`apply_label_role`: role, `role_source` "guess", `role_match`, the note and the colour when they
+            // were the defaults). A role of the user and a label with no role change nothing. It is made once, here: a second restore of
+            // the saved project finds the role equal. (`DS_ARA_RESTORE_FAULT=no-restore-role`: the way before.)
+            if switch("DS_ARA_RESTORE_FAULT").as_deref() != Some("no-restore-role") {
+                if let Some(obj) = track.as_object_mut() {
+                    if apply_label_role(obj, &t.snapshot) {
+                        redetect.push(t.snapshot.seq);
+                    }
+                }
             }
             // #569: a restored track whose stored settings hold a role but no colour gets the colour of that role
             if !track["color"].as_str().is_some_and(|c| !c.is_empty()) {
@@ -2233,12 +2266,14 @@ impl DocService {
         }
         self.events = events.clone();
         self.dirty = false;
+        self.role_redetect.extend(redetect.iter().copied());
         Ok(RestoreResult {
             events,
             project_tracks: self.track_names(),
             decode_counts: svc.decode_counts(),
             dropped_copies,
             renamed,
+            redetect,
         })
     }
 
@@ -4150,6 +4185,124 @@ pub(crate) mod tests {
         );
         again.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #797: a track of an archive (stored with `role`, `role_source`, `note`), restored with the live snapshot that has the label `label`.
+    /// Returns the open document and the record of the track after the restore, and the result.
+    fn restore_with_label(
+        tag: &str,
+        stored: (&str, Option<&str>, i64),
+        label: Option<&str>,
+    ) -> (DocService, SourceSnapshot, Value, RestoreResult) {
+        let cache = scratch(tag);
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let mut snap = snapshot_of(&cache, &id, 0, "0123456789abcdef0123456789abcdef");
+        let first = doc.analyse(std::slice::from_ref(&snap), false).unwrap();
+        let name = doc.tracks[0].0.clone();
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let mut held = settings_of(&svc, &sid, std::slice::from_ref(&name)).unwrap()[name.as_str()]
+            .as_object()
+            .unwrap()
+            .clone();
+        held.insert("role".into(), json!(stored.0));
+        match stored.1 {
+            Some(src) => held.insert("role_source".into(), json!(src)),
+            None => held.remove("role_source"),
+        };
+        held.insert("note".into(), json!(stored.2));
+        doc.shutdown();
+        let mut again = DocService::new(cache, id);
+        snap.label = label.map(str::to_string);
+        let result = again
+            .restore(&[RestoredTrack {
+                snapshot: snap.clone(),
+                track: name.clone(),
+                events: first.events[name.as_str()].clone(),
+                settings: held,
+            }])
+            .unwrap();
+        let (svc2, sid2) = (again.svc.clone().unwrap(), again.sid.clone().unwrap());
+        let rec = svc2.tracks_get(&sid2).unwrap()["tracks"][name.as_str()].clone();
+        (again, snap, rec, result)
+    }
+
+    #[test]
+    fn a_restored_track_takes_the_role_of_its_label_and_the_next_round_finds_its_hits_again_once() {
+        // rule 1 and 3 of #797: the archive holds tom (from the audio), the DAW now says "Kick In"
+        let (mut doc, snap, rec, result) =
+            restore_with_label("restore-role", ("tom", Some("audio"), 48), Some("Kick In"));
+        assert_eq!(rec["role"], "kick");
+        assert_eq!(rec["role_source"], "guess");
+        assert_eq!(rec["role_match"], "kick");
+        assert_eq!(rec["note"], 36, "the note was the default note of tom: it follows");
+        assert_eq!(rec["color"], role_color("kick"));
+        assert_eq!(result.redetect, [0], "the restore names the source whose role changed");
+        assert!(
+            doc.analyse(std::slice::from_ref(&snap), false).unwrap().ran,
+            "one round finds the hits again"
+        );
+        // rule 4: no loop
+        assert!(!doc.analyse(std::slice::from_ref(&snap), false).unwrap().ran);
+        doc.shutdown();
+    }
+
+    #[test]
+    fn a_role_the_user_chose_and_a_hand_set_note_stay_after_a_restore() {
+        // rule 2
+        let (mut doc, snap, rec, result) =
+            restore_with_label("restore-role-user", ("tom", Some("user"), 48), Some("Kick In"));
+        assert_eq!(
+            (rec["role"].as_str(), rec["role_source"].as_str()),
+            (Some("tom"), Some("user"))
+        );
+        assert!(result.redetect.is_empty());
+        assert!(
+            !doc.analyse(std::slice::from_ref(&snap), false).unwrap().ran,
+            "no round for a role the user chose"
+        );
+        doc.shutdown();
+        let (mut doc, _snap, rec, result) =
+            restore_with_label("restore-role-note", ("tom", Some("audio"), 77), Some("Kick In"));
+        assert_eq!(
+            (rec["role"].as_str(), rec["note"].as_i64()),
+            (Some("kick"), Some(77)),
+            "a note that is no default stays"
+        );
+        assert_eq!(result.redetect, [0]);
+        doc.shutdown();
+    }
+
+    #[test]
+    fn a_role_with_no_source_follows_the_label_and_a_label_without_a_role_changes_nothing() {
+        // the older build stored role "other" with no source
+        let (mut doc, _s, rec, result) =
+            restore_with_label("restore-role-none", ("other", None, 36), Some("Snare Top"));
+        assert_eq!(
+            (rec["role"].as_str(), rec["role_source"].as_str()),
+            (Some("snare"), Some("guess"))
+        );
+        assert_eq!(result.redetect, [0]);
+        doc.shutdown();
+        // rule 5: "Drums" gives no role; no label gives none either
+        for (tag, label) in [("restore-role-drums", Some("Drums")), ("restore-role-nolabel", None)] {
+            let (mut doc, snap, rec, result) = restore_with_label(tag, ("tom", Some("audio"), 48), label);
+            assert_eq!(rec["role"], "tom", "{tag}");
+            assert!(result.redetect.is_empty(), "{tag}");
+            assert!(!doc.analyse(std::slice::from_ref(&snap), false).unwrap().ran, "{tag}");
+            doc.shutdown();
+        }
+    }
+
+    #[test]
+    fn the_same_label_after_a_restore_changes_nothing_the_second_time() {
+        // rule 4: the saved session holds kick/guess, the label says "Kick In": nothing to do
+        let (mut doc, snap, rec, result) =
+            restore_with_label("restore-role-again", ("kick", Some("guess"), 36), Some("Kick In"));
+        assert_eq!(rec["role"], "kick");
+        assert!(result.redetect.is_empty());
+        assert!(!doc.analyse(std::slice::from_ref(&snap), false).unwrap().ran);
+        doc.shutdown();
     }
 
     #[test]

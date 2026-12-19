@@ -483,14 +483,14 @@
   async function namesRun() {
     function sleepMs(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     var mode = T.arg || "";   // roles: the roles of the tracks follow the DAW names; roles-hand: the user sets the role of the first track first
-    if (mode.indexOf("order") === 0) {   // #795: wait until the page holds the three tracks (a restore with no analysis brings them from the archive)
+    if (mode.indexOf("order") === 0 || mode.indexOf("restore-role") === 0) {   // #795, #797: wait until the page holds the three tracks (a restore with no analysis brings them from the archive)
       var tw = performance.now();
       while (performance.now() - tw < 20000 && !(S.order.length >= 3)) await sleepMs(100);
       await sleepMs(300);
     }
     var first = await namesSnap();
     var auto = first.roles;
-    if (mode === "roles-hand" || mode === "roles-clip-hand") {
+    if (mode === "roles-hand" || mode === "roles-clip-hand" || mode === "restore-role-src") {   // restore-role-src (#797): the user sets the role of the first track, the run stores the archive
       await window.__TAURI__.core.invoke("track_set_role", { sid: S.sid, name: first.order[0], role: "cymbal" });
       first = await namesSnap();
     }
@@ -503,13 +503,17 @@
     first.roles_auto = auto;
     var base = reloads, t0 = performance.now();
     post(Object.assign({ kind: "names", reloads: reloads }, first));
-    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table" || T.arg === "clip" || T.arg === "order-restore") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
+    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table" || T.arg === "clip" || T.arg === "order-restore" || T.arg === "restore-role-src" || T.arg === "restore-role") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
     while (reloads === base && performance.now() - t0 < limit) await sleepMs(100);
     var reloaded = reloads > base;
     if (mode.indexOf("roles") === 0) {   // a new role is a new round: its end is a second reload
       var t1 = performance.now();
       while (reloads < base + 2 && performance.now() - t1 < 12000) await sleepMs(100);
       await sleepMs(1000);
+    }
+    if (mode === "restore-role") {   // #797: the round that finds the hits again ends with a reload; wait until no reload came for 4 s (at most 25 s)
+      var t2 = performance.now(), last = reloads, quiet = performance.now();
+      while (performance.now() - t2 < 25000 && performance.now() - quiet < 4000) { await sleepMs(100); if (reloads !== last) { last = reloads; quiet = performance.now(); } }
     }
     await sleepMs(800);   // the rename and the move are two calls of the host: the last state
     var after = await namesSnap();

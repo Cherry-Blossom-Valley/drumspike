@@ -753,6 +753,9 @@ struct DocShared {
     /// refusal and when the project failed to open (P2). Two restores that overlap count
     /// twice, so the apply of the first one does not release the window of the second.
     restore_pending: AtomicUsize,
+    /// #797: a restored track took the role of its label and its hits are not found again yet: the next round with its audio does it (a
+    /// source whose audio is read later asks for that round when its repair ends).
+    role_owed: AtomicBool,
     /// #568 B1: what the service held when a field of the restore was refused, in the shape of
     /// a read. The record and the round keep the copy of such a field while a read still
     /// answers the value of the refusal — no change of the user, the refusal left the service
@@ -1042,6 +1045,7 @@ impl DocShared {
             row_heights: Mutex::new(serde_json::Map::new()),
             tempo_map: Mutex::new(None),
             restore_pending: AtomicUsize::new(0),
+            role_owed: AtomicBool::new(false),
             doc_refused: Mutex::new(DocRefused::default()),
             kept_seq: Mutex::new(HashMap::new()),
             round_regions: Mutex::new(HashMap::new()),
@@ -3267,6 +3271,10 @@ impl Session {
                     doc: s.doc.clone(),
                     tries: 0,
                 });
+                // #797: the audio of a track that took the role of its label is here now: the round that finds its hits again
+                if s.doc.role_owed.load(Ordering::SeqCst) {
+                    let _ = send(session(), Msg::Touch(s.doc.clone()));
+                }
                 Repair::Done
             }
             // no row (the restore has not reached the service, no such track, no file) or a track that is not ok
@@ -3831,6 +3839,9 @@ impl Session {
         }
         doc.region_gen.fetch_add(1, Ordering::SeqCst);
         doc.wake_prep();
+        if !result.partial() {
+            doc.role_owed.store(false, Ordering::SeqCst); // #797: the round had every audio: the hits are found again
+        }
         if let Ok(mut rr) = doc.round_regions.lock() {
             // the regions of the snapshots the notes were made with (R6), not of the live ones
             for (seq, r) in &result.regions {
@@ -4664,6 +4675,13 @@ impl Session {
                     }
                 }
                 doc.page.mark_lists_changed(&result.project_tracks); // #692 (path 3)
+                if !result.redetect.is_empty() {
+                    // #797: a track took the role of its label. The settings of the document (the archive) hold it now, and one round
+                    // finds the hits of the track again (a role that is the same after a second restore asks for none)
+                    doc.role_owed.store(true, Ordering::SeqCst);
+                    doc.refresh_settings();
+                    let _ = send(session(), Msg::Touch(doc.clone()));
+                }
                 let mut row = json!({
                     "event": "doc_restored",
                     "doc": id,

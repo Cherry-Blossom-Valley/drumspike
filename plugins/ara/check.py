@@ -89,6 +89,10 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   editor-order  #795: three sources on DAW tracks with the places 2, 0, 1: the page lists the tracks 0, 1, 2 (new tracks, and a restore of the archive in the order
                  of the sources); the host then gives the DAW tracks the places 1, 2, 0 and the page follows with no analysis round (fault: the page keeps the order
                  of the document)
+  editor-restore-role  #797: an archive saved by a build that does not read the clip names (role from the audio) is restored by a build that does: the track whose clip is
+                 "Kick In" becomes kick (role_source guess, the hint of a guessed role, its default note), a role the user chose stays, a track whose label
+                 gives no role stays; the hits are found again in one round, and a second restore of the saved session changes no role and starts no round
+                 (fault: the restore does not look at the label)
   editor-page-analyze  #771: a run started from the page with its real buttons (Analyze, Re-analyze in the modal) on a restored project with hits: the status text
                  leaves "Analysis queued..." at the end of the run, Compare lights (dim before), the report has page_job_ended (faults: the page never hears
                  that its job is over; the end of the job sets no detected copy; the page is not told of the first detected copy)
@@ -9079,6 +9083,98 @@ def stage_editor_order_fault() -> bool:
     return pass_fail("editor-order-fault-norun", all(not g for g, _ev in none.values()), "a run with no report fails every part") and ok
 
 
+# ---- #797: a restored track takes the role of its label when the user did not choose the role
+
+# Run 1 saves the archive under `DS_ARA_NAMES_FAULT=no-clip` (the clip names are not read, so the role of a track comes from its audio: kick, snare, tom) and the user
+# sets the role of the first track by hand (cymbal). The DAW names all three tracks "Drums"; the clips are "Snare Top", "Kick In" and "take 4". Run 2 restores that archive
+# by a build with no fault: the first track keeps cymbal (the user's), the second becomes kick (its clip says so), the third keeps tom (its clip says nothing). Run 3 restores
+# the archive that run 2 stored: nothing changes and no round starts.
+RR_HEX = ROLE_HEX[:3]
+RR_SEQS = ["Drums", "Drums", "Drums"]
+RR_REGIONS = ["Snare Top", "Kick In", "take 4"]
+RR_STORED = [("cymbal", "user"), ("snare", "audio"), ("tom", "audio")]
+RR_WANT = [("cymbal", "user", None), ("kick", "guess", 36), ("tom", "audio", 48)]   # role, role_source, note after the restore (None: any note)
+
+
+def rr_same(got: list, want: list) -> bool:
+    return len(got) == len(want) and all(g[:2] == w[:2] and (w[2] is None or g[2] == w[2]) for g, w in zip(got, want))
+
+
+def restore_role_run(label: str, env: dict | None = None, restore: Path | None = None) -> dict:
+    keys = [safe_name(stem_of(h)) for h in RR_HEX]
+    files = [str(FIXTURES / f) for f in FILES[:3]]
+    archive = OUT / f"{label}.ara"
+    if archive.exists():
+        archive.unlink()
+    args = ["--names", *RR_HEX, "--seq-names", *RR_SEQS, "--region-names", *RR_REGIONS, "--archive", str(archive)]
+    if restore is None:
+        args += ["--arg", "restore-role-src"]
+    elif restore.exists():
+        args += ["--restore-archive", str(restore), "--restore-first", "--read-after-restore", "--arg", "restore-role"]
+    else:
+        return {"rc": 2, "rows": [], "keys": keys, "archive": archive}
+    rc, _summary, rows = run_phase(label, "names", CLAP, env, args, files=files)
+    return {"rc": rc, "rows": rows, "keys": keys, "archive": archive}
+
+
+def restore_role_view(run: dict) -> tuple[list, list]:
+    """(first report, last report) of a run: the roles of the tracks in the order of the keys."""
+    first = (page_reports(run["rows"], "names") or [{}])[0]
+    after = (page_reports(run["rows"], "names-after") or [{}])[0]
+    return got_roles(first, run["keys"]), got_roles(after, run["keys"])
+
+
+def restore_role_parts(src: dict, run: dict, again: dict) -> dict:
+    triple = lambda lst: [(r.get("role"), r.get("role_source"), r.get("note")) for r in lst]  # noqa: E731
+    s_first, _s_after = restore_role_view(src)
+    b_first, b_after = restore_role_view(run)
+    c_first, c_after = restore_role_view(again)
+    rounds = lambda r: [x for x in r["rows"] if x.get("event") == "round_start"]  # noqa: E731
+    parts: dict = {}
+    parts["editor-restore-role-stored"] = (
+        src["rc"] == 0 and [(r.get("role"), r.get("role_source")) for r in s_first] == RR_STORED and src["archive"].exists(),
+        f"the run that saves (the clip names are not read) gave (role, role_source) {[(r.get('role'), r.get('role_source')) for r in s_first]} (want {RR_STORED}: the role of the "
+        f"audio, the first set by hand); archive {src['archive'].exists()}")
+    hint = b_first[1].get("hint") if len(b_first) == 3 else None
+    parts["editor-restore-role-kick"] = (
+        run["rc"] == 0 and len(b_first) == 3 and rr_same(triple(b_first)[1:2], RR_WANT[1:2]) and b_first[1].get("role_match") == "kick" and hint == CLIP_HINT,
+        f"the restore (clip 'Kick In' on the second track) gave {triple(b_first)[1:2]} with role_match {b_first[1].get('role_match') if len(b_first) == 3 else None} and the hint {hint!r} "
+        f"(want {RR_WANT[1]}, role_match 'kick', hint {CLIP_HINT!r})")
+    parts["editor-restore-role-stays"] = (
+        len(b_first) == 3 and rr_same(triple(b_first)[0:3:2], RR_WANT[0:3:2]) and rr_same(triple(b_after)[0:3:2], RR_WANT[0:3:2]),
+        f"the role the user chose and the role of a track whose clip says nothing: after the restore {triple(b_first)[0:3:2]}, after its round {triple(b_after)[0:3:2]} (want {RR_WANT[0]} and {RR_WANT[2]})")
+    parts["editor-restore-role-round"] = (
+        len(rounds(run)) >= 1 and rr_same(triple(b_after), RR_WANT),
+        f"{len(rounds(run))} round(s) after the restore (want 1 or more: the hits of the track are found again); the roles after them are {triple(b_after)} (want {RR_WANT})")
+    parts["editor-restore-role-twice"] = (
+        again["rc"] == 0 and len(c_first) == 3 and rr_same(triple(c_first), RR_WANT) and rr_same(triple(c_after), RR_WANT) and len(rounds(again)) == 0,
+        f"the archive that the restore stored restored again (rc={again['rc']}): the roles are {triple(c_first)}, after a wait {triple(c_after)} (want {RR_WANT}), {len(rounds(again))} round(s) (want 0)")
+    return parts
+
+
+def restore_role_all(label: str, env: dict | None = None) -> dict:
+    src = restore_role_run(f"{label}-src", {"DS_ARA_NAMES_FAULT": "no-clip"})
+    run = restore_role_run(label, env, restore=src["archive"])
+    again = restore_role_run(f"{label}-again", env, restore=run["archive"])
+    return restore_role_parts(src, run, again)
+
+
+def stage_editor_restore_role() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-restore-role", False, "no host")
+    return print_parts("", restore_role_all("editor-restore-role"))
+
+
+def stage_editor_restore_role_fault() -> bool:
+    """The restore does not look at the label (`no-restore-role`): the second track keeps the role of its audio and no round finds its hits again."""
+    parts = restore_role_all("editor-restore-role-fault", {"DS_ARA_RESTORE_FAULT": "no-restore-role"})
+    ok = fault_part("editor-restore-role-fault-kick", parts, "editor-restore-role-kick", "the restore does not look at the label")
+    ok = fault_part("editor-restore-role-fault-round", parts, "editor-restore-role-round", "the restore does not look at the label: no round, the role stays") and ok
+    empty = {"rc": 2, "rows": [], "keys": [safe_name(stem_of(h)) for h in RR_HEX], "archive": OUT / "none.ara"}
+    none = restore_role_parts(empty, empty, empty)
+    return pass_fail("editor-restore-role-fault-norun", all(not g for g, _ev in none.values()), "a run with no report fails every part") and ok
+
+
 # ---- M1b10 N10: a restore of the archive puts back what the user set
 
 def restore_settings_parts(first_run: dict, run: dict, archive: Path, keys: list) -> dict:
@@ -12557,6 +12653,8 @@ STAGES = {
     "editor-clip-name-fault": stage_editor_clip_name_fault,
     "editor-order": stage_editor_order,
     "editor-order-fault": stage_editor_order_fault,
+    "editor-restore-role": stage_editor_restore_role,
+    "editor-restore-role-fault": stage_editor_restore_role_fault,
     "restore-settings": stage_restore_settings,
     "restore-settings-fault": stage_restore_settings_fault,
     "editor-roles-fault": stage_editor_roles_fault,
@@ -12617,7 +12715,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
