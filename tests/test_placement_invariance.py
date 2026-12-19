@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import placement_invariance as inv  # noqa: E402
+from core_tools import PARITY, SERVICE_TOOL, require  # noqa: E402
 
 SR = 48000
 
@@ -89,6 +90,10 @@ def test_shares_count_half_sample_up_and_the_delay_line_counts_exact_moves():
     roles = np.array(["kick"] * 4)
     s = inv.shares(d, roles)
     assert (s["kick"]["moved1"], s["kick"]["moved2"], s["kick"]["moved5"]) == (75.0, 50.0, 25.0)
+    # early and late apart (#785): the sign of the move decides the side
+    s = inv.shares(np.array([-0.4, -1.6, 0.6, 4.6]), roles)
+    assert (s["kick"]["early1"], s["kick"]["early2"], s["kick"]["early5"]) == (25.0, 25.0, 0.0)
+    assert (s["kick"]["late1"], s["kick"]["late2"], s["kick"]["late5"]) == (50.0, 25.0, 25.0)
 
     # the delay line: a shift-invariant analyzer puts every hit exactly `delay` later
     def analyzer(records):
@@ -252,5 +257,72 @@ def test_the_synthetic_corpus_gives_hits_on_every_line_and_a_line_with_0_hits_fa
     base, lines = inv.window_records(hs, rng)
     assert len(base) == 12 and {"coarse time -3 ms", "coarse time +3 ms"} <= set(lines)
     ex = inv.synthetic_excerpts(5.0, 7)
-    assert len(ex) == 1 and len(ex[0]["x"]) > 5 * inv.SR
+    assert len(ex) == 3 and all(len(e["x"]) > 5 * inv.SR for e in ex)  # three tracks: the track lines need hits to count
     assert inv.print_report({"DC offset 1% of peak": {}}, {}, out=sys.stderr) == 1
+
+
+# ---- #785: rule version 11 removes the local baseline; its bounds are its own section
+
+SYN11 = BOUNDS["synthetic_rule11"]
+
+
+def test_each_rule_has_its_own_bounds_section_and_the_tool_prints_the_rule():
+    assert inv.synthetic_section(10) == "synthetic" and inv.synthetic_section(11) == "synthetic_rule11"
+    # no line is allowed to be worse than under version 10, and the two named lines are lower
+    for line, by_role in SYN["window"].items():
+        if line in inv.BASELINE_LINES:  # a track property from rule 11 on: the track lines carry them
+            assert line not in SYN11["window"]
+            continue
+        for role, b in by_role.items():
+            for key, v in b.items():
+                assert SYN11["window"][line][role][key] <= v, (line, key)
+    for line in (inv.TRACK_DC, inv.TRACK_HUM):
+        assert SYN11["track"][line]["kick"]["moved1"] < 5.0, line  # the target of #785
+        assert SYN11["track"][line]["kick"]["moved1"] < SYN["track"][line]["kick"]["moved1"] / 10, line
+    assert all(v == 0.0 for v in SYN11["track"][inv.SAME_AUDIO]["kick"].values())
+    assert SYN11["delay"] == SYN["delay"]
+
+
+def synthetic_window(rule, tool, tmp_path):
+    hs, rng = inv.synthetic_hits(40, 7)
+    skip = inv.BASELINE_LINES if rule > inv.RULE else ()
+    return inv.measure_window_lines(hs, lambda recs: inv.place_with_parity(recs, tool, tmp_path, rule), rng, skip)["lines"]
+
+
+def synthetic_track(rule, tmp_path):
+    """The track lines of the synthetic corpus: the full track analysis of `rule`, three 20 s kick tracks."""
+    tool = require(SERVICE_TOOL)
+    ex = inv.synthetic_excerpts(20.0, 7)
+    analyze = lambda recs: inv.analyze_with_service_tool(recs, tool, tmp_path, rule)  # noqa: E731
+    v10 = (lambda recs: inv.analyze_with_service_tool(recs, tool, tmp_path, inv.RULE)) if rule != inv.RULE else None
+    return inv.measure_track_lines(ex, analyze, v10)
+
+
+def test_rule_11_meets_the_baseline_bounds_and_the_removal_switched_off_exceeds_them(tmp_path):
+    """The fault of #785: version 10 is the rule without the baseline removal; run against the version 11 bounds it
+    exceeds the track offset and the track hum line, and only those."""
+    tool = require(PARITY)
+    track11 = synthetic_track(11, tmp_path)
+    assert set(track11) == {inv.TRACK_DC, inv.TRACK_HUM, inv.SAME_AUDIO}
+    assert inv.over_bounds(synthetic_window(11, tool, tmp_path), {}, SYN11, track11) == []
+    over = inv.over_bounds(synthetic_window(10, tool, tmp_path), {}, SYN11, synthetic_track(10, tmp_path))
+    assert {line for line, _, _, _ in over} == {f"{inv.TRACK_DC} kick", f"{inv.TRACK_HUM} kick"}
+
+
+def test_the_track_lines_add_the_offset_and_the_hum_to_every_sample_of_the_stem():
+    x = np.zeros(SR, dtype=np.float32)
+    x[1000] = 0.5
+    ch = inv.track_changes(x, SR)
+    assert np.allclose(ch[inv.TRACK_DC][5000:5010], 0.005, atol=1e-7)
+    hum = ch[inv.TRACK_HUM]
+    assert abs(float(np.abs(hum[2000:]).max()) - 0.01) < 1e-4  # 2 % of the stem's peak 0.5, on every sample
+    # a move is the nearest hit of the changed run minus the base hit, away from the stem's ends; a lost hit is no move
+    assert inv.matched_deltas(np.array([30000.0, 40000.0, 50.0]), np.array([30002.0, 90000.0]), SR, 5 * SR) == [2.0]
+
+
+def test_a_stroke_with_no_baseline_is_placed_the_same_by_versions_10_and_11(tmp_path):
+    """The baseline of a line of zeros is 0: version 11 must not move a clean stroke by one sample."""
+    tool = require(PARITY)
+    hs, _ = inv.synthetic_hits(40, 7)
+    recs = [(h["x"], SR, h["at"] / SR) for h in hs]
+    assert (inv.place_with_parity(recs, tool, tmp_path, 10) == inv.place_with_parity(recs, tool, tmp_path, 11)).all()

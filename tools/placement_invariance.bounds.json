@@ -27,12 +27,49 @@
   },
   "synthetic": {
     "_comment": "#778: the BASELINE of the synthetic corpus (tests/helpers.py kick strokes, `--synthetic --per 40 --seed 7`, rule version 10, 40 window hits, one 20 s delay track with 42 hits), not a target. Ceilings are the printed share plus 0.1 (a share of 0 stays 0); 'exact' floors are the printed 100.0. Generated kick strokes only: the numbers of real stems (snare, tom) are in the sections above. The 37 and 173 sample delays are the odd counts. The early/late shares (moved by 1, 2, 5 or more samples, each side apart) are all 0.0 here and are bounded at 0.0.",
+    "track": {
+      "track DC offset 1% of peak": {"kick": {"moved1": 53.2, "moved2": 34.7, "moved5": 3.8}},
+      "track 50 Hz hum 2% of peak": {"kick": {"moved1": 65.5, "moved2": 54.4, "moved5": 26.0}}
+    },
     "window": {
       "gain -12 dB": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
       "gain +6 dB": {"kick": {"moved1": 7.6, "moved2": 2.6, "moved5": 0.0}},
       "polarity flip": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
       "DC offset 1% of peak": {"kick": {"moved1": 60.1, "moved2": 17.6, "moved5": 2.6}},
       "50 Hz hum 2% of peak": {"kick": {"moved1": 77.6, "moved2": 27.6, "moved5": 5.1}},
+      "white noise 50 dB under peak": {"kick": {"moved1": 32.6, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time -3 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time -1 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time +1 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time +3 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "96 kHz resample": {"kick": {"moved1": 37.6, "moved2": 10.1, "moved5": 0.0}}
+    },
+    "delay": {
+      "delay 1 sample": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 2 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 3 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 4 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 5 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 6 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 7 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 37 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 100 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 173 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 240 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 331 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}}
+    }
+  },
+  "synthetic_rule11": {
+    "_comment": "#785: rule version 11 (the baseline of the TRACK removed before the rule reads levels), the same corpus and command as 'synthetic' with `--rule 11` (the tool picks this section by the rule). The baseline is a property of the track, so the offset and the hum are the 'track' lines: an offset of 1 % and a 50 Hz hum of 2 % of the stem's peak on EVERY sample, through the full track analysis (3 synthetic kick tracks of 20 s, 81 hits). They are measured 0.0 and 1.2 % moved by 1 sample or more, against 53.1 and 65.4 % under version 10 ('synthetic' > 'track'). The per-excerpt window lines of the offset and the hum are not run for rule 11. 'rule 10 vs this rule, unchanged audio' is 0: a track without an offset and a hum is placed as version 10 places it. Every other line keeps the version 10 bound, so no line may be worse. Ceilings are the printed share plus 0.1 (a share of 0 stays 0); 'exact' floors are 100.0. Version 10 run against these bounds exceeds them on the track offset and hum lines (the planted fault).",
+    "track": {
+      "track DC offset 1% of peak": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0, "early1": 0.0, "late1": 0.0}},
+      "track 50 Hz hum 2% of peak": {"kick": {"moved1": 1.3, "moved2": 1.3, "moved5": 0.0, "early1": 1.3, "late1": 0.0}},
+      "rule 10 vs this rule, unchanged audio": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0, "early1": 0.0, "late1": 0.0}}
+    },
+    "window": {
+      "gain -12 dB": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "gain +6 dB": {"kick": {"moved1": 7.6, "moved2": 2.6, "moved5": 0.0}},
+      "polarity flip": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
       "white noise 50 dB under peak": {"kick": {"moved1": 32.6, "moved2": 0.0, "moved5": 0.0}},
       "coarse time -3 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
       "coarse time -1 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},

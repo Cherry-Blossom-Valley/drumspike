@@ -479,7 +479,9 @@ fn the_rule_of_an_analysis_and_of_a_repick() {
     assert_eq!(parse_rule("9"), Some(RefineRule::Departure));
     assert_eq!(parse_rule("symmetric"), Some(RefineRule::Symmetric));
     assert_eq!(parse_rule("10"), Some(RefineRule::Symmetric));
-    assert_eq!(parse_rule("11"), None);
+    assert_eq!(parse_rule("baseline"), Some(RefineRule::Baseline));
+    assert_eq!(parse_rule("11"), Some(RefineRule::Baseline));
+    assert_eq!(parse_rule("12"), None);
     assert_eq!(parse_rule(""), None);
     let free = ServiceConfig::default();
     let pinned = ServiceConfig {
