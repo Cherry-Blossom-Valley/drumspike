@@ -2,7 +2,7 @@
 //! points for one hit and for a whole track.
 
 use super::Refined;
-use super::backward::refine_backward;
+use super::backward::{refine_backward, refine_backward_on};
 use super::baseline::{refine_baseline, track_baseline_removed};
 use super::edge::EdgeTail;
 use super::reach::{ReachStep, refine_reach};
@@ -288,6 +288,16 @@ pub(crate) fn refine_hits(
         let corrected = track_baseline_removed(x, sr);
         let xr = corrected.as_deref().unwrap_or(x);
         return refine_hits(xr, sr, coarse, win, RefineRule::Symmetric, peak_db, parallel);
+    }
+    // version 12 (#789) contains version 11: the same baseline, then the reach on the corrected copy
+    if rule == RefineRule::Backward {
+        let corrected = track_baseline_removed(x, sr);
+        let xr = corrected.as_deref().unwrap_or(x);
+        let one = |i: usize, t: f64| refine_backward_on(xr, t, sr, &neighbours(coarse, i), win, peak_db);
+        if !parallel {
+            return coarse.iter().enumerate().map(|(i, &t)| one(i, t)).collect();
+        }
+        return coarse.par_iter().enumerate().map(|(i, &t)| one(i, t)).collect();
     }
     if !parallel {
         return coarse

@@ -2116,6 +2116,82 @@ fn version_12_keeps_a_neighbour_on_its_side() {
     assert!(b <= a);
 }
 
+/// #789: a stroke from `strokes_785` with a weaker event `before_ms` ahead of the stroke, `event_db` under its peak, on a
+/// bed `bed_db` under the peak between them (the dip). The event is a short decaying burst.
+fn with_earlier_event(x: &[f32], peak: f64, before_ms: f64, event_db: f64, bed_db: f64) -> Vec<f32> {
+    let sr = f64::from(SR);
+    let on = (0.5 * sr) as usize;
+    let at = on - (before_ms / 1000.0 * sr) as usize;
+    let mut y = x.to_vec();
+    // the burst's own peak (a decaying 200 Hz sine, tau 2 ms, reaches 0.58 of its scale) stands at `event_db`
+    let ev = peak * 10f64.powf(event_db / 20.0) / 0.58;
+    let bed = peak * 10f64.powf(bed_db / 20.0);
+    for k in 0..(0.012 * sr) as usize {
+        let t = k as f64 / sr;
+        y[at + k] += (ev * (-t / 0.002).exp() * (2.0 * std::f64::consts::PI * 200.0 * t).sin()) as f32;
+    }
+    for i in (at + (0.006 * sr) as usize)..on {
+        let t = i as f64 / sr;
+        y[i] += (bed * (2.0 * std::f64::consts::PI * 311.0 * t).sin()) as f32;
+    }
+    y
+}
+
+#[test]
+fn version_12_does_not_walk_into_an_earlier_event() {
+    // #789 finding 1: an event 12 to 24 ms ahead, 13 to 17 dB under the stroke, the audio between 21 to 23 dB under:
+    // the answer stays on the stroke, from an early and from a late coarse time
+    let mut checked = 0;
+    for (x, peak) in strokes_785().into_iter().filter(|(_, p)| *p > 0.4) {
+        for (ms, ev, bed) in [(12.0, -13.0, -21.0), (18.0, -15.0, -22.0), (24.0, -17.0, -23.0)] {
+            let y = with_earlier_event(&x, peak, ms, ev, bed);
+            for coarse in [0.503, 0.506] {
+                let a = refine_rule(&y, coarse, SR, &[], W, RefineRule::Symmetric).t;
+                let b = refine_rule(&y, coarse, SR, &[], W, RefineRule::Backward).t;
+                let ahead = ((a - b) * f64::from(SR)).abs();                assert!(
+                    b > 0.5 - (ms - 3.0) / 1000.0,
+                    "{ms} ms, coarse {coarse}: the answer {b} is on the earlier event"
+                );
+                assert!(b <= a, "{ms} ms, coarse {coarse}: later than version 10");
+                let _ = ahead;
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn version_12_walks_a_long_loud_stroke_to_its_start() {
+    // #789 finding 1: one long loud stroke, the coarse time 12 ms inside it: the answer is its start
+    for (x, _) in strokes_785() {
+        let at = refine_rule(&x, 0.4975, SR, &[], W, RefineRule::Backward).t;
+        let b = refine_rule(&x, 0.512, SR, &[], W, RefineRule::Backward).t;
+        assert!(((b - at) * f64::from(SR)).abs() < 1.5, "{} samples", (b - at) * f64::from(SR));
+    }
+}
+
+#[test]
+fn version_12_contains_version_11_on_a_track_with_an_offset() {
+    use crate::refine::track::refine_hits;
+    // #789 finding 3: the track's offset is removed before the reach, as in version 11 (not only the late coarse time)
+    let mut v11_moves = 0;
+    for (x, _) in strokes_785() {
+        let y: Vec<f32> = x.iter().map(|v| v + 0.01).collect();
+        for coarse in [0.4975, 0.499] {
+            let c = refine_hits(&y, SR, &[coarse], W, RefineRule::Backward, 33.0, false)[0].t;
+            let b11 = refine_hits(&y, SR, &[coarse], W, RefineRule::Baseline, 33.0, false)[0].t;
+            let clean = refine_hits(&x, SR, &[coarse], W, RefineRule::Backward, 33.0, false)[0].t;
+            // from a coarse time before the stroke version 12 is version 11 itself
+            assert_eq!(c.to_bits(), b11.to_bits(), "coarse {coarse}: version 12 is not version 11");
+            if ((refine_hits(&y, SR, &[coarse], W, RefineRule::Symmetric, 33.0, false)[0].t - clean) * f64::from(SR)).abs() >= 0.5 {
+                v11_moves += 1;
+            }
+        }
+    }
+    assert!(v11_moves > 0, "version 10 is not moved by the offset: no fault to catch");
+}
+
 #[test]
 fn version_12_is_reachable_by_number_and_is_not_the_current_rule() {
     // #789: version 10 stays the rule of a new analysis
