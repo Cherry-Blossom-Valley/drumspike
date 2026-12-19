@@ -32,3 +32,16 @@ Notes:
   fonts, and its figures are inline SVG in `site/index.html`.
 - Trademark lines (Pro Tools, Cubase, macOS) are in NOTICE section 3 and
   apply to every asset group above.
+
+## DAW plugin build dependencies
+
+The ARA plugin of `plugins/ara/` wraps its CLAP as a VST3 and as an Audio Unit (AUv2) with
+clap-wrapper. These third-party parts are fetched by `plugins/ara/check.sh deps` into
+`plugins/ara/.deps` at pinned versions (the full table is in `plugins/ara/README.md`, section
+"Licences"). The standalone app does not use them.
+
+| Part | Version | Terms | Use |
+|---|---|---|---|
+| clap-wrapper | 0.18.0 (pinned by commit) | MIT | Compiled into the wrapped VST3 and the AUv2 bundle. |
+| Apple AudioUnitSDK | 1.1.0 (pinned by commit) | Apache-2.0 | Compiled into the AUv2 bundle (the base classes of the Audio Unit). |
+| VST3 SDK | 3.8.0_build_66 | MIT | Compiled into the wrapped VST3 bundle. |
