@@ -9024,7 +9024,7 @@ def order_run(label: str, env: dict | None = None, restore: Path | None = None) 
     return {"rc": rc, "rows": rows, "keys": keys, "archive": archive, "restored": restore is not None}
 
 
-def order_parts(run: dict, rest: dict) -> dict:
+def daw_order_parts(run: dict, rest: dict) -> dict:
     keys = run["keys"]
     rows = run["rows"]
     first = (page_reports(rows, "names") or [{}])[0]
@@ -9060,7 +9060,7 @@ def order_parts(run: dict, rest: dict) -> dict:
 def order_all(label: str, env: dict | None = None) -> dict:
     run = order_run(label, env)
     rest = order_run(f"{label}-restore", env, restore=run["archive"])
-    return order_parts(run, rest)
+    return daw_order_parts(run, rest)
 
 
 def stage_editor_order() -> bool:
@@ -9079,7 +9079,7 @@ def stage_editor_order_fault() -> bool:
         ("editor-order-restore", "a restored project keeps the order of the archive"),
     ):
         ok = fault_part(f"editor-order-fault-{part.rsplit('-', 1)[1]}", parts, part, what) and ok
-    none = order_parts({"rc": 2, "rows": [], "keys": [safe_name(stem_of(h)) for h in ORDER_HEX]}, {"rc": 2, "rows": []})
+    none = daw_order_parts({"rc": 2, "rows": [], "keys": [safe_name(stem_of(h)) for h in ORDER_HEX]}, {"rc": 2, "rows": []})
     return pass_fail("editor-order-fault-norun", all(not g for g, _ev in none.values()), "a run with no report fails every part") and ok
 
 
@@ -12857,7 +12857,17 @@ def stop_busy_user(p) -> None:
             p.wait()
 
 
+def double_names() -> list[str]:
+    """The functions and classes that this file defines twice: the second one replaces the first without a word, and a stage far away
+    calls the wrong one (#795: `order_parts`; the run of the new stage alone did not show it)."""
+    import ast
+    names = [n.name for n in ast.parse(Path(__file__).read_text()).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+    return sorted({n for n in names if names.count(n) > 1})
+
+
 def main() -> int:
+    if double_names():
+        sys.exit(f"check.py defines a name twice: {', '.join(double_names())}")
     stages = sys.argv[1:] or ["all"]
     front_log()
     if stages == ["write-readme"]:
