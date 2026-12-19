@@ -2310,15 +2310,39 @@ fn the_baseline_of_a_track_is_estimated_once_for_versions_11_and_12() {
             let _ = tr.refine(&z2, t, SR, &[], W, 33.0);
         }
         assert_eq!(baseline_runs() - before, 1, "{rule:?}: prepared rule");
-        // a caller that places one hit per call (Learn This): the same audio gives the estimate of the call before
+        // #800: a bare one-hit call keeps no estimate (the cache per thread is gone); a caller that places one hit per
+        // call (Learn This) holds a TrackRule instead, see the app test of Learn This
         let mut z3 = z2.clone();
         z3.push(5e-6);
         let before = baseline_runs();
-        for &t in &coarse {
+        for &t in coarse.iter().take(3) {
             let _ = refine_rule(&z3, t, SR, &[], W, rule);
         }
-        assert_eq!(baseline_runs() - before, 1, "{rule:?}: one hit per call");
+        assert_eq!(baseline_runs() - before, 3, "{rule:?}: a bare call estimates, and keeps nothing");
     }
+}
+
+#[test]
+fn no_corrected_track_outlives_its_caller_on_8_threads() {
+    use crate::refine::corrected_track;
+    use std::sync::Arc;
+    // #800 finding 2: the process holds no corrected copy of a track once its callers are done, whatever the number of
+    // worker threads (the cache per thread kept two copies on each thread for the life of the thread)
+    let weak: Vec<std::sync::Weak<[f32]>> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..8)
+            .map(|k| {
+                s.spawn(move || {
+                    // a track of 30 strokes with its own offset: long enough to have a baseline
+                    let off = 0.0137 + 0.001 * k as f64;
+                    let y = track_785(30, move |i| off + noise_785(0.0005)(i));
+                    corrected_track(&y, SR).map(|a| Arc::downgrade(&a))
+                })
+            })
+            .collect();
+        hs.into_iter().filter_map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(weak.len(), 8, "every track has an offset, so every call made a copy");
+    assert!(weak.iter().all(|w| w.upgrade().is_none()), "a copy is still held");
 }
 
 #[test]

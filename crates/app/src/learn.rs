@@ -42,7 +42,17 @@
 //! (P4-38e: `dropped`, the times of the Learn hits the engineer deleted, before the Hitpoint shift; a Learn change
 //! does not bring them back, [`crate::learn_filter::note_dropped`]).
 
-use drumspike_core::refine::{FM_PEAK_DB, RefineWindow, refine_rule_peak, refine_sr};
+use drumspike_core::refine::{FM_PEAK_DB, RefineRule, RefineWindow, TrackRule, refine_sr};
+use std::sync::Arc;
+
+/// #800: the placement rule prepared for one decoded track (see [`Service::prepared_rule`]); it holds the decode, so
+/// the pointer that identifies the track cannot be reused by another one while the rule is kept.
+#[derive(Clone)]
+pub(crate) struct PreparedRule {
+    decoded: Arc<crate::media::Decoded>,
+    version: u32,
+    rule: Arc<TrackRule>,
+}
 use drumspike_core::similarity::Recipe;
 use serde_json::{Map, Value, json};
 
@@ -1126,11 +1136,31 @@ impl Service {
         }
         // the hits carry the Hitpoint shift; the audio does not
         let neighbours: Vec<f64> = hit_times(events)?.into_iter().map(|h| h - dt).collect();
-        let r = refine_rule_peak(&d.samples, t, d.sr, &neighbours, parsed.params.window, rule, FM_PEAK_DB);
+        // #800: one prepared rule per track, not one estimate (and one hash of the track) per hit
+        let prepared = self.prepared_rule(&d, rule);
+        let r = prepared
+            .rule
+            .refine(&d.samples, t, d.sr, &neighbours, parsed.params.window, FM_PEAK_DB);
         Ok(match r.rise {
             Some(_) => (r.t + dt, true),
             None => (t + dt, false),
         })
+    }
+
+    /// #800: the [`TrackRule`] of the decoded track `d` for `rule`: the one of the call before when it is the same
+    /// decode (the media cache hands out one `Arc` per track), else a new one that replaces it.
+    fn prepared_rule(&self, d: &Arc<crate::media::Decoded>, rule: RefineRule) -> PreparedRule {
+        let mut slot = lock(&self.inner.learn_rule);
+        if let Some(p) = slot.as_ref().filter(|p| Arc::ptr_eq(&p.decoded, d) && p.version == rule.version()) {
+            return p.clone();
+        }
+        let p = PreparedRule {
+            decoded: Arc::clone(d),
+            version: rule.version(),
+            rule: Arc::new(TrackRule::new(&d.samples, d.sr, rule)),
+        };
+        *slot = Some(p.clone());
+        p
     }
 
     /// The strongest envelope rise of the range in the audio of `name` ([`rise_example`]).
