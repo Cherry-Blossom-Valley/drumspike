@@ -378,7 +378,7 @@ const OFF: [(u32, u64, u64); 12] = [
     // version 11 is version 10 here: no track of the corpus has an offset or a hum (#785)
     (11, 0x7d83_6f80_1e25_a770, 0xb02c_5ad4_d4fa_a5ff),
     // version 12 (#789) differs from version 10 where a single hit is placed from a coarse time 11 ms after its onset
-    (12, 0x4bd1_df6a_f419_9799, 0x926a_e2d8_0ca4_72e6),
+    (12, 0x601a_9a28_afac_ea98, 0x2fe5_ebd9_56ea_f6ad),
 ];
 const OFF_MID: u64 = 0x8555_f834_1234_4faf;
 const OFF_TRACE: u64 = 0x4a00_4b51_e34f_2c4f;
@@ -396,7 +396,7 @@ const ON: [(u32, u64, u64); 12] = [
     (9, 0xd5af_964c_b503_d8a5, 0x27cb_1e14_d347_a838),
     (10, 0xdf85_45b0_38ce_3b25, 0x73b8_db35_feb7_a200),
     (11, 0xdf85_45b0_38ce_3b25, 0x73b8_db35_feb7_a200),
-    (12, 0x56a1_0c17_c024_1186, 0x3312_bc66_4197_d105),
+    (12, 0x03e4_c036_72cb_a9e1, 0xa8ff_6cec_b15d_0970),
 ];
 const ON_MID: u64 = 0xd010_6fcc_4caa_fa2a;
 const ON_TRACE: u64 = 0x63e1_48f2_a4d8_d425;

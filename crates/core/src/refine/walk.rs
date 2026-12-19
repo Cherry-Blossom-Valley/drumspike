@@ -142,7 +142,7 @@ pub(super) fn samples(s: f64, srf: f64) -> i64 {
 
 /// The 2-tap mean `|x[i] + x[i - 1]| / 2` (`x[-1]` = 0). It nulls the Nyquist ripple of a
 /// band-limited sharp start, so the walk does not read that ripple as motion.
-fn two_tap(x: &[f32], i: usize) -> f64 {
+pub(super) fn two_tap(x: &[f32], i: usize) -> f64 {
     let prev = if i > 0 { f64::from(x[i - 1]) } else { 0.0 };
     (f64::from(x[i]) + prev).abs() / 2.0
 }

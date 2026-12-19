@@ -1,4 +1,5 @@
 use super::*;
+use drumspike_core::refine::refine_rule_peak;
 
 fn ev(t: f64, v: i64) -> Value {
     json!({"t": t, "v": v})

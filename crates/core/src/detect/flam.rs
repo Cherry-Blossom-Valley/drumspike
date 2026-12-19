@@ -39,7 +39,7 @@
 pub(crate) use crate::dsp::np_percentile;
 use crate::dsp::{Biquad, FilterKind, amp_db_add};
 use crate::pyops::{py_int, py_round};
-use crate::refine::{RefineRule, RefineWindow, first_motion_mid, refine_rule};
+use crate::refine::{FM_PEAK_DB, RefineRule, RefineWindow, first_motion_mid};
 
 /// The version of the rule an analysis records (`detector.flam_rule`); 0 means no rule. Version 1 (P4-13 stage B)
 /// places the second stroke with the version 3 walk; version 2 (#445) places it with the rule of the track's
@@ -423,6 +423,9 @@ pub fn second_onsets(
         .map(|&(_, g)| 10f64.powf((g + p.margin_db) / 20.0))
         .collect();
     let mut out = Vec::new();
+    // #789: the baseline of versions 11 and 12 is a property of the track, estimated once and not for every candidate
+    // (version 1 places with the walk and never reads the rule: no estimate for it)
+    let track_rule = crate::refine::TrackRule::new(x, sr, if version <= 1 { RefineRule::Symmetric } else { rule });
     for (k, &t) in times.iter().enumerate() {
         let b0 = py_int(t * srf).div_euclid(hop);
         let mut end = (b0 + max_b).min(nb);
@@ -482,7 +485,9 @@ pub fn second_onsets(
             // up to the hold before the raw attack, so the attack itself lies past the block end
             let hi = ((c + 1 + blocks(p.hold_s).max(1)) * hop) as f64 / srf;
             let t0 = sc as f64 / srf;
-            let placed = refine_rule(x, t0, sr, &[2.0 * lo - t0], RefineWindow::DEFAULT, rule).t;
+            let placed = track_rule
+                .refine(x, t0, sr, &[2.0 * lo - t0], RefineWindow::DEFAULT, FM_PEAK_DB)
+                .t;
             if placed >= lo && placed <= hi {
                 (placed, false)
             } else {

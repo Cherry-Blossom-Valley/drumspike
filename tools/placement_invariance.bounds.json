@@ -142,6 +142,15 @@
       "coarse time +10 ms": {
         "kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}
       },
+      "tail coarse time +3 ms": {
+        "tom": {"late1": 0.0, "late2": 0.0, "late5": 0.0}
+      },
+      "tail coarse time +5 ms": {
+        "tom": {"late1": 0.0, "late2": 0.0, "late5": 0.0}
+      },
+      "tail coarse time +10 ms": {
+        "tom": {"late1": 0.0, "late2": 0.0, "late5": 0.0}
+      },
       "96 kHz resample": {
         "kick": {"moved1": 37.6, "moved2": 10.1, "moved5": 0.0}
       }

@@ -274,8 +274,11 @@ fn run_refine(job_path: &Path) -> Result<(), String> {
         Some(v) => RefineRule::from_version(v).ok_or_else(|| format!("unknown rule {v}"))?,
     };
     // version 11 (#785): the track's baseline is removed once, every hit is placed by version 10 on the result
-    let corrected = if rule == RefineRule::Baseline {
-        drumspike_core::refine::track_baseline_removed(&x, sr)
+    // version 12 (#789) contains version 11: ONE estimate per job for both; a hit of version 12 is placed with
+    // `refine_backward_on` on the corrected track
+    let on_corrected = matches!(rule, RefineRule::Baseline | RefineRule::Backward);
+    let corrected = if on_corrected {
+        drumspike_core::refine::corrected_track(&x, sr)
     } else {
         None
     };
@@ -309,7 +312,12 @@ fn run_refine(job_path: &Path) -> Result<(), String> {
             | RefineRule::Symmetric
             | RefineRule::Baseline
             | RefineRule::Backward => {
-                let r = refine_rule_peak(xr, h.t0, sr, &h.neighbors, win, rule, job.peak_db.unwrap_or(FM_PEAK_DB));
+                let peak_db = job.peak_db.unwrap_or(FM_PEAK_DB);
+                let r = if rule == RefineRule::Backward && on_corrected {
+                    drumspike_core::refine::refine_backward_on(xr, h.t0, sr, &h.neighbors, win, peak_db)
+                } else {
+                    refine_rule_peak(xr, h.t0, sr, &h.neighbors, win, rule, peak_db)
+                };
                 let step = match r.step {
                     ReachStep::Kept => "kept",
                     ReachStep::Reached => "reached",

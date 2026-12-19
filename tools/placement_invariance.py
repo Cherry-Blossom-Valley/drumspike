@@ -177,10 +177,11 @@ def shares(deltas, roles, tol=0.5):
 BASELINE_LINES = ("DC offset 1% of peak", "50 Hz hum 2% of peak")
 
 
-def measure_window_lines(hits, place, rng, skip=()):
-    """Run every change line; {"lines": {line: shares}, "base": positions}. `skip` names lines left out."""
+def measure_window_lines(hits, place, rng, skip=(), only=None):
+    """Run every change line; {"lines": {line: shares}, "base": positions}. `skip` names lines left out; `only`
+    (a list of names) keeps just those."""
     base_records, lines = window_records(hits, rng)
-    lines = {k: v for k, v in lines.items() if k not in skip}
+    lines = {k: v for k, v in lines.items() if k not in skip and (only is None or k in only)}
     base_pos = place(base_records)
     roles = np.array([h["role"] for h in hits])
     out = {}
@@ -436,6 +437,33 @@ def synthetic_hits(per, seed):
     return hits, rng
 
 
+TAIL_LINES = ("coarse time +3 ms", "coarse time +5 ms", "coarse time +10 ms")
+
+
+def synthetic_tail_hits(per, seed):
+    """Window hits whose first answer falls on the TAIL of the stroke (#789 finding 4): a slow body of 60 to 120 Hz that
+    rises over 3 to 8 ms to its peak and decays with tau 40 ms, with the ring of a hit before (a decaying 70 Hz sine,
+    tau 60 ms) 10 to 20 dB under the peak as the floor. The role is "tom". Same cut as load_hits."""
+    rng = np.random.default_rng(seed + 100)
+    hits = []
+    n = max(per, 5)
+    length = int((PRE + POST) * SR)
+    at = int(PRE * SR)
+    t = np.arange(length) / SR
+    for _ in range(n):
+        hz = float(rng.uniform(60, 120))
+        rise = float(rng.uniform(3, 8)) / 1000
+        ring = 10 ** (float(rng.uniform(-20, -10)) / 20) * 0.5
+        u = t - PRE
+        env = np.where(u < rise, np.clip(u, 0, None) / rise, np.exp(-(u - rise) / 0.04))
+        body = np.where(u >= 0, 0.5 * env * np.sin(2 * np.pi * hz * np.clip(u, 0, None)), 0.0)
+        ringing = ring * np.exp(-(u + 0.1) / 0.06) * np.sin(2 * np.pi * 70 * t)
+        hits.append({"role": "tom", "x": (body + ringing).astype(np.float32), "at": at, "sr": SR,
+                     "hz": hz, "rise_ms": rise * 1000, "ring_db": 20 * float(np.log10(ring / 0.5))})
+    print(f"synthetic tail hits {len(hits)} {{'tom': {len(hits)}}}")
+    return hits
+
+
 def synthetic_excerpts(seconds, seed, tracks=3):
     """`tracks` synthetic kick tracks of `seconds` each, with head room for the delay line."""
     h = _helpers()
@@ -482,6 +510,8 @@ def main(argv=None):
     ap.add_argument("--skip-delay", action="store_true", help="skip the full-track delay line")
     ap.add_argument("--detect-phase", action="store_true",
                     help="run the delay line's detector with the frame-phase rule of #790 (non-default)")
+    ap.add_argument("--bounds-section", help="judge this run by another section of the bounds file (the fault run: "
+                                             "--rule 10 --bounds-section synthetic_rule12 must fail)")
     ap.add_argument("--rule", type=int, default=RULE,
                     help="the rule version of every line (window lines and the delay line)")
     a = ap.parse_args(argv)
@@ -509,6 +539,9 @@ def main(argv=None):
         if skip:
             print(f"window lines {', '.join(skip)}: not run for rule {a.rule}; see the track lines")
         window = measure_window_lines(hits, place, rng, skip)["lines"]
+        if a.synthetic:  # finding 4 of #789: strokes whose first answer lies on the tail
+            tail = measure_window_lines(synthetic_tail_hits(a.per, a.seed), place, rng, only=TAIL_LINES)["lines"]
+            window.update({f"tail {k}": v for k, v in tail.items()})
         delay, track = {}, {}
         if not a.skip_delay:
             excerpts = (synthetic_excerpts(a.len, a.seed) if a.synthetic
@@ -524,7 +557,7 @@ def main(argv=None):
     if a.bounds:
         bounds = json.load(open(a.bounds))
         if a.synthetic:  # the synthetic corpus has its own section: baselines of generated strokes
-            section = synthetic_section(a.rule)
+            section = a.bounds_section or synthetic_section(a.rule)
             if section not in bounds:
                 sys.exit(f"FAIL: {a.bounds} has no section {section!r} for rule version {a.rule}")
             bounds = bounds[section]
