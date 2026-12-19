@@ -49,7 +49,7 @@ use super::cross_bleed::{CrossBleedParams, hit_level_full_band};
 use super::features::{band_centres_hz, features};
 use super::resample::{ResampleError, resample_to_44100};
 use crate::refine::{RefineWindow, refine_track};
-use crate::rules::{DeltaRule, ResearchOverrides, RuleSet};
+use crate::rules::{DeltaRule, PhaseRule, ResearchOverrides, RuleSet};
 
 pub(crate) use super::features::HOP;
 pub use super::features::{FPS, N_BANDS};
@@ -674,6 +674,112 @@ pub(crate) fn pick_peaks(
         .collect()
 }
 
+/// [`pick_peaks`] on a two-frame flux sum (#790, [`PhaseRule::Invariant`]). The onset energy of a hit
+/// splits over two frames in a way that depends on where the hit sits on the 10 ms grid; a frame passes when
+/// the flux of it and of one neighbour together exceeds the medians of the same two frames by `delta`:
+/// `odf[j] + odf[j + 1] >= med[j] + med[j + 1] + delta` for `j = i - 1` or `j = i`. `delta` keeps its
+/// scale because both sides gain the same second frame: for an unsplit hit the neighbour frame carries
+/// about its own median on both sides, so the test reduces to the one-frame test; for a split hit the sum
+/// is the whole flux, whatever the split. The frame is still picked as the maximum of the passing flux
+/// over `[i - pre_max, i + post_max]`, so the position rule and the frame of a hit stay those of
+/// [`pick_peaks`]. Every frame that passes the one-frame test passes this one, so it never loses a peak
+/// by the test (a larger passing neighbour can take the place of a smaller one, as before).
+#[must_use]
+pub(crate) fn pick_peaks_pair(
+    odf: &[f32],
+    delta: f32,
+    pre_avg: usize,
+    post_avg: usize,
+    pre_max: usize,
+    post_max: usize,
+) -> Vec<usize> {
+    let n = odf.len();
+    let med = moving_median(odf, pre_avg, post_avg);
+    let pair_ok = |j: usize| j + 1 < n && odf[j] + odf[j + 1] >= med[j] + med[j + 1] + delta;
+    let det: Vec<f32> = (0..n)
+        .map(|i| {
+            let ok = odf[i] >= med[i] + delta || pair_ok(i) || (i > 0 && pair_ok(i - 1));
+            if ok { odf[i] } else { 0.0 }
+        })
+        .collect();
+    (0..n)
+        .filter(|&i| {
+            if det[i] <= 0.0 {
+                return false;
+            }
+            let lo = i.saturating_sub(pre_max);
+            let hi = (i + post_max + 1).min(n);
+            det[lo..hi].iter().all(|&v| v <= det[i])
+        })
+        .collect()
+}
+
+/// [`flux_shape`] over the frames `i` and `i + 1` together (#790): the positive differences of both
+/// frames added before the L2 normalisation, so the split of the attack over the two does not move the shape.
+fn flux_shape_pair(spec: &[f32], i: usize, bands: &std::ops::Range<usize>) -> Vec<f32> {
+    let frames = spec.len() / N_BANDS;
+    let raw = |f: usize| -> Vec<f32> {
+        let cur = &spec[f * N_BANDS..(f + 1) * N_BANDS];
+        let zero = [0f32; N_BANDS];
+        let prev = if f == 0 {
+            &zero[..]
+        } else {
+            &spec[(f - 1) * N_BANDS..f * N_BANDS]
+        };
+        bands
+            .clone()
+            .map(|b| {
+                let m = prev[b.saturating_sub(1)]
+                    .max(prev[b])
+                    .max(prev[(b + 1).min(N_BANDS - 1)]);
+                (cur[b] - m).max(0.0)
+            })
+            .collect()
+    };
+    let mut v = raw(i);
+    if i + 1 < frames {
+        for (a, b) in v.iter_mut().zip(raw(i + 1)) {
+            *a += b;
+        }
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt() + 1e-12;
+    v.iter_mut().for_each(|x| *x /= norm);
+    v
+}
+
+/// The linear filtered magnitudes of the frames `i..=i+2` of `spec` over `bands`, summed (#790). The
+/// spectrogram holds `log10(1 + x)`, so the energy of the span is added in `x`, not in the log.
+fn span_magnitudes(spec: &[f32], i: usize, bands: &std::ops::Range<usize>) -> Vec<f32> {
+    let frames = spec.len() / N_BANDS;
+    let mut m = vec![0f32; bands.len()];
+    for f in i..(i + 3).min(frames) {
+        for (a, &v) in m.iter_mut().zip(&spec[f * N_BANDS..(f + 1) * N_BANDS][bands.clone()]) {
+            *a += 10f32.powf(v) - 1.0;
+        }
+    }
+    m
+}
+
+/// [`spectral_shape`] over the frames `i..=i+2` together (#790): the log of the summed magnitudes (the
+/// same domain as the one-frame row, so `sim_min` and the template keep their meaning), L2-normalised.
+fn spectral_shape_span(spec: &[f32], i: usize, bands: &std::ops::Range<usize>) -> Vec<f32> {
+    let mut v: Vec<f32> = span_magnitudes(spec, i, bands)
+        .iter()
+        .map(|m| (1.0 + m).log10())
+        .collect();
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt() + 1e-12;
+    v.iter_mut().for_each(|x| *x /= norm);
+    v
+}
+
+/// The level of the frames `i..=i+2` together in dB (#790): the energy of the span, as [`band_levels`]
+/// computes it for one frame. Levels are compared with the reference quantile of the same measure
+/// (`rel = level - reference`), so the gates in dB (`gate_db`, `sim_gate_db`, `template_db`) keep their scale.
+fn span_level(spec: &[f32], i: usize, bands: &std::ops::Range<usize>) -> f32 {
+    let s: f32 = span_magnitudes(spec, i, bands).iter().sum();
+    20.0 * s.max(1e-9).log10()
+}
+
 /// The flux shape of frame `i` over `bands`: the positive differences to the 3-band maximum
 /// of the previous frame, L2-normalised.
 fn flux_shape(spec: &[f32], i: usize, bands: &std::ops::Range<usize>) -> Vec<f32> {
@@ -789,11 +895,13 @@ fn onsets_with_candidates_inner(
         Some(s) => superflux(s, bands.clone()),
         None => flux_raw.clone(),
     };
-    let peaks = pick_peaks(&flux, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max);
+    let invariant = rules.phase == PhaseRule::Invariant;
+    let pick = if invariant { pick_peaks_pair } else { pick_peaks };
+    let peaks = pick(&flux, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max);
     // A5: the frames the raw (ungained) flux would not have picked at `delta` - the
     // gain-dependent admits, judged below.
     let peaks_raw = if spec_gained.is_some() {
-        pick_peaks(&flux_raw, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max)
+        pick(&flux_raw, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max)
     } else {
         peaks.clone()
     };
@@ -802,14 +910,26 @@ fn onsets_with_candidates_inner(
     }
     let lv = band_levels(spec, &bands);
     // The level of a candidate: the frame after the flux peak holds more of the attack.
-    let level: Vec<f32> = peaks.iter().map(|&i| lv[i].max(lv[(i + 1).min(frames - 1)])).collect();
+    // #790: with the phase rule the level is that of the frames i..=i+2 together, not of one frame of two.
+    let level: Vec<f32> = peaks
+        .iter()
+        .map(|&i| {
+            if invariant {
+                span_level(spec, i, &bands)
+            } else {
+                lv[i].max(lv[(i + 1).min(frames - 1)])
+            }
+        })
+        .collect();
     let reference = quantile(&level, p.ref_quantile).unwrap_or(0.0);
     let rel: Vec<f32> = level.iter().map(|l| l - reference).collect();
     let shapes: Vec<Vec<f32>> = peaks
         .iter()
-        .map(|&i| match p.shape {
-            Shape::Flux => flux_shape(spec, i, &bands),
-            Shape::Spectrum => spectral_shape(spec, (i + 1).min(frames - 1), &bands),
+        .map(|&i| match (p.shape, invariant) {
+            (Shape::Flux, false) => flux_shape(spec, i, &bands),
+            (Shape::Spectrum, false) => spectral_shape(spec, (i + 1).min(frames - 1), &bands),
+            (Shape::Flux, true) => flux_shape_pair(spec, i, &bands),
+            (Shape::Spectrum, true) => spectral_shape_span(spec, i, &bands),
         })
         .collect();
     let attacks: Vec<f32> = peaks.iter().map(|&i| attack_db(x44, i)).collect();

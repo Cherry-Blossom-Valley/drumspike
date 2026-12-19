@@ -523,3 +523,148 @@ fn gained_spec_gains_a_really_quiet_track_to_the_reference() {
         }
     }
 }
+
+// ---- #790: a weak hit must not depend on the frame grid phase
+
+/// A tom-like stroke (pitch 170 -> 120 Hz, 1 ms attack, 0.12 s decay) plus a stroke-wide noise burst
+/// (0.04 s decay) at `-burst_db` under it, so a weak stroke has a spectrum that is not a copy of a loud one.
+fn tom_strokes(sr: u32, dur_s: f64, strokes: &[(f64, f64)], burst_db: f64, bed_db: f64, weak_pitch: f64) -> Vec<f32> {
+    let n = (dur_s * f64::from(sr)) as usize;
+    let mut x = vec![0f64; n];
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut noise = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) as f64 / (1u64 << 31) as f64) - 1.0
+    };
+    let burst = 10f64.powf(-burst_db / 20.0);
+    for &(t0, gain_db) in strokes {
+        let i0 = (t0 * f64::from(sr)).round() as usize;
+        let g = 10f64.powf(gain_db / 20.0);
+        let pitch = if gain_db < -6.0 { weak_pitch } else { 1.0 };
+        let mut ph = 0.0;
+        for k in 0..((0.5 * f64::from(sr)) as usize).min(n.saturating_sub(i0)) {
+            let t = k as f64 / f64::from(sr);
+            ph += 2.0 * std::f64::consts::PI * pitch * (120.0 + 50.0 * (-t / 0.04).exp()) / f64::from(sr);
+            let att = (t / 0.001).min(1.0);
+            x[i0 + k] += g * att * (ph.sin() * (-t / 0.12).exp() + burst * noise() * (-t / 0.04).exp());
+        }
+    }
+    let bed = 10f64.powf(-bed_db / 20.0);
+    x.iter().map(|&v| (v + bed * noise()) as f32).collect()
+}
+
+/// `x` delayed by `d` samples (zeros in front).
+fn delayed(x: &[f32], d: usize) -> Vec<f32> {
+    let mut y = vec![0f32; d];
+    y.extend_from_slice(x);
+    y
+}
+
+/// The hits of a tom track under `phase`, for 16 delays of 30 samples (a 10 ms frame at 48 kHz is 480).
+fn hits_per_phase(x: &[f32], sr: u32, phase: PhaseRule) -> Vec<usize> {
+    let p = OnsetParams::for_role(Role::Tom);
+    let rules = RuleSet {
+        phase,
+        ..RuleSet::default()
+    };
+    (0..16)
+        .map(|k| {
+            let y = delayed(x, 30 * k);
+            detect_onsets_and_cands(&y, sr, &p, &rules, &ResearchOverrides::default())
+                .unwrap()
+                .0
+                .len()
+        })
+        .collect()
+}
+
+/// The two tracks of #790: weak strokes with the shape of the loud ones (lost by the peak test when a
+/// loud stroke 50 ms before lifts the median) and weak strokes of another pitch (lost by the shape rescue,
+/// whose similarity moves with the grid phase). Each holds 16 strokes.
+fn phase_tracks(sr: u32) -> Vec<Vec<f32>> {
+    [1.0, 1.6]
+        .iter()
+        .map(|&wp| tom_strokes(sr, 13.0, &phase_strokes(), 30.0, 80.0, wp))
+        .collect()
+}
+
+/// The phase rule gives the hit count of the strokes at every one of 16 grid phases.
+#[test]
+fn the_phase_rule_counts_weak_strokes_at_every_frame_phase() {
+    let sr = 48_000u32;
+    for (k, x) in phase_tracks(sr).iter().enumerate() {
+        assert_eq!(hits_per_phase(x, sr, PhaseRule::Invariant), vec![16; 16], "track {k}");
+    }
+}
+
+/// The fault run of the test above: with the shipped rule the same tracks lose a weak stroke at some phase,
+/// so the count can fire.
+#[test]
+fn the_frame_rule_loses_weak_strokes_at_some_frame_phase() {
+    let sr = 48_000u32;
+    for (k, x) in phase_tracks(sr).iter().enumerate() {
+        let counts = hits_per_phase(x, sr, PhaseRule::Frame);
+        assert!(counts.iter().any(|&c| c < 16), "track {k}: {counts:?}");
+        assert!(counts.iter().all(|&c| c <= 16), "track {k}: {counts:?}");
+    }
+}
+
+/// With the switch off the answer is the shipped one, bit for bit; with it on the numbers differ (the
+/// comparison can fire).
+#[test]
+fn the_phase_rule_off_is_bit_identical_to_the_default() {
+    let sr = 48_000u32;
+    let x = &phase_tracks(sr)[1];
+    let p = OnsetParams::for_role(Role::Tom);
+    let bits = |rules: &RuleSet| -> Vec<(usize, u32, u32, u32, bool)> {
+        detect_onsets_and_cands(x, sr, &p, rules, &ResearchOverrides::default())
+            .unwrap()
+            .1
+            .iter()
+            .map(|c| {
+                (
+                    c.frame,
+                    c.flux.to_bits(),
+                    c.rel_db.to_bits(),
+                    c.similarity.to_bits(),
+                    c.kept,
+                )
+            })
+            .collect()
+    };
+    let default = bits(&RuleSet::default());
+    assert_eq!(
+        default,
+        bits(&RuleSet {
+            phase: PhaseRule::Frame,
+            ..RuleSet::default()
+        })
+    );
+    assert_ne!(
+        default,
+        bits(&RuleSet {
+            phase: PhaseRule::Invariant,
+            ..RuleSet::default()
+        })
+    );
+}
+
+/// Slots of one second: four loud strokes each followed 50 ms later by a weak one, four weak strokes alone, four loud alone. 16 strokes.
+fn phase_strokes() -> Vec<(f64, f64)> {
+    let mut v = Vec::new();
+    for slot in 0..12 {
+        let t = 0.5 + slot as f64;
+        let weak_db = -(12.0 + 2.0 * (slot % 4) as f64); // -12, -14, -16, -18
+        match slot / 4 {
+            0 => {
+                v.push((t, 0.0));
+                v.push((t + 0.05, weak_db));
+            }
+            1 => v.push((t, weak_db)),
+            _ => v.push((t, 0.0)),
+        }
+    }
+    v
+}
