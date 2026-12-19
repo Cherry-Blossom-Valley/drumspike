@@ -93,6 +93,8 @@ pub struct Row {
     pub clips: Vec<Clip>,
     /// #725: the colour of the DAW track (`#rrggbb`), sent only when the host gave one.
     pub colour: Option<String>,
+    /// #772: the name of the DAW track when `name` is the name of its clips (the DAW name gave no role); sent only then.
+    pub daw_name: Option<String>,
 }
 
 /// The colour of an `ARAColor` (floats 0 to 1) as `#rrggbb`; `None` for a value that is not finite or outside 0 to 1.
@@ -164,6 +166,8 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
         order: i32,
         first_seq: usize,
         name: String,
+        /// #772: the name of the region sequence, when the host gave one (the clip names may replace it)
+        seq_name: Option<String>,
         colour: Option<String>,
         srcs: Vec<(usize, String)>,
         clips: Vec<Clip>,
@@ -189,6 +193,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
                 let q = seqs.get(&seq_id);
                 accs.push(Acc {
                     name: pick(q, src.region_name.as_deref(), &src.key, nf),
+                    seq_name: q.and_then(|q| q.name.clone()),
                     colour: q.and_then(|q| q.colour.clone()),
                     id,
                     group,
@@ -239,7 +244,19 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
     // equal names (without case) show a number, as the tracks did: the first keeps the name
     let mut taken: HashSet<String> = HashSet::new();
     for a in accs {
-        let base = a.name.clone();
+        let mut clips = a.clips;
+        clips.sort_by(|p, q| p.s.total_cmp(&q.s).then(p.src.cmp(&q.src)));
+        // #772: a DAW track name that gives no role yields to the names of its clips when they all give one role
+        let clip_names: Vec<Option<&str>> = clips.iter().map(|c| c.name.as_deref()).collect();
+        let by_clip = if a.seq_name.is_some() {
+            crate::names::clip_name(a.seq_name.as_deref(), &clip_names, nf)
+        } else {
+            None
+        };
+        let (base, daw_name) = match by_clip {
+            Some(c) => (c, a.seq_name.clone()),
+            None => (a.name.clone(), None),
+        };
         let mut shown = base.clone();
         let mut n = 2;
         while !nf.no_number && taken.contains(&shown.to_lowercase()) {
@@ -247,8 +264,6 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
             n += 1;
         }
         taken.insert(shown.to_lowercase());
-        let mut clips = a.clips;
-        clips.sort_by(|p, q| p.s.total_cmp(&q.s).then(p.src.cmp(&q.src)));
         let mut srcs = a.srcs;
         srcs.sort_by_key(|(i, _)| *i);
         for c in &clips {
@@ -260,6 +275,7 @@ pub fn build_with(sources: &[SrcFacts], seqs: &HashMap<u64, SeqFact>, nf: crate:
             srcs: srcs.into_iter().map(|(_, k)| k).collect(),
             clips,
             colour: a.colour,
+            daw_name,
         });
     }
     out
@@ -287,6 +303,9 @@ impl Rows {
                 // #725: the colour and the clip names are fields of a DAW that gave them; a host with none sends the rows as before
                 if let Some(c) = &r.colour {
                     row["colour"] = json!(c);
+                }
+                if let Some(d) = &r.daw_name {
+                    row["daw_name"] = json!(d);
                 }
                 row
             }).collect::<Vec<_>>(),
@@ -500,5 +519,48 @@ mod tests {
         assert_eq!(hex_colour(1.5, 0.0, 0.0), None);
         assert_eq!(hex_colour(0.0, f32::NAN, 0.0), None);
         assert_eq!(hex_colour(0.0, 0.0, -0.1), None);
+    }
+    #[test]
+    fn a_row_named_by_the_daw_with_no_role_shows_the_clip_name_and_keeps_the_daw_name() {
+        // #772: two files on two DAW tracks that the DAW calls "Drums"
+        let mut k = reg(7, 0.0, 4.0, 0.0);
+        k.name = Some("Kick In".into());
+        let mut sn = reg(8, 0.0, 4.0, 0.0);
+        sn.name = Some("Snare Top".into());
+        let mut mixed = reg(9, 0.0, 4.0, 0.0);
+        mixed.name = Some("Kick In".into());
+        let mut mixed2 = reg(9, 0.0, 4.0, 5.0);
+        mixed2.name = Some("Snare Top".into());
+        let s = [
+            src("f1", 0, vec![k]),
+            src("f2", 1, vec![sn]),
+            src("f3", 2, vec![mixed, mixed2]),
+        ];
+        let seqs = HashMap::from([(7, seq("Drums", 0)), (8, seq("Drums", 1)), (9, seq("Drums", 2))]);
+        let r = build(&s, &seqs);
+        assert_eq!(
+            r.rows.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["Kick In", "Snare Top", "Drums"],
+            "clips that disagree: the DAW name"
+        );
+        assert_eq!(r.rows[0].daw_name.as_deref(), Some("Drums"));
+        assert_eq!(r.rows[2].daw_name, None);
+        let j = r.to_json(1, "d");
+        assert_eq!(j["rows"][0]["daw_name"], "Drums");
+        assert!(j["rows"][2].get("daw_name").is_none());
+        let off = build_with(
+            &s,
+            &seqs,
+            crate::names::Fault {
+                no_clip: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(off.rows[0].name, "Drums");
+        // a DAW name that gives a role wins
+        let mut q = reg(7, 0.0, 4.0, 0.0);
+        q.name = Some("Kick In".into());
+        let r2 = build(&[src("f1", 0, vec![q])], &HashMap::from([(7, seq("Snare", 0))]));
+        assert_eq!(r2.rows[0].name, "Snare");
     }
 }

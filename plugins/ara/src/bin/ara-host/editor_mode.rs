@@ -1557,6 +1557,10 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                     for (i, j) in &moves {
                         move_region(doc.inst, doc.state, *i, *j);
                     }
+                    // #772: a new name of a clip (the DAW track name stays)
+                    for (i, n) in &region_renames {
+                        rename_region(doc.inst, doc.state, *i, n);
+                    }
                 }
                 if mode == "song" && !song_handled && count_rows("page_report", Some("song")) > song_before {
                     song_handled = true;

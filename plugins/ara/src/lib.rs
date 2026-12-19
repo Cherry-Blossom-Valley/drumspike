@@ -477,6 +477,15 @@ impl SourceState {
             .iter()
             .min_by(|a, b| a.rec.start_play.total_cmp(&b.rec.start_play).then(a.id.cmp(&b.id)))?;
         let seq_name = seqs.get(&first.sequence).and_then(|q| q.name.clone());
+        // #772: a DAW track name that gives no role (LUNA: "Drums") yields to the names of the clips when they all give one role
+        let mut by_pos: Vec<&RegionSlot> = regions.iter().collect();
+        by_pos.sort_by(|a, b| a.rec.start_play.total_cmp(&b.rec.start_play).then(a.id.cmp(&b.id)));
+        let clip_names: Vec<Option<&str>> = by_pos.iter().map(|r| r.name.as_deref()).collect();
+        if seq_name.is_some() {
+            if let Some(clip) = names::clip_name(seq_name.as_deref(), &clip_names, names::Fault::read()) {
+                return Some(clip);
+            }
+        }
         names::pick_label(seq_name.as_deref(), first.name.as_deref())
     }
 }
@@ -2318,6 +2327,11 @@ impl DocShared {
     /// track is the track name and stays).
     fn display_names(&self) -> HashMap<String, String> {
         names::display_names(&self.name_views(), names::Fault::read())
+    }
+
+    /// #772: the tracks whose display name is a clip name, with the name of their DAW track.
+    fn daw_names(&self) -> HashMap<String, String> {
+        names::clip_daw_names(&self.name_views(), names::Fault::read())
     }
 
     /// M1b10: a name or a region of the host changed. When a display name differs from what the
@@ -4825,6 +4839,10 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
         host_name: String::new(),
         doc_id: doc.id(),
         display_names: Arc::new(move || p4.display_names()),
+        daw_names: {
+            let p = doc.clone();
+            Arc::new(move || p.daw_names())
+        },
         tempo: Arc::new(move || p5.song_tempo()),
         stretched: Arc::new(move || p6.stretched_tracks()),
         timestretch: Arc::new(move || p6b.timestretch_tracks()),
@@ -10233,6 +10251,47 @@ mod tests {
         // a ref of a sequence that never existed finds nothing, too
         _src.regions.lock().unwrap()[0].sequence = 999;
         assert_eq!(doc.display_names()["t0"], "take 0");
+    }
+
+    #[test]
+    fn the_role_label_of_a_source_is_the_clip_name_when_the_daw_track_name_gives_no_role() {
+        // #772: LUNA calls both tracks "Drums"; the clip says what the file is
+        let doc = DocShared::new();
+        doc.sequences.lock().unwrap().insert(
+            3,
+            SeqInfo {
+                name: Some("Drums".into()),
+                order: Some(0),
+                colour: None,
+            },
+        );
+        let src = named_source(&doc, 0, "t0", 3, 1);
+        let label = |s: &Arc<SourceState>| s.label_in(&doc.sequences.lock().unwrap().clone());
+        assert_eq!(
+            label(&src).as_deref(),
+            Some("Drums"),
+            "the clip name 'take 0' gives no role"
+        );
+        src.regions.lock().unwrap()[0].name = Some("Kick In".into());
+        assert_eq!(label(&src).as_deref(), Some("Kick In"));
+        assert_eq!(src.snapshot().label_role(), Some("kick"));
+        // a second clip with another role: the DAW name stays
+        src.regions.lock().unwrap().push(RegionSlot {
+            id: 99,
+            rec: service::RegionRec {
+                start_mod: 0.0,
+                dur_mod: 1.0,
+                start_play: 5.0,
+            },
+            sequence: 3,
+            name: Some("Snare Top".into()),
+        });
+        assert_eq!(label(&src).as_deref(), Some("Drums"));
+        // the DAW track name gives a role: it wins
+        doc.sequences.lock().unwrap().get_mut(&3).unwrap().name = Some("Snare".into());
+        src.regions.lock().unwrap().truncate(1);
+        assert_eq!(label(&src).as_deref(), Some("Snare"));
+        assert_eq!(doc.daw_names().len(), 0);
     }
 
     /// A sequence named `name` with one source `t0` on it that a round waits for (a touch is really made).

@@ -99,7 +99,7 @@ function buildTrackDOM() {
     scroll.appendChild(row);
     if (t.follows) { row.querySelector(".tfollow").textContent = ` · follows ${trackLabel(t.follows)}`; row.classList.add("follower"); }   // P3-18: names are data
     const tn = row.querySelector(".tname");   // C1: name as text node — no HTML injection
-    const nm = document.createElement("span"); nm.className = "tnm"; nm.textContent = trackLabel(name); nm.title = trackLabel(name);   // #558: a host shows the name of its track; the key stays the name
+    const nm = document.createElement("span"); nm.className = "tnm"; nm.textContent = trackLabel(name); nm.title = trackLabelTip(name);   // #558: a host shows the name of its track; the key stays the name
     tn.appendChild(nm);
     if (hostMode()) { hostNoteTip(row, t); hostRoleOpenPaint(row, name); }   // #652, #689, #700
     else row.querySelector(".thead").addEventListener("mouseenter", ev => { ev.currentTarget.title = headTip(name); });   // #688: role, note and follow are in the tooltip, not in a line
@@ -747,6 +747,10 @@ function insRoleSourceText(t) {
   if (s === "user") return { text: "set by you", title: "You set the role of this track." };
   if (s === "audio") return { text: "from the audio", title: "The role is suggested from the audio." };
   if (s === "preset") return { text: "from kit preset", title: m ? `The role comes from the kit preset: ${m} = ${t.role}.` : "The role comes from the kit preset." };
+  if (t.name_from === "clip" && (s === "guess" || s === "scheme")) {   // #772: the plugin named the track after its clips (the DAW track name gave no role)
+    const d = t.daw_name ? ` The DAW track is called "${t.daw_name}".` : "";
+    return { text: "from the clip name", title: (m ? `The role comes from the clip name: ${m} = ${t.role}.` : "The role comes from the clip name.") + d };
+  }
   if (s === "scheme") return { text: "from the name", title: m ? `The role comes from the name: ${m} = ${t.role}.` : "The role comes from the name." };
   if (s === "fuzzy") return { text: "guessed: check it", title: m ? `The role is guessed from the name: ${m} ≈ ${t.role}. Check it.` : "The role is guessed from the name. Check it." };   // #285
   if (s === "none" || s === "guess") return none;
@@ -774,9 +778,10 @@ function insRoleControls(offer) {   // the role select, the source hint and the 
   sel.value = INS_ROLES.includes(t.role) ? t.role : "other";
   insRowNote(INS.name);
   const src = insRoleSourceText(t), srcEl = $("#insRoleSrc");
-  const icon = src.text === "from the name";   // #758: "from the name" is an icon next to the role; the words are its tooltip and its label
+  const icon = src.text === "from the name" || src.text === "from the clip name";   // #758: "from the name" is an icon next to the role; the words are its tooltip and its label; #772: the clip name is the same icon with a dashed frame
   srcEl.textContent = icon ? "Aa" : src.text; srcEl.title = src.title;
   srcEl.classList.toggle("insIcon", icon);
+  srcEl.classList.toggle("insIconClip", src.text === "from the clip name");
   if (icon) srcEl.setAttribute("aria-label", src.text); else srcEl.removeAttribute("aria-label");
   srcEl.classList.toggle("lyWarn", !!src.warn);
   // #285: the Name pattern field of #232 is gone; the hint above names the matched words.

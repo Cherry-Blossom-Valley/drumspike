@@ -118,6 +118,13 @@ function trackColors(tracks) { for (const t of Object.values(tracks || {})) if (
    a key goes only into a command, a data attribute or a lookup. Only the plugin sets `display_name`, so the standalone page
    shows the key everywhere, as before. */
 function trackLabel(key) { const t = typeof S !== "undefined" && S.tracks && S.tracks[key], l = typeof HT !== "undefined" && HT.label(key); return l || t && t.display_name || key; }   // #555: in a DAW the name of the DAW track (the row)
+/* #772: the label as a tooltip: when the label is the name of the clips (the DAW track name gave no role), the tooltip names the DAW track too. */
+function trackLabelTip(key) {
+  const t = typeof S !== "undefined" && S.tracks && S.tracks[key], l = trackLabel(key);
+  if (typeof hostMode === "function" && !hostMode()) return l;   // the standalone page never has a DAW track
+  const d = typeof HT !== "undefined" && HT.dawName(key) || (t && t.name_from === "clip" && t.daw_name) || null;
+  return d && d !== l ? `${l}\nDAW track: ${d}` : l;
+}
 /* A text that already holds keys (an answer of the service: "Snare Top: 12 hits ..."): in host mode each key that differs from its
    label becomes the label, in one pass; a label that is already in the text stays (the alternation holds the labels first). With
    the mode off the text is returned as it is. */

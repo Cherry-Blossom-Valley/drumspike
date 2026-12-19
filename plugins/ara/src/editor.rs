@@ -229,6 +229,9 @@ pub struct Backend {
     /// gets it as `display_name` in the answer of `tracks_get` and `project_get`; the key of a
     /// track stays its own name.
     pub display_names: Arc<dyn Fn() -> std::collections::HashMap<String, String> + Send + Sync>,
+    /// #772: the tracks whose display name is the name of a clip (the DAW track name gave no role), with the name of their DAW track.
+    /// The page gets it as `daw_name` and `name_from: "clip"`.
+    pub daw_names: Arc<dyn Fn() -> std::collections::HashMap<String, String> + Send + Sync>,
     /// M1c1: the tempo the export uses and where it came from (the ARA timeline, the process call, or none).
     pub tempo: Arc<dyn Fn() -> crate::tempo_ara::Answer + Send + Sync>,
     /// M1c1: the tracks with a region that the host stretches in time.
@@ -2004,6 +2007,7 @@ fn invoke(sh: &Arc<Shared>, cmd: &str, body: &[u8]) -> Answer {
             if matches!(cmd, "tracks_get" | "project_get") {
                 if let Reply::Json(v) = &mut reply {
                     add_display_names(v, &(sh.backend.display_names)());
+                    add_daw_names(v, &(sh.backend.daw_names)());
                 }
             }
             match reply {
@@ -2091,6 +2095,20 @@ fn add_display_names(answer: &mut Value, names: &std::collections::HashMap<Strin
             let open = obj.get("role").and_then(Value::as_str).is_none_or(|r| r == "other")
                 && !obj.get("role_source").is_some_and(Value::is_string);
             obj.insert("role_open".into(), Value::from(open));
+        }
+    }
+}
+
+/// #772: a track whose display name is a clip name gets `name_from: "clip"` and `daw_name`, the name of its DAW track (the page shows it as
+/// the tooltip of the name and calls the role hint "from the clip name"). Both are shown only: nothing is stored, and the key is not touched.
+fn add_daw_names(answer: &mut Value, daw: &std::collections::HashMap<String, String>) {
+    let Some(tracks) = answer.get_mut("tracks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (key, track) in tracks.iter_mut() {
+        if let (Some(obj), Some(name)) = (track.as_object_mut(), daw.get(key)) {
+            obj.insert("name_from".into(), Value::from("clip"));
+            obj.insert("daw_name".into(), Value::from(name.clone()));
         }
     }
 }
@@ -2605,6 +2623,7 @@ fn backend_of(plugin: &Plugin) -> Backend {
                 host_name: plugin.host_name.clone(),
                 doc_id: "unbound".to_string(),
                 display_names: Arc::new(std::collections::HashMap::new),
+                daw_names: Arc::new(std::collections::HashMap::new),
                 tempo: Arc::new(|| crate::tempo_ara::choose(None, "no-document", None)),
                 stretched: Arc::new(Vec::new),
                 timestretch: Arc::new(Vec::new),

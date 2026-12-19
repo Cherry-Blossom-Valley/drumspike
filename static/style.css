@@ -289,6 +289,7 @@ canvas.spike.onHit { cursor: ew-resize; }
 #insRoleRow .insVal { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; overflow: visible; white-space: normal; }
 .insRoleHint { white-space: normal; }
 .insRoleHint.insIcon { font-size: 10px; font-weight: 600; border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; cursor: help; }
+.insRoleHint.insIconClip { border-style: dashed; }
 .punit { font-size: 9px; color: var(--dim); }
 .pctl { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pctl input[type=number], .pctl input[type=text] {

@@ -92,6 +92,8 @@ HT.place = src => {
 };
 /* The name of the DAW track of a source (the row it is in), for the texts of the page; null with the mode off or for no row. */
 HT.label = src => { const e = HT.on() && HT.inRow.get(src); return e ? e.name : null; };
+/* #772: the name of the DAW track of a source when the label is the name of its clips (the DAW track name gave no role); null otherwise. */
+HT.dawName = src => { const e = HT.on() && HT.inRow.get(src); return e && e.row && e.row.daw_name || null; };
 
 HT.toSong = (c, t) => c.s + (t - (HT.fault === "no-cut-start" ? 0 : c.a)) * c.k;
 HT.songLen = c => (c.b - c.a) * c.k;
@@ -315,7 +317,7 @@ HT.paint = function () {
     const n = row.dataset.name;
     row.classList.toggle("hostMerged", on && HT.merged.has(n));
     const nm = row.querySelector(".tname .tnm");
-    if (nm) { const l = typeof trackLabel === "function" ? trackLabel(n) : n; if (nm.textContent !== l) { nm.textContent = l; nm.title = l; } }
+    if (nm) { const l = typeof trackLabel === "function" ? trackLabel(n) : n, tip = typeof trackLabelTip === "function" ? trackLabelTip(n) : l; if (nm.textContent !== l) nm.textContent = l; if (nm.title !== tip) nm.title = tip; }   // #772: the title names the DAW track when the label is a clip name
     const e = on && HT.homeOf.get(n);
     row.dataset.hostRow = e ? e.id : "";
     HT.paintColour(row, e ? e.row.colour : undefined);
