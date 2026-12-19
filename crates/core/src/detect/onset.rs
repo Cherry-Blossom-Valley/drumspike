@@ -46,10 +46,10 @@ use rayon::prelude::*;
 
 use super::Chain;
 use super::cross_bleed::{CrossBleedParams, hit_level_full_band};
-use super::features::{band_centres_hz, features};
+use super::features::{band_centres_hz, features, frame_row};
 use super::resample::{ResampleError, resample_to_44100};
 use crate::refine::{RefineWindow, refine_track};
-use crate::rules::{DeltaRule, ResearchOverrides, RuleSet};
+use crate::rules::{DeltaRule, PhaseRule, ResearchOverrides, RuleSet};
 
 pub(crate) use super::features::HOP;
 pub use super::features::{FPS, N_BANDS};
@@ -498,6 +498,20 @@ pub(crate) fn gained_spec(
     role: Role,
     research: &ResearchOverrides,
 ) -> Option<Vec<f32>> {
+    let g = spec_gain(spec, bands, role, research)?;
+    let frames = spec.len() / N_BANDS;
+    let mut out = spec.to_vec();
+    for i in 0..frames {
+        for b in bands.clone() {
+            let v = spec[i * N_BANDS + b];
+            out[i * N_BANDS + b] = (1.0 + g * (10f32.powf(v) - 1.0)).log10();
+        }
+    }
+    Some(out)
+}
+
+/// The gain factor of [`gained_spec`]; `None` when the track keeps its own spectrogram.
+fn spec_gain(spec: &[f32], bands: &std::ops::Range<usize>, role: Role, research: &ResearchOverrides) -> Option<f32> {
     if matches!(role, Role::Kick | Role::Tom | Role::Cymbal) {
         return None;
     }
@@ -526,14 +540,7 @@ pub(crate) fn gained_spec(
     if g < quiet_gain(role, research) {
         return None;
     }
-    let mut out = spec.to_vec();
-    for i in 0..frames {
-        for b in bands.clone() {
-            let v = spec[i * N_BANDS + b];
-            out[i * N_BANDS + b] = (1.0 + g * (10f32.powf(v) - 1.0)).log10();
-        }
-    }
-    Some(out)
+    Some(g)
 }
 
 /// Band level in dB of each frame over `bands` (linear sum of the filtered magnitudes).
@@ -674,6 +681,138 @@ pub(crate) fn pick_peaks(
         .collect()
 }
 
+/// [`superflux`] of one row against the row one hop before it.
+fn flux_of_rows(cur: &[f32], prev: &[f32], bands: &std::ops::Range<usize>) -> f32 {
+    let mut s = 0f32;
+    for b in bands.clone() {
+        let m = prev[b.saturating_sub(1)]
+            .max(prev[b])
+            .max(prev[(b + 1).min(N_BANDS - 1)]);
+        let d = cur[b] - m;
+        if d > 0.0 {
+            s += d;
+        }
+    }
+    s
+}
+
+/// The step of the fine phase lattice (#790), in samples at 44.1 kHz: a hop is 49 steps.
+const PHASE_STEP: usize = 9;
+/// The half range of the fine lattice around a grid frame, in steps: a quarter hop, 216 samples.
+const PHASE_SPAN: i64 = 24;
+
+/// What an onset-anchored candidate reads (#790). The candidate sits at grid frame `i`. The flux of a frame is
+/// the one the grid uses, the frame against the frame one hop before. The anchor `a` is the frame centre
+/// near `i * HOP` (within a quarter hop, on a lattice of 9 samples that holds the grid frame itself) where that
+/// flux is largest: the grid flux at the phase of the hit instead of at the phase of the grid. `flux` is the flux
+/// there; `prev`, `cur` and `next` are the rows (the track's own spectrogram, no gain) of the frames at
+/// `a - HOP`, `a` and `a + HOP`, the frames that today's rule reads at grid frames `i - 1`, `i` and `i + 1`.
+/// With a grid anchor (`a = i * HOP`) these ARE the grid frames and `flux` is the grid flux. The anchor is
+/// found on the samples around the hit only, so a delayed copy of the signal gives a delayed anchor (to the
+/// lattice step) and the same rows.
+struct Anchored {
+    flux: f32,
+    prev: Vec<f32>,
+    cur: Vec<f32>,
+    next: Vec<f32>,
+}
+
+fn anchored(x44: &[f32], i: usize, bands: &std::ops::Range<usize>, gain: Option<f32>) -> Anchored {
+    let hop = HOP as i64;
+    let steps_per_hop = (HOP / PHASE_STEP) as i64;
+    let at = |k: i64| (i * HOP) as i64 + k * PHASE_STEP as i64;
+    let rows: Vec<Vec<f32>> = (-PHASE_SPAN - steps_per_hop..=PHASE_SPAN)
+        .map(|k| frame_row(x44, at(k), Chain::Cli))
+        .collect();
+    let row = |k: i64| &rows[(k + PHASE_SPAN + steps_per_hop) as usize];
+    let mut best = (f32::NEG_INFINITY, 0i64);
+    // the grid frame (k = 0) first, so a tie keeps the grid
+    for k in std::iter::once(0).chain((-PHASE_SPAN..=PHASE_SPAN).filter(|&k| k != 0)) {
+        let f = flux_of_rows(
+            &gained_row(row(k), gain),
+            &gained_row(row(k - steps_per_hop), gain),
+            bands,
+        );
+        if f > best.0 {
+            best = (f, k);
+        }
+    }
+    let k = best.1;
+    Anchored {
+        flux: best.0,
+        prev: row(k - steps_per_hop).clone(),
+        cur: row(k).clone(),
+        next: frame_row(x44, at(k) + hop, Chain::Cli),
+    }
+}
+
+/// A row with the A5 gain of the track applied (as [`gained_spec`] does to the whole spectrogram).
+fn gained_row(row: &[f32], gain: Option<f32>) -> Vec<f32> {
+    match gain {
+        Some(g) => row.iter().map(|&v| (1.0 + g * (10f32.powf(v) - 1.0)).log10()).collect(),
+        None => row.to_vec(),
+    }
+}
+
+/// [`pick_peaks`] with the thresholded value `eff` and the moving median of `base` (#790): the anchored flux
+/// replaces the grid flux at a candidate frame, the median stays that of the grid flux.
+#[must_use]
+pub(crate) fn pick_peaks_anchored(
+    eff: &[f32],
+    base: &[f32],
+    delta: f32,
+    pre_avg: usize,
+    post_avg: usize,
+    pre_max: usize,
+    post_max: usize,
+) -> Vec<usize> {
+    let n = eff.len();
+    let med = moving_median(base, pre_avg, post_avg);
+    let det: Vec<f32> = (0..n)
+        .map(|i| if eff[i] >= med[i] + delta { eff[i] } else { 0.0 })
+        .collect();
+    (0..n)
+        .filter(|&i| {
+            if det[i] <= 0.0 {
+                return false;
+            }
+            let lo = i.saturating_sub(pre_max);
+            let hi = (i + post_max + 1).min(n);
+            det[lo..hi].iter().all(|&v| v <= det[i])
+        })
+        .collect()
+}
+
+/// The spectral shape of a row over `bands`: L2-normalised.
+fn shape_of_row(row: &[f32], bands: &std::ops::Range<usize>) -> Vec<f32> {
+    let mut v: Vec<f32> = row[bands.clone()].to_vec();
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt() + 1e-12;
+    v.iter_mut().for_each(|x| *x /= norm);
+    v
+}
+
+/// The flux shape of a row against the row before it, as [`flux_shape`].
+fn flux_shape_rows(cur: &[f32], prev: &[f32], bands: &std::ops::Range<usize>) -> Vec<f32> {
+    let mut v: Vec<f32> = bands
+        .clone()
+        .map(|b| {
+            let m = prev[b.saturating_sub(1)]
+                .max(prev[b])
+                .max(prev[(b + 1).min(N_BANDS - 1)]);
+            (cur[b] - m).max(0.0)
+        })
+        .collect();
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt() + 1e-12;
+    v.iter_mut().for_each(|x| *x /= norm);
+    v
+}
+
+/// The band level in dB of a row, as [`band_levels`] for one frame.
+fn level_of_row(row: &[f32], bands: &std::ops::Range<usize>) -> f32 {
+    let s: f32 = row[bands.clone()].iter().map(|&v| 10f32.powf(v) - 1.0).sum();
+    20.0 * s.max(1e-9).log10()
+}
+
 /// The flux shape of frame `i` over `bands`: the positive differences to the 3-band maximum
 /// of the previous frame, L2-normalised.
 fn flux_shape(spec: &[f32], i: usize, bands: &std::ops::Range<usize>) -> Vec<f32> {
@@ -789,11 +928,48 @@ fn onsets_with_candidates_inner(
         Some(s) => superflux(s, bands.clone()),
         None => flux_raw.clone(),
     };
-    let peaks = pick_peaks(&flux, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max);
+    // #790: with the phase rule a candidate is judged on frames anchored at its onset, not at the grid
+    let invariant = rules.phase == PhaseRule::Invariant;
+    let gain = if spec_gained.is_some() {
+        spec_gain(spec, &bands, p.role, research)
+    } else {
+        None
+    };
+    let anchors: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<Anchored>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    let anchored_at = |i: usize| -> std::rc::Rc<Anchored> {
+        anchors
+            .borrow_mut()
+            .entry(i)
+            .or_insert_with(|| std::rc::Rc::new(anchored(x44, i, &bands, gain)))
+            .clone()
+    };
+    // the anchored flux replaces the grid flux where the grid frame is a local maximum of the flux
+    let eff = |fl: &[f32]| -> Vec<f32> {
+        (0..fl.len())
+            .map(|i| {
+                let lo = i.saturating_sub(p.pre_max);
+                let hi = (i + p.post_max + 1).min(fl.len());
+                if fl[i] > 0.0 && fl[lo..hi].iter().all(|&v| v <= fl[i]) {
+                    fl[i].max(anchored_at(i).flux)
+                } else {
+                    fl[i]
+                }
+            })
+            .collect()
+    };
+    let pick = |fl: &[f32]| -> Vec<usize> {
+        if invariant {
+            pick_peaks_anchored(&eff(fl), fl, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max)
+        } else {
+            pick_peaks(fl, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max)
+        }
+    };
+    let peaks = pick(&flux);
     // A5: the frames the raw (ungained) flux would not have picked at `delta` - the
     // gain-dependent admits, judged below.
     let peaks_raw = if spec_gained.is_some() {
-        pick_peaks(&flux_raw, p.delta, p.pre_avg, p.post_avg, p.pre_max, p.post_max)
+        pick(&flux_raw)
     } else {
         peaks.clone()
     };
@@ -802,14 +978,30 @@ fn onsets_with_candidates_inner(
     }
     let lv = band_levels(spec, &bands);
     // The level of a candidate: the frame after the flux peak holds more of the attack.
-    let level: Vec<f32> = peaks.iter().map(|&i| lv[i].max(lv[(i + 1).min(frames - 1)])).collect();
+    // #790: with the phase rule the level is that of the onset-anchored frame pair, as today's of frames i and i + 1.
+    let level: Vec<f32> = peaks
+        .iter()
+        .map(|&i| {
+            if invariant {
+                let r = anchored_at(i);
+                level_of_row(&r.cur, &bands).max(level_of_row(&r.next, &bands))
+            } else {
+                lv[i].max(lv[(i + 1).min(frames - 1)])
+            }
+        })
+        .collect();
     let reference = quantile(&level, p.ref_quantile).unwrap_or(0.0);
     let rel: Vec<f32> = level.iter().map(|l| l - reference).collect();
     let shapes: Vec<Vec<f32>> = peaks
         .iter()
-        .map(|&i| match p.shape {
-            Shape::Flux => flux_shape(spec, i, &bands),
-            Shape::Spectrum => spectral_shape(spec, (i + 1).min(frames - 1), &bands),
+        .map(|&i| match (p.shape, invariant) {
+            (Shape::Flux, false) => flux_shape(spec, i, &bands),
+            (Shape::Spectrum, false) => spectral_shape(spec, (i + 1).min(frames - 1), &bands),
+            (Shape::Flux, true) => {
+                let r = anchored_at(i);
+                flux_shape_rows(&r.cur, &r.prev, &bands)
+            }
+            (Shape::Spectrum, true) => shape_of_row(&anchored_at(i).next, &bands),
         })
         .collect();
     let attacks: Vec<f32> = peaks.iter().map(|&i| attack_db(x44, i)).collect();

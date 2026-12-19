@@ -282,6 +282,35 @@ fn bands(filters: &[Filter], mag: &[f32], row: &mut [f32]) {
     }
 }
 
+/// One row of the log-filtered spectrogram for a frame centred at sample `center` (any sample, not only
+/// a multiple of [`HOP`]): the same window, FFT and filterbank as [`features`] (#790: a frame anchored at
+/// an onset instead of at the grid). Zeros outside the signal.
+#[must_use]
+pub(crate) fn frame_row(signal_44k: &[f32], center: i64, chain: Chain) -> Vec<f32> {
+    let start = center - (FRAME_SIZE / 2) as i64;
+    let (w64, w32) = (hanning(), hanning_f32());
+    let mut buf: Vec<Complex<f64>> = (0..FRAME_SIZE)
+        .map(|j| {
+            let k = start + j as i64;
+            let v = if k >= 0 && (k as usize) < signal_44k.len() {
+                let v = signal_44k[k as usize];
+                match chain {
+                    Chain::Cli | Chain::Mix => f64::from(v * w32[j]),
+                    Chain::Madmom => f64::from(v) * w64[j],
+                }
+            } else {
+                0.0
+            };
+            Complex::new(v, 0.0)
+        })
+        .collect();
+    fft_plan().process(&mut buf);
+    let mag: Vec<f32> = buf[..N_FFT_BINS].iter().map(|&z| mag_c64(z)).collect();
+    let mut row = vec![0f32; N_BANDS];
+    bands(filters(chain), &mag, &mut row);
+    row
+}
+
 /// Log-filtered spectrogram of a 44.1 kHz mono signal by the chain's recipe (module docs):
 /// row-major `(num_frames(len, chain), 84)` `f32`.
 #[must_use]

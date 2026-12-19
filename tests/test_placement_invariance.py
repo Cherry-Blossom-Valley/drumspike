@@ -179,6 +179,23 @@ def test_the_delay_line_names_the_rule_in_its_job(tmp_path):
     assert json.loads(seen.read_text())[0]["rule"] == inv.RULE == 10
 
 
+def test_the_detect_phase_switch_reaches_the_child_only_when_asked(tmp_path, monkeypatch):
+    """#790: `--detect-phase` sets DRUMSPIKE_DETECT_PHASE_RULE=1 for the service_tool child; without it the variable
+    is removed, even when the caller's environment holds it. A stand-in tool records its environment."""
+    seen = tmp_path / "seen.txt"
+    tool = tmp_path / "service_tool"
+    tool.write_text(f"#!/bin/sh\necho \"[${{DRUMSPIKE_DETECT_PHASE_RULE:-unset}}]\" > '{seen}'\n"
+                    "echo '{\"events\": []}'\n")
+    tool.chmod(0o755)
+    x = np.zeros(SR, dtype=np.float32)
+    monkeypatch.setenv("DRUMSPIKE_DETECT_PHASE_RULE", "1")
+    inv.analyze_with_service_tool([(x, SR, "tom")], tool, tmp_path)
+    assert seen.read_text().strip() == "[unset]"
+    monkeypatch.delenv("DRUMSPIKE_DETECT_PHASE_RULE")
+    inv.analyze_with_service_tool([(x, SR, "tom")], tool, tmp_path, detect_phase=True)
+    assert seen.read_text().strip() == "[1]"
+
+
 # ---- #778: the baseline lines (synthetic corpus, bounds in the "synthetic" section)
 
 BOUNDS = json.loads((Path(__file__).resolve().parent.parent / "tools" / "placement_invariance.bounds.json").read_text())

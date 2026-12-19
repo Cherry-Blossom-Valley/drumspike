@@ -104,6 +104,47 @@ impl TempoRule {
     }
 }
 
+/// The frame-phase rule of the onset detector (#790, `DRUMSPIKE_DETECT_PHASE_RULE`). The frame grid is 10 ms;
+/// a weak hit that moves by a part of a frame changes the one-frame spectrum and the split of its flux
+/// over two frames, and two hard decisions can flip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PhaseRule {
+    /// Version 0: the shipped decisions on one frame (shape and level of the frame after the flux
+    /// peak, the peak test on one frame of flux). The product default.
+    #[default]
+    Frame,
+    /// Version 1: the same decisions on frames anchored at the hit instead of at the grid: the flux, the shape
+    /// and the level of a candidate are read at the frame phase (within a quarter hop of the grid frame)
+    /// where the grid flux is largest. Not the default.
+    Invariant,
+}
+
+impl PhaseRule {
+    /// The rule of a new analysis.
+    pub const CURRENT: PhaseRule = PhaseRule::Frame;
+
+    /// The version number (0 or 1).
+    #[must_use]
+    pub fn version(self) -> u32 {
+        match self {
+            PhaseRule::Frame => 0,
+            PhaseRule::Invariant => 1,
+        }
+    }
+
+    /// The rule of a version number: 1 and later is [`PhaseRule::Invariant`], else [`PhaseRule::Frame`].
+    #[must_use]
+    pub fn from_version(v: u32) -> PhaseRule {
+        if v >= 1 { PhaseRule::Invariant } else { PhaseRule::Frame }
+    }
+
+    /// The rule of a pin text (`DRUMSPIKE_DETECT_PHASE_RULE`): unset or not a number is version 0.
+    #[must_use]
+    pub fn from_pin(v: Option<&str>) -> PhaseRule {
+        PhaseRule::from_version(v.map_or(0, |v| v.parse().unwrap_or(0)))
+    }
+}
+
 /// The rule versions of one analysis or tempo detection that the project does not record yet.
 /// [`Default`] is the current version of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,6 +153,8 @@ pub struct RuleSet {
     pub delta: DeltaRule,
     /// The tempo referee.
     pub tempo: TempoRule,
+    /// The onset frame-phase rule (#790).
+    pub phase: PhaseRule,
 }
 
 impl RuleSet {
@@ -122,6 +165,7 @@ impl RuleSet {
         RuleSet {
             delta: DeltaRule::from_pin(get("DRUMSPIKE_DELTA_RULE").as_deref()),
             tempo: TempoRule::from_pin(get("DRUMSPIKE_TEMPO_RULE").as_deref()),
+            phase: PhaseRule::from_pin(get("DRUMSPIKE_DETECT_PHASE_RULE").as_deref()),
         }
     }
 
