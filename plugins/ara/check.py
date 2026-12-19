@@ -5111,11 +5111,22 @@ def au_run(bundle: Path, test: str, names: list, log: str, subtype: str | None =
     )
 
 
+def au_foreign_clap(text: str, bundle: Path) -> str:
+    """Empty when the AU of this run loaded the CLAP inside `bundle` and no other one, else what it loaded.
+    An installed component with the same codes must never answer for the build under test."""
+    own = (bundle / "Contents" / "PlugIns").resolve()
+    loaded = re.findall(r"^\[clap-wrapper\] auv2 loaded clap from (.+)$", text, re.M)
+    if loaded and all(Path(p).resolve() == own for p in loaded):
+        return ""
+    return "another copy of the plugin" if loaded else "no CLAP"
+
+
 def stage_au_conformance() -> bool:
     """#787: the independent ARA conformance run on the AUv2: the same five ARATestHost test cases with the same
     files as `conformance` on the VST3 (ContentReading, PropertyUpdates, Archiving, PlaybackRendering,
     EditorView), through the AU properties 'AraF' and 'AraE', on the gate AU and on the delivery AU. Each exits 0
-    within 120 s. The test host registers the component for its own process only (no system folder)."""
+    within 120 s. The test host registers the component for its own process only (no system folder), and the
+    log must name the CLAP of the bundle under test (an installed component has the same codes)."""
     if not TESTHOST.exists():
         return pass_fail("au-conformance", False, f"no ARATestHost at {TESTHOST} (run check.sh build first)")
     ok = True
@@ -5123,17 +5134,20 @@ def stage_au_conformance() -> bool:
         if not bundle.exists():
             return pass_fail("au-conformance", False, f"no AU at {bundle} (run check.sh build first)")
         for test, names in conformance_files().items():
-            rc, _t = au_run(bundle, test, names, f"conformance-{label}-{test}")
+            rc, text = au_run(bundle, test, names, f"conformance-{label}-{test}")
+            foreign = au_foreign_clap(text, bundle)
             ev = f"ARATestHost {test} on the {label}: rc={rc} (out/conformance-{label}-{test}.log)"
             if rc == 124:
                 ev = f"ARATestHost {test} on the {label}: TIMEOUT after 120 s (out/conformance-{label}-{test}.log)"
-            ok = pass_fail(f"au-conformance-{label}-{test}", rc == 0, ev) and ok
+            ev += f"; loaded {foreign}, not the build under test" if foreign else "; the build under test was loaded"
+            ok = pass_fail(f"au-conformance-{label}-{test}", rc == 0 and not foreign, ev) and ok
     return ok
 
 
 def stage_au_conformance_fault() -> bool:
     """The au-conformance run can fail: a subtype that names no component and an AU bundle without its CLAP
-    (the wrapper has no plugin to load) both end the test host with a non-zero rc."""
+    (the wrapper has no plugin to load) both end the test host with a non-zero rc, also when a component with
+    the same codes is installed; the log of one bundle is refused as the proof for another bundle."""
     if not TESTHOST.exists() or not DELIVERY_AU.exists():
         return pass_fail("au-conformance-fault", False, "no ARATestHost or no AU: run check.sh build first")
     names = ["m1a_kick_48k_mono.wav"]
@@ -5146,11 +5160,13 @@ def stage_au_conformance_fault() -> bool:
     shutil.copytree(DELIVERY_AU, broken, symlinks=True)
     shutil.rmtree(broken / "Contents" / "PlugIns")
     rc_clap, _ = au_run(broken, "Archiving", names, "conformance-au-fault-noclap")
-    rc_ok, _ = au_run(DELIVERY_AU, "Archiving", names, "conformance-au-fault-control")
+    rc_ok, text = au_run(DELIVERY_AU, "Archiving", names, "conformance-au-fault-control")
+    own, other = au_foreign_clap(text, DELIVERY_AU), au_foreign_clap(text, AU)
     return pass_fail(
         "au-conformance-fault",
-        rc_sub != 0 and rc_clap != 0 and rc_ok == 0,
-        f"a subtype of no component: rc={rc_sub}, an AU without its CLAP: rc={rc_clap}, the real AU in the same run: rc={rc_ok}",
+        rc_sub != 0 and rc_clap != 0 and rc_ok == 0 and not own and bool(other),
+        f"a subtype of no component: rc={rc_sub}, an AU without its CLAP: rc={rc_clap}, the real AU in the same run: rc={rc_ok}, "
+        f"it loaded {own or 'its own CLAP'}; its log as the proof for another bundle: {'refused' if other else 'accepted'}",
     )
 
 

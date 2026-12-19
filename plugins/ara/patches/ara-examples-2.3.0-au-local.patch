@@ -2,7 +2,7 @@ diff --git a/ExamplesCommon/PlugInHosting/AudioUnitLoader.m b/ExamplesCommon/Plu
 index 515faab..08195f9 100644
 --- a/ExamplesCommon/PlugInHosting/AudioUnitLoader.m
 +++ b/ExamplesCommon/PlugInHosting/AudioUnitLoader.m
-@@ -107,6 +107,42 @@ AudioUnitComponent AudioUnitPrepareComponentWithIDs(OSType type, OSType subtype,
+@@ -107,6 +107,47 @@ AudioUnitComponent AudioUnitPrepareComponentWithIDs(OSType type, OSType subtype,
  #endif
  
      AudioComponentDescription compDesc = { type, subtype, manufacturer, 0, 0 };
@@ -36,8 +36,13 @@ index 515faab..08195f9 100644
 +                ARA_INTERNAL_ASSERT(value != NULL && CFStringGetCString(value, code, sizeof(code), kCFStringEncodingMacRoman) && strlen(code) == 4);
 +                *codes[k] = ((OSType)code[0] << 24) | ((OSType)code[1] << 16) | ((OSType)code[2] << 8) | (OSType)code[3];
 +            }
-+            AudioComponentRegister(&registered, (CFStringRef)CFDictionaryGetValue(entry, CFSTR("name")), 1, factory);
-+            result->component = AudioComponentFindNext(NULL, &compDesc);
++            // spike: the registered component itself. A search by codes (AudioComponentFindNext) returns the
++            // component of a plug-in folder when one with the same codes is installed on this machine.
++            AudioComponent own = AudioComponentRegister(&registered, (CFStringRef)CFDictionaryGetValue(entry, CFSTR("name")), 1, factory);
++            const bool sameCodes = registered.componentType == compDesc.componentType && registered.componentSubType == compDesc.componentSubType
++                                   && registered.componentManufacturer == compDesc.componentManufacturer;
++            result->component = sameCodes ? own : NULL;
++
 +        }
 +        ARA_INTERNAL_ASSERT(result->component);
 +        return result;
@@ -45,7 +50,7 @@ index 515faab..08195f9 100644
      if (@available(macOS 10.10, iOS 9.0, *))
      {
          @autoreleasepool
-@@ -295,7 +331,7 @@ AudioUnitInstance AudioUnitOpenInstance(AudioUnitComponent audioUnitComponent, b
+@@ -295,7 +336,7 @@ AudioUnitInstance AudioUnitOpenInstance(AudioUnitComponent audioUnitComponent, b
  
      // validate the AU is properly tagged as ARA (if it supports ARA)
  #if ARA_VALIDATE_API_CALLS
