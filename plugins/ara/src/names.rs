@@ -12,7 +12,12 @@
 //! 2. the name of that playback region,
 //! 3. the name of the audio source: the track name as it was before this change.
 //!
-//! A track without a playback region has the third. Two tracks that get the same display name show
+//! A track without a playback region has the third.
+//!
+//! #772: a DAW may name its tracks in a generic way (LUNA: two imported files "Kick In" and "Snare Top" lie on tracks
+//! that LUNA calls "Drums"). When the name of the DAW track gives no role (`guess_role`, the one table of the app) and
+//! the names of the playback regions (the clips) of the track all give one role, the display name is the name of the
+//! first clip, and the name of the DAW track is the tooltip (`clip_daw_names`). Clips that disagree change nothing. Two tracks that get the same display name show
 //! a difference: the later one (by the creation order of the sources) gets a number, `Kick (2)`.
 //! The function has no host or ARA type in it, so a unit test can reach every case.
 
@@ -56,6 +61,12 @@ pub struct Fault {
     pub region_first: bool,
     /// Two tracks with one name stay with one name.
     pub no_number: bool,
+    /// #772: the clip names are never used (the way before).
+    pub no_clip: bool,
+    /// #772: a clip name that gives a role wins also over a DAW track name that gives one.
+    pub clip_over_track: bool,
+    /// #772: the first clip that gives a role decides, also when other clips give another role.
+    pub clip_any: bool,
 }
 
 impl Fault {
@@ -72,6 +83,18 @@ impl Fault {
             },
             Ok("no-number") => Fault {
                 no_number: true,
+                ..Fault::default()
+            },
+            Ok("no-clip") => Fault {
+                no_clip: true,
+                ..Fault::default()
+            },
+            Ok("clip-over-track") => Fault {
+                clip_over_track: true,
+                ..Fault::default()
+            },
+            Ok("clip-any") => Fault {
+                clip_any: true,
                 ..Fault::default()
             },
             _ => Fault::default(),
@@ -97,6 +120,50 @@ pub fn pick_label(sequence_name: Option<&str>, region_name: Option<&str>) -> Opt
     sequence_name.and_then(clean).or_else(|| region_name.and_then(clean))
 }
 
+/// #772: the name of the clip that tells the role of a track whose DAW track name tells none. `sequence_name` is the name of the DAW
+/// track, `clips` the names of the playback regions of the track in song order (`None`: a clip with no name). The answer is the first
+/// clip name (cleaned) when
+///
+/// - the DAW track name gives no role (`guess_role`, the table of the app, no list of generic names) and is no room, bus or mix name,
+/// - and every clip has a name that gives a role, and all these roles are one.
+///
+/// A track with no clip, a clip with no name or a name with no role, or two roles, gives `None`: the track keeps its DAW name.
+#[must_use]
+pub fn clip_name(sequence_name: Option<&str>, clips: &[Option<&str>], fault: Fault) -> Option<String> {
+    use drumspike_app::roles::{guess_role, is_excluded_name};
+    if fault.no_clip {
+        return None;
+    }
+    let seq = sequence_name.and_then(clean);
+    if let Some(q) = seq.as_deref() {
+        // the DAW track name decides when it gives a role; a room, bus or mix name says "no close mic" and is not overruled
+        if !fault.clip_over_track && (guess_role(q).is_some() || is_excluded_name(q)) {
+            return None;
+        }
+    }
+    let mut role: Option<&'static str> = None;
+    let mut pick: Option<String> = None;
+    for c in clips {
+        let name = c.and_then(clean);
+        let r = name.as_deref().and_then(guess_role);
+        let (Some(name), Some(r)) = (name, r) else {
+            if fault.clip_any {
+                continue;
+            }
+            return None;
+        };
+        match role {
+            None => {
+                role = Some(r);
+                pick = Some(name);
+            }
+            Some(old) if old != r && !fault.clip_any => return None,
+            _ => {}
+        }
+    }
+    pick
+}
+
 /// The first region of a track by song position (a tie goes to the region made first).
 fn first_region(t: &TrackView) -> Option<&RegionView> {
     t.regions
@@ -104,22 +171,47 @@ fn first_region(t: &TrackView) -> Option<&RegionView> {
         .min_by(|a, b| a.start_play.total_cmp(&b.start_play).then(a.id.cmp(&b.id)))
 }
 
-/// The display name of one track before the numbers: the rule of the module text.
-fn raw_name(t: &TrackView, fault: Fault) -> String {
+/// The clip name of a track (#772): see [`clip_name`]; the DAW track is the one of the first region.
+fn track_clip_name(t: &TrackView, fault: Fault) -> Option<String> {
+    let first = first_region(t)?;
+    let mut regions: Vec<&RegionView> = t.regions.iter().collect();
+    regions.sort_by(|a, b| a.start_play.total_cmp(&b.start_play).then(a.id.cmp(&b.id)));
+    let names: Vec<Option<&str>> = regions.iter().map(|r| r.region_name.as_deref()).collect();
+    // only a track that has a DAW track name is renamed: a name that came from the clip already is the clip name
+    first.sequence_name.as_deref().and_then(clean)?;
+    clip_name(first.sequence_name.as_deref(), &names, fault)
+}
+
+/// The display name of one track before the numbers: the rule of the module text. The second item is the name of the DAW track when
+/// the display name is a clip name (#772).
+fn raw_name(t: &TrackView, fault: Fault) -> (String, Option<String>) {
     if fault.ignore {
-        return t.track.clone();
+        return (t.track.clone(), None);
     }
     let Some(r) = first_region(t) else {
-        return t.track.clone();
+        return (t.track.clone(), None);
     };
     let seq = r.sequence_name.as_deref().and_then(clean);
+    if let Some(clip) = track_clip_name(t, fault) {
+        return (clip, seq);
+    }
     let region = r.region_name.as_deref().and_then(clean);
     let pick = if fault.region_first {
         region.or(seq)
     } else {
         seq.or(region)
     };
-    pick.unwrap_or_else(|| t.track.clone())
+    (pick.unwrap_or_else(|| t.track.clone()), None)
+}
+
+/// #772: the tracks whose display name is a clip name, with the name of their DAW track (the page shows it as the tooltip and marks the
+/// role hint "from the clip name"). A track keeps its name when the clips tell nothing.
+#[must_use]
+pub fn clip_daw_names(tracks: &[TrackView], fault: Fault) -> HashMap<String, String> {
+    tracks
+        .iter()
+        .filter_map(|t| raw_name(t, fault).1.map(|daw| (t.track.clone(), daw)))
+        .collect()
 }
 
 /// The display name of every track, by track name. Equal names (compared without case) get a
@@ -139,7 +231,7 @@ pub fn display_names(tracks: &[TrackView], fault: Fault) -> HashMap<String, Stri
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: HashMap<String, String> = HashMap::new();
     for t in order {
-        let base = raw_name(t, fault);
+        let base = raw_name(t, fault).0;
         let mut shown = base.clone();
         if !fault.no_number {
             let mut n = 2;
@@ -316,5 +408,156 @@ mod tests {
             },
         );
         assert_eq!(nn["bb22"], "Kick");
+    }
+    // ---- #772: the name of a clip tells the role when the name of the DAW track tells none
+
+    fn clip(name: &str) -> Option<&str> {
+        Some(name)
+    }
+
+    #[test]
+    fn a_daw_track_name_with_no_role_yields_to_the_clip_names_that_agree() {
+        let f = Fault::default();
+        // LUNA: two imported files on tracks that the DAW calls "Drums"
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Kick In")], f).as_deref(),
+            Some("Kick In")
+        );
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Snare Top")], f).as_deref(),
+            Some("Snare Top")
+        );
+        // several clips, one role: the first by song position
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Kick Out"), clip("Kick In")], f).as_deref(),
+            Some("Kick Out")
+        );
+        // the name of the DAW track is cleaned as every host name is
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("  Kick\u{7} In ")], f).as_deref(),
+            Some("Kick In")
+        );
+        // one rule, no list of generic names: any name that gives no role yields
+        assert_eq!(
+            clip_name(Some("Track 7"), &[clip("Floor Tom")], f).as_deref(),
+            Some("Floor Tom")
+        );
+    }
+
+    #[test]
+    fn the_clip_names_change_nothing_when_they_disagree_or_say_nothing_or_the_daw_name_gives_a_role() {
+        let f = Fault::default();
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Kick In"), clip("Snare Top")], f),
+            None,
+            "two roles"
+        );
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Kick In"), None], f),
+            None,
+            "a clip with no name"
+        );
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Kick In"), clip("take 3")], f),
+            None,
+            "a clip with no role"
+        );
+        assert_eq!(clip_name(Some("Drums"), &[], f), None, "no clip");
+        assert_eq!(
+            clip_name(Some("Drums"), &[clip("Mystery")], f),
+            None,
+            "no role in the clip name"
+        );
+        assert_eq!(
+            clip_name(Some("Snare"), &[clip("Kick In")], f),
+            None,
+            "the DAW track name gives a role"
+        );
+        assert_eq!(
+            clip_name(Some("Drum Bus"), &[clip("Kick In")], f),
+            None,
+            "a bus name says no close mic"
+        );
+    }
+
+    #[test]
+    fn a_track_shows_its_clip_name_and_the_daw_track_name_is_kept_for_the_tooltip() {
+        let t = [
+            track_of("aa11", 0, vec![region(0.0, 1, Some("Drums"), Some("Kick In"))]),
+            track_of("bb22", 1, vec![region(0.0, 2, Some("Drums"), Some("Snare Top"))]),
+            track_of("cc33", 2, vec![region(0.0, 3, Some("Drums"), Some("take 4"))]),
+            track_of("dd44", 3, vec![region(0.0, 4, Some("Snare"), Some("Kick In"))]),
+            track_of(
+                "ee55",
+                4,
+                vec![
+                    region(0.0, 5, Some("Drums"), Some("Kick In")),
+                    region(2.0, 6, Some("Drums"), Some("Snare Top")),
+                ],
+            ),
+        ];
+        let n = display_names(&t, Fault::default());
+        assert_eq!(n["aa11"], "Kick In");
+        assert_eq!(n["bb22"], "Snare Top");
+        assert_eq!(n["cc33"], "Drums", "no role in the clip name: the DAW name");
+        assert_eq!(n["dd44"], "Snare", "the DAW name gives a role and wins");
+        assert_eq!(
+            n["ee55"], "Drums (2)",
+            "two roles on the clips: the DAW name, numbered as before"
+        );
+        let daw = clip_daw_names(&t, Fault::default());
+        assert_eq!(daw.get("aa11").map(String::as_str), Some("Drums"));
+        assert_eq!(daw.get("bb22").map(String::as_str), Some("Drums"));
+        assert_eq!(
+            daw.len(),
+            2,
+            "only the tracks that show a clip name have the DAW name as tooltip"
+        );
+    }
+
+    #[test]
+    fn each_clip_fault_breaks_one_part_of_the_clip_rule() {
+        let one = [track_of(
+            "aa11",
+            0,
+            vec![region(0.0, 1, Some("Drums"), Some("Kick In"))],
+        )];
+        let no = display_names(
+            &one,
+            Fault {
+                no_clip: true,
+                ..Fault::default()
+            },
+        );
+        assert_eq!(no["aa11"], "Drums");
+        let over = [track_of(
+            "aa11",
+            0,
+            vec![region(0.0, 1, Some("Snare"), Some("Kick In"))],
+        )];
+        let o = display_names(
+            &over,
+            Fault {
+                clip_over_track: true,
+                ..Fault::default()
+            },
+        );
+        assert_eq!(o["aa11"], "Kick In");
+        let mixed = [track_of(
+            "aa11",
+            0,
+            vec![
+                region(0.0, 1, Some("Drums"), Some("Kick In")),
+                region(2.0, 2, Some("Drums"), Some("Snare Top")),
+            ],
+        )];
+        let any = display_names(
+            &mixed,
+            Fault {
+                clip_any: true,
+                ..Fault::default()
+            },
+        );
+        assert_eq!(any["aa11"], "Kick In");
     }
 }

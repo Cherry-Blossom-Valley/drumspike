@@ -83,6 +83,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-deletes    #678: a track with a deleted, an added and a moved hit and a hand velocity; a
                  second source joins: the events of the track are those of before the round,
                  also after a save and a restore (fault: a plain analysis, the hit is back)
+  editor-clip-name  #772: DAW tracks named "Drums" with the clips "Kick In" and "Snare Top": the tracks show the clip names (the DAW track name is the tooltip), the roles
+                 follow the clip names, a DAW track name that gives a role wins, a role set by hand stays (faults: the clip names are not used; a clip name wins over a
+                 DAW name with a role; a new name overwrites the role of the user)
   editor-page-analyze  #771: a run started from the page with its real buttons (Analyze, Re-analyze in the modal) on a restored project with hits: the status text
                  leaves "Analysis queued..." at the end of the run, Compare lights (dim before), the report has page_job_ended (faults: the page never hears
                  that its job is over; the end of the job sets no detected copy; the page is not told of the first detected copy)
@@ -7561,12 +7564,13 @@ def stage_editor_selection_fault() -> bool:
 # The test host makes four region sequences (the DAW tracks): "Kick In" with a region name that must
 # lose against it, one with no name whose region has one, and two with the same name. After the page
 # reported, the host renames the first DAW track and moves the region of the second source to it.
-# The names give no role (the role follows the DAW name, see the stage editor-roles): a rename or a move here
-# changes no role, so it must start no round.
+# The names give no role, the clip names included (#772: a clip name that gives a role would win over a DAW
+# track name that gives none, see the stage editor-clip-name): a rename or a move here changes no role, so it
+# must start no round.
 NAMES_ARGS = ["--seq-names", "Drum A", "-", "Drum B", "Drum B",
-              "--region-names", "first take", "Snare Top Take", "-", "-",
+              "--region-names", "first take", "Second Take", "-", "-",
               "--rename-seq", "0=Drum Big", "--move-region", "1=0"]
-NAMES_BEFORE = ["Drum A", "Snare Top Take", "Drum B", "Drum B (2)"]
+NAMES_BEFORE = ["Drum A", "Second Take", "Drum B", "Drum B (2)"]
 NAMES_AFTER = ["Drum Big", "Drum Big (2)", "Drum B", "Drum B (2)"]
 # M1b8: the header of a row shows the name of the DAW track; two sources of one DAW track show one name (the plugin's display names keep the number
 # for the file names of the export)
@@ -8909,6 +8913,78 @@ def stage_editor_roles_table_fault() -> bool:
     ok = fault_part("editor-roles-table-fault", parts, "editor-roles-table", "the name table is off: the DAW names give no role")
     ev = parts["editor-roles-table"][1]
     return pass_fail("editor-roles-table-fault-names", "'Snare Top' is" in ev, "the failure names the track 'Snare Top'") and ok
+
+
+# ---- #772: a DAW track name that gives no role yields to the name of the clip
+
+# LUNA names the tracks of two imported files "Drums"; the files are the clips "Kick In" and "Snare Top" (the playback region names; the audio sources have machine
+# names). The host makes four DAW tracks: "Drums" with the clip "Kick In", "Drums" with "Snare Top", "Drums" with a clip name that gives no role ("take 4"), and
+# "Snare" with the clip "Kick In" (the DAW track name gives a role and wins). The rule is the one of the roles (`guess_role`), no list of generic names.
+CLIP_SEQS = ["Drums", "Drums", "Drums", "Snare"]
+CLIP_REGIONS = ["Kick In", "Snare Top", "take 4", "Kick In"]
+CLIP_SHOWN = ["Kick In", "Snare Top", "Drums", "Snare"]
+CLIP_TITLES = ["Kick In\nDAW track: Drums", "Snare Top\nDAW track: Drums", "Drums", "Snare"]
+CLIP_ROLES = [("kick", 36), ("snare", 38), None, ("snare", 38)]
+CLIP_HINT = "from the clip name"
+
+
+def clip_run(label: str, hand: bool = False, env: dict | None = None) -> dict:
+    keys = [safe_name(stem_of(h)) for h in ROLE_HEX]
+    args = ["--names", *ROLE_HEX, "--seq-names", *CLIP_SEQS, "--region-names", *CLIP_REGIONS, "--arg", "roles-clip-hand" if hand else "clip"]
+    if hand:
+        args += ["--rename-region", "0=Snare Top"]
+    rc, _summary, rows = run_phase(label, "names", CLAP, env, args)
+    return {"rc": rc, "rows": rows, "keys": keys}
+
+
+def clip_parts(run: dict, hand: bool = False) -> dict:
+    rows, keys = run["rows"], run["keys"]
+    first = (page_reports(rows, "names") or [{}])[0]
+    after = (page_reports(rows, "names-after") or [{}])[0]
+    b, a = got_roles(first, keys), got_roles(after, keys)
+    pair = lambda r: (r.get("role"), r.get("note"))  # noqa: E731
+    usable = run["rc"] == 0 and first.get("order") == keys
+    if hand:
+        return {"editor-clip-name-hand": (
+            usable and bool(a) and b[0].get("role") == "cymbal" and b[0].get("role_source") == "user" and a[0].get("role") == "cymbal" and a[0].get("role_source") == "user"
+            and [pair(r) for r in a[1:2] + a[3:]] == [CLIP_ROLES[1], CLIP_ROLES[3]],
+            f"the user set the role of the first track to cymbal ({pair(b[0]) if b else None}, {b[0].get('role_source') if b else None}); the host then renamed its clip to 'Snare Top' (a role that "
+            f"differs from the one the clip gave first); after it the role is {pair(a[0]) if a else None} from {a[0].get('role_source') if a else None} (want cymbal, user), the others {[pair(r) for r in a[1:2] + a[3:]]}")}
+    parts: dict = {}
+    parts["editor-clip-name-shown"] = (
+        usable and shown(first, keys) == CLIP_SHOWN and first.get("dom_names") == CLIP_SHOWN
+        and [pair(b[i]) for i in (0, 1, 3)] == [CLIP_ROLES[i] for i in (0, 1, 3)] and b[2].get("role_source") != "guess",
+        f"DAW tracks {CLIP_SEQS} with the clips {CLIP_REGIONS}: the display names are {shown(first, keys)} and the page draws {first.get('dom_names')} (want {CLIP_SHOWN}); the roles and notes of "
+        f"the first, second and last track are {[pair(b[i]) for i in (0, 1, 3)] if len(b) == 4 else b} (want kick 36, snare 38, snare 38); the third track ({b[2].get('role') if len(b) == 4 else None}) has no name guess")
+    parts["editor-clip-name-daw-name"] = (
+        usable and [r.get("name_from") for r in b] == ["clip", "clip", None, None] and [r.get("daw_name") for r in b] == ["Drums", "Drums", None, None]
+        and first.get("dom_titles") == CLIP_TITLES and [b[i].get("hint") for i in (0, 1)] == [CLIP_HINT, CLIP_HINT],
+        f"name_from {[r.get('name_from') for r in b]}, daw_name {[r.get('daw_name') for r in b]}; the tooltips of the headers {first.get('dom_titles')} (want {CLIP_TITLES}); "
+        f"the role hint of the first two tracks says {[b[i].get('hint') for i in (0, 1)] if len(b) == 4 else None} (want {CLIP_HINT!r})")
+    parts["editor-clip-name-track-wins"] = (
+        usable and len(b) == 4 and shown(first, keys)[3] == "Snare" and pair(b[3]) == ("snare", 38) and b[3].get("name_from") is None,
+        f"the DAW track 'Snare' with the clip 'Kick In' keeps its name and its role: {shown(first, keys)[3:]} {pair(b[3]) if len(b) == 4 else None}, name_from {b[3].get('name_from') if len(b) == 4 else None} (want 'Snare', snare 38, none)")
+    return parts
+
+
+def stage_editor_clip_name() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-clip-name", False, "no host")
+    ok = print_parts("", clip_parts(clip_run("editor-clip-name")))
+    return print_parts("", clip_parts(clip_run("editor-clip-name-hand", True), True)) and ok
+
+
+def stage_editor_clip_name_fault() -> bool:
+    ok = True
+    for label, env, hand, part, what in (
+        ("off", {"DS_ARA_NAMES_FAULT": "no-clip"}, False, "editor-clip-name-shown", "the clip names are not used"),
+        ("off-daw", {"DS_ARA_NAMES_FAULT": "no-clip"}, False, "editor-clip-name-daw-name", "the clip names are not used: no DAW name for the tooltip"),
+        ("over-track", {"DS_ARA_NAMES_FAULT": "clip-over-track"}, False, "editor-clip-name-track-wins", "a clip name wins over a DAW track name that gives a role"),
+        ("hand", {"DS_ARA_NAMES_FAULT": "role-hand"}, True, "editor-clip-name-hand", "a new name overwrites the role that the user set"),
+    ):
+        ok = fault_part(f"editor-clip-name-fault-{label}", clip_parts(clip_run(f"editor-clip-name-fault-{label}", hand, env), hand), part, what) and ok
+    none = clip_parts({"rc": 2, "rows": [], "keys": track_names(FILES)})
+    return pass_fail("editor-clip-name-fault-norun", all(not g for g, _ev in none.values()), "a run with no report fails every part") and ok
 
 
 # ---- M1b10 N10: a restore of the archive puts back what the user set
@@ -12385,6 +12461,8 @@ STAGES = {
     "editor-roles": stage_editor_roles,
     "editor-roles-table": stage_editor_roles_table,
     "editor-roles-table-fault": stage_editor_roles_table_fault,
+    "editor-clip-name": stage_editor_clip_name,
+    "editor-clip-name-fault": stage_editor_clip_name_fault,
     "restore-settings": stage_restore_settings,
     "restore-settings-fault": stage_restore_settings_fault,
     "editor-roles-fault": stage_editor_roles_fault,
@@ -12445,7 +12523,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

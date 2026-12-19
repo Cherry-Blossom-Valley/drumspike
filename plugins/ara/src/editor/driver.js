@@ -473,17 +473,19 @@
     var o = JSON.parse((await raw("tracks_get", { sid: S.sid })).text);
     var keys = Object.keys(o.tracks || {}), display = {}, rawEv = {};
     var roles = {};
-    keys.forEach(function (k) { display[k] = o.tracks[k].display_name; roles[k] = { role: o.tracks[k].role, note: o.tracks[k].note, role_source: o.tracks[k].role_source, role_open: o.tracks[k].role_open }; });
+    // #772: where the name came from (`name_from`, `daw_name`) and the text of the role hint that the page draws for the track
+    keys.forEach(function (k) { display[k] = o.tracks[k].display_name; roles[k] = { role: o.tracks[k].role, note: o.tracks[k].note, role_source: o.tracks[k].role_source, role_open: o.tracks[k].role_open, name_from: o.tracks[k].name_from, daw_name: o.tracks[k].daw_name, role_match: o.tracks[k].role_match, hint: typeof insRoleSourceText === "function" ? insRoleSourceText(o.tracks[k]).text : null }; });
     for (var i = 0; i < keys.length; i++) rawEv[keys[i]] = (await raw("events_get", { sid: S.sid, name: keys[i] })).text;
     var dom = Array.prototype.slice.call(document.querySelectorAll("#lanesScroll .tnm")).map(function (e) { return e.textContent; });
-    return { order: o.order, display: display, roles: roles, raw_events: rawEv, dom_names: dom };
+    var domTips = Array.prototype.slice.call(document.querySelectorAll("#lanesScroll .tnm")).map(function (e) { return e.title; });
+    return { order: o.order, display: display, roles: roles, raw_events: rawEv, dom_names: dom, dom_titles: domTips };
   }
   async function namesRun() {
     function sleepMs(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     var mode = T.arg || "";   // roles: the roles of the tracks follow the DAW names; roles-hand: the user sets the role of the first track first
     var first = await namesSnap();
     var auto = first.roles;
-    if (mode === "roles-hand") {
+    if (mode === "roles-hand" || mode === "roles-clip-hand") {
       await window.__TAURI__.core.invoke("track_set_role", { sid: S.sid, name: first.order[0], role: "cymbal" });
       first = await namesSnap();
     }
@@ -496,7 +498,7 @@
     first.roles_auto = auto;
     var base = reloads, t0 = performance.now();
     post(Object.assign({ kind: "names", reloads: reloads }, first));
-    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
+    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table" || T.arg === "clip") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
     while (reloads === base && performance.now() - t0 < limit) await sleepMs(100);
     var reloaded = reloads > base;
     if (mode.indexOf("roles") === 0) {   // a new role is a new round: its end is a second reload

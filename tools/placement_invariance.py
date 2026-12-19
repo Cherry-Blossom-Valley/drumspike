@@ -3,7 +3,7 @@
     uv run --no-project --with numpy,soundfile python tools/placement_invariance.py MEASURE_DIR SAMPLES_ROOT \
         [--bounds tools/placement_invariance.bounds.json] [--per 40] [--seed 7] \
         [--parity target/release/parity] [--service-tool target/release/service_tool] \
-        [--delays 1,2,3,4,5,6,7] [--len 20] [--skip-delay] [--rule 10]
+        [--delays 1,2,3,4,5,6,7] [--len 20] [--skip-delay] [--rule 10] [--detect-phase]
 
 MEASURE_DIR holds the stored tool runs (`*before.json`); SAMPLES_ROOT holds
 `<session name>/Audio Files/*.wav`. For each hit of each kick, snare and tom track the tool cuts an
@@ -19,6 +19,13 @@ samples (a difference counts from half a sample; for the delay line: the share p
 5 or more off, and the hits lost). The count per line is printed and a line with 0 hits is a FAIL.
 With --bounds FILE (one bound per line and role) the tool exits non-zero when a share is over its
 bound. All data comes from the arguments, never from a path in the code.
+
+--detect-phase (#790) runs the delay line's detector with the non-default frame-phase rule
+(`DRUMSPIKE_DETECT_PHASE_RULE=1`, set for the `service_tool` child only). The documented call for the lost
+share at part-frame delays, switch off and on (see docs/measure/detect-phase.md):
+
+    uv run --no-project --with numpy,soundfile python tools/placement_invariance.py MEASURE_DIR SAMPLES_ROOT \
+        --per 1000 --delays 100,173,240,331 [--detect-phase]
 
 The rule runs through the repo's devtools binaries: `parity refine` for the window lines
 (the current rule version, or --rule N; one batched job per line) and `service_tool core-analyze`
@@ -84,9 +91,12 @@ def write_float_wav(path, x, sr):
         f.write(b"data" + struct.pack("<I", len(data)) + data)
 
 
-def analyze_with_service_tool(records, service_tool, tmp, rule=RULE):
+def analyze_with_service_tool(records, service_tool, tmp, rule=RULE, detect_phase=False):
     """`service_tool core-analyze` (DSP detector + rule version `rule`) on whole tracks. The job names the rule:
     a job without one runs rule version 1, the frozen reference of the golden answers.
+
+    `detect_phase` sets `DRUMSPIKE_DETECT_PHASE_RULE=1` for the child (#790); else the variable is removed, so a
+    value in the caller's environment cannot leak into a line that must run the default.
 
     records are (x, sr, role); returns per record the hit positions in buffer samples."""
     jobs, paths = [], []
@@ -97,7 +107,10 @@ def analyze_with_service_tool(records, service_tool, tmp, rule=RULE):
         jobs.append({"wav": str(p), "role": role, "rule": rule})
     jf = tmp / "jobs.json"
     jf.write_text(json.dumps(jobs))
-    r = subprocess.run([str(service_tool), "core-analyze", str(jf)], capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if k != "DRUMSPIKE_DETECT_PHASE_RULE"}
+    if detect_phase:
+        env["DRUMSPIKE_DETECT_PHASE_RULE"] = "1"
+    r = subprocess.run([str(service_tool), "core-analyze", str(jf)], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         sys.exit(f"FAIL: service_tool core-analyze: {r.stderr[-400:]}")
     out = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
@@ -467,10 +480,13 @@ def main(argv=None):
     ap.add_argument("--len", type=float, default=20.0, help="seconds per delay-line excerpt")
     ap.add_argument("--excerpts", type=int, default=0, help="cap the delay line's excerpt count")
     ap.add_argument("--skip-delay", action="store_true", help="skip the full-track delay line")
+    ap.add_argument("--detect-phase", action="store_true",
+                    help="run the delay line's detector with the frame-phase rule of #790 (non-default)")
     ap.add_argument("--rule", type=int, default=RULE,
                     help="the rule version of every line (window lines and the delay line)")
     a = ap.parse_args(argv)
     print(f"rule version {a.rule}")  # a measure names its rule (#785)
+    print(f"detect phase rule {int(a.detect_phase)}")
     parity, service_tool = Path(a.parity), Path(a.service_tool)
     if not parity.is_file():
         sys.exit(f"FAIL: {parity} not built: cargo build --release -p drumspike-devtools")
@@ -500,7 +516,7 @@ def main(argv=None):
             print(f"delay-line excerpts {len(excerpts)}")
             if excerpts:
                 delays = [int(d) for d in a.delays.split(",")]
-                analyze = lambda recs: analyze_with_service_tool(recs, service_tool, tmp, a.rule)  # noqa: E731
+                analyze = lambda recs: analyze_with_service_tool(recs, service_tool, tmp, a.rule, a.detect_phase)  # noqa: E731
                 delay = measure_delay_line(excerpts, analyze, delays)
                 v10 = (lambda recs: analyze_with_service_tool(recs, service_tool, tmp, RULE)) if a.rule != RULE else None
                 track = measure_track_lines(excerpts, analyze, v10)

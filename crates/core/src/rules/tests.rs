@@ -53,9 +53,21 @@ fn a_rule_set_reads_its_two_pins_by_their_variable_names() {
         r,
         RuleSet {
             delta: DeltaRule::Absolute,
-            tempo: TempoRule::Corroborated
+            tempo: TempoRule::Corroborated,
+            phase: PhaseRule::Frame
         }
     );
+    // #790: the phase pin is off unless it names version 1 or later
+    assert_eq!(PhaseRule::default(), PhaseRule::CURRENT);
+    assert_eq!(PhaseRule::from_pin(None), PhaseRule::Frame);
+    assert_eq!(PhaseRule::from_pin(Some("x")), PhaseRule::Frame);
+    assert_eq!(
+        RuleSet::from_lookup(lookup(&[("DRUMSPIKE_DETECT_PHASE_RULE", "1")])).phase,
+        PhaseRule::Invariant
+    );
+    for v in [0, 1] {
+        assert_eq!(PhaseRule::from_version(v).version(), v);
+    }
 }
 
 /// Every research variable lands in its own field; an unparseable value overrides nothing.

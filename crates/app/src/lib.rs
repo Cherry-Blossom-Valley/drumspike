@@ -290,6 +290,12 @@ mod tests {
             with("DRUMSPIKE_TEMPO_RULE", "2").rules.tempo,
             drumspike_core::rules::TempoRule::Corroborated
         );
+        // #790: the frame-phase pin, off unless set
+        assert_eq!(none.rules.phase, drumspike_core::rules::PhaseRule::Frame);
+        assert_eq!(
+            with("DRUMSPIKE_DETECT_PHASE_RULE", "1").rules.phase,
+            drumspike_core::rules::PhaseRule::Invariant
+        );
         assert_eq!(with("DRUMSPIKE_A5_GAIN_ATTACK", "0").research.a5_gain_attack, Some(0.0));
     }
 
