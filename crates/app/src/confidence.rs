@@ -195,12 +195,17 @@ pub fn median(v: &[f64]) -> Option<f64> {
 /// untagged hit. The lowest cap wins when a hit has more than one tag.
 #[must_use]
 pub fn tag_cap(e: &Value) -> Option<(f64, &'static str)> {
-    const TAGS: [(Mark, f64, &str); 5] = [
+    const TAGS: [(Mark, f64, &str); 6] = [
         (Mark::Rescue, 0.3, "kick rescue (no model hit)"),
         (Mark::Learned, 0.4, "Learn Add (under the Sensitivity)"),
         (Mark::Roll, 0.4, "roll fill"),
         (Mark::Flam, 0.5, "flam second stroke"),
         (Mark::Stage8, 0.3, "stage 8: real tom stroke the reference lacks"),
+        (
+            Mark::PairDoubt,
+            0.3,
+            "tom pair: the partner tom mic is clearly louder (#777)",
+        ),
     ];
     TAGS.iter()
         .filter(|(m, _, _)| is_marked(e, *m))
@@ -494,6 +499,11 @@ mod tests {
         assert_eq!(
             tag_cap(&json!({"t": 1.0, "stage8": true})),
             Some((0.3, "stage 8: real tom stroke the reference lacks"))
+        );
+        assert_eq!(
+            tag_cap(&json!({"t": 1.0, "pair_doubt": true})).map(|c| c.0),
+            Some(0.3),
+            "#777: the tom pair doubt caps under DOUBT_BELOW"
         );
         assert_eq!(tag_cap(&json!({"t": 1.0, "learned": true})).unwrap().0, 0.4);
         assert_eq!(

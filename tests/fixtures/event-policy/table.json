@@ -12,6 +12,7 @@
   {"name": "a kick rescue tag is carried, not a gate", "event": {"t": 1.0, "v": 100, "rescue": true}, "audible": true, "exportable": true, "kept": false, "out": false, "tempo": true, "grey": false},
   {"name": "a roll fill tag is carried, not a gate", "event": {"t": 1.0, "v": 100, "roll": true}, "audible": true, "exportable": true, "kept": false, "out": false, "tempo": true, "grey": false},
   {"name": "a stage8 tag is carried, not a gate", "event": {"t": 1.0, "v": 100, "stage8": true}, "audible": true, "exportable": true, "kept": false, "out": false, "tempo": true, "grey": false},
+  {"name": "a pair_doubt tag is carried, not a gate", "event": {"t": 1.0, "v": 100, "pair_doubt": true}, "audible": true, "exportable": true, "kept": false, "out": false, "tempo": true, "grey": false},
   {"name": "an added hit is kept", "event": {"t": 1.0, "v": 100, "added": true}, "audible": true, "exportable": true, "kept": true, "out": false, "tempo": true, "grey": false},
   {"name": "a moved hit is kept", "event": {"t": 1.0, "v": 100, "orig": 0.9}, "audible": true, "exportable": true, "kept": true, "out": false, "tempo": true, "grey": false},
   {"name": "a hand velocity is kept", "event": {"t": 1.0, "v": 64, "edited": true}, "audible": true, "exportable": true, "kept": true, "out": false, "tempo": true, "grey": false},

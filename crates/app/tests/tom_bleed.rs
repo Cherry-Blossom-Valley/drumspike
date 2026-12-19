@@ -637,6 +637,134 @@ fn version_2_marks_the_snare_bleed_and_takes_no_sample_or_trigger_track_as_a_sou
     assert!(v2.get("sources").is_none(), "{v2}");
 }
 
+// ---- #777 part A: the tom pair doubt rule
+
+/// The shared pair of the hot-preamp test (`t1` and `t3`, one drum counted as one) plus one planted bleed copy: a loud
+/// stroke on `t1` at 11.6 s whose copy on `t3` is 20 dB under the other copies. Returns the service, the session, the
+/// sample of the planted copy on `t3` and the samples of the ordinary copies.
+fn shared_pair_session(name: &str, doubt: bool) -> (Service, String, usize, Vec<usize>) {
+    let root = tmp(name);
+    let rules = drumspike_core::rules::RuleSet {
+        tom_pair: if doubt {
+            drumspike_core::rules::TomPairRule::Doubt
+        } else {
+            drumspike_core::rules::TomPairRule::Off
+        },
+        ..Default::default()
+    };
+    let svc = Service::new(drumspike_app::ServiceConfig {
+        rules,
+        ..drumspike_app::ServiceConfig::default()
+    });
+    svc.set_home(root.join("home"));
+    let (mut x, owns, bleeds) = toms();
+    let g = 10f32.powf(15.0 / 20.0);
+    let mut hot = vec![0.0f32; x[0].len()];
+    for (i, v) in x[0].iter().enumerate().take(x[0].len() - 48) {
+        hot[i + 48] = v * g;
+    }
+    // the planted stroke: loud on t1, 20 dB under the ordinary copies on t3
+    let plant = (11.6 * f64::from(SR)) as usize;
+    burst(&mut x[0], plant, 0.5, 140.0);
+    burst(&mut hot, plant + 48, 0.5 * g * 0.1, 140.0);
+    let dir = project(
+        &root,
+        "Doubt",
+        &[
+            spec("t1", "tom", x[0].clone()),
+            spec("t2", "tom", x[1].clone()),
+            spec("t3", "tom", hot),
+        ],
+    );
+    let sid = open(&svc, &dir);
+    svc.analyze_start(&sid, None, None, None).unwrap();
+    wait_done(&svc, &sid);
+    for (m, n) in ["t1", "t2"].iter().enumerate() {
+        let mut all: Vec<usize> = owns[m].iter().chain(&bleeds[m]).copied().collect();
+        if m == 0 {
+            all.push(plant);
+        }
+        svc.events_set(&sid, n, &hits(&all)).unwrap();
+    }
+    let copies: Vec<usize> = owns[0].iter().map(|s| s + 48).collect();
+    let mut t3 = copies.clone();
+    t3.push(plant + 48);
+    svc.events_set(&sid, "t3", &hits(&t3)).unwrap();
+    (svc, sid, plant + 48, copies)
+}
+
+fn doubtful(svc: &Service, sid: &str, name: &str) -> Vec<usize> {
+    events(svc, sid, name)
+        .iter()
+        .filter(|e| e["pair_doubt"] == true)
+        .map(|e| (e["t"].as_f64().unwrap() * f64::from(SR)).round() as usize)
+        .collect()
+}
+
+#[test]
+fn a_planted_bleed_copy_on_a_shared_pair_gets_a_doubt_mark_and_stays_in_the_output() {
+    let (svc, sid, plant, copies) = shared_pair_session("pair_doubt_on", true);
+    let r = run_after(&svc, &sid, &targets(&["t1", "t2", "t3"], BLEED_RULE))
+        .unwrap()
+        .unwrap();
+    assert_eq!(r["shared"], json!(["t1 and t3 hear one drum: counted as one"]), "{r}");
+    assert_eq!(doubtful(&svc, &sid, "t3"), vec![plant], "only the planted copy: {r}");
+    assert!(doubtful(&svc, &sid, "t1").is_empty() && doubtful(&svc, &sid, "t2").is_empty());
+    assert_eq!(r["pair_doubt"]["tracks"]["t3"], 1, "{r}");
+    // not removed: no bleed mark, same time, same velocity, still in the export
+    let ev = events(&svc, &sid, "t3");
+    let hit = ev.iter().find(|e| e["pair_doubt"] == true).unwrap();
+    assert!(hit.get("bleed").is_none() && hit["v"] == 100, "{hit}");
+    assert_eq!(
+        svc.export_spikes(&sid, "t3", None).unwrap()["n_events"],
+        copies.len() + 1
+    );
+    // the review queue: the planted copy is doubtful, the ordinary copies are not
+    let c = svc.track_confidence(&sid, "t3", None, false).unwrap();
+    // (the soft own strokes of the fixture are doubtful for their level; the pair reason is the planted copy's alone)
+    let rows = c["confidence"].as_array().unwrap();
+    let by_pair: Vec<bool> = rows.iter().map(|e| e["why"].to_string().contains("tom pair")).collect();
+    assert_eq!(by_pair.iter().filter(|&&d| d).count(), 1, "{c}");
+    let planted = ev.iter().position(|e| e["pair_doubt"] == true).unwrap();
+    assert!(by_pair[planted] && rows[planted]["doubt"] == true, "{c}");
+    // a run again keeps the mark; a hand edit takes the rule off the hit (an edited hit is never marked)
+    run_after(&svc, &sid, &targets(&["t3"], BLEED_RULE)).unwrap();
+    assert_eq!(doubtful(&svc, &sid, "t3"), vec![plant]);
+    svc.events_edit(&sid, "t3", &[json!({"op": "restore", "index": planted})])
+        .unwrap();
+    run_after(&svc, &sid, &targets(&["t3"], BLEED_RULE)).unwrap();
+    assert!(doubtful(&svc, &sid, "t3").is_empty(), "an edited hit is never marked");
+}
+
+#[test]
+fn with_the_switch_off_the_planted_copy_is_not_marked_and_the_answer_has_no_new_key() {
+    let (svc, sid, _, _) = shared_pair_session("pair_doubt_off", false);
+    let r = run_after(&svc, &sid, &targets(&["t1", "t2", "t3"], BLEED_RULE))
+        .unwrap()
+        .unwrap();
+    assert!(
+        doubtful(&svc, &sid, "t3").is_empty(),
+        "the fault run: the planted test fails"
+    );
+    assert!(r.get("pair_doubt").is_none(), "{r}");
+    assert!(detector(&svc, &sid, "t3")["bleed"].get("pair_doubt").is_none());
+    assert!(events(&svc, &sid, "t3").iter().all(|e| e.get("pair_doubt").is_none()));
+}
+
+#[test]
+fn switching_the_rule_off_takes_the_doubt_marks_of_an_earlier_run_off() {
+    let (on, sid_on, plant, _) = shared_pair_session("pair_doubt_flip", true);
+    run_after(&on, &sid_on, &targets(&["t1", "t2", "t3"], BLEED_RULE)).unwrap();
+    assert_eq!(doubtful(&on, &sid_on, "t3"), vec![plant]);
+    // the same stored events run by a service with the switch off
+    let with_mark = events(&on, &sid_on, "t3");
+    let (off, sid_off, _, _) = shared_pair_session("pair_doubt_flip2", false);
+    off.events_set(&sid_off, "t3", &Value::Array(with_mark)).unwrap();
+    assert_eq!(doubtful(&off, &sid_off, "t3"), vec![plant], "the stored mark is there");
+    run_after(&off, &sid_off, &targets(&["t1", "t2", "t3"], BLEED_RULE)).unwrap();
+    assert!(doubtful(&off, &sid_off, "t3").is_empty());
+}
+
 // ---- P4-21: version 3, the tom pair rule
 
 /// The three toms of [`toms`], each gated to digital silence outside its own hits (rule CD is off: "tom tracks edited to

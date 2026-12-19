@@ -300,6 +300,12 @@ mod tests {
             with("DRUMSPIKE_DETECT_PHASE_RULE", "1").rules.phase,
             drumspike_core::rules::PhaseRule::Invariant
         );
+        // #777: the tom pair doubt pin, off unless set
+        assert_eq!(none.rules.tom_pair, drumspike_core::rules::TomPairRule::Off);
+        assert_eq!(
+            with("DRUMSPIKE_TOM_PAIR_RULE", "1").rules.tom_pair,
+            drumspike_core::rules::TomPairRule::Doubt
+        );
         assert_eq!(with("DRUMSPIKE_A5_GAIN_ATTACK", "0").research.a5_gain_attack, Some(0.0));
     }
 
