@@ -45,11 +45,12 @@
 use drumspike_core::refine::{FM_PEAK_DB, RefineRule, RefineWindow, TrackRule, refine_sr};
 use std::sync::Arc;
 
-/// #800: the placement rule prepared for one decoded track (see [`Service::prepared_rule`]); it holds the decode, so
-/// the pointer that identifies the track cannot be reused by another one while the rule is kept.
+/// #800: the placement rule prepared for one decoded track (see [`Service::prepared_rule`]). It holds a `Weak` of the
+/// decode, not the decode: a live `Weak` keeps the allocation address, so the identity compare stays safe, and the
+/// decode itself is freed with the media cache.
 #[derive(Clone)]
 pub(crate) struct PreparedRule {
-    decoded: Arc<crate::media::Decoded>,
+    decoded: std::sync::Weak<crate::media::Decoded>,
     version: u32,
     rule: Arc<TrackRule>,
 }
@@ -1139,7 +1140,6 @@ impl Service {
         // #800: one prepared rule per track, not one estimate (and one hash of the track) per hit
         let prepared = self.prepared_rule(&d, rule);
         let r = prepared
-            .rule
             .refine(&d.samples, t, d.sr, &neighbours, parsed.params.window, FM_PEAK_DB);
         Ok(match r.rise {
             Some(_) => (r.t + dt, true),
@@ -1149,18 +1149,36 @@ impl Service {
 
     /// #800: the [`TrackRule`] of the decoded track `d` for `rule`: the one of the call before when it is the same
     /// decode (the media cache hands out one `Arc` per track), else a new one that replaces it.
-    fn prepared_rule(&self, d: &Arc<crate::media::Decoded>, rule: RefineRule) -> PreparedRule {
-        let mut slot = lock(&self.inner.learn_rule);
-        if let Some(p) = slot.as_ref().filter(|p| Arc::ptr_eq(&p.decoded, d) && p.version == rule.version()) {
-            return p.clone();
+    fn prepared_rule(&self, d: &Arc<crate::media::Decoded>, rule: RefineRule) -> Arc<TrackRule> {
+        // a rule without a corrected copy (1 to 10) has nothing worth keeping: no slot, no extra memory
+        if !matches!(rule, RefineRule::Baseline | RefineRule::Backward) {
+            return Arc::new(TrackRule::new(&d.samples, d.sr, rule));
         }
-        let p = PreparedRule {
-            decoded: Arc::clone(d),
+        let mut slot = lock(&self.inner.learn_rule);
+        let me = Arc::downgrade(d);
+        if let Some(p) = slot.as_ref().filter(|p| {
+            std::sync::Weak::ptr_eq(&p.decoded, &me) && p.decoded.strong_count() > 0 && p.version == rule.version()
+        }) {
+            return Arc::clone(&p.rule);
+        }
+        let r = Arc::new(TrackRule::new(&d.samples, d.sr, rule));
+        *slot = Some(PreparedRule {
+            decoded: me,
             version: rule.version(),
-            rule: Arc::new(TrackRule::new(&d.samples, d.sr, rule)),
-        };
-        *slot = Some(p.clone());
-        p
+            rule: Arc::clone(&r),
+        });
+        r
+    }
+
+    /// #800: drop the prepared rule (its corrected copy) when a project closes.
+    pub(crate) fn forget_prepared_rule(&self) {
+        *lock(&self.inner.learn_rule) = None;
+    }
+
+    /// #800: whether a prepared rule is held (tests).
+    #[cfg(test)]
+    pub(crate) fn has_prepared_rule(&self) -> bool {
+        lock(&self.inner.learn_rule).is_some()
     }
 
     /// The strongest envelope rise of the range in the audio of `name` ([`rise_example`]).
