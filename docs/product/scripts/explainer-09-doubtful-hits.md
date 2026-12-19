@@ -8,13 +8,13 @@ queue order and the text of the info line are the app's answers, read at render 
 narration calls it "a song", "your tracks", "its track".
 
 Facts used (checked against the code at release 0.9.33, not against a commit; the sources are
-`crates/app/src/confidence.rs`, `static/review.js` (the queue and the info line), `static/keymap.js`
+`crates/app/src/confidence.rs`, `crates/app/src/doubt_text.rs` (the texts of the info line), `static/review.js` (the queue and the info line), `static/keymap.js`
 (the keys) and `docs/guide/09-doubtful-hits.md`):
 - Every hit gets a confidence `c` from 0 to 1 (`rate`). On the tracks of the picture (the
   analysis keeps no activations) it is the level of the hit against the median of the hits of its track in the output (`level_factor`):
   1 at the median or louder, 0 at `LEVEL_SPAN_DB` = 24 dB under it, linear between.
 - A hit is doubtful when its confidence is under `DOUBT_BELOW` = 0.5 (`doubt`).
-- A hit that you added or moved has confidence 1 (`edited by hand`), and a hit that is grey, out of
+- A hit that you added or moved has confidence 1 (`you edited this hit`), and a hit that is grey, out of
   the output, does not count (`not in the output`): `crates/app/src/confidence.rs`, `rate`.
 - The rating is computed when the page asks; it is never stored in the hits, and the detection does
   not change: `crates/app/src/confidence.rs` (module doc).
@@ -24,14 +24,14 @@ Facts used (checked against the code at release 0.9.33, not against a commit; th
 - The status line says `doubtful hit 1 of 6` (the place and the size of the queue),
   `no more doubtful hits` after the last one and `no doubtful hits` for an empty queue:
   `static/review.js` (`reviewStep`).
-- The info line has a Doubt field: the confidence with two decimals, a colon, and the reasons
-  joined by a semicolon (`rqWhy`), for example `0.40: soft gate: ghost note below the level gate;
-  14 dB under the track median`. A hit that the level gate alone would have refused names the
-  rescue that kept it:
-  `soft gate: ghost note below the level gate`,
-  `shape rescue below the level gate`,
-  `weak flux, kept by the time-domain attack`
-  (`crates/app/src/confidence.rs`, `rate`; `docs/guide/09-doubtful-hits.md`).
+- The info line has a Doubt field: the reasons in plain words, at most two, joined by a semicolon
+  (`rqWhy`), for example `14 dB softer than usual; very soft hit, a ghost note`. The confidence
+  is in the tooltip of the field, as `confidence 0.40`. A hit that the level gate alone would have
+  refused names the rescue that kept it in words that say what you hear:
+  `very soft hit, a ghost note`,
+  `quiet hit that sounds like a louder one`,
+  `soft attack`
+  (`crates/app/src/doubt_text.rs`; `docs/guide/09-doubtful-hits.md`).
 - `A` (`audition`) is Hits > Audition Hit and plays the selected hit on its track alone; `Delete`
   (`delete_hit`) removes a hit; `Left` (`nudge_earlier`) and `Right` (`nudge_later`) move it by the
   nudge value: `static/keymap.js`. An edited hit has confidence 1, so your edit decides.

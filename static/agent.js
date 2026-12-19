@@ -313,7 +313,7 @@
       return evs.map((e, index) => {
         const h = { index, t: e.t, sample: sampleOf(track, e), v: e.v, added: !!e.added, edited: !!e.edited, flam: !!e.flam, bleed: !!e.bleed };
         const q = rate[index];
-        if (q) { h.confidence = q.c; h.doubt = !!q.doubt; h.why = q.why || []; }
+        if (q) { h.confidence = q.c; h.doubt = !!q.doubt; h.why = q.why || []; if (q.why_technical) h.why_technical = q.why_technical; }   // #821: why is plain; why_technical (Training Mode only) names the detector rule
         return h;
       });
     },
@@ -387,6 +387,7 @@
         // queue_doubt: the review queue's doubt (a reason to look); line_ok: the judge found a line and a suggestible departure
         rows.push({ index: i, id: evs[i].id, t: evs[i].t, sample: l.sample, suggest: j.suggest, spread: j.spread, verdict: j.verdict,
           confidence: q ? q.c : null, queue_doubt: qd, queue_why: qd ? [...(q.why || [])] : [],
+          ...(qd && q.why_technical ? { queue_why_technical: [...q.why_technical] } : {}),   // #821: Training Mode only
           line_ok: j.suggest !== null, pattern_off: j.pattern_off, pattern_agrees: j.pattern_agrees,
           why: j.suggest !== null ? null : j.why || "no clear line before the hit" });
       }

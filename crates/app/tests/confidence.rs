@@ -140,7 +140,7 @@ fn soft_rescued_hit_names_the_soft_gate_and_the_loud_hit_does_not() {
                 "{t}: {r}"
             );
             assert!(
-                why.iter().any(|w| w.as_str().unwrap().contains("soft gate")),
+                why.iter().any(|w| w.as_str().unwrap().contains("ghost note")),
                 "{t}: {r}"
             );
         } else {
@@ -150,7 +150,7 @@ fn soft_rescued_hit_names_the_soft_gate_and_the_loud_hit_does_not() {
                 "{t}: {r}"
             );
             assert!(
-                !why.iter().any(|w| w.as_str().unwrap().contains("soft gate")),
+                !why.iter().any(|w| w.as_str().unwrap().contains("ghost note")),
                 "{t}: {r}"
             );
         }
@@ -186,11 +186,21 @@ fn training_doubts_the_hit_with_disagreeing_estimates_and_leaves_the_clean_ones(
     assert_eq!(trained["confidence"][0]["doubt"], json!(true));
     assert_eq!(
         trained["confidence"][0]["why"],
+        json!(["start of the hit is hard to place"])
+    );
+    // #821: the technical reason only when Training Mode asks, in its own key
+    assert_eq!(
+        trained["confidence"][0]["why_technical"],
         json!(["onset estimates 6 samples apart"])
     );
-    // the clean hits: the same rating as without the parameter
-    assert_eq!(trained["confidence"][1], base["confidence"][1]);
-    assert_eq!(trained["confidence"][2], base["confidence"][2]);
+    assert!(base["confidence"][0].get("why_technical").is_none());
+    // the clean hits: the same rating as without the parameter (c, doubt and why; the technical key is Training Mode's)
+    for i in [1, 2] {
+        for k in ["c", "doubt", "why"] {
+            assert_eq!(trained["confidence"][i][k], base["confidence"][i][k], "hit {i} {k}");
+        }
+        assert!(trained["confidence"][i]["why_technical"].is_array());
+    }
 }
 
 /// #344: without `training` the response is byte for byte the 0.9.21 one. On the fixture project
@@ -214,7 +224,7 @@ fn without_training_the_response_is_the_committed_level_one() {
         json!({
             "confidence": [
                 {"c": 1.0, "doubt": false, "why": []},
-                {"c": 0.0, "doubt": true, "why": ["26 dB under the track median"]},
+                {"c": 0.0, "doubt": true, "why": ["26 dB softer than usual"]},
                 {"c": 1.0, "doubt": false, "why": []},
             ],
             "source": "level",

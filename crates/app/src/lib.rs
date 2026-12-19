@@ -22,6 +22,7 @@ pub mod commands;
 pub mod confidence;
 pub mod copyjob;
 pub mod cross_bleed;
+pub mod doubt_text;
 pub mod edit;
 pub mod error;
 pub mod export;

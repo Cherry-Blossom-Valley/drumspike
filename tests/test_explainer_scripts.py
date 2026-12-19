@@ -663,6 +663,7 @@ def test_explainer_11_keymap_facts_are_read_from_their_rows():
 # ---- #485: the facts of Explainer 9 (doubtful hits first) against the code of the review queue ----
 
 CONFIDENCE_RS = ROOT / "crates" / "app" / "src" / "confidence.rs"
+DOUBT_TEXT_RS = ROOT / "crates" / "app" / "src" / "doubt_text.rs"
 REVIEW_JS = ROOT / "static" / "review.js"
 KEYMAP_JS = ROOT / "static" / "keymap.js"
 EXPLAINER_9 = "explainer-09-doubtful-hits.md"
@@ -746,7 +747,7 @@ def check_script_9(text, constants, keys, sources, builder_source):
 
 def explainer_9_inputs():
     sources = [CONFIDENCE_RS.read_text(encoding="utf-8"), REVIEW_JS.read_text(encoding="utf-8"),
-               KEYMAP_JS.read_text(encoding="utf-8")]
+               KEYMAP_JS.read_text(encoding="utf-8"), DOUBT_TEXT_RS.read_text(encoding="utf-8")]   # #821: the texts of the info line
     builder = (EXPLAINERS / "explainer_09.py").read_text(encoding="utf-8")
     return script_text(EXPLAINER_9), confidence_constants(), page_keys(), sources, builder
 
@@ -777,7 +778,7 @@ def test_planted_differences_of_explainer_9_are_reported():
         "previous key": text.replace("`Shift+D` (`review_prev`)", "`Shift+P` (`review_prev`)"),
         "unknown command": text.replace("`delete_hit`", "`remove_hit`"),
         "status line": text.replace("`no more doubtful hits`", "`no hits left`"),
-        "reason": text.replace("`shape rescue below the level gate`", "`shape rescue under the gate`"),
+        "reason": text.replace("`quiet hit that sounds like a louder one`", "`quiet hit that sounds louder`"),
         "function": text.replace("`rqQueue`", "`rqQueueAll`"),
     }
     for what, planted in plants.items():

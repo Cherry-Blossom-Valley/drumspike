@@ -1924,7 +1924,7 @@ pub static REGISTRY: &[CommandSpec] = &[
     // ---- #150: the review queue (the confidence of each hit; computed, never stored)
     cmd(
         "track_confidence",
-        "The confidence of each hit (0..1), doubtful under 0.5, with the reasons: [{c, doubt, why}] in the order of the hits",
+        "The confidence of each hit (0..1), doubtful under 0.5: [{c, doubt, why in plain words, why_technical in training}]",
         &[
             SID,
             NAME,
