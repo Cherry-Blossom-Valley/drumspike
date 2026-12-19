@@ -369,7 +369,7 @@ impl Service {
                     {
                         g = crate::roles::Guess {
                             role: role.to_string(),
-                            note: default_note(role),
+                            note: default_note(role, &p.stem),
                             source: crate::roles::Source::Audio,
                             matched: None,
                         };
@@ -386,6 +386,11 @@ impl Service {
                         "size": p.size, "sr": p.sr, "channels": p.channels, "bits": p.bits,
                         "n_samples": p.n_frames, "duration": p.duration(),
                         "role": g.role, "note": g.note, "guess": g.source.as_str(),
+                        // #796: the default note of each role for this name, so a role picked by hand in
+                        // the list gets the note of the table (a tom follows its number), not a second table
+                        "default_notes": crate::roles::ROLES.iter()
+                            .map(|r| ((*r).to_string(), json!(default_note(r, &p.stem))))
+                            .collect::<serde_json::Map<String, Value>>(),
                     }));
                 }
                 Err(r) => rejected.push(r.to_json()),
@@ -513,7 +518,11 @@ impl Service {
                 .filter(|r| is_role(r))
                 .map_or(g.role.clone(), str::to_string);
             let note = notes.get(i).and_then(Value::as_i64).filter(|n| (0..=127).contains(n));
-            let note = note.unwrap_or(if role == g.role { g.note } else { default_note(&role) });
+            let note = note.unwrap_or(if role == g.role {
+                g.note
+            } else {
+                default_note(&role, &pr.stem)
+            });
             if let Some(m) = &meter {
                 m.file_start(i, &file_name(file));
             }
@@ -695,7 +704,7 @@ impl Service {
                 tr.note,
                 tr.role_source.clone(),
                 tr.role_match.clone(),
-                default_note(tr.role.as_deref().unwrap_or("other")),
+                default_note(tr.role.as_deref().unwrap_or("other"), name),
             )
         };
         let changed = old.0.as_deref() != Some(role);
@@ -758,7 +767,7 @@ impl Service {
             reanalyzed = true;
         }
         let suggest_note = if changed && note.is_none() && old.1 == Some(old.4) {
-            Some(default_note(role))
+            Some(default_note(role, name))
         } else {
             None
         };

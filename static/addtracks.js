@@ -40,7 +40,7 @@ function askTracks(paths, scan0) {
   const modal = $("#tracksModal"), rows = $("#tracksRows"), addBtn = $("#tracksAdd"), sel = $("#tracksPreset");
   let scan = scan0;
   let scanMixed = false;   // #243: the scan's mixed roles decide the "not checked" note until the next scan
-  const noteOf = row => { const n = noteFromName(row.querySelector(".unote").value); return n === null ? ROLE_DEFAULT_NOTE[row.querySelector(".urole").value] : n; };
+  const noteOf = row => { const n = noteFromName(row.querySelector(".unote").value); return n === null ? (row.defaultNotes || ROLE_DEFAULT_NOTE)[row.querySelector(".urole").value] : n; };
   const checked = () => [...rows.querySelectorAll(".urow")].filter(r => r.querySelector(".uuse").checked);
   const isDrum = role => role !== "other";
   /* P3-18: a kick sub mic follows the kick in. The source: a kick track of the project that follows nothing, else
@@ -94,6 +94,7 @@ function askTracks(paths, scan0) {
       const fuzzy = f.guess === "fuzzy";   // #285: a typo guess from the name (one edit from a term): marked, check it
       const row = document.createElement("div"); row.className = "urow" + (f.guess === "none" ? " noguess" : "");
       row.dataset.path = f.path; row.dataset.stem = f.stem; row.dataset.guess = f.guess;   // #243: where the scan took the role from
+      row.defaultNotes = f.default_notes || ROLE_DEFAULT_NOTE;   // #796: the default note per role for this name (a tom follows its number)
       row.innerHTML = `<input type="checkbox" class="uuse" ${!scanMixed || isDrum(f.role) ? "checked" : ""} title="add this file">
         <span class="fname"></span>
         <select class="urole">${["kick","snare","tom","hat","cymbal","other"].map(r => `<option ${r === f.role ? "selected" : ""}>${r}</option>`).join("")}</select>
@@ -107,7 +108,7 @@ function askTracks(paths, scan0) {
         : audio ? `${f.path}\nthe role is the audio's suggestion: change it if it is wrong`
         : fuzzy ? `${f.path}\nthe role is a guess from a name that looks like a typo: change it if it is wrong` : f.path;
       row.querySelector(".urole").onchange = ev => {
-        row.querySelector(".unote").value = nameFromNote(ROLE_DEFAULT_NOTE[ev.target.value]); row.classList.remove("noguess");
+        row.querySelector(".unote").value = nameFromNote(row.defaultNotes[ev.target.value]); row.classList.remove("noguess");
         row.dataset.hand = "1";   // #243: the role is picked by hand now, whatever the scan guessed
         const mark = row.querySelector(".ufromaudio"); if (mark) mark.remove();   // #225: a role picked by hand is no audio suggestion
         if (isDrum(ev.target.value)) row.querySelector(".uuse").checked = true;   // a role picked by hand: add the file
