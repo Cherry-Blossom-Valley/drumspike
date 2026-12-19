@@ -59,6 +59,19 @@ VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent confor
 host), clap-wrapper 0.18.0 (pinned by commit, no local patch), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
 and clap-validator 0.4.1, and both macOS Rust targets. Heavy: run it under the host lock.
 
+### The three warnings of `auval` (#805)
+
+`auval -v aufx DsAr CBVl` succeeds and gives three warnings. They come from clap-wrapper 0.18.0 and need no change of the
+plugin:
+
+| Warning | Cause | Why it stays |
+| --- | --- | --- |
+| Tail Time is not supported | the wrapper answers "no tail" for every plugin | the plugin has no tail |
+| Bypass Effect is not supported | the wrapper offers it only when the CLAP has a bypass parameter; the plugin has no parameters | the DAW uses its own bypass of the insert |
+| MusicDeviceMIDIEvent with type `aufx` | the wrapper makes every Audio Unit with the factory that has the MIDI calls | the plugin takes no MIDI; the type `aumf` would promise a MIDI input, and a later change of the type breaks saved projects |
+
+A fourth warning, or another text, is new: find its cause before an install.
+
 ## The editor (M1b2)
 
 The plugin has the CLAP extension `clap.gui` (cocoa, embedded). The editor is the Drum Spike
