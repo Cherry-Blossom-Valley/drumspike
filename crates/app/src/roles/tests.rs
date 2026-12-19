@@ -537,8 +537,19 @@ fn names_outside_the_scheme_have_no_role() {
 #[test]
 fn the_default_note_of_each_role_is_the_user_table_and_unknown_names_take_36() {
     let names = ["kick", "snare", "tom", "hat", "cymbal", "other", "bass", "", "Kick"];
-    let notes: Vec<i64> = names.iter().map(|r| default_note(r)).collect();
+    let notes: Vec<i64> = names.iter().map(|r| default_note(r, "")).collect();
     assert_eq!(notes, [36, 38, 48, 42, 49, 36, 36, 36, 36]);
+}
+
+#[test]
+fn a_new_project_with_tracks_t1_to_t4_gets_four_different_tom_notes() {
+    let notes: Vec<i64> = ["t1", "t2", "t3", "t4"].iter().map(|n| guess(n, &[]).note).collect();
+    assert_eq!(notes, [48, 47, 45, 43]);
+    // a preset rule without a note takes the default of its pattern; one with a note keeps it
+    let rule = Rule::from_json(&json!({"pattern": "t2", "role": "tom"})).unwrap();
+    assert_eq!(rule.note, 47);
+    let rule = Rule::from_json(&json!({"pattern": "t2", "role": "tom", "note": 60})).unwrap();
+    assert_eq!(guess("t2", &[rule]).note, 60);
 }
 
 #[test]
@@ -550,7 +561,7 @@ fn the_note_table_equals_the_page() {
         .find(|l| l.starts_with("const ROLE_DEFAULT_NOTE"))
         .expect("ROLE_DEFAULT_NOTE in app.js");
     for role in ROLES {
-        let want = format!("{role}:{}", default_note(role));
+        let want = format!("{role}:{}", default_note(role, ""));
         assert!(line.replace(' ', "").contains(&want), "{role}: {line}");
     }
     for role in ROLES {
