@@ -176,6 +176,9 @@ pub(crate) struct Inner {
     pub(crate) window: window_relay::WindowRelay,
     /// #560: the song time base of an export (set by the DAW plugin only; `None` is the standalone export).
     pub(crate) export_time: std::sync::RwLock<Option<Arc<dyn export_song::ExportTime>>>,
+    /// #800: the prepared placement rule of the track that Learn This placed a hit on last: ONE per process, so the
+    /// memory is bounded by one corrected copy of one track.
+    pub(crate) learn_rule: std::sync::Mutex<Option<learn::PreparedRule>>,
 }
 
 /// The state of the app: cheap to clone (one `Arc`), shared by every command and by the
@@ -203,6 +206,7 @@ impl Service {
             training: training::State::default(),
             window: window_relay::WindowRelay::default(),
             export_time: std::sync::RwLock::new(None),
+            learn_rule: std::sync::Mutex::new(None),
         });
         autosave::spawn(&inner);
         Service { inner }

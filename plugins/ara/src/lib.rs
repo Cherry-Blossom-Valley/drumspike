@@ -7691,7 +7691,7 @@ static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     manual_url: cs!(""),
     support_url: cs!(""),
     version: version_cs!(),
-    description: cs!("The Drum Spike service on the host's tracks (ARA, no editor)"),
+    description: cs!("Drum hit detection on the DAW's tracks (ARA)"),
     features: &FEATURES.0 as *const [*const c_char; 4] as *const *const c_char,
 };
 

@@ -121,6 +121,63 @@ impl Role {
     }
 }
 
+/// The General MIDI tom notes by drum number, downward: tom 1 to tom 5 (#796).
+const TOM_NOTES: [u8; 5] = [48, 47, 45, 43, 41];
+/// The words that name a tom in a track name (the words the role guess matches), as letter runs.
+const TOM_WORDS: [&str; 6] = ["t", "tom", "toms", "rack", "floor", "ft"];
+/// The notes of a floor tom by its number: `floor` and `floor 1` give 43, `floor 2` gives 41.
+const FLOOR_NOTES: [u8; 2] = [43, 41];
+
+/// The MIDI note a new track gets for its `role` and its `name` (#796): [`Role::default_note`],
+/// except for a tom with a drum number in its name. The one table of the default notes; the page
+/// (`ROLE_DEFAULT_NOTE`, `defaultNote`) and the plugin read it through the app.
+///
+/// A tom follows its number on the General MIDI tom notes (`t1` 48, `t2` 47, `t3` 45, `t4` 43,
+/// `t5` 41). `floor` and `ft` count from the floor tom: 43, then 41 for number 2. No number, a
+/// number above 5, a number with a leading zero or more than one digit: 48, as before. Only the
+/// first number AFTER the first tom word counts (`Tom 1 Top 421` is tom 1, `05 Tom 2` is tom 2). This is the default only: a note
+/// the user set or a stored note is never recomputed from it.
+#[must_use]
+pub fn default_note_for(role: Role, name: &str) -> u8 {
+    if role != Role::Tom {
+        return role.default_note();
+    }
+    let lower = name.to_lowercase();
+    // letter and digit runs: `ft2` gives `ft`, `2`; `Floor Tom 2` gives `floor`, `tom`, `2`
+    let mut runs: Vec<String> = Vec::new();
+    let mut prev_digit = None;
+    for c in lower.chars() {
+        if !c.is_alphanumeric() {
+            prev_digit = None;
+            continue;
+        }
+        let d = c.is_ascii_digit();
+        if prev_digit == Some(d) {
+            if let Some(last) = runs.last_mut() {
+                last.push(c);
+            }
+        } else {
+            runs.push(c.to_string());
+        }
+        prev_digit = Some(d);
+    }
+    let floor = runs.iter().any(|r| r == "floor" || r == "ft");
+    // the drum number is the first number AFTER the first tom word; a number before it is an index of an exported file
+    // (`05 Tom 2`, `12_Tom3_01`). A name without a tom word (the role was set by hand) counts from its start.
+    let after = runs
+        .iter()
+        .position(|r| TOM_WORDS.contains(&r.as_str()))
+        .map_or(0, |i| i + 1);
+    let number = runs[after..]
+        .iter()
+        .find(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|r| r.len() == 1 && r.as_str() != "0")
+        .and_then(|r| r.parse::<usize>().ok());
+    let n = number.unwrap_or(1);
+    let table: &[u8] = if floor { &FLOOR_NOTES } else { &TOM_NOTES };
+    table.get(n - 1).copied().unwrap_or(Role::Tom.default_note())
+}
+
 /// The MIDI notes of the five model classes (BD, SD, TT, HH, CY+RD), as the reference detector
 /// writes them (the CLI reference implementation, `LABELS_5`); `detect::N_CLASSES` entries.
 pub const CLASS_NOTES: [u8; 5] = [35, 38, 47, 42, 49];

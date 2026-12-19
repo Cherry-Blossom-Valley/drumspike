@@ -131,7 +131,7 @@ One word means one thing. The code name is the place to look.
 | Source | The audio file of a track plus its identity. Never modified. | `project::Source` |
 | Role | The instrument a track records: kick, snare, tom, hat, cymbal, other. Unknown names become Other on purpose. | `role::Role` |
 | Detector note | MIDI note the detector uses per role: 35/38/47/42/49, Other 35. | `Role::detector_note`, `role::role_note` |
-| Default note | MIDI note the user sees per role: 36/38/48/42/49, Other 36. Equal to `ROLE_DEFAULT_NOTE` in `app.js`. | `Role::default_note` |
+| Default note | MIDI note the user sees per role: 36/38/48/42/49, Other 36; a tom follows the first number after its tom word (`05 Tom 2` is tom 2) (`t1` 48, `t2` 47, `t3` 45, `t4` 43, `t5` 41). Equal to `ROLE_DEFAULT_NOTE` in `app.js`; the name rule is only in `default_note_for`. | `Role::default_note`, `default_note_for` |
 | Onset (candidate) | A spectral-flux peak at 44.1 kHz with a coarse time. | `detect::onset::Candidate` |
 | Peak pick | Choose candidates above the role thresholds. Sensitivity scales the thresholds. | `detect::peaks` |
 | Refine | Move a coarse onset to the first sample of the attack at the native rate. | `refine`, `RefineRule` v1-v10 |

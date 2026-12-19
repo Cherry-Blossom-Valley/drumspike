@@ -1,0 +1,56 @@
+diff --git a/ExamplesCommon/PlugInHosting/AudioUnitLoader.m b/ExamplesCommon/PlugInHosting/AudioUnitLoader.m
+index 515faab..08195f9 100644
+--- a/ExamplesCommon/PlugInHosting/AudioUnitLoader.m
++++ b/ExamplesCommon/PlugInHosting/AudioUnitLoader.m
+@@ -107,6 +107,42 @@ AudioUnitComponent AudioUnitPrepareComponentWithIDs(OSType type, OSType subtype,
+ #endif
+ 
+     AudioComponentDescription compDesc = { type, subtype, manufacturer, 0, 0 };
++    // spike: process-local registration (the gate must not install into a system plug-in folder).
++    // DS_ARA_AU_BUNDLE is the path of an AUv2 bundle; its first AudioComponents entry is registered
++    // for this process only with AudioComponentRegister and used instead of the system registry.
++    const char * dsBundlePath = getenv("DS_ARA_AU_BUNDLE");
++    if (dsBundlePath != NULL)
++    {
++        @autoreleasepool
++        {
++            CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)dsBundlePath, (CFIndex)strlen(dsBundlePath), true);
++            ARA_INTERNAL_ASSERT(url != NULL);
++            CFBundleRef bundle = CFBundleCreate(kCFAllocatorDefault, url);
++            CFRelease(url);
++            ARA_INTERNAL_ASSERT(bundle != NULL);
++            CFArrayRef components = (CFArrayRef)CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("AudioComponents"));
++            ARA_INTERNAL_ASSERT(components != NULL && CFArrayGetCount(components) > 0);
++            CFDictionaryRef entry = (CFDictionaryRef)CFArrayGetValueAtIndex(components, 0);
++            CFStringRef factoryName = (CFStringRef)CFDictionaryGetValue(entry, CFSTR("factoryFunction"));
++            AudioComponentFactoryFunction factory = (AudioComponentFactoryFunction)CFBundleGetFunctionPointerForName(bundle, factoryName);
++            ARA_INTERNAL_ASSERT(factory != NULL);
++            // the codes come from the bundle, not from the command line: a wrong code finds no component
++            AudioComponentDescription registered = { 0, 0, 0, 0, 0 };
++            OSType * codes[3] = { &registered.componentType, &registered.componentSubType, &registered.componentManufacturer };
++            CFStringRef keys[3] = { CFSTR("type"), CFSTR("subtype"), CFSTR("manufacturer") };
++            for (int k = 0; k < 3; ++k)
++            {
++                char code[8] = { 0 };
++                CFStringRef value = (CFStringRef)CFDictionaryGetValue(entry, keys[k]);
++                ARA_INTERNAL_ASSERT(value != NULL && CFStringGetCString(value, code, sizeof(code), kCFStringEncodingMacRoman) && strlen(code) == 4);
++                *codes[k] = ((OSType)code[0] << 24) | ((OSType)code[1] << 16) | ((OSType)code[2] << 8) | (OSType)code[3];
++            }
++            AudioComponentRegister(&registered, (CFStringRef)CFDictionaryGetValue(entry, CFSTR("name")), 1, factory);
++            result->component = AudioComponentFindNext(NULL, &compDesc);
++        }
++        ARA_INTERNAL_ASSERT(result->component);
++        return result;
++    }
+     if (@available(macOS 10.10, iOS 9.0, *))
+     {
+         @autoreleasepool
+@@ -295,7 +331,7 @@ AudioUnitInstance AudioUnitOpenInstance(AudioUnitComponent audioUnitComponent, b
+ 
+     // validate the AU is properly tagged as ARA (if it supports ARA)
+ #if ARA_VALIDATE_API_CALLS
+-    if (result)
++    if (result && getenv("DS_ARA_AU_BUNDLE") == NULL)   // spike: a process-local component has no registry entry
+     {
+         if (@available(macOS 10.10, iOS 9.0, *))
+         {

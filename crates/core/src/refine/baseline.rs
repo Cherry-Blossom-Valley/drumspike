@@ -262,7 +262,29 @@ impl TrackBaseline {
 /// The track with its offset and its hum removed, or `None` when it has neither (the track is then used as it is).
 #[must_use]
 pub fn track_baseline_removed(x: &[f32], sr: u32) -> Option<Vec<f32>> {
+    BASELINE_RUNS.with(|c| c.set(c.get() + 1));
     TrackBaseline::estimate(x, sr).map(|b| b.remove(x))
+}
+
+thread_local! {
+    static BASELINE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many whole-track baseline estimates the calling thread has run (#789): the counter that the tests of "one
+/// baseline per track" read. An estimate costs seconds on a real track; a hit must never start one.
+#[must_use]
+pub fn baseline_runs() -> usize {
+    BASELINE_RUNS.with(std::cell::Cell::get)
+}
+
+/// The track with its baseline removed, or `None` when it has none: one estimate per call, and no cache (#800). A
+/// caller that places more than one hit (the analysis, `parity refine`, the flam second strokes, the snap of added
+/// hits, Learn This) takes the corrected track once, through a [`TrackRule`](super::TrackRule), and places each hit
+/// with it. The cache of the last two corrected tracks per thread (#789) hashed the whole track on every call and kept
+/// about 58 MB of a 5-minute track per thread for the life of the thread; with every caller prepared it has no user.
+#[must_use]
+pub fn corrected_track(x: &[f32], sr: u32) -> Option<std::sync::Arc<[f32]>> {
+    track_baseline_removed(x, sr).map(Into::into)
 }
 
 /// Version 11 (#785, [`RefineRule::Baseline`]) for one hit: version 10 on the track with its baseline removed. The
@@ -277,7 +299,7 @@ pub(crate) fn refine_baseline(
     win: RefineWindow,
     peak_db: f64,
 ) -> Refined {
-    match track_baseline_removed(x, sr) {
+    match corrected_track(x, sr) {
         Some(xc) => refine_rule_peak(&xc, t0, sr, neighbors, win, RefineRule::Symmetric, peak_db),
         None => refine_rule_peak(x, t0, sr, neighbors, win, RefineRule::Symmetric, peak_db),
     }

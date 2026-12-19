@@ -476,6 +476,7 @@ impl Service {
         self.inner.jobs.clear(sid);
         self.inner.copyjobs.forget(sid);
         self.inner.life.lanes.clear(sid);
+        self.forget_prepared_rule(); // #800: the corrected copy goes with its project
         self.transport_close_project(sid); // P3-5b: a transport that plays this project is released
         Ok(json!({"closed": sid, "folder": folder}))
     }
