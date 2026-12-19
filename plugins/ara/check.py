@@ -9092,12 +9092,23 @@ def stage_editor_order_fault() -> bool:
 RR_HEX = ROLE_HEX[:3]
 RR_SEQS = ["Drums", "Drums", "Drums"]
 RR_REGIONS = ["Snare Top", "Kick In", "take 4"]
-RR_STORED = [("cymbal", "user"), ("snare", "audio"), ("tom", "audio")]
-RR_WANT = [("cymbal", "user", None), ("kick", "guess", 36), ("tom", "audio", 48)]   # role, role_source, note after the restore (None: any note)
+RR_USER = ("cymbal", "user")          # the role set by hand on the first track
+RR_KICK = ("kick", "guess", 36)       # role, role_source, note of the second track after the restore (its clip is "Kick In")
+
+
+def rr_stored_ok(stored: list) -> bool:
+    """The saved roles are a case that can show the fault: the first is the user's, the second is not the user's and is not the role of
+    its clip name, the third comes from the audio. Which role the audio gives to a fixture is not the subject of this stage."""
+    return len(stored) == 3 and stored[0][:2] == RR_USER and stored[1][0] not in (None, "kick") and stored[1][1] != "user" and stored[2][1] == "audio"
+
+
+def rr_want(stored: list) -> list:
+    """(role, role_source, note) after the restore: the first and the third track as they were saved, the second from its clip name."""
+    return [stored[0], RR_KICK, stored[2]] if len(stored) == 3 else []
 
 
 def rr_same(got: list, want: list) -> bool:
-    return len(got) == len(want) and all(g[:2] == w[:2] and (w[2] is None or g[2] == w[2]) for g, w in zip(got, want))
+    return len(got) == len(want) > 0 and all(g == w for g, w in zip(got, want))
 
 
 def restore_role_run(label: str, env: dict | None = None, restore: Path | None = None) -> dict:
@@ -9130,25 +9141,27 @@ def restore_role_parts(src: dict, run: dict, again: dict) -> dict:
     b_first, b_after = restore_role_view(run)
     c_first, c_after = restore_role_view(again)
     rounds = lambda r: [x for x in r["rows"] if x.get("event") == "round_start"]  # noqa: E731
+    stored = triple(s_first)
+    want = rr_want(stored)
     parts: dict = {}
     parts["editor-restore-role-stored"] = (
-        src["rc"] == 0 and [(r.get("role"), r.get("role_source")) for r in s_first] == RR_STORED and src["archive"].exists(),
-        f"the run that saves (the clip names are not read) gave (role, role_source) {[(r.get('role'), r.get('role_source')) for r in s_first]} (want {RR_STORED}: the role of the "
-        f"audio, the first set by hand); archive {src['archive'].exists()}")
+        src["rc"] == 0 and rr_stored_ok(stored) and src["archive"].exists(),
+        f"the run that saves (the clip names are not read) gave (role, role_source, note) {stored} (want {RR_USER} first, a second role that is not 'kick' and not the user's, "
+        f"a third role from the audio); archive {src['archive'].exists()}")
     hint = b_first[1].get("hint") if len(b_first) == 3 else None
     parts["editor-restore-role-kick"] = (
-        run["rc"] == 0 and len(b_first) == 3 and rr_same(triple(b_first)[1:2], RR_WANT[1:2]) and b_first[1].get("role_match") == "kick" and hint == CLIP_HINT,
+        run["rc"] == 0 and len(b_first) == 3 and rr_same(triple(b_first)[1:2], [RR_KICK]) and b_first[1].get("role_match") == "kick" and hint == CLIP_HINT,
         f"the restore (clip 'Kick In' on the second track) gave {triple(b_first)[1:2]} with role_match {b_first[1].get('role_match') if len(b_first) == 3 else None} and the hint {hint!r} "
-        f"(want {RR_WANT[1]}, role_match 'kick', hint {CLIP_HINT!r})")
+        f"(want {RR_KICK}, role_match 'kick', hint {CLIP_HINT!r})")
     parts["editor-restore-role-stays"] = (
-        len(b_first) == 3 and rr_same(triple(b_first)[0:3:2], RR_WANT[0:3:2]) and rr_same(triple(b_after)[0:3:2], RR_WANT[0:3:2]),
-        f"the role the user chose and the role of a track whose clip says nothing: after the restore {triple(b_first)[0:3:2]}, after its round {triple(b_after)[0:3:2]} (want {RR_WANT[0]} and {RR_WANT[2]})")
+        len(b_first) == 3 and rr_same(triple(b_first)[0:3:2], want[0:3:2]) and rr_same(triple(b_after)[0:3:2], want[0:3:2]),
+        f"the role the user chose and the role of a track whose clip says nothing: after the restore {triple(b_first)[0:3:2]}, after its round {triple(b_after)[0:3:2]} (want {want[0:3:2]}, as saved)")
     parts["editor-restore-role-round"] = (
-        len(rounds(run)) >= 1 and rr_same(triple(b_after), RR_WANT),
-        f"{len(rounds(run))} round(s) after the restore (want 1 or more: the hits of the track are found again); the roles after them are {triple(b_after)} (want {RR_WANT})")
+        len(rounds(run)) >= 1 and rr_same(triple(b_after), want),
+        f"{len(rounds(run))} round(s) after the restore (want 1 or more: the hits of the track are found again); the roles after them are {triple(b_after)} (want {want})")
     parts["editor-restore-role-twice"] = (
-        again["rc"] == 0 and len(c_first) == 3 and rr_same(triple(c_first), RR_WANT) and rr_same(triple(c_after), RR_WANT) and len(rounds(again)) == 0,
-        f"the archive that the restore stored restored again (rc={again['rc']}): the roles are {triple(c_first)}, after a wait {triple(c_after)} (want {RR_WANT}), {len(rounds(again))} round(s) (want 0)")
+        again["rc"] == 0 and len(c_first) == 3 and rr_same(triple(c_first), want) and rr_same(triple(c_after), want) and len(rounds(again)) == 0,
+        f"the archive that the restore stored restored again (rc={again['rc']}): the roles are {triple(c_first)}, after a wait {triple(c_after)} (want {want}), {len(rounds(again))} round(s) (want 0)")
     return parts
 
 
