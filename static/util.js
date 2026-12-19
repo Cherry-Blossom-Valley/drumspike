@@ -7,6 +7,8 @@
 
 const $ = s => document.querySelector(s);
 const fmt = (t, d=3) => t.toFixed(d);
+/* "1 hit", "2 hits": the count with its word. Every text of the page with a count that can be 1 uses it. */
+const countOf = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const dScale = m => m === 1 ? 40 : 1;   // wheel line-mode deltas → px
 
 /* ---------------- note names (octave floor(n/12)-2 → kick 36 = C1) ---------------- */

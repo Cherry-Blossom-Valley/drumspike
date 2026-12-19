@@ -147,7 +147,7 @@ def test_recompute_velocities_changes_the_hits_in_one_undo_step(app, make_projec
                   events=app.evaluate("() => S.events['Kick In']"))["events"]
     assert [e["v"] for e in want] != [1, 1, 1]
     assert menu(app, "recompute_velocities") is True
-    expect(app.locator("#stMsg")).to_contain_text("velocities recomputed for 1 track(s): 3 hit(s) changed")
+    expect(app.locator("#stMsg")).to_contain_text("velocities recomputed for 1 track: 3 hits changed")
     assert app.evaluate("() => S.events['Kick In'].map(e => e.v)") == [e["v"] for e in want]
     assert app.evaluate("() => S.events['Kick In'].map(e => e.t)") == [e["t"] for e in want]    # the times stay
     wait_until(lambda: [e["v"] for e in invoke(app, "events_get", sid=sid, name="Kick In")["events"]]
@@ -158,7 +158,7 @@ def test_recompute_velocities_changes_the_hits_in_one_undo_step(app, make_projec
     assert app.evaluate("() => S.events['Kick In'].map(e => e.v)") == [e["v"] for e in want]
     # nothing to change the second time
     menu(app, "recompute_velocities")
-    expect(app.locator("#stMsg")).to_contain_text("0 hit(s) changed")
+    expect(app.locator("#stMsg")).to_contain_text("0 hits changed")
 
 
 def test_recompute_velocities_without_hits_says_so(app, make_project):

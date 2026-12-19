@@ -597,7 +597,7 @@ async function agentSkillInstall() {
   if (hostAbsent("agent")) return;
   try {
     const r = await B.agentSkillInstall(), st = await B.agentSkillStatus();
-    agentSkillShow(st, `${r.files} files in ${r.installed}`);
+    agentSkillShow(st, `${countOf(r.files, "file")} in ${r.installed}`);
   } catch (e) { $("#setSkillStatus").textContent = `install failed: ${errText(e)}`; }
 }
 async function agentSkillCopy() {

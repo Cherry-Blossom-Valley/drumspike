@@ -89,7 +89,7 @@ def test_menu_import_old_session_picks_the_folder_lists_it_and_imports(app, tmp_
     assert app.evaluate("() => window.__dialogOpts.directory") is True
     expect(app.locator("#importModal")).to_be_visible()
     expect(app.locator("#importList .imRow .imName")).to_have_text(["Song: Take 2"])
-    expect(app.locator("#importList .imRow .imSub")).to_contain_text("ab12cd34 · 1 tracks: Kick_In")
+    expect(app.locator("#importList .imRow .imSub")).to_contain_text("ab12cd34 · 1 track: Kick_In")
     expect(msg(app)).to_have_text(f"1 old session in {tmp_path / 'sessions'}")
     app.locator("#importList .imRow button").click()
     app.wait_for_function("() => S.name === 'Song: Take 2' && S.loaded > 0")

@@ -123,7 +123,7 @@
       } catch (e) { failed.push(`${n}: ${e.message}`); }
     }
     if (changed) { applyVel(op, false); pushUndo(op); }
-    setMsg(`velocities recomputed for ${names.length - failed.length} track(s): ${changed} hit(s) changed` + (failed.length ? `; failed: ${failed.join("; ")}` : ""));
+    setMsg(`velocities recomputed for ${countOf(names.length - failed.length, "track")}: ${countOf(changed, "hit")} changed` + (failed.length ? `; failed: ${failed.join("; ")}` : ""));
   }
 
   /* ---------------- About (P3-8a, #294: model-free) ---------------- */
@@ -355,7 +355,7 @@
   }
 
   /* ---------------- paths from the Finder, the Dock and drops ---------------- */
-  const hooks = { otherPaths: paths => setMsg(`${paths.length} dropped item(s) are no Drum Spike project`) };   // app.js sets it to addTracksFlow (P3-4c)
+  const hooks = { otherPaths: paths => setMsg(paths.length === 1 ? "the dropped item is no Drum Spike project" : `${paths.length} dropped items are no Drum Spike projects`) };   // app.js sets it to addTracksFlow (P3-4c)
   /* The queue of the shell holds the paths; the event "open-paths" is only a nudge. */
   async function takeOpenPaths() {
     if (hostMode()) return { projects: [], others: [] };   // #539: the host opens the projects and owns the files; no Finder paths

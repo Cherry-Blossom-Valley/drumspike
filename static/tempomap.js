@@ -616,13 +616,13 @@ function tmDetectDialog(d) {
         const tb = document.createElement("table");
         for (const s of d.steps) {
           const tr = document.createElement("tr");
-          for (const x of [`bar ${s.bar}`, `${fmt(s.t, 2)} s`, `${whole(s.bpm)} BPM`, `${s.bars} bars`, `confidence ${pct(s.confidence)}`]) { const td = document.createElement("td"); td.textContent = x; tr.appendChild(td); }
+          for (const x of [`bar ${s.bar}`, `${fmt(s.t, 2)} s`, `${whole(s.bpm)} BPM`, `${countOf(s.bars, "bar")}`, `confidence ${pct(s.confidence)}`]) { const td = document.createElement("td"); td.textContent = x; tr.appendChild(td); }
           tb.appendChild(tr);
         }
         body.appendChild(tb);
       } else line("No tempo steps: the tempo is steady.");
       for (const w of d.warnings || []) line(w, "twarn");
-      line(`${d.fit.hits} hits, ${d.fit.beats} beats; ${pct(d.fit.on_beat)} on the beat, jitter ${tmBpmText(d.fit.jitter_ms)} ms`, "tdim");
+      line(`${countOf(d.fit.hits, "hit")}, ${countOf(d.fit.beats, "beat")}; ${pct(d.fit.on_beat)} on the beat, jitter ${tmBpmText(d.fit.jitter_ms)} ms`, "tdim");
     };
     const close = answer => {
       m.classList.add("hidden"); document.removeEventListener("keydown", esc, true);

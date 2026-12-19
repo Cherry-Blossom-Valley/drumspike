@@ -48,17 +48,17 @@ function undoMeta(op) {
     case "setv": set("Set Velocity", at(op.track, hitT(op.track, op.id))); break;
     case "setv-many": {   // P4-40f: one velocity gesture over several hits, one step
       const n = (op.list || []).length;
-      set(`Set Velocity (${trackLabel(op.track)}, ${n} hits)`, at(op.track, n ? hitT(op.track, (op.list)[0].id) : null));
+      set(`Set Velocity (${trackLabel(op.track)}, ${countOf(n, "hit")})`, at(op.track, n ? hitT(op.track, (op.list)[0].id) : null));
       break;
     }
     case "del-many": {   // #151: one Delete over a range selection
       const n = (op.list || []).length;
-      set(`Delete Hits (${trackLabel(op.track)}, ${n} hits)`, at(op.track, n ? (op.list)[0].t : null));
+      set(`Delete Hits (${trackLabel(op.track)}, ${countOf(n, "hit")})`, at(op.track, n ? (op.list)[0].t : null));
       break;
     }
     case "move-many": {   // #151: one nudge over a range selection
       const n = (op.list || []).length;
-      set(`Nudge Hits (${trackLabel(op.track)}, ${n} hits)`, at(op.track, n ? (op.list)[0].from : null));
+      set(`Nudge Hits (${trackLabel(op.track)}, ${countOf(n, "hit")})`, at(op.track, n ? (op.list)[0].from : null));
       break;
     }
     case "shift": set("Shift Hits", at(op.track, null)); break;
