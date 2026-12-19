@@ -277,46 +277,14 @@ pub fn baseline_runs() -> usize {
     BASELINE_RUNS.with(std::cell::Cell::get)
 }
 
-type Corrected = (u64, usize, u32, Option<std::sync::Arc<[f32]>>);
-
-/// The corrected tracks of the last calls, keyed by the content of the track: a caller that places one hit per call
-/// (Learn This) gets the estimate of an earlier call for the same audio.
-/// The cache lives on the calling thread: a caller that places hits one by one does so on one thread, and a call on
-/// another thread only estimates again (never a wrong answer).
-const CORRECTED_KEPT: usize = 2;
-thread_local! {
-    static CORRECTED: std::cell::RefCell<Vec<Corrected>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The track with its baseline removed, or `None` when it has none: ONE estimate per track (#789). Every caller that
-/// places more than one hit (the analysis, `parity refine`, the flam second strokes, the snap of added hits) takes the
-/// corrected track here once and places each hit with the `..._on` entry that takes it; a caller that places one hit
-/// per call gets the estimate of the earlier call for the same audio.
+/// The track with its baseline removed, or `None` when it has none: one estimate per call, and no cache (#800). A
+/// caller that places more than one hit (the analysis, `parity refine`, the flam second strokes, the snap of added
+/// hits, Learn This) takes the corrected track once, through a [`TrackRule`](super::TrackRule), and places each hit
+/// with it. The cache of the last two corrected tracks per thread (#789) hashed the whole track on every call and kept
+/// about 58 MB of a 5-minute track per thread for the life of the thread; with every caller prepared it has no user.
 #[must_use]
 pub fn corrected_track(x: &[f32], sr: u32) -> Option<std::sync::Arc<[f32]>> {
-    use std::hash::Hasher;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for v in x {
-        h.write_u32(v.to_bits());
-    }
-    let key = (h.finish(), x.len(), sr);
-    if let Some(hit) = CORRECTED.with(|c| {
-        c.borrow()
-            .iter()
-            .find(|e| (e.0, e.1, e.2) == key)
-            .map(|e| e.3.clone())
-    }) {
-        return hit;
-    }
-    let r: Option<std::sync::Arc<[f32]>> = track_baseline_removed(x, sr).map(Into::into);
-    CORRECTED.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() >= CORRECTED_KEPT {
-            c.remove(0);
-        }
-        c.push((key.0, key.1, key.2, r.clone()));
-    });
-    r
+    track_baseline_removed(x, sr).map(Into::into)
 }
 
 /// Version 11 (#785, [`RefineRule::Baseline`]) for one hit: version 10 on the track with its baseline removed. The

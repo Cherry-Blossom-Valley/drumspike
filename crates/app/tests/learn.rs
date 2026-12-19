@@ -1565,3 +1565,39 @@ fn learn_this_on_several_missed_strokes_places_each_on_its_analysis_sample() {
         .collect();
     assert_same_samples("three strokes", &want, &now);
 }
+
+#[test]
+fn learn_this_for_200_hits_estimates_the_baseline_of_the_track_once() {
+    use drumspike_app::ServiceConfig;
+    use drumspike_core::refine::{RefineRule, baseline_runs};
+    // #800 finding 1: Learn This places one hit per call; under rule 12 each call took the corrected track of the whole
+    // audio again (a hash of the track, and without a cache an estimate). One prepared rule per track serves them all.
+    let root = tmp("learn_200_baseline");
+    let svc = Service::new(ServiceConfig {
+        refine_rule: Some(RefineRule::Backward),
+        ..ServiceConfig::default()
+    });
+    svc.set_home(root.join("home"));
+    let mut spec = kick_spec_dur("k in", "kick", 36, 125.0);
+    for v in &mut spec.x {
+        *v += 0.0137; // an offset: the track has a baseline to estimate
+    }
+    let dir = project(&root, "Learn200", &[spec]);
+    let sid = svc.project_open(&dir.display().to_string()).unwrap()["sid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    svc.events_set(&sid, "k in", &json!([])).unwrap();
+    let before = baseline_runs();
+    for i in 0..200 {
+        let t0 = 0.6 * f64::from(i) + 0.1;
+        let r = svc
+            .track_learn_mark(&sid, "k in", "this", Some((t0, t0 + 0.3)), None)
+            .unwrap();
+        assert_eq!(r["marked"], true, "call {i}: {r}");
+        if i % 50 == 49 {
+            svc.track_learn_forget(&sid, "k in").unwrap(); // a track holds at most 64 examples
+        }
+    }
+    assert_eq!(baseline_runs() - before, 1, "one estimate for 200 single-hit calls");
+}
