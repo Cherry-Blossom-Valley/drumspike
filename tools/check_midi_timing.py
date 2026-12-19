@@ -130,14 +130,24 @@ def case(name, quick=False):
 
 
 def build_bin(debug_bin):
-    """The dev binary, built into the debug target when it is not there yet."""
-    if not debug_bin.is_file():
+    """The dev binary, built into the debug target on every run.
+
+    cargo does nothing when the binary is current. A binary that is only built when it is missing
+    goes stale in a long-lived worktree and then checks an old exporter (seen 2026-12-19: a binary
+    of two weeks before printed no file-tempo line). Without cargo an existing binary is used, and
+    the run says so."""
+    try:
         r = subprocess.run(
             ["cargo", "build", "--quiet", "-p", "drumspike-core", "--bin", "export-midi-case"],
             cwd=ROOT, capture_output=True, text=True,
         )
-        if r.returncode != 0:
-            raise RuntimeError("cargo build failed: " + r.stderr[-800:])
+    except FileNotFoundError:
+        if debug_bin.is_file():
+            print(f"note: cargo not found; using the existing binary {debug_bin.name} (it may be stale)")
+            return debug_bin
+        raise RuntimeError("cargo not found and no built binary") from None
+    if r.returncode != 0:
+        raise RuntimeError("cargo build failed: " + r.stderr[-800:])
     return debug_bin
 
 
@@ -260,14 +270,19 @@ def check_case(label, job, tmp, bin_path, ctx):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--bin", type=Path, default=TARGET / "debug" / "export-midi-case",
-                    help="the export-midi-case binary (default: built into target/debug)")
+    ap.add_argument("--bin", type=Path, default=None,
+                    help="the export-midi-case binary (default: built into target/debug on every run)")
     ap.add_argument("--keep", action="store_true", help="keep the scratch folder")
     ap.add_argument("--quick", action="store_true",
                     help="the pytest corpus (#174): three representative cases over the first 30 s;"
                          " the full corpus stays in `uv run --no-project python tools/release/cut.py check-midi`")
     args = ap.parse_args()
-    bin_path = build_bin(args.bin)
+    if args.bin is None:
+        bin_path = build_bin(TARGET / "debug" / "export-midi-case")
+    elif args.bin.is_file():
+        bin_path = args.bin          # a named binary (the release check) is used as it is
+    else:
+        sys.exit(f"FAIL: --bin {args.bin} is not a file")
     n = ok = 0
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
