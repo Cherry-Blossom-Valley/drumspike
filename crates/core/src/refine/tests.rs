@@ -236,9 +236,10 @@ fn rule_versions_and_the_reference_rule() {
             RefineRule::Line.version(),
             RefineRule::Departure.version(),
             RefineRule::Symmetric.version(),
-            RefineRule::Baseline.version()
+            RefineRule::Baseline.version(),
+            RefineRule::Backward.version()
         ),
-        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
     );
     for r in [
         RefineRule::Reference,
@@ -252,11 +253,12 @@ fn rule_versions_and_the_reference_rule() {
         RefineRule::Departure,
         RefineRule::Symmetric,
         RefineRule::Baseline,
+        RefineRule::Backward,
     ] {
         assert_eq!(RefineRule::from_version(u64::from(r.version())), Some(r));
     }
     assert_eq!(RefineRule::from_version(0), None);
-    assert_eq!(RefineRule::from_version(12), None);
+    assert_eq!(RefineRule::from_version(13), None);
     assert_eq!(RefineRule::CURRENT, RefineRule::Symmetric);
     // the reference rule is refine_sr, step Kept, on every kind of window
     let x = noisy(&track(&[(0.5, -3.0)], 1.5), -70.0);
@@ -2060,4 +2062,64 @@ fn version_11_is_reachable_by_number_and_is_not_the_current_rule() {
     assert_eq!(RefineRule::Baseline.version(), 11);
     assert_ne!(RefineRule::CURRENT, RefineRule::Baseline);
     assert_eq!(RefineRule::CURRENT.version(), 10);
+}
+
+#[test]
+fn version_12_places_a_stroke_the_same_from_a_late_coarse_time() {
+    // #789: the answer is a property of the audio. A coarse time 3, 5, 10 and 15 ms after the stroke's start gives the
+    // sample of a coarse time before it; version 10 ends on a later feature of the stroke from 10 ms on
+    let mut v10_late = 0;
+    for (x, _) in strokes_785() {
+        let at = refine_rule(&x, 0.4975, SR, &[], W, RefineRule::Backward).t;
+        for late in [0.503, 0.505, 0.510, 0.515] {
+            let b = refine_rule(&x, late, SR, &[], W, RefineRule::Backward).t;
+            // one sample is the start dependence of the rule's own walk (version 10 has it too, from any start)
+            let off = (b - at) * f64::from(SR);
+            assert!(off.abs() < 1.5, "coarse {late}: {off} samples");
+            let a = refine_rule(&x, late, SR, &[], W, RefineRule::Symmetric).t;
+            if ((a - at) * f64::from(SR)).abs() >= 1.5 {
+                v10_late += 1;
+            }
+        }
+    }
+    assert!(
+        v10_late >= 10,
+        "version 10 is late on {v10_late} of 60 only: the test has no fault to catch"
+    );
+}
+
+#[test]
+fn version_12_is_version_10_from_a_coarse_time_before_the_stroke_and_never_later() {
+    // #789: a coarse time 0 to 16 ms before the stroke (the detector's own) gives version 10's answer, bit for bit;
+    // a later one never gives a later answer than version 10
+    for (x, _) in strokes_785() {
+        for early in [0.4975, 0.494, 0.490, 0.486, 0.484] {
+            let a = refine_rule(&x, early, SR, &[], W, RefineRule::Symmetric).t;
+            let b = refine_rule(&x, early, SR, &[], W, RefineRule::Backward).t;
+            assert_eq!(a.to_bits(), b.to_bits(), "coarse {early}");
+        }
+        for late in [0.5005, 0.503, 0.510, 0.520] {
+            let a = refine_rule(&x, late, SR, &[], W, RefineRule::Symmetric).t;
+            let b = refine_rule(&x, late, SR, &[], W, RefineRule::Backward).t;
+            assert!(b <= a, "coarse {late}: {b} after {a}");
+        }
+    }
+}
+
+#[test]
+fn version_12_keeps_a_neighbour_on_its_side() {
+    // #789: the previous hit lies between the start of the second run and the coarse time: the first answer stands
+    let (x, _) = &strokes_785()[7];
+    let near = [0.495];
+    let a = refine_rule(x, 0.510, SR, &near, W, RefineRule::Symmetric).t;
+    let b = refine_rule(x, 0.510, SR, &near, W, RefineRule::Backward).t;
+    assert!(b <= a);
+}
+
+#[test]
+fn version_12_is_reachable_by_number_and_is_not_the_current_rule() {
+    // #789: version 10 stays the rule of a new analysis
+    assert_eq!(RefineRule::from_version(12), Some(RefineRule::Backward));
+    assert_eq!(RefineRule::Backward.version(), 12);
+    assert_ne!(RefineRule::CURRENT, RefineRule::Backward);
 }

@@ -307,7 +307,8 @@ fn run_refine(job_path: &Path) -> Result<(), String> {
             | RefineRule::Line
             | RefineRule::Departure
             | RefineRule::Symmetric
-            | RefineRule::Baseline => {
+            | RefineRule::Baseline
+            | RefineRule::Backward => {
                 let r = refine_rule_peak(xr, h.t0, sr, &h.neighbors, win, rule, job.peak_db.unwrap_or(FM_PEAK_DB));
                 let step = match r.step {
                     ReachStep::Kept => "kept",

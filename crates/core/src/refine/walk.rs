@@ -341,7 +341,7 @@ pub fn first_motion_trace(
 
 /// The foot of the walk back from `s` over the samples at or above `thr` (gaps under `gap` do not end the run), and
 /// whether the walk ended on a gap before `lo`.
-fn walk_foot(x: &[f32], s: i64, lo: i64, thr: f64, gap: i64) -> (i64, bool) {
+pub(super) fn walk_foot(x: &[f32], s: i64, lo: i64, thr: f64, gap: i64) -> (i64, bool) {
     let mut i = s;
     let mut foot = s;
     while i > lo {

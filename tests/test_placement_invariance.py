@@ -285,7 +285,7 @@ def test_each_rule_has_its_own_bounds_section_and_the_tool_prints_the_rule():
 
 def synthetic_window(rule, tool, tmp_path):
     hs, rng = inv.synthetic_hits(40, 7)
-    skip = inv.BASELINE_LINES if rule > inv.RULE else ()
+    skip = inv.BASELINE_LINES if rule == 11 else ()
     return inv.measure_window_lines(hs, lambda recs: inv.place_with_parity(recs, tool, tmp_path, rule), rng, skip)["lines"]
 
 
@@ -326,3 +326,41 @@ def test_a_stroke_with_no_baseline_is_placed_the_same_by_versions_10_and_11(tmp_
     hs, _ = inv.synthetic_hits(40, 7)
     recs = [(h["x"], SR, h["at"] / SR) for h in hs]
     assert (inv.place_with_parity(recs, tool, tmp_path, 10) == inv.place_with_parity(recs, tool, tmp_path, 11)).all()
+
+
+# ---- #789: rule version 12, the answer does not depend on a late coarse time
+
+SYN12 = BOUNDS["synthetic_rule12"]
+
+
+def test_rule_12_has_its_own_section_and_no_line_is_worse_than_version_10():
+    assert inv.synthetic_section(12) == "synthetic_rule12"
+    assert {"coarse time +5 ms", "coarse time +10 ms"} <= set(inv.window_records(inv.synthetic_hits(5, 7)[0], np.random.default_rng(7))[1])
+    for kind in ("window", "track", "delay"):
+        for line, by_role in SYN[kind].items():
+            for role, b in by_role.items():
+                for key, v in b.items():
+                    assert (SYN12[kind][line][role][key] >= v) if key == "exact" else (SYN12[kind][line][role][key] <= v), (line, key)
+    # the new lines: a coarse time 5 and 10 ms after the placed time moves no generated hit
+    for line in ("coarse time +5 ms", "coarse time +10 ms"):
+        assert all(v == 0.0 for v in SYN12["window"][line]["kick"].values()), line
+    assert all(v == 0.0 for v in SYN12["track"][inv.SAME_AUDIO]["kick"].values())
+
+
+def test_rule_12_meets_its_bounds_and_version_10_exceeds_them_on_the_late_coarse_line_only(tmp_path):
+    """The fault of #789: version 10 reaches back from the coarse time by a fixed distance; run against the version 12
+    bounds it exceeds the coarse time +10 ms line, and only that line."""
+    tool = require(PARITY)
+    track12 = synthetic_track(12, tmp_path)
+    assert inv.over_bounds(synthetic_window(12, tool, tmp_path), {}, SYN12, track12) == []
+    over = inv.over_bounds(synthetic_window(10, tool, tmp_path), {}, SYN12, synthetic_track(10, tmp_path))
+    assert {line for line, _, _, _ in over} == {"coarse time +10 ms kick"}
+
+
+def test_a_clean_stroke_is_placed_the_same_by_versions_10_and_12_from_the_coarse_time_of_the_detector(tmp_path):
+    """The detector's coarse time lies before the stroke: version 12 gives version 10's sample, bit for bit."""
+    tool = require(PARITY)
+    hs, _ = inv.synthetic_hits(40, 7)
+    for ms in (-15, -10, -6, -3, 0):
+        recs = [(h["x"], SR, (h["at"] + ms * SR / 1000) / SR) for h in hs]
+        assert (inv.place_with_parity(recs, tool, tmp_path, 10) == inv.place_with_parity(recs, tool, tmp_path, 12)).all(), ms

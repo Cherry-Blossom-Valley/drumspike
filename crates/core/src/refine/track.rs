@@ -2,6 +2,7 @@
 //! points for one hit and for a whole track.
 
 use super::Refined;
+use super::backward::refine_backward;
 use super::baseline::{refine_baseline, track_baseline_removed};
 use super::edge::EdgeTail;
 use super::reach::{ReachStep, refine_reach};
@@ -66,6 +67,10 @@ pub enum RefineRule {
     /// ([`refine_baseline`]). A DC offset or hum moved the thresholds that read `|x|` from zero. Not the default:
     /// version 10 stays the rule of a new analysis.
     Baseline,
+    /// Version 12 (#789): [`RefineRule::Symmetric`] from the coarse time, then again from 10 ms before its answer
+    /// ([`refine_backward`]); the earlier answer stands. A late coarse time no longer ends the search on a later
+    /// feature of the stroke. Not the default.
+    Backward,
 }
 
 impl RefineRule {
@@ -87,6 +92,7 @@ impl RefineRule {
             RefineRule::Departure => 9,
             RefineRule::Symmetric => 10,
             RefineRule::Baseline => 11,
+            RefineRule::Backward => 12,
         }
     }
 
@@ -105,6 +111,7 @@ impl RefineRule {
             9 => Some(RefineRule::Departure),
             10 => Some(RefineRule::Symmetric),
             11 => Some(RefineRule::Baseline),
+            12 => Some(RefineRule::Backward),
             _ => None,
         }
     }
@@ -212,6 +219,7 @@ pub fn refine_rule_peak(
         RefineRule::Departure => back(None, Some(EdgeTail::Departure), Some(FootTune::V5)),
         RefineRule::Symmetric => back(None, Some(EdgeTail::Symmetric), Some(FootTune::V10)),
         RefineRule::Baseline => refine_baseline(x, t0, sr, neighbors, win, peak_db),
+        RefineRule::Backward => refine_backward(x, t0, sr, neighbors, win, peak_db),
     }
 }
 
