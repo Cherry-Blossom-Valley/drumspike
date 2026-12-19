@@ -2,7 +2,7 @@
 //! points for one hit and for a whole track.
 
 use super::Refined;
-use super::baseline::refine_baseline;
+use super::baseline::{refine_baseline, track_baseline_removed};
 use super::edge::EdgeTail;
 use super::reach::{ReachStep, refine_reach};
 use super::reference::{RefineWindow, refine_sr};
@@ -274,6 +274,13 @@ pub(crate) fn refine_hits(
     peak_db: f64,
     parallel: bool,
 ) -> Vec<Refined> {
+    // version 11 (#785): the baseline is a property of the track, estimated once; every hit is then placed by version 10
+    // on the corrected copy (or on the track itself when it has no offset and no hum)
+    if rule == RefineRule::Baseline {
+        let corrected = track_baseline_removed(x, sr);
+        let xr = corrected.as_deref().unwrap_or(x);
+        return refine_hits(xr, sr, coarse, win, RefineRule::Symmetric, peak_db, parallel);
+    }
     if !parallel {
         return coarse
             .iter()

@@ -34,6 +34,7 @@ mod reference;
 mod track;
 mod walk;
 
+pub use baseline::track_baseline_removed;
 pub use edge::{PlacementDiag, placement_diag};
 pub use reach::{ReachStep, TAIL_S};
 pub use reference::{RefineWindow, refine_sr};

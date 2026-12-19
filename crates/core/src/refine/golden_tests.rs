@@ -374,7 +374,8 @@ const OFF: [(u32, u64, u64); 11] = [
     (8, 0x5725_f75d_4f80_4816, 0x0872_c020_d5a0_6be2),
     (9, 0xedfd_326c_5898_efc3, 0x1b8d_91b9_b44f_612f),
     (10, 0x7d83_6f80_1e25_a770, 0xb02c_5ad4_d4fa_a5ff),
-    (11, 0x4e1d_58d1_94c0_d77f, 0xc297_d717_103c_95fc),
+    // version 11 is version 10 here: no track of the corpus has an offset or a hum (#785)
+    (11, 0x7d83_6f80_1e25_a770, 0xb02c_5ad4_d4fa_a5ff),
 ];
 const OFF_MID: u64 = 0x8555_f834_1234_4faf;
 const OFF_TRACE: u64 = 0x4a00_4b51_e34f_2c4f;
@@ -391,7 +392,7 @@ const ON: [(u32, u64, u64); 11] = [
     (8, 0xbc5f_76ce_f956_2308, 0x1d34_ac3c_580a_2c11),
     (9, 0xd5af_964c_b503_d8a5, 0x27cb_1e14_d347_a838),
     (10, 0xdf85_45b0_38ce_3b25, 0x73b8_db35_feb7_a200),
-    (11, 0x7acc_8bea_7dae_f39c, 0x7db9_8b85_c244_3ac6),
+    (11, 0xdf85_45b0_38ce_3b25, 0x73b8_db35_feb7_a200),
 ];
 const ON_MID: u64 = 0xd010_6fcc_4caa_fa2a;
 const ON_TRACE: u64 = 0x63e1_48f2_a4d8_d425;
