@@ -51,6 +51,9 @@ VST3=$DEPS/build-wrapper/DrumSpikeAra.vst3
 # without the cargo feature test-switches; the proof stages and pluginval run on it as well
 DELIVERY_CLAP=$DEPS/delivery/DrumSpikeAra.clap
 DELIVERY_VST3=$DEPS/delivery/DrumSpikeAra.vst3
+# the AUv2 (#787): the same wrapper pattern, the CLAP inside; component codes in au/CMakeLists.txt
+AU=$DEPS/build-au/DrumSpikeAra.component
+DELIVERY_AU=$DEPS/delivery/DrumSpikeAra.component
 # the version of the plugin crate: the one source of the version of every bundle
 VERSION=$(/usr/bin/awk -F'"' '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{print $2; exit}' Cargo.toml)
 [[ -n $VERSION ]] || { echo "FAIL: no version in Cargo.toml"; exit 2; }
@@ -58,6 +61,8 @@ VERSION=$(/usr/bin/awk -F'"' '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version
 PLUGINVAL_SHA256=3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f
 # the commit of the tag v0.18.0 of https://github.com/free-audio/clap-wrapper
 CLAP_WRAPPER_COMMIT=c3a2531a5e66572b4246fc64271e2103d0de37bb
+# the commit of the tag AudioUnitSDK-1.1.0 of https://github.com/apple/AudioUnitSDK
+AUDIOUNIT_SDK_COMMIT=53a9a2008aae7fb1b0a9f093dd523b9b12f6c0d9
 rc=0
 
 deps() {
@@ -109,6 +114,11 @@ deps() {
     git clone --depth 1 --branch v0.18.0 https://github.com/free-audio/clap-wrapper $DEPS/clap-wrapper || return 1
   fi
   [[ $(git -C $DEPS/clap-wrapper rev-parse HEAD) == $CLAP_WRAPPER_COMMIT ]] || { echo "clap-wrapper: HEAD is not $CLAP_WRAPPER_COMMIT (0.18.0)"; return 1; }
+  # Apple's AudioUnitSDK 1.1.0 (Apache-2.0) for the AUv2 wrapper, pinned by the commit of the tag
+  if [[ ! -d $DEPS/AudioUnitSDK ]]; then
+    git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK $DEPS/AudioUnitSDK || return 1
+  fi
+  [[ $(git -C $DEPS/AudioUnitSDK rev-parse HEAD) == $AUDIOUNIT_SDK_COMMIT ]] || { echo "AudioUnitSDK: HEAD is not $AUDIOUNIT_SDK_COMMIT (1.1.0)"; return 1; }
   if [[ ! -x $DEPS/pluginval.app/Contents/MacOS/pluginval ]]; then
     curl -sL -o $DEPS/pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip || return 1
     local got
@@ -168,6 +178,38 @@ sign_bundles() {
   fi
 }
 
+# The same for an AU: the CLAP inside first, then the component. $1 is the component.
+sign_au() {
+  local au=$1
+  xattr -cr $au 2>/dev/null
+  codesign --force -s - $au/Contents/PlugIns/DrumSpikeAra.clap || return 1
+  codesign --force -s - $au || return 1
+}
+
+# The wrapped AUv2 (universal, with the ARA tag in its Info.plist) from clap-wrapper 0.18.0,
+# built once with the gate CLAP inside, then the delivery component with the delivery CLAP.
+build_au() {
+  # always a clean folder: the wrapper copies the generated Info.plist (with the ARA tag) in a
+  # step of the first build only, and a later cmake run would leave the plain plist of cmake
+  rm -rf $DEPS/build-au
+  cmake -S $PWD/au -B $DEPS/build-au \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+    -DCLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=TRUE -DCLAP_WRAPPER_OUTPUT_NAME=DrumSpikeAra \
+    -DCLAP_WRAPPER_BUNDLE_VERSION=$VERSION -DDS_AU_VERSION=$VERSION \
+    -DDS_CLAP_WRAPPER_DIR=$DEPS/clap-wrapper -DDS_EMBEDDED_CLAP=$CLAP \
+    -DAUDIOUNIT_SDK_ROOT=$DEPS/AudioUnitSDK || return 1
+  cmake --build $DEPS/build-au --config Release || return 1
+  [[ -d $AU ]] || { echo "no .component in $DEPS/build-au"; return 1; }
+  rm -rf $AU/Contents/PlugIns/DrumSpikeAra.clap $AU/Contents/_CodeSignature
+  mkdir -p $AU/Contents/PlugIns
+  cp -R $CLAP $AU/Contents/PlugIns/DrumSpikeAra.clap || return 1
+  rm -rf $DELIVERY_AU
+  ditto $AU $DELIVERY_AU || return 1
+  rm -rf $DELIVERY_AU/Contents/PlugIns/DrumSpikeAra.clap
+  cp -R $DELIVERY_CLAP $DELIVERY_AU/Contents/PlugIns/DrumSpikeAra.clap || return 1
+}
+
 build() {
   # the workspace release binary (service_tool) for the byte compares
   CARGO_TARGET_DIR=$WS_TARGET cargo build --release --locked --manifest-path $ROOT/Cargo.toml -p drumspike-devtools --bin service_tool || return 1
@@ -199,6 +241,7 @@ build() {
   ditto $VST3 $DELIVERY_VST3 || return 1
   rm -rf $DELIVERY_VST3/Contents/PlugIns/DrumSpikeAra.clap
   cp -R $DELIVERY_CLAP $DELIVERY_VST3/Contents/PlugIns/DrumSpikeAra.clap || return 1
+  build_au || return 1
   # the independent test host of the ARA SDK examples (the S1 build, plugins/ara-spike):
   # native to this machine, Debug, with the versioned SDK. XCODE_VERSION/SDKROOT also as
   # env: the SDK's CMake probes xcodebuild unless the env var is set, and this host has
@@ -215,6 +258,8 @@ build() {
   # the signature is the LAST step: any later change of a bundle breaks the seal
   sign_bundles $VST3 $CLAP || return 1
   sign_bundles $DELIVERY_VST3 $DELIVERY_CLAP || return 1
+  sign_au $AU || return 1
+  sign_au $DELIVERY_AU || return 1
   echo "build: ok ($CLAP, $VST3 with the CLAP inside, $PWD/target/release/ara-host, $DEPS/build-examples/bin/Debug/ARATestHost)"
 }
 
