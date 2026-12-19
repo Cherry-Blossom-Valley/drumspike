@@ -2228,7 +2228,11 @@ fn changed_after(sh: &Arc<Shared>, svc: &drumspike_app::Service, cmd: &str, args
                 let names: Vec<String> = svc
                     .tracks_get(sid)
                     .ok()
-                    .and_then(|t| t["order"].as_array().map(|o| o.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()))
+                    .and_then(|t| {
+                        t["order"]
+                            .as_array()
+                            .map(|o| o.iter().filter_map(|n| n.as_str().map(str::to_string)).collect())
+                    })
                     .unwrap_or_default();
                 names
                     .into_iter()

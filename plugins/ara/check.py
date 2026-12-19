@@ -2832,7 +2832,8 @@ def stage_restore_candidates_window(fault: str | None = None) -> bool:
     # the order of the report file: the window opened, then a page command ran inside it, then the rebuild ended
     idx = {k: next((i for i, r in enumerate(all_rows) if r.get("event") == k), None) for k in ("candidates_window", "window_page_cmd", "candidates_rebuilt")}
     in_order = None not in idx.values() and idx["candidates_window"] < idx["window_page_cmd"] < idx["candidates_rebuilt"]
-    page = cmds[0].get("hits", {}) if cmds else {}
+    # the page sends its own writes too (`peaks_build_start`, the command of the LUNA case): the hits are read after every one of them
+    same_page = bool(cmds) and all(r.get("hits", {}).get(t) == eblob["events"][t] for r in cmds for t in tracks)
     healthy = rc == 0 and bool(ends) and not ends[0].get("errors") and ends[0].get("sent", 0) > 0
     final = {t["track"]: json.loads(t["events_json"]) for r in rebuilt for t in r.get("tracks", [])}
     line = rebuilt[-1].get("line_hits") if rebuilt else None
@@ -2841,13 +2842,13 @@ def stage_restore_candidates_window(fault: str | None = None) -> bool:
         "window-opened": (len(rows) == 1 and bool(stored), f"{len(rows)} window row(s), an archive of {len(json.dumps(stored))} bytes was stored in it"),
         "archive-hits": (stored.get("events") == eblob["events"], f"the archive of the window holds the hits of the restored archive: {stored.get('events') == eblob['events']}"),
         "page-command-in-window": (
-            in_order and bool(cmds) and all(r.get("command") == "row_heights_set" for r in cmds),
+            in_order and any(r.get("command") == "row_heights_set" for r in cmds),
             f"{len(cmds)} write(s) of the page went through changed_after inside the window (commands {sorted({r.get('command') for r in cmds})}), "
             f"order of the rows window < command < rebuilt: {in_order}",
         ),
         "page-hits": (
-            bool(cmds) and all(page.get(t) == eblob["events"][t] for t in tracks),
-            f"the hits of the page after its command in the window equal the hits before: {bool(cmds) and all(page.get(t) == eblob['events'][t] for t in tracks)}",
+            same_page,
+            f"the hits of the page after each of its {len(cmds)} command(s) in the window equal the hits before: {same_page}",
         ),
         "end-hits": (all(final.get(t) == eblob["events"][t] for t in tracks) and not failed, f"the hits after the rebuild equal the hits before: {all(final.get(t) == eblob['events'][t] for t in tracks)}, {len(failed)} failure row(s)"),
         "line-count": (line == want_notes and got_notes == want_notes, f"the line shows {line} hits, the notes hold {want_notes} (the archive of the window {got_notes})"),
