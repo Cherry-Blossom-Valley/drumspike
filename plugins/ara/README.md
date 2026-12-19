@@ -19,7 +19,15 @@ into `.deps`).
 One command builds the CLAP (universal: arm64 + x86_64, joined with lipo; the build fails
 when `lipo -info` does not name both) and one self-contained VST3 bundle with the CLAP
 inside (`.deps/build-wrapper/DrumSpikeAra.vst3/Contents/PlugIns/DrumSpikeAra.clap`; the
-wrapper searches its own bundle's `PlugIns` first, so no `CLAP_PATH` is needed):
+wrapper searches its own bundle's `PlugIns` first, so no `CLAP_PATH` is needed). Since #787 the same
+build makes the Audio Unit (AUv2, for Logic Pro) from the same CLAP with clap-wrapper 0.18.0 and the Apple
+AudioUnitSDK (`au/CMakeLists.txt`; type `aufx`, subtype `DsAr`, manufacturer `CBVl`; universal; ad hoc signed;
+`.deps/build-au/DrumSpikeAra.component` for the gate and `.deps/delivery/DrumSpikeAra.component` for the delivery).
+The wrapper writes the tag "ARA" into its AudioComponents entry. The gate stages `au-tag` and `au-conformance`
+prove the tag and run the ARATestHost on it; the test host registers the component for its own process only
+(`DS_ARA_AU_BUNDLE`, `patches/ara-examples-2.3.0-au-local.patch`), nothing goes into a plug-in folder, and `auval`
+(which needs the system registry) is not part of the gate. The `-ipc_au` run does not exist: the ARATestHost of the
+ARA SDK 2.3.0 has its IPC code switched off (`ARA_ENABLE_IPC 0`) and no `ARA_Library/IPC` folder. The commands:
 
     ./check.sh all        # deps, build, check
     ./check.sh build      # the bundles, both test hosts, service_tool
@@ -48,7 +56,7 @@ seal covers the page. A real identity and the notarization are part of M2.
 `./check.sh deps` fetches the third-party parts into `.deps` (or `$DS_ARA_DEPS`): the ARA
 SDK 2.3.0 API headers, the ARA examples (with `ARA_Library` and the CLAP 1.1.9 and
 VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent conformance
-host), clap-wrapper 0.18.0 (pinned by commit, no local patch), pluginval 1.0.4 (pinned SHA-256)
+host), clap-wrapper 0.18.0 (pinned by commit, no local patch), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
 and clap-validator 0.4.1, and both macOS Rust targets. Heavy: run it under the host lock.
 
 ## The editor (M1b2)
@@ -568,7 +576,7 @@ lists the files below it outside the cache folder: 0). The stages of the review 
 the ARA test host" is two hosts: the plugin's own `ara-host` drives the stages above, and
 the `ARATestHost` of the ARA SDK examples - built from the S1 pattern with the S1 patch -
 runs its own tests (ContentReading, PropertyUpdates, Archiving, PlaybackRendering,
-EditorView) on the CLAP and on the wrapped VST3, each must exit 0. The plugin has no
+EditorView) on the CLAP, on the wrapped VST3 and (#787, `au-conformance`) on the AUv2, each must exit 0. The plugin has no
 editor GUI, but it implements the EditorView role interface and its playback renderer
 plays the clips from memory since #640 (before that it passed audio through), so no test is skipped.
 
@@ -639,6 +647,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_FRONT_LOG` | check | a file path | check only (#670, diagnosis): the gate writes a line into this file at every change of the app in front; off by default |
 | `DS_ARA_BUSY_USER` | check | 1 | check only (#670, busy-user mode): the gate starts a helper process (ara-host busy-user) whose own small window is the active app and the key window while the editor stages run; the test host must still never be the active app and its key checks must still pass; off by default, because the helper takes the keyboard of a user who types at the machine |
 | `DS_ARA_TESTHOST` | check | a file | check.sh only: the ARATestHost binary of the conformance stage |
+| `DS_ARA_AU_BUNDLE` | check | a path of an AUv2 bundle | (#787) the test host only (the patch patches/ara-examples-2.3.0-au-local.patch): it registers the first AudioComponents entry of this bundle for its own process and uses it instead of the system registry; the plugin does not read it; unset in a normal run |
 | `DS_ARA_FAULT` | fault | in-process | the analysis runs inside process on purpose, so the overrun check can fail |
 | `DS_ARA_TABLES_FAULT` | fault | 1 | the plugin serves a document controller table with one emptied slot |
 | `DS_ARA_RESTORE_FAULT` | fault | decode, newid, empty, late-events, result, no-repair, unknown-same, fail-clears-mark, keep-removed, no-late-try, no-candidates, old-archive-zero, keep-temp, ignore-filter, ignore-round, doc-data-replaces, same-name, force-close, live-tracks-keep | the restore decodes one source, ignores the stored id, drops the stored events, sets the events of the document on the worker thread, or counts a source that the archive holds with no result as done (the way before #572: it is never analysed), or (F6, #582) does not point the record of a restored track at the new cache file when its audio is read (the track stays offline (changed)), or (F6, M1) counts a content that nobody compared (no hash and no sample count in the archive) as the same audio, or (F6b, #586) a failed read of a restored track gives up its repair (the next good read repairs nothing: the track stays offline), or the track of a restored source that is destroyed before its audio was read stays in the project (the track that comes back gets a second record), or (F6c, #605) makes no late try of the repair at the end of a round or of the wait for a job of the page, or (#630) does not make the detection candidates again after the repair (the Sensitivity slider of a restored document changes no hit), or (#662) the older archive calls of Reaper 7 (storeDocumentToArchive, beginRestoringDocumentFromArchive, endRestoringDocumentFromArchive) answer 0, the way before), or (#664) the folder of the temporary document id (audio copies made before the restore) stays on disk after the restore, the way before, or (#686) the restore ignores the filter of the host and the live sources of the project: the archive replaces the project, the way before, or (#693) ignore-round: the restore does not know of a running round (the project is replaced after the round, the round publishes over the restore), doc-data-replaces: the archive replaces the export settings, markers, row heights and tempo map of a project with live tracks, same-name: a restored track takes the place of a live track of another source that has its name, force-close: the restore closes the project by force and ignores a failed save and a running job of the page); live-tracks-keep (#697): a project with live tracks keeps its document data also when the page changed none (the rule of the first #693: a session load loses them) |
@@ -707,7 +716,8 @@ ones `.deps` fetches):
 | --- | --- | --- | --- |
 | ARA SDK (ARA_API, ARA_Library, ARA_Examples, Celemony) | 2.3.0 | Apache-2.0 (its bundled examples: cpp-base64 zlib, pugixml MIT, ICST AudioFile BSD-2-Clause) | `ARA_API` headers feed the bindgen bindings; the examples build the independent `ARATestHost` of the conformance run. Nothing of it is linked into the plugin. |
 | CLAP | 1.1.9 | MIT | The entry/factory ABI the plugin implements (headers only). |
-| clap-wrapper | 0.18.0 | MIT | Compiled into the wrapped VST3 bundle. |
+| clap-wrapper | 0.18.0 | MIT | Compiled into the wrapped VST3 and the AUv2 bundle (pinned by commit; no local patch). |
+| Apple AudioUnitSDK | 1.1.0 | Apache-2.0 | #787: compiled into the AUv2 bundle (the Audio Unit base classes; pinned by commit, fetched into `.deps`). |
 | VST3 SDK | 3.8.0_build_66 | MIT | Compiled into the wrapped VST3 bundle (the wrapper's module and `pluginterfaces`). |
 | pluginval | 1.0.4 | GPL-3.0 (Tracktion) | Check-time tool only; never part of a bundle. |
 | clap-validator | 0.4.1 | MIT (Robbert van der Helm) | Check-time tool only; never part of a bundle. |

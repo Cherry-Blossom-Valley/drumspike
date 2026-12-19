@@ -161,6 +161,12 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  the EditorView role interface and its playback renderer passes audio
                  through, so no test is skipped). Every run keeps the DS_ARA_CACHE
                  override, so the plugin writes only below out/.
+  au-tag         #787: both AU bundles (gate, delivery) have one AudioComponents entry aufx/DsAr/CBVl with the exact tag "ARA"
+                 (plutil), x86_64 and arm64, a verifying signature and their own CLAP inside (fault: the tag taken out of a real
+                 plist, the generic tag alone, a wrong subtype)
+  au-conformance #787: the five ARATestHost cases of `conformance` on the AUv2 (-au aufx DsAr CBVl; the component is registered
+                 for the test host's own process only, no plug-in folder is written; patches/ara-examples-2.3.0-au-local.patch)
+                 on the gate AU and the delivery AU (fault: a subtype of no component, an AU without its CLAP)
   files          the plugin wrote only below its cache folder: no file in the repo changed
                  since the fixture stage and no fixture audio file changed
   pluginval      pluginval 1.0.4 at strictness 10 on the wrapped VST3, the gate build and the
@@ -244,6 +250,10 @@ EMBEDDED_CLAP = VST3 / "Contents" / "PlugIns" / "DrumSpikeAra.clap"
 DELIVERY_CLAP = DEPS / "delivery" / "DrumSpikeAra.clap"
 DELIVERY_VST3 = DEPS / "delivery" / "DrumSpikeAra.vst3"
 DELIVERY_EMBEDDED = DELIVERY_VST3 / "Contents" / "PlugIns" / "DrumSpikeAra.clap"
+# the AUv2 (#787): the component of the gate build (the gate CLAP inside) and of the delivery build
+AU = DEPS / "build-au" / "DrumSpikeAra.component"
+DELIVERY_AU = DEPS / "delivery" / "DrumSpikeAra.component"
+AU_CODES = {"type": "aufx", "subtype": "DsAr", "manufacturer": "CBVl"}   # au/CMakeLists.txt
 HOST = HERE / "target" / "release" / "ara-host"
 SERVICE_TOOL = TOOLS / "service_tool"
 PLUGINVAL = DEPS / "pluginval.app" / "Contents" / "MacOS" / "pluginval"
@@ -4855,6 +4865,17 @@ def stage_no_unwrap_fault() -> bool:
     )
 
 
+def conformance_files() -> dict:
+    """The test cases of the ARATestHost and the audio files each one gets (the CLAP, the VST3 and the AU runs)."""
+    return {
+        "ContentReading": FILES,
+        "PropertyUpdates": ["m1a_kick_48k_mono.wav"],
+        "Archiving": ["m1a_kick_48k_mono.wav"],
+        "PlaybackRendering": ["m1a_kick_48k_mono.wav", "m1a_hat_48k_mono.wav"],
+        "EditorView": ["m1a_kick_48k_mono.wav"],
+    }
+
+
 def stage_conformance() -> bool:
     """The independent ARA conformance run (review note on #525): the ARATestHost of the
     ARA SDK examples - a second author, built by check.sh from the S1 pattern - runs its
@@ -4865,13 +4886,7 @@ def stage_conformance() -> bool:
     no-ops) and its playback renderer passes audio through."""
     if not TESTHOST.exists():
         return pass_fail("conformance", False, f"no ARATestHost at {TESTHOST} (run check.sh build first)")
-    files_of = {
-        "ContentReading": FILES,
-        "PropertyUpdates": ["m1a_kick_48k_mono.wav"],
-        "Archiving": ["m1a_kick_48k_mono.wav"],
-        "PlaybackRendering": ["m1a_kick_48k_mono.wav", "m1a_hat_48k_mono.wav"],
-        "EditorView": ["m1a_kick_48k_mono.wav"],
-    }
+    files_of = conformance_files()
     ok = True
     for kind, bundle in (("clap", CLAP), ("vst3", VST3)):
         if not bundle.exists():
@@ -4902,6 +4917,142 @@ def stage_conformance() -> bool:
                 )
             ok = pass_fail(f"conformance-{kind}-{test}", rc == 0, evidence) and ok
     return ok
+
+
+# ---------------------------------------------------------------- the AUv2 (#787)
+
+
+def au_info(bundle: Path) -> dict | None:
+    """The Info.plist of an AU bundle as a dict (plutil, no other parser), or None."""
+    plist = bundle / "Contents" / "Info.plist"
+    if not plist.exists():
+        return None
+    p = subprocess.run(["/usr/bin/plutil", "-convert", "json", "-o", "-", str(plist)], capture_output=True, text=True)
+    try:
+        info = json.loads(p.stdout)
+    except ValueError:
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def au_tag_problems(info: dict | None) -> list[str]:
+    """What is wrong with the AudioComponents entry of an AU: ARA hosts look for the EXACT tag "ARA" (the
+    generic feature tag "Ara:required" does not count) and for the component codes of au/CMakeLists.txt."""
+    if not isinstance(info, dict):
+        return ["no readable Info.plist"]
+    comps = info.get("AudioComponents")
+    if not isinstance(comps, list) or len(comps) != 1 or not isinstance(comps[0], dict):
+        return [f"AudioComponents is not one entry ({comps!r:.80})"]
+    entry = comps[0]
+    bad = []
+    if "ARA" not in (entry.get("tags") or []):
+        bad.append(f'the tags {entry.get("tags")!r} do not hold the exact tag "ARA"')
+    for key, want in AU_CODES.items():
+        if entry.get(key) != want:
+            bad.append(f"{key} is {entry.get(key)!r}, not {want!r}")
+    if not entry.get("factoryFunction"):
+        bad.append("no factoryFunction")
+    return bad
+
+
+def stage_au_tag() -> bool:
+    """#787: both AU bundles (gate and delivery) carry the entry that Logic reads: type aufx, subtype DsAr,
+    manufacturer CBVl, the exact tag "ARA" (plutil); the binary names arm64 and x86_64 (Logic needs the
+    x86_64 slice for ARA under Rosetta); the signature verifies; the CLAP inside is the one of its build."""
+    ok = True
+    for label, bundle, clap in (("gate AU", AU, CLAP), ("delivery AU", DELIVERY_AU, DELIVERY_CLAP)):
+        if not bundle.exists():
+            return pass_fail("au-tag", False, f"no {label} at {bundle} (run check.sh build first)")
+        bad = au_tag_problems(au_info(bundle))
+        arches = subprocess.run(["lipo", "-info", str(bundle / "Contents" / "MacOS" / "DrumSpikeAra")], capture_output=True, text=True).stdout
+        if not ("arm64" in arches and "x86_64" in arches):
+            bad.append(f"lipo -info: {arches.strip()}")
+        sig = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], capture_output=True, text=True)
+        if sig.returncode != 0:
+            bad.append(f"codesign --verify rc={sig.returncode}: {sig.stderr.strip()[:100]}")
+        inner = bundle / "Contents" / "PlugIns" / "DrumSpikeAra.clap" / "Contents" / "MacOS" / "DrumSpikeAra"
+        if not inner.exists() or inner.read_bytes() != (clap / "Contents" / "MacOS" / "DrumSpikeAra").read_bytes():
+            bad.append("the CLAP inside is not the CLAP of its build")
+        ok = pass_fail(f"au-tag-{label.split()[0]}", not bad,
+                       f'{label}: AudioComponents aufx/DsAr/CBVl with the tag "ARA", universal (x86_64 arm64), signature verifies, own CLAP inside'
+                       if not bad else "; ".join(bad)) and ok
+    return ok
+
+
+def stage_au_tag_fault() -> bool:
+    """The au-tag check can fail: a real copy of the Info.plist with the tag "ARA" taken out (plutil) is refused,
+    the generic tag "Ara:required" alone is refused, a wrong subtype is refused, and the real entry passes."""
+    if not DELIVERY_AU.exists():
+        return pass_fail("au-tag-fault", False, "no delivery AU: run check.sh build first")
+    tmp = OUT / "au-tag-fault" / "DrumSpikeAra.component" / "Contents"
+    if tmp.parent.parent.exists():
+        shutil.rmtree(tmp.parent.parent)
+    tmp.mkdir(parents=True)
+    shutil.copy2(DELIVERY_AU / "Contents" / "Info.plist", tmp / "Info.plist")
+    subprocess.run(["/usr/bin/plutil", "-replace", "AudioComponents.0.tags", "-json", '["Audio-effect","Ara:supported","Ara:required"]', str(tmp / "Info.plist")], check=True)
+    cut = au_tag_problems(au_info(tmp.parent))
+    sample = au_info(DELIVERY_AU)
+    wrong = json.loads(json.dumps(sample))
+    wrong["AudioComponents"][0]["subtype"] = "DsXx"
+    real = au_tag_problems(sample)
+    return pass_fail(
+        "au-tag-fault",
+        any('"ARA"' in b for b in cut) and any("subtype" in b for b in au_tag_problems(wrong)) and not real,
+        f"the real Info.plist with the tag taken out is refused ({'; '.join(cut)[:110]}), a wrong subtype is refused, the real entry passes ({real})",
+    )
+
+
+def au_run(bundle: Path, test: str, names: list, log: str, subtype: str | None = None) -> tuple[int, str]:
+    """One ARATestHost run on an AU bundle. The component is registered for the test host's own process only
+    (DS_ARA_AU_BUNDLE, the patch patches/ara-examples-2.3.0-au-local.patch): nothing is installed in a plug-in folder."""
+    env = {**no_switch(), "CLAP_PATH": None, "DS_ARA_CACHE": str(OUT / f"cache-{log}"), "DS_ARA_AU_BUNDLE": str(bundle)}
+    return run(
+        [str(TESTHOST), "-au", AU_CODES["type"], subtype or AU_CODES["subtype"], AU_CODES["manufacturer"], "-file", *[str(FIXTURES / n) for n in names], "-test", test],
+        env=env, log=f"{log}.log", cwd=OUT, timeout=120,
+    )
+
+
+def stage_au_conformance() -> bool:
+    """#787: the independent ARA conformance run on the AUv2: the same five ARATestHost test cases with the same
+    files as `conformance` on the VST3 (ContentReading, PropertyUpdates, Archiving, PlaybackRendering,
+    EditorView), through the AU properties 'AraF' and 'AraE', on the gate AU and on the delivery AU. Each exits 0
+    within 120 s. The test host registers the component for its own process only (no system folder)."""
+    if not TESTHOST.exists():
+        return pass_fail("au-conformance", False, f"no ARATestHost at {TESTHOST} (run check.sh build first)")
+    ok = True
+    for label, bundle in (("au", AU), ("au-delivery", DELIVERY_AU)):
+        if not bundle.exists():
+            return pass_fail("au-conformance", False, f"no AU at {bundle} (run check.sh build first)")
+        for test, names in conformance_files().items():
+            rc, _t = au_run(bundle, test, names, f"conformance-{label}-{test}")
+            ev = f"ARATestHost {test} on the {label}: rc={rc} (out/conformance-{label}-{test}.log)"
+            if rc == 124:
+                ev = f"ARATestHost {test} on the {label}: TIMEOUT after 120 s (out/conformance-{label}-{test}.log)"
+            ok = pass_fail(f"au-conformance-{label}-{test}", rc == 0, ev) and ok
+    return ok
+
+
+def stage_au_conformance_fault() -> bool:
+    """The au-conformance run can fail: a subtype that names no component and an AU bundle without its CLAP
+    (the wrapper has no plugin to load) both end the test host with a non-zero rc."""
+    if not TESTHOST.exists() or not DELIVERY_AU.exists():
+        return pass_fail("au-conformance-fault", False, "no ARATestHost or no AU: run check.sh build first")
+    names = ["m1a_kick_48k_mono.wav"]
+    rc_sub, _ = au_run(DELIVERY_AU, "Archiving", names, "conformance-au-fault-subtype", subtype="DsXx")
+    tmp = OUT / "au-conformance-fault"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    broken = tmp / "DrumSpikeAra.component"
+    shutil.copytree(DELIVERY_AU, broken, symlinks=True)
+    shutil.rmtree(broken / "Contents" / "PlugIns")
+    rc_clap, _ = au_run(broken, "Archiving", names, "conformance-au-fault-noclap")
+    rc_ok, _ = au_run(DELIVERY_AU, "Archiving", names, "conformance-au-fault-control")
+    return pass_fail(
+        "au-conformance-fault",
+        rc_sub != 0 and rc_clap != 0 and rc_ok == 0,
+        f"a subtype of no component: rc={rc_sub}, an AU without its CLAP: rc={rc_clap}, the real AU in the same run: rc={rc_ok}",
+    )
 
 
 # ---------------------------------------------------------------- validators
@@ -12355,6 +12506,10 @@ STAGES = {
     "doc-home": stage_doc_home,
     "doc-home-fault": stage_doc_home_fault,
     "conformance": stage_conformance,
+    "au-tag": stage_au_tag,
+    "au-tag-fault": stage_au_tag_fault,
+    "au-conformance": stage_au_conformance,
+    "au-conformance-fault": stage_au_conformance_fault,
     "files": stage_files,
     "pluginval": stage_pluginval,
     "pluginval-fault": stage_pluginval_fault,
@@ -12527,7 +12682,7 @@ ORDER = [
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
-    "conformance", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
+    "conformance", "au-tag", "au-tag-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
     "crate", "workspace",
 ]
 

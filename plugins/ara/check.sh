@@ -109,6 +109,12 @@ deps() {
   # the hard check after the apply: git apply --check skips preimage files that do not
   # exist (exit 0 on an empty tree), so the marker is the proof, fresh or already applied
   grep -q 'spike:' $ex/CMakeLists.txt || { echo "ARA_Examples: the patch is neither applicable nor applied"; return 1; }
+  # #787: the second patch of the examples - the test host registers an AUv2 bundle for its own
+  # process only (DS_ARA_AU_BUNDLE), so the gate never installs a component in a plug-in folder
+  if git -C $ex apply --check $PWD/patches/ara-examples-2.3.0-au-local.patch 2>/dev/null; then
+    git -C $ex apply $PWD/patches/ara-examples-2.3.0-au-local.patch || return 1
+  fi
+  grep -q 'spike: process-local registration' $ex/ExamplesCommon/PlugInHosting/AudioUnitLoader.m || { echo "ARA_Examples: the AU patch is neither applicable nor applied"; return 1; }
   # clap-wrapper 0.18.0, pinned by the commit of the tag (the tag is checked against it)
   if [[ ! -d $DEPS/clap-wrapper ]]; then
     git clone --depth 1 --branch v0.18.0 https://github.com/free-audio/clap-wrapper $DEPS/clap-wrapper || return 1
