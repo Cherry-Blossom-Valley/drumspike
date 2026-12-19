@@ -4,7 +4,7 @@
 //! them changes the exported MIDI bytes or the read of a stored candidates file.
 
 use drumspike_core::detect::onset::{OnsetParams, Role};
-use drumspike_core::role::{CLASS_NOTES, class_note, role_classes, role_note};
+use drumspike_core::role::{CLASS_NOTES, class_note, default_note_for, role_classes, role_note};
 
 /// The role names of the app plus an unknown name and the empty name.
 const NAMES: [&str; 8] = ["kick", "snare", "tom", "hat", "cymbal", "other", "bass", ""];
@@ -83,6 +83,33 @@ fn a_role_is_stored_by_its_variant_name_and_a_missing_role_reads_as_other() {
     v.as_object_mut().unwrap().remove("role");
     let old: OnsetParams = serde_json::from_value(v).unwrap();
     assert_eq!(old.role, Role::Other);
+}
+
+#[test]
+fn a_tom_default_note_follows_the_drum_number_in_the_name_and_other_roles_ignore_it() {
+    let names = [
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+        "tom 3",
+        "Rack 2",
+        "Floor Tom",
+        "FT2",
+        "toms",
+        "t7",
+    ];
+    let notes: Vec<u8> = names.iter().map(|n| default_note_for(Role::Tom, n)).collect();
+    assert_eq!(notes, [48, 47, 45, 43, 41, 45, 47, 43, 41, 48, 48]);
+    // a leading zero and two digits are no drum number; only the first number counts
+    for n in ["t01", "t10", "Floor Tom 3"] {
+        assert_eq!(default_note_for(Role::Tom, n), 48, "{n}");
+    }
+    assert_eq!(default_note_for(Role::Tom, "Tom 2 Top 421"), 47);
+    for r in [Role::Kick, Role::Snare, Role::Hat, Role::Cymbal, Role::Other] {
+        assert_eq!(default_note_for(r, "t3"), r.default_note());
+    }
 }
 
 #[test]

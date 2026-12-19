@@ -2680,11 +2680,20 @@ fn apply_defaults(
 }
 
 /// The notes that a new track of `role` would start with now: the user default list, else the built-in note.
-fn start_notes(role: &str) -> Vec<i64> {
+fn start_notes(role: &str, name: &str) -> Vec<i64> {
     let d = crate::userdefaults::current();
     match d.checked.roles.get(role) {
         Some(e) if !e.notes.is_empty() => e.notes.iter().map(|n| i64::from(*n)).collect(),
-        _ => vec![default_note(role)],
+        _ => vec![default_note(role, name)],
+    }
+}
+
+/// The name that decides the role of a new track (the DAW name when it gives a role, else the name of
+/// the source): the built-in note of a tom follows the number in it (#796).
+fn role_name_of(s: &SourceSnapshot) -> String {
+    match s.label.as_deref() {
+        Some(l) if guess_role_matched(l).is_some() => l.to_string(),
+        _ => stem_of(&s.name),
     }
 }
 
@@ -2699,7 +2708,10 @@ fn apply_label_role(obj: &mut Map<String, Value>, s: &SourceSnapshot) -> bool {
     if switch("DS_ARA_NAMES_FAULT").as_deref() == Some("role-frozen") {
         return false; // the fault run: the role is guessed once and never again
     }
-    let Some((new_role, words)) = s.label.as_deref().and_then(guess_role_matched) else {
+    let Some(label) = s.label.as_deref() else {
+        return false;
+    };
+    let Some((new_role, words)) = guess_role_matched(label) else {
         return false;
     };
     let current = obj.get("role").and_then(Value::as_str).unwrap_or("other").to_string();
@@ -2711,7 +2723,7 @@ fn apply_label_role(obj: &mut Map<String, Value>, s: &SourceSnapshot) -> bool {
     let note_is_default = obj
         .get("note")
         .and_then(Value::as_i64)
-        .is_some_and(|n| n == default_note(&current) || start_notes(&current).contains(&n));
+        .is_some_and(|n| n == default_note(&current, label) || start_notes(&current, label).contains(&n));
     // #569: a colour that is none or the colour of the old role follows the role; a colour the user set stays
     let own_colour = obj
         .get("color")
@@ -2724,7 +2736,7 @@ fn apply_label_role(obj: &mut Map<String, Value>, s: &SourceSnapshot) -> bool {
     obj.insert("role_source".into(), Value::from("guess"));
     obj.insert("role_match".into(), Value::from(words));
     if note_is_default {
-        obj.insert("note".into(), Value::from(start_notes(new_role)[0]));
+        obj.insert("note".into(), Value::from(start_notes(new_role, label)[0]));
     }
     true
 }
@@ -2742,7 +2754,7 @@ fn make_track_audited(s: &SourceSnapshot, dir: &Path) -> (Track, Option<usize>) 
     let mut t = track_layout(s, dir);
     t.role = Some(role.to_string());
     t.color = Some(role_color(role).to_string()); // #569: the colour of the role, as the app writes it
-    t.note = Some(default_note(role));
+    t.note = Some(default_note(role, &role_name_of(s)));
     t.role_source = role_source.map(str::to_string);
     t.role_match = role_match;
     (t, bytes)

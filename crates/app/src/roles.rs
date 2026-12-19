@@ -24,10 +24,15 @@ pub const ROLES: [&str; 6] = ["kick", "snare", "tom", "hat", "cymbal", "other"];
 /// The folder of the preset files in the home folder.
 pub const PRESET_DIR: &str = "kit-presets";
 
-/// The MIDI note of a role (`ROLE_DEFAULT_NOTE` in `static/app.js`).
+/// The default MIDI note of a role for a track of this name (#796: a tom follows the number in its
+/// name). The table is `drumspike_core::role::default_note_for`; the page reads it through
+/// `ROLE_DEFAULT_NOTE` and the `default_note` of `tracks_scan` (checked by a test).
 #[must_use]
-pub fn default_note(role: &str) -> i64 {
-    i64::from(drumspike_core::role::Role::parse_or_other(role).default_note())
+pub fn default_note(role: &str, name: &str) -> i64 {
+    i64::from(drumspike_core::role::default_note_for(
+        drumspike_core::role::Role::parse_or_other(role),
+        name,
+    ))
 }
 
 /// The lane colour of a role (`ROLE_COLORS` of the server).
@@ -621,7 +626,7 @@ impl Rule {
             return Err(AppError::bad(format!("rule {pattern:?}: unknown role {role:?}")));
         }
         let note = match v.get("note") {
-            None | Some(Value::Null) => default_note(role),
+            None | Some(Value::Null) => default_note(role, &pattern),
             Some(n) => n
                 .as_i64()
                 .filter(|n| (0..=127).contains(n))
@@ -701,13 +706,13 @@ pub fn guess(stem: &str, rules: &[Rule]) -> Guess {
     match guess_name(stem) {
         Some(g) => Guess {
             role: g.role.to_string(),
-            note: default_note(g.role),
+            note: default_note(g.role, stem),
             source: if g.fuzzy { Source::Fuzzy } else { Source::Scheme },
             matched: Some(g.matched),
         },
         None => Guess {
             role: "other".into(),
-            note: default_note("other"),
+            note: default_note("other", stem),
             source: Source::None,
             matched: None,
         },
