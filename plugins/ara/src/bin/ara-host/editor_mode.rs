@@ -25,7 +25,8 @@
 //! Mode `leftovers` (M1d1): after the page's `leftovers` report the host replaces the audio of source k (`--update-content-after <k>:<wav>`);
 //! the page reports again once the plugin has analysed it and told the page.
 //! Mode `names` (M1b10): after the page's `names` report the host renames region sequences
-//! (`--rename-seq <j>=<name>`) and moves regions (`--move-region <i>=<j>`); the page reports again.
+//! (`--rename-seq <j>=<name>`), gives them new places (`--reorder-seq <j>=<n>`, #795; `--seq-order <n>...` sets the first places) and moves regions
+//! (`--move-region <i>=<j>`); the page reports again.
 //! `--late-files` are added to the document (and analysed) while the editor is open: in
 //! `open-first` when the page has booted (the files then are `--late-files` only), in
 //! `edit-round` and `refuse` after the page's report, in `analyse-race` when the page's own
@@ -799,6 +800,14 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 .and_then(|(i, j)| Some((i.parse().ok()?, j.parse().ok()?)))
         })
         .collect();
+    // #795 (mode `names`): `--reorder-seq <j>=<n>` gives DAW track j the place n (`orderIndex`)
+    let reorders: Vec<(usize, i32)> = args_list(rest, "--reorder-seq")
+        .iter()
+        .filter_map(|v| {
+            v.split_once('=')
+                .and_then(|(j, n)| Some((j.parse().ok()?, n.parse().ok()?)))
+        })
+        .collect();
     // #725 (mode `song`): `--recolour-seq <j>=<r,g,b>` and `--rename-region <i>=<name>`
     let recolours: Vec<(usize, [f32; 3])> = args_list(rest, "--recolour-seq")
         .iter()
@@ -1553,6 +1562,9 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                     names_handled = true;
                     for (j, name) in &renames {
                         rename_sequence(doc.inst, doc.state, *j, name);
+                    }
+                    for (j, n) in &reorders {
+                        reorder_sequence(doc.inst, doc.state, *j, *n);
                     }
                     for (i, j) in &moves {
                         move_region(doc.inst, doc.state, *i, *j);

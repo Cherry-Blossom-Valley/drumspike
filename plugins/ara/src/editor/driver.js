@@ -483,6 +483,11 @@
   async function namesRun() {
     function sleepMs(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     var mode = T.arg || "";   // roles: the roles of the tracks follow the DAW names; roles-hand: the user sets the role of the first track first
+    if (mode.indexOf("order") === 0) {   // #795: wait until the page holds the three tracks (a restore with no analysis brings them from the archive)
+      var tw = performance.now();
+      while (performance.now() - tw < 20000 && !(S.order.length >= 3)) await sleepMs(100);
+      await sleepMs(300);
+    }
     var first = await namesSnap();
     var auto = first.roles;
     if (mode === "roles-hand" || mode === "roles-clip-hand") {
@@ -498,7 +503,7 @@
     first.roles_auto = auto;
     var base = reloads, t0 = performance.now();
     post(Object.assign({ kind: "names", reloads: reloads }, first));
-    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table" || T.arg === "clip") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
+    var limit = (T.arg === "base" || T.arg === "settings" || T.arg === "table" || T.arg === "clip" || T.arg === "order-restore") ? 1500 : 15000;   // the baseline run renames nothing: no reload to wait for
     while (reloads === base && performance.now() - t0 < limit) await sleepMs(100);
     var reloaded = reloads > base;
     if (mode.indexOf("roles") === 0) {   // a new role is a new round: its end is a second reload

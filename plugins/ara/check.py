@@ -86,6 +86,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   editor-clip-name  #772: DAW tracks named "Drums" with the clips "Kick In" and "Snare Top": the tracks show the clip names (the DAW track name is the tooltip), the roles
                  follow the clip names, a DAW track name that gives a role wins, a role set by hand stays (faults: the clip names are not used; a clip name wins over a
                  DAW name with a role; a new name overwrites the role of the user)
+  editor-order  #795: three sources on DAW tracks with the places 2, 0, 1: the page lists the tracks 0, 1, 2 (new tracks, and a restore of the archive in the order
+                 of the sources); the host then gives the DAW tracks the places 1, 2, 0 and the page follows with no analysis round (fault: the page keeps the order
+                 of the document)
   editor-page-analyze  #771: a run started from the page with its real buttons (Analyze, Re-analyze in the modal) on a restored project with hits: the status text
                  leaves "Analysis queued..." at the end of the run, Compare lights (dim before), the report has page_job_ended (faults: the page never hears
                  that its job is over; the end of the job sets no detected copy; the page is not told of the first detected copy)
@@ -8987,6 +8990,95 @@ def stage_editor_clip_name_fault() -> bool:
     return pass_fail("editor-clip-name-fault-norun", all(not g for g, _ev in none.values()), "a run with no report fails every part") and ok
 
 
+# ---- #795: the page lists the tracks in the order of the DAW tracks (new tracks, a restore, a move of a DAW track)
+
+# The host makes three sources on three DAW tracks. The places (`orderIndex`) of the DAW tracks 0, 1, 2 are 2, 0, 1: the page lists the sources 1, 2, 0.
+# After the page's first report the host gives the DAW tracks the places 1, 2, 0: the page then lists the sources 2, 0, 1. A second run restores the archive of
+# the first one (the tracks come back in the order of the sources) and the page must list them in the order of the DAW tracks again.
+ORDER_HEX = ROLE_HEX[:3]
+ORDER_SEQS = ["Drum A", "Drum B", "Drum C"]
+ORDER_PLACES = ["2", "0", "1"]
+ORDER_MOVE = ["0=1", "1=2", "2=0"]
+ORDER_FIRST = [1, 2, 0]   # the sources in the order of the first places
+ORDER_AFTER = [2, 0, 1]   # and in the order of the places after the move
+
+
+def order_run(label: str, env: dict | None = None, restore: Path | None = None) -> dict:
+    keys = [safe_name(stem_of(h)) for h in ORDER_HEX]
+    files = [str(FIXTURES / f) for f in FILES[:3]]
+    args = ["--names", *ORDER_HEX, "--seq-names", *ORDER_SEQS, "--seq-order", *ORDER_PLACES]
+    archive = OUT / f"{label}.ara"
+    if restore is None:
+        if archive.exists():
+            archive.unlink()
+        args += ["--reorder-seq", *ORDER_MOVE, "--arg", "order", "--archive", str(archive)]
+    elif restore.exists():
+        args += ["--restore-archive", str(restore), "--restore-first", "--arg", "order-restore"]
+    else:
+        return {"rc": 2, "rows": [], "keys": keys, "archive": archive, "restored": True}
+    rc, _summary, rows = run_phase(label, "names", CLAP, env, args, files=files)
+    return {"rc": rc, "rows": rows, "keys": keys, "archive": archive, "restored": restore is not None}
+
+
+def order_parts(run: dict, rest: dict) -> dict:
+    keys = run["keys"]
+    rows = run["rows"]
+    first = (page_reports(rows, "names") or [{}])[0]
+    after = (page_reports(rows, "names-after") or [{}])[0]
+    want_first = [keys[i] for i in ORDER_FIRST]
+    want_after = [keys[i] for i in ORDER_AFTER]
+    dom = lambda idx: [ORDER_SEQS[i] for i in idx]  # noqa: E731
+    rounds = [r for r in rows if r.get("event") == "round_start"]
+    jobs = job_rows_of(rows)
+    parts: dict = {}
+    parts["editor-order-new"] = (
+        run["rc"] == 0 and first.get("order") == want_first and first.get("dom_names") == dom(ORDER_FIRST),
+        f"the host gave the DAW tracks the places {ORDER_PLACES}: the page lists {first.get('order')} drawn as {first.get('dom_names')} (want {want_first} drawn as {dom(ORDER_FIRST)})")
+    parts["editor-order-move"] = (
+        after.get("reloaded") is True and after.get("order") == want_after and after.get("dom_names") == dom(ORDER_AFTER),
+        f"after the host gave the places {[int(m.split('=')[1]) for m in ORDER_MOVE]} the page lists {after.get('order')} drawn as {after.get('dom_names')} (want {want_after} drawn as "
+        f"{dom(ORDER_AFTER)}) once the plugin said it reloaded ({after.get('reloaded')}, {after.get('waited_ms')} ms)")
+    parts["editor-order-no-round"] = (
+        run["rc"] == 0 and len(jobs) == 1 and len(rounds) == 1,
+        f"{len(jobs)} analysis job(s) and {len(rounds)} round(s) in the whole run (want 1 and 1): the move of the DAW tracks started none")
+    seen = [r for r in rows if r.get("event") == "track_order"]
+    parts["editor-order-row"] = (
+        bool(seen) and seen[-1].get("moved") is True and seen[-1].get("order") == want_after,
+        f"the report has {len(seen)} track_order row(s); the last says moved {seen[-1].get('moved') if seen else None} with the order {seen[-1].get('order') if seen else None} (want true, {want_after})")
+    r1 = (page_reports(rest["rows"], "names") or [{}])[0]
+    parts["editor-order-restore"] = (
+        rest["rc"] == 0 and r1.get("order") == want_first and r1.get("dom_names") == dom(ORDER_FIRST),
+        f"the archive of the first run restored (rc={rest['rc']}): the page lists {r1.get('order')} drawn as {r1.get('dom_names')} (want {want_first} drawn as {dom(ORDER_FIRST)}, "
+        f"the order of the DAW tracks and not the order of the sources)")
+    return parts
+
+
+def order_all(label: str, env: dict | None = None) -> dict:
+    run = order_run(label, env)
+    rest = order_run(f"{label}-restore", env, restore=run["archive"])
+    return order_parts(run, rest)
+
+
+def stage_editor_order() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-order", False, "no host")
+    return print_parts("", order_all("editor-order"))
+
+
+def stage_editor_order_fault() -> bool:
+    """The page keeps the order of the document (`no-order`): the new tracks, the move of a DAW track and the restore all fail."""
+    parts = order_all("editor-order-fault", {"DS_ARA_NAMES_FAULT": "no-order"})
+    ok = True
+    for part, what in (
+        ("editor-order-new", "the page keeps the order of the sources"),
+        ("editor-order-move", "a move of a DAW track is not followed"),
+        ("editor-order-restore", "a restored project keeps the order of the archive"),
+    ):
+        ok = fault_part(f"editor-order-fault-{part.rsplit('-', 1)[1]}", parts, part, what) and ok
+    none = order_parts({"rc": 2, "rows": [], "keys": [safe_name(stem_of(h)) for h in ORDER_HEX]}, {"rc": 2, "rows": []})
+    return pass_fail("editor-order-fault-norun", all(not g for g, _ev in none.values()), "a run with no report fails every part") and ok
+
+
 # ---- M1b10 N10: a restore of the archive puts back what the user set
 
 def restore_settings_parts(first_run: dict, run: dict, archive: Path, keys: list) -> dict:
@@ -12463,6 +12555,8 @@ STAGES = {
     "editor-roles-table-fault": stage_editor_roles_table_fault,
     "editor-clip-name": stage_editor_clip_name,
     "editor-clip-name-fault": stage_editor_clip_name_fault,
+    "editor-order": stage_editor_order,
+    "editor-order-fault": stage_editor_order_fault,
     "restore-settings": stage_restore_settings,
     "restore-settings-fault": stage_restore_settings_fault,
     "editor-roles-fault": stage_editor_roles_fault,
@@ -12523,7 +12617,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
