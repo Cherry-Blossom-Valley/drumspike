@@ -2149,7 +2149,8 @@ fn version_12_does_not_walk_into_an_earlier_event() {
             for coarse in [0.503, 0.506] {
                 let a = refine_rule(&y, coarse, SR, &[], W, RefineRule::Symmetric).t;
                 let b = refine_rule(&y, coarse, SR, &[], W, RefineRule::Backward).t;
-                let ahead = ((a - b) * f64::from(SR)).abs();                assert!(
+                let ahead = ((a - b) * f64::from(SR)).abs();
+                assert!(
                     b > 0.5 - (ms - 3.0) / 1000.0,
                     "{ms} ms, coarse {coarse}: the answer {b} is on the earlier event"
                 );
@@ -2168,7 +2169,11 @@ fn version_12_walks_a_long_loud_stroke_to_its_start() {
     for (x, _) in strokes_785() {
         let at = refine_rule(&x, 0.4975, SR, &[], W, RefineRule::Backward).t;
         let b = refine_rule(&x, 0.512, SR, &[], W, RefineRule::Backward).t;
-        assert!(((b - at) * f64::from(SR)).abs() < 1.5, "{} samples", (b - at) * f64::from(SR));
+        assert!(
+            ((b - at) * f64::from(SR)).abs() < 1.5,
+            "{} samples",
+            (b - at) * f64::from(SR)
+        );
     }
 }
 
@@ -2184,13 +2189,23 @@ fn version_12_contains_version_11_on_a_track_with_an_offset() {
             let b11 = refine_hits(&y, SR, &[coarse], W, RefineRule::Baseline, 33.0, false)[0].t;
             let clean = refine_hits(&x, SR, &[coarse], W, RefineRule::Backward, 33.0, false)[0].t;
             // from a coarse time before the stroke version 12 is version 11 itself
-            assert_eq!(c.to_bits(), b11.to_bits(), "coarse {coarse}: version 12 is not version 11");
-            if ((refine_hits(&y, SR, &[coarse], W, RefineRule::Symmetric, 33.0, false)[0].t - clean) * f64::from(SR)).abs() >= 0.5 {
+            assert_eq!(
+                c.to_bits(),
+                b11.to_bits(),
+                "coarse {coarse}: version 12 is not version 11"
+            );
+            if ((refine_hits(&y, SR, &[coarse], W, RefineRule::Symmetric, 33.0, false)[0].t - clean) * f64::from(SR))
+                .abs()
+                >= 0.5
+            {
                 v11_moves += 1;
             }
         }
     }
-    assert!(v11_moves > 0, "version 10 is not moved by the offset: no fault to catch");
+    assert!(
+        v11_moves > 0,
+        "version 10 is not moved by the offset: no fault to catch"
+    );
 }
 
 /// #789 finding 4: a slow stroke whose first answer can fall on its tail. The body is a sine of `hz` that rises linearly
@@ -2245,8 +2260,14 @@ fn version_12_places_a_slow_stroke_the_same_when_the_first_answer_lies_on_its_ta
             }
         }
     }
-    assert!(v10_late * 4 >= total, "version 10 is late on {v10_late} of {total} only: no fault to catch");
-    assert_eq!(v12_late, 0, "version 12 is late on {v12_late} of {total} (version 10: {v10_late})");
+    assert!(
+        v10_late * 4 >= total,
+        "version 10 is late on {v10_late} of {total} only: no fault to catch"
+    );
+    assert_eq!(
+        v12_late, 0,
+        "version 12 is late on {v12_late} of {total} (version 10: {v10_late})"
+    );
 }
 
 #[test]
@@ -2276,7 +2297,11 @@ fn version_12_does_not_land_on_a_weak_event_that_rises_slowly_out_of_a_quiet_str
         let weak = ((0.5 - 0.0155) * sr) as usize; // 15.5 ms ahead of the stroke
         for k in 0..(0.012 * sr) as usize {
             let t = k as f64 / sr;
-            let env = if t < 0.006 { t / 0.006 } else { (-(t - 0.006) / 0.003).exp() };
+            let env = if t < 0.006 {
+                t / 0.006
+            } else {
+                (-(t - 0.006) / 0.003).exp()
+            };
             y[weak + k] += (peak * 0.178 * env * (2.0 * std::f64::consts::PI * 150.0 * t).sin()) as f32;
         }
         let a = refine_rule(&y, 0.4975, SR, &[], W, RefineRule::Symmetric).t;
@@ -2318,7 +2343,11 @@ fn the_baseline_of_a_track_is_estimated_once_for_versions_11_and_12() {
         for &t in coarse.iter().take(3) {
             let _ = refine_rule(&z3, t, SR, &[], W, rule);
         }
-        assert_eq!(baseline_runs() - before, 3, "{rule:?}: a bare call estimates, and keeps nothing");
+        assert_eq!(
+            baseline_runs() - before,
+            3,
+            "{rule:?}: a bare call estimates, and keeps nothing"
+        );
     }
 }
 

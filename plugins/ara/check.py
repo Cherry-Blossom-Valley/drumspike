@@ -9041,7 +9041,7 @@ def stage_editor_roles_fault() -> bool:
 # ---- #690: the role comes from the DAW track name, one table (the app's), and a name that says nothing leaves the role open
 
 TABLE_SEQS = ["Snare Top", "Kick In", "Tom 2", "Mix"]
-TABLE_WANT = [("snare", 38, False), ("kick", 36, False), ("tom", 48, False), ("other", 36, True)]   # role, note, role_open
+TABLE_WANT = [("snare", 38, False), ("kick", 36, False), ("tom", 47, False), ("other", 36, True)]   # role, note ("Tom 2" is 47, #796), role_open
 
 
 def roles_table_run(label: str, env: dict | None = None) -> dict:

@@ -174,14 +174,7 @@ pub(crate) fn refine_backward(
 /// time, then again from [`BACK_S`] before the foot of the stroke that its answer lies on; the earlier answer stands.
 /// `rise` and the steps are those of the run that gave the answer.
 #[must_use]
-pub fn refine_backward_on(
-    x: &[f32],
-    t0: f64,
-    sr: u32,
-    neighbors: &[f64],
-    win: RefineWindow,
-    peak_db: f64,
-) -> Refined {
+pub fn refine_backward_on(x: &[f32], t0: f64, sr: u32, neighbors: &[f64], win: RefineWindow, peak_db: f64) -> Refined {
     let first = refine_rule_peak(x, t0, sr, neighbors, win, RefineRule::Symmetric, peak_db);
     let srf = f64::from(sr);
     let (mut prev, mut next): (Option<f64>, Option<f64>) = (None, None);

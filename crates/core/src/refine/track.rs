@@ -193,15 +193,7 @@ impl TrackRule {
 
     /// One hit of the track `x` (the track that built the rule).
     #[must_use]
-    pub fn refine(
-        &self,
-        x: &[f32],
-        t0: f64,
-        sr: u32,
-        neighbors: &[f64],
-        win: RefineWindow,
-        peak_db: f64,
-    ) -> Refined {
+    pub fn refine(&self, x: &[f32], t0: f64, sr: u32, neighbors: &[f64], win: RefineWindow, peak_db: f64) -> Refined {
         let xr = self.corrected.as_deref().unwrap_or(x);
         match self.rule {
             RefineRule::Baseline => refine_rule_peak(xr, t0, sr, neighbors, win, RefineRule::Symmetric, peak_db),

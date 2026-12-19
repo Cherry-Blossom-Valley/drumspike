@@ -405,7 +405,10 @@ fn a_0_4_0_learn_object_with_no_not_example_loads_with_the_filter_off() {
 fn rule_10_keeps_no_slot_and_no_reference_to_the_decoded_track() {
     // #800: the default rule needs no corrected copy, so a Learn call must hold nothing of the track afterwards
     let svc = Service::new(crate::ServiceConfig::default());
-    let d = Arc::new(crate::media::Decoded { sr: 48_000, samples: vec![0.0; 4800] });
+    let d = Arc::new(crate::media::Decoded {
+        sr: 48_000,
+        samples: vec![0.0; 4800],
+    });
     let _ = svc.prepared_rule(&d, RefineRule::Symmetric);
     assert!(!svc.has_prepared_rule(), "no slot for a rule without a corrected track");
     assert_eq!(Arc::strong_count(&d), 1);
@@ -415,13 +418,22 @@ fn rule_10_keeps_no_slot_and_no_reference_to_the_decoded_track() {
 #[test]
 fn rule_12_slot_does_not_keep_the_decode_and_goes_with_the_project() {
     let svc = Service::new(crate::ServiceConfig::default());
-    let d = Arc::new(crate::media::Decoded { sr: 48_000, samples: vec![0.01; 4800] });
+    let d = Arc::new(crate::media::Decoded {
+        sr: 48_000,
+        samples: vec![0.01; 4800],
+    });
     let a = svc.prepared_rule(&d, RefineRule::Backward);
     assert!(svc.has_prepared_rule());
     assert_eq!(Arc::strong_count(&d), 1, "the slot holds a Weak, not the decode");
-    assert!(Arc::ptr_eq(&a, &svc.prepared_rule(&d, RefineRule::Backward)), "same track, same rule");
+    assert!(
+        Arc::ptr_eq(&a, &svc.prepared_rule(&d, RefineRule::Backward)),
+        "same track, same rule"
+    );
     drop(d); // the media cache dropped the decode
-    let d2 = Arc::new(crate::media::Decoded { sr: 48_000, samples: vec![0.01; 4800] });
+    let d2 = Arc::new(crate::media::Decoded {
+        sr: 48_000,
+        samples: vec![0.01; 4800],
+    });
     let b = svc.prepared_rule(&d2, RefineRule::Backward);
     assert!(!Arc::ptr_eq(&a, &b), "another track gets its own rule");
     svc.forget_prepared_rule(); // what project_close does
