@@ -22,4 +22,5 @@ def test_check_midi_timing_passes():
         timeout=1200,
     )
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-800:]
-    assert "3/3 cases pass" in r.stdout, r.stdout[-500:]
+    assert "4/4 cases pass" in r.stdout, r.stdout[-500:]   # #776: the fourth case is the stepped map
+    assert "tempo map with steps, 96 kHz (#776): file-following DAW" in r.stdout, r.stdout[-500:]

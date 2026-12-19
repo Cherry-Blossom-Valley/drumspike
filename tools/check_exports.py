@@ -39,6 +39,10 @@ property list). Per track:
                round-trip bound at its segment (the same `rt_bound_ticks`), not by half a tick,
                because the file's whole-microsecond tempos before it shift the step time read
                back through the file; the number of steps checked is reported
+           A2  #776: with --answer, the answer's `worst_error_samples_file` (the bound for a DAW that
+               follows the file's whole-microsecond set_tempo values) is not smaller than the
+               error measured from the files (M2's note-on time through the file's own tempo
+               events); a missing key is a problem too; both stated numbers are printed
            M5  P4-40g: with the document's `export_markers` on, the one multi-track file holds
                one marker per `markers` entry at its time (note as text or `Marker N`); with it
                off, no marker beyond `Bar 1`
@@ -333,6 +337,9 @@ def exact_map_tempos(tmap):
     for s in m.get("steps", []):
         out.append((Fraction(60_000_000) / Fraction(s["bpm"]), Fraction(s["t"])))
     return out
+
+
+STATED_BOUND_SLACK = 1e-6   # samples: float dust between the app's f64 and the checker's exact fractions
 
 
 def file_seg(tempos, tick):
@@ -923,11 +930,33 @@ def check_project(project_dir, answer=None, expected_errors=()):
         single["claimed"] |= set(order)     # a file next to the single one is its own check
         check_single_rest(single, report)
     check_multi_markers(doc, project_dir, report)
+    check_stated_file_bound(answer, report)
     report["checked"] = checked_counts(report)
     if report["checked"]["hits_expected"] and not report["checked"]["midi_notes"]:
         report["problems"].append("checked 0 MIDI notes although the document expects "
                                   f"{report['checked']['hits_expected']} hits")
     return report
+
+
+def check_stated_file_bound(answer, report):
+    """A2 (#776): the answer's `worst_error_samples_file` is the bound for a DAW that follows the
+    file's written set_tempo values. The checker measures that error from the files (the note-on
+    time through the file's own tempo events, `err_max_samples` of M2); a stated bound below the
+    worst measured error is a problem. The numbers go into `report["stated"]`."""
+    if answer is None:
+        return
+    measured = max((t["midi"]["err_max_samples"] for t in report["tracks"].values() if "midi" in t),
+                   default=None)
+    stated = answer.get("worst_error_samples_file")
+    report["stated"] = {"worst_error_samples": answer.get("worst_error_samples"),
+                        "worst_error_samples_file": stated, "measured_file_samples": measured}
+    if measured is None:
+        return
+    if stated is None:
+        report["problems"].append("answer: MIDI was checked but worst_error_samples_file is missing")
+    elif stated < measured - STATED_BOUND_SLACK:
+        report["problems"].append(f"answer: worst_error_samples_file {stated:.4f} is smaller than the "
+                                  f"measured error {measured:.4f} samples of a DAW that follows the file")
 
 
 def single_midi(exports, answer):
@@ -1079,6 +1108,11 @@ def main(argv=None):
         with open(a.json, "w") as f:
             json.dump(reports, f, indent=1, default=float)
     table(reports)
+    for rep_ in reports:   # #776: both stated numbers next to the measured error of a file-following DAW
+        st = rep_.get("stated")
+        if st:
+            print(f"stated worst_error_samples {st['worst_error_samples']}; worst_error_samples_file "
+                  f"{st['worst_error_samples_file']}; measured file-following error {st['measured_file_samples']}")
     bad = count_problems(reports)
     n = sum(len(rep["tracks"]) for rep in reports)
     for rep_ in reports:
