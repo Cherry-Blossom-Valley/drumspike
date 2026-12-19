@@ -235,9 +235,10 @@ fn rule_versions_and_the_reference_rule() {
             RefineRule::Visible.version(),
             RefineRule::Line.version(),
             RefineRule::Departure.version(),
-            RefineRule::Symmetric.version()
+            RefineRule::Symmetric.version(),
+            RefineRule::Baseline.version()
         ),
-        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     );
     for r in [
         RefineRule::Reference,
@@ -250,11 +251,12 @@ fn rule_versions_and_the_reference_rule() {
         RefineRule::Line,
         RefineRule::Departure,
         RefineRule::Symmetric,
+        RefineRule::Baseline,
     ] {
         assert_eq!(RefineRule::from_version(u64::from(r.version())), Some(r));
     }
     assert_eq!(RefineRule::from_version(0), None);
-    assert_eq!(RefineRule::from_version(11), None);
+    assert_eq!(RefineRule::from_version(12), None);
     assert_eq!(RefineRule::CURRENT, RefineRule::Symmetric);
     // the reference rule is refine_sr, step Kept, on every kind of window
     let x = noisy(&track(&[(0.5, -3.0)], 1.5), -70.0);
@@ -1901,4 +1903,92 @@ fn the_parallel_refinement_equals_the_serial_one_and_a_small_track_stays_serial(
             assert_eq!((p.step, p.back), (q.step, q.back), "{rule:?} hit {i}");
         }
     }
+}
+
+/// #785: kick strokes of several attacks and levels, each alone on a line of zeros; a stroke is `(signal, peak)`.
+fn strokes_785() -> Vec<(Vec<f32>, f64)> {
+    let mut v = Vec::new();
+    for attack in [0.3, 0.6, 1.0, 1.5, 2.0] {
+        for db in [-12.0, -6.0, -3.0] {
+            let h = kick_hit((0.4 * f64::from(SR)) as usize, attack);
+            let g = 10f64.powf(db / 20.0);
+            let mut x = vec![0.0f32; SR as usize];
+            let at = (0.5 * f64::from(SR)) as usize;
+            for (k, s) in h.iter().enumerate() {
+                x[at + k] = (s * g) as f32;
+            }
+            v.push((x, g));
+        }
+    }
+    v
+}
+
+/// How many placements of [`strokes_785`] differ by a sample or more once `change` is applied to the signal (the
+/// coarse time is a little before the stroke, at three offsets).
+fn moved_785(rule: RefineRule, change: impl Fn(&[f32], f64) -> Vec<f32>) -> usize {
+    let mut moved = 0;
+    for (x, peak) in strokes_785() {
+        let y = change(&x, peak);
+        for coarse in [0.4975, 0.499, 0.5005] {
+            let a = refine_rule(&x, coarse, SR, &[], W, rule).t;
+            let b = refine_rule(&y, coarse, SR, &[], W, rule).t;
+            if ((a - b) * f64::from(SR)).abs() >= 0.5 {
+                moved += 1;
+            }
+        }
+    }
+    moved
+}
+
+#[test]
+fn a_dc_offset_does_not_move_the_placement_under_version_11() {
+    // #785: an offset of 1 % of the peak shifts every level the walk reads from zero. Version 10 lands on another
+    // sample for some strokes (the test proves it can fail); version 11 subtracts the line first and does not move
+    let dc = |x: &[f32], peak: f64| x.iter().map(|v| v + (0.01 * peak) as f32).collect::<Vec<f32>>();
+    assert!(
+        moved_785(RefineRule::Symmetric, dc) > 0,
+        "version 10 does not move on these strokes"
+    );
+    assert_eq!(moved_785(RefineRule::Baseline, dc), 0);
+}
+
+#[test]
+fn a_slow_drift_moves_the_placement_far_less_under_version_11() {
+    // #785: a 50 Hz wave of 2 % of the peak: the line before the stroke is a slope, and the slope is removed too
+    let hum = |x: &[f32], peak: f64| {
+        x.iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let w = 2.0 * std::f64::consts::PI * 50.0 * i as f64 / f64::from(SR);
+                v + (0.02 * peak * w.sin()) as f32
+            })
+            .collect::<Vec<f32>>()
+    };
+    let v10 = moved_785(RefineRule::Symmetric, hum);
+    let v11 = moved_785(RefineRule::Baseline, hum);
+    assert!(v10 > 0, "version 10 does not move on these strokes");
+    assert!(v11 * 4 < v10, "hum: version 11 moved {v11}, version 10 {v10}");
+}
+
+#[test]
+fn version_11_leaves_a_stroke_with_no_baseline_where_version_10_puts_it() {
+    // #785: the baseline of a line of zeros is 0. A flipped copy keeps its sample too
+    for (x, _) in strokes_785() {
+        for coarse in [0.4975, 0.499, 0.5005] {
+            let a = refine_rule(&x, coarse, SR, &[], W, RefineRule::Symmetric);
+            let b = refine_rule(&x, coarse, SR, &[], W, RefineRule::Baseline);
+            assert_eq!(a.t.to_bits(), b.t.to_bits(), "coarse {coarse}");
+        }
+    }
+    let flip = |x: &[f32], _: f64| x.iter().map(|v| -v).collect::<Vec<f32>>();
+    assert_eq!(moved_785(RefineRule::Baseline, flip), 0);
+}
+
+#[test]
+fn version_11_is_reachable_by_number_and_is_not_the_current_rule() {
+    // #785: version 10 stays the rule of a new analysis; a project records 11 only when it was analysed with it
+    assert_eq!(RefineRule::from_version(11), Some(RefineRule::Baseline));
+    assert_eq!(RefineRule::Baseline.version(), 11);
+    assert_ne!(RefineRule::CURRENT, RefineRule::Baseline);
+    assert_eq!(RefineRule::CURRENT.version(), 10);
 }

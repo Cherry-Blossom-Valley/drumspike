@@ -39,7 +39,7 @@ pub(crate) enum EdgeTail {
 /// The level of a line stretch: its median. `symmetric` (version 10) is the true median, the mean of the two middle
 /// values of an even count; without it the upper of the two (versions 8 and 9, kept for their stored placements).
 /// An empty stretch is 0.
-fn line_level(v: &mut [f64], symmetric: bool) -> f64 {
+pub(super) fn line_level(v: &mut [f64], symmetric: bool) -> f64 {
     if v.is_empty() {
         return 0.0;
     }

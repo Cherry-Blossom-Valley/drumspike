@@ -2,6 +2,7 @@
 //! points for one hit and for a whole track.
 
 use super::Refined;
+use super::baseline::refine_baseline;
 use super::edge::EdgeTail;
 use super::reach::{ReachStep, refine_reach};
 use super::reference::{RefineWindow, refine_sr};
@@ -61,6 +62,10 @@ pub enum RefineRule {
     /// of samples that were fitted at 48 kHz cover the same time at every rate ([`EdgeTail::Symmetric`],
     /// [`FootTune::V10`]): at 96 kHz version 9 judged half the time. At 48 kHz only the median changes.
     Symmetric,
+    /// Version 11 (#785): [`RefineRule::Symmetric`] on the signal with its local baseline removed
+    /// ([`refine_baseline`]). A DC offset or hum moved the thresholds that read `|x|` from zero. Not the default:
+    /// version 10 stays the rule of a new analysis.
+    Baseline,
 }
 
 impl RefineRule {
@@ -81,6 +86,7 @@ impl RefineRule {
             RefineRule::Line => 8,
             RefineRule::Departure => 9,
             RefineRule::Symmetric => 10,
+            RefineRule::Baseline => 11,
         }
     }
 
@@ -98,6 +104,7 @@ impl RefineRule {
             8 => Some(RefineRule::Line),
             9 => Some(RefineRule::Departure),
             10 => Some(RefineRule::Symmetric),
+            11 => Some(RefineRule::Baseline),
             _ => None,
         }
     }
@@ -204,6 +211,7 @@ pub fn refine_rule_peak(
         RefineRule::Line => back(None, Some(EdgeTail::Line), Some(FootTune::V5)),
         RefineRule::Departure => back(None, Some(EdgeTail::Departure), Some(FootTune::V5)),
         RefineRule::Symmetric => back(None, Some(EdgeTail::Symmetric), Some(FootTune::V10)),
+        RefineRule::Baseline => refine_baseline(x, t0, sr, neighbors, win, peak_db),
     }
 }
 

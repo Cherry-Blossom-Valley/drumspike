@@ -148,11 +148,16 @@ def shares(deltas, roles, tol=0.5):
     resampled lines, where the grids differ)."""
     out = {}
     for role in ("kick", "snare", "tom", "all"):
-        d = np.abs(deltas[roles == role]) if role != "all" else np.abs(deltas)
+        s = deltas[roles == role] if role != "all" else deltas
+        d = np.abs(s)
         if len(d) == 0:
             continue
         out[role] = {"n": int(len(d)), "moved1": 100 * float((d >= tol).mean()),
                      "moved2": 100 * float((d >= 1.5).mean()), "moved5": 100 * float((d >= 4.5).mean())}
+        # two-sided (#785): the changed copy lands earlier (negative) or later (positive) than the base
+        for side, sign in (("early", -1), ("late", 1)):
+            for key, lim in (("1", tol), ("2", 1.5), ("5", 4.5)):
+                out[role][f"{side}{key}"] = 100 * float((sign * s >= lim).mean())
     return out
 
 
@@ -253,7 +258,9 @@ def print_report(window, delay, out=sys.stdout):
         return 1
     for line, by_role in window.items():
         for role, m in by_role.items():
-            print(f"{line:32} {role:5} n={m['n']:4}  moved={m['moved1']:5.1f}%  2+={m['moved2']:5.1f}%  5+={m['moved5']:5.1f}%", file=out)
+            print(f"{line:32} {role:5} n={m['n']:4}  moved={m['moved1']:5.1f}%  2+={m['moved2']:5.1f}%  5+={m['moved5']:5.1f}%"
+                  f"  early>=1/2/5={m.get('early1', 0):.1f}/{m.get('early2', 0):.1f}/{m.get('early5', 0):.1f}%"
+                  f"  late>=1/2/5={m.get('late1', 0):.1f}/{m.get('late2', 0):.1f}/{m.get('late5', 0):.1f}%", file=out)
         if not by_role:
             print(f"FAIL: {line}: 0 hits", file=out)
             fail = True
@@ -361,6 +368,12 @@ def synthetic_excerpts(seconds, seed):
     return [{"role": "kick", "x": x, "sr": SR, "len": int(seconds * SR)}]
 
 
+def synthetic_section(rule):
+    """The bounds section of the synthetic corpus for a rule version: `synthetic` is rule version 10 (#778), a
+    later rule has its own `synthetic_rule<N>` (#785), so one rule's bounds never judge another's run."""
+    return "synthetic" if rule == RULE else f"synthetic_rule{rule}"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("measure_dir", nargs="?", help="the stored tool runs: *before.json")
@@ -381,6 +394,7 @@ def main(argv=None):
     ap.add_argument("--rule", type=int, default=RULE,
                     help="the rule version of every line (window lines and the delay line)")
     a = ap.parse_args(argv)
+    print(f"rule version {a.rule}")  # a measure names its rule (#785)
     parity, service_tool = Path(a.parity), Path(a.service_tool)
     if not parity.is_file():
         sys.exit(f"FAIL: {parity} not built: cargo build --release -p drumspike-devtools")
@@ -411,7 +425,10 @@ def main(argv=None):
     if a.bounds:
         bounds = json.load(open(a.bounds))
         if a.synthetic:  # the synthetic corpus has its own section: baselines of generated strokes
-            bounds = bounds.get("synthetic", {})
+            section = synthetic_section(a.rule)
+            if section not in bounds:
+                sys.exit(f"FAIL: {a.bounds} has no section {section!r} for rule version {a.rule}")
+            bounds = bounds[section]
         bad = over_bounds(window, delay, bounds)
         for line, key, val, bound in bad:
             print(f"OVER BOUND: {line} {key} {val:.1f} > {bound}", file=sys.stderr)

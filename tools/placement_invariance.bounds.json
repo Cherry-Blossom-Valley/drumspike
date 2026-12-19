@@ -54,5 +54,35 @@
       "delay 240 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
       "delay 331 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}}
     }
+  },
+  "synthetic_rule11": {
+    "_comment": "#785: rule version 11 (the local baseline removed before the rule reads levels), the same corpus and command as 'synthetic' with `--rule 11` (the tool picks this section by the rule). The DC offset and hum lines are the new, lower bounds (measured 0.0 and 2.5 % moved by 1 sample or more, against 60.0 and 77.5 % under version 10); every other line keeps the version 10 bound, so no line may be worse. Ceilings are the printed share plus 0.1 (a share of 0 stays 0); 'exact' floors are 100.0. Version 10 run against these bounds exceeds them on the DC and hum lines (the planted fault).",
+    "window": {
+      "gain -12 dB": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "gain +6 dB": {"kick": {"moved1": 7.6, "moved2": 2.6, "moved5": 0.0}},
+      "polarity flip": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "DC offset 1% of peak": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "50 Hz hum 2% of peak": {"kick": {"moved1": 2.6, "moved2": 0.0, "moved5": 0.0}},
+      "white noise 50 dB under peak": {"kick": {"moved1": 32.6, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time -3 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time -1 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time +1 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "coarse time +3 ms": {"kick": {"moved1": 0.0, "moved2": 0.0, "moved5": 0.0}},
+      "96 kHz resample": {"kick": {"moved1": 37.6, "moved2": 10.1, "moved5": 0.0}}
+    },
+    "delay": {
+      "delay 1 sample": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 2 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 3 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 4 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 5 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 6 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 7 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 37 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 100 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 173 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 240 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}},
+      "delay 331 samples": {"kick": {"exact": 100.0, "off5": 0.0, "lost": 0.0, "early1": 0.0, "early2": 0.0, "early5": 0.0, "late1": 0.0, "late2": 0.0, "late5": 0.0}}
+    }
   }
 }

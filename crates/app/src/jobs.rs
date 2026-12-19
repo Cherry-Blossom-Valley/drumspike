@@ -417,6 +417,7 @@ pub fn parse_rule(v: &str) -> Option<RefineRule> {
         "line" => Some(RefineRule::Line),
         "departure" => Some(RefineRule::Departure),
         "symmetric" => Some(RefineRule::Symmetric),
+        "baseline" => Some(RefineRule::Baseline),
         s => s.parse::<u64>().ok().and_then(RefineRule::from_version),
     }
 }

@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import placement_invariance as inv  # noqa: E402
+from core_tools import PARITY, require  # noqa: E402
 
 SR = 48000
 
@@ -89,6 +90,10 @@ def test_shares_count_half_sample_up_and_the_delay_line_counts_exact_moves():
     roles = np.array(["kick"] * 4)
     s = inv.shares(d, roles)
     assert (s["kick"]["moved1"], s["kick"]["moved2"], s["kick"]["moved5"]) == (75.0, 50.0, 25.0)
+    # early and late apart (#785): the sign of the move decides the side
+    s = inv.shares(np.array([-0.4, -1.6, 0.6, 4.6]), roles)
+    assert (s["kick"]["early1"], s["kick"]["early2"], s["kick"]["early5"]) == (25.0, 25.0, 0.0)
+    assert (s["kick"]["late1"], s["kick"]["late2"], s["kick"]["late5"]) == (50.0, 25.0, 25.0)
 
     # the delay line: a shift-invariant analyzer puts every hit exactly `delay` later
     def analyzer(records):
@@ -254,3 +259,43 @@ def test_the_synthetic_corpus_gives_hits_on_every_line_and_a_line_with_0_hits_fa
     ex = inv.synthetic_excerpts(5.0, 7)
     assert len(ex) == 1 and len(ex[0]["x"]) > 5 * inv.SR
     assert inv.print_report({"DC offset 1% of peak": {}}, {}, out=sys.stderr) == 1
+
+
+# ---- #785: rule version 11 removes the local baseline; its bounds are its own section
+
+SYN11 = BOUNDS["synthetic_rule11"]
+
+
+def test_each_rule_has_its_own_bounds_section_and_the_tool_prints_the_rule():
+    assert inv.synthetic_section(10) == "synthetic" and inv.synthetic_section(11) == "synthetic_rule11"
+    # no line is allowed to be worse than under version 10, and the two named lines are lower
+    for line, by_role in SYN["window"].items():
+        for role, b in by_role.items():
+            for key, v in b.items():
+                assert SYN11["window"][line][role][key] <= v, (line, key)
+    for line in ("DC offset 1% of peak", "50 Hz hum 2% of peak"):
+        assert SYN11["window"][line]["kick"]["moved1"] < 5.0, line  # the target of #785
+        assert SYN11["window"][line]["kick"]["moved1"] < SYN["window"][line]["kick"]["moved1"] / 10, line
+    assert SYN11["delay"] == SYN["delay"]
+
+
+def synthetic_window(rule, tool, tmp_path):
+    hs, rng = inv.synthetic_hits(40, 7)
+    return inv.measure_window_lines(hs, lambda recs: inv.place_with_parity(recs, tool, tmp_path, rule), rng)["lines"]
+
+
+def test_rule_11_meets_the_baseline_bounds_and_the_removal_switched_off_exceeds_them(tmp_path):
+    """The fault of #785: version 10 is the rule without the baseline removal; run against the version 11 bounds it
+    exceeds the DC offset and the hum line, and only those."""
+    tool = require(PARITY)
+    assert inv.over_bounds(synthetic_window(11, tool, tmp_path), {}, SYN11) == []
+    over = inv.over_bounds(synthetic_window(10, tool, tmp_path), {}, SYN11)
+    assert {line for line, _, _, _ in over} == {"DC offset 1% of peak kick", "50 Hz hum 2% of peak kick"}
+
+
+def test_a_stroke_with_no_baseline_is_placed_the_same_by_versions_10_and_11(tmp_path):
+    """The baseline of a line of zeros is 0: version 11 must not move a clean stroke by one sample."""
+    tool = require(PARITY)
+    hs, _ = inv.synthetic_hits(40, 7)
+    recs = [(h["x"], SR, h["at"] / SR) for h in hs]
+    assert (inv.place_with_parity(recs, tool, tmp_path, 10) == inv.place_with_parity(recs, tool, tmp_path, 11)).all()
