@@ -123,6 +123,8 @@ impl Role {
 
 /// The General MIDI tom notes by drum number, downward: tom 1 to tom 5 (#796).
 const TOM_NOTES: [u8; 5] = [48, 47, 45, 43, 41];
+/// The words that name a tom in a track name (the words the role guess matches), as letter runs.
+const TOM_WORDS: [&str; 6] = ["t", "tom", "toms", "rack", "floor", "ft"];
 /// The notes of a floor tom by its number: `floor` and `floor 1` give 43, `floor 2` gives 41.
 const FLOOR_NOTES: [u8; 2] = [43, 41];
 
@@ -133,7 +135,7 @@ const FLOOR_NOTES: [u8; 2] = [43, 41];
 /// A tom follows its number on the General MIDI tom notes (`t1` 48, `t2` 47, `t3` 45, `t4` 43,
 /// `t5` 41). `floor` and `ft` count from the floor tom: 43, then 41 for number 2. No number, a
 /// number above 5, a number with a leading zero or more than one digit: 48, as before. Only the
-/// first number of the name counts (`Tom 1 Top 421` is tom 1). This is the default only: a note
+/// first number AFTER the first tom word counts (`Tom 1 Top 421` is tom 1, `05 Tom 2` is tom 2). This is the default only: a note
 /// the user set or a stored note is never recomputed from it.
 #[must_use]
 pub fn default_note_for(role: Role, name: &str) -> u8 {
@@ -160,7 +162,13 @@ pub fn default_note_for(role: Role, name: &str) -> u8 {
         prev_digit = Some(d);
     }
     let floor = runs.iter().any(|r| r == "floor" || r == "ft");
-    let number = runs
+    // the drum number is the first number AFTER the first tom word; a number before it is an index of an exported file
+    // (`05 Tom 2`, `12_Tom3_01`). A name without a tom word (the role was set by hand) counts from its start.
+    let after = runs
+        .iter()
+        .position(|r| TOM_WORDS.contains(&r.as_str()))
+        .map_or(0, |i| i + 1);
+    let number = runs[after..]
         .iter()
         .find(|r| r.starts_with(|c: char| c.is_ascii_digit()))
         .filter(|r| r.len() == 1 && r.as_str() != "0")

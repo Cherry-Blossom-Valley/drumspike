@@ -107,6 +107,19 @@ fn a_tom_default_note_follows_the_drum_number_in_the_name_and_other_roles_ignore
         assert_eq!(default_note_for(Role::Tom, n), 48, "{n}");
     }
     assert_eq!(default_note_for(Role::Tom, "Tom 2 Top 421"), 47);
+    // #796 verify: a number before the tom word is an index of an exported file, not the drum number
+    for (n, note) in [
+        ("05 Tom 2", 47),
+        ("3 Tom 2", 47),
+        ("12_Tom3_01", 45),
+        ("Tom_01", 48),
+        ("t4 ri_01", 43),
+        ("t1 hh_01", 48),
+        ("02 Floor Tom", 43),
+        ("2 FT 2", 41),
+    ] {
+        assert_eq!(default_note_for(Role::Tom, n), note, "{n}");
+    }
     for r in [Role::Kick, Role::Snare, Role::Hat, Role::Cymbal, Role::Other] {
         assert_eq!(default_note_for(r, "t3"), r.default_note());
     }

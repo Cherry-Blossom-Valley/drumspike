@@ -43,7 +43,7 @@ function buildParamsPanel(div, name, p) {
   div.innerHTML = `
     <div class="pbody">
       <div class="prow pNoteRow">
-        <label>MIDI note ${info("General MIDI note of every hit: kick C1 (36), snare D1 (38), toms C2–G2 (a new tom follows its number: t1 C2, t2 B1, t3 A1, t4 G1), closed hat D#1, crash C#2.")}</label>
+        <label>MIDI note ${info("MIDI note of every hit: kick C1, snare D1, toms C2 and lower by number, hat D#1, crash C#2.")}</label>
         <div class="pctl"><input type="number" class="pNoteNum" min="0" max="127" value="${t.note}" style="width:70px" title="${nameFromNote(t.note)}" aria-label="MIDI note (the name is in the tooltip)"></div>
       </div>
       ${sec("detection", "Detection", `

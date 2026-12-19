@@ -88,7 +88,7 @@ def test_a_dropped_folder_shows_the_guessed_roles_and_one_click_adds_them(app, t
     expected = dict(NAMES)
     expected["Clap_01"] = "kick"                                          # #225 from audio: the model-free core (a kick on the mic)
     assert {k: v["role"] for k, v in got.items()} == expected
-    assert got["k in_02"]["note"] == "C1" and got["s top_02"]["note"] == "D1" and got["t2_02"]["note"] == "C2"
+    assert got["k in_02"]["note"] == "C1" and got["s top_02"]["note"] == "D1" and got["t2_02"]["note"] == "B1"   # #796: tom 2
     assert got["Clap_01"]["noguess"] is False and got["k in_02"]["noguess"] is False
     assert all(v["use"] for v in got.values())
     assert app.locator("#tracksCopy").is_checked() is False               # referenced by default (decision 6)
@@ -107,12 +107,37 @@ def test_a_dropped_folder_shows_the_guessed_roles_and_one_click_adds_them(app, t
     assert (t["role"], t["note"], t["status"], t["source"]["mode"]) == ("kick", 36, "ok", "referenced")
     assert t["source"]["path"] == str(folder / "k in_02.wav")
     assert [(p["tracks"][k]["role"], p["tracks"][k]["note"]) for k in ("s_top_02", "t2_02", "hh_03", "oh_01", "Clap_01")] == \
-        [("snare", 38), ("tom", 48), ("hat", 42), ("cymbal", 49), ("kick", 36)]
+        [("snare", 38), ("tom", 47), ("hat", 42), ("cymbal", 49), ("kick", 36)]
     assert not (Path(p["folder"]) / "Audio Files" / "k in_02.wav").exists()
     assert {x.name: sha(x) for x in folder.iterdir()} == before            # the sources are untouched
     expect(app.locator("#stMsg")).to_contain_text("added 7 tracks (audio referenced where it is)")
     expect(app.locator("#tracksModal")).to_be_hidden()
     assert app.evaluate("() => S.tracks.k_in_02.role") == "kick"
+
+
+def test_toms_of_a_dropped_folder_follow_their_number_and_the_list_has_no_cut_text(app, tmp_path):
+    """#796: tom 1 to tom 4 get C2, B1, A1, G1 (48, 47, 45, 43); a role changed by hand to tom on a file named like tom 3
+    gives A1 too; the list with these rows has no cut or overlapping text."""
+    from layout_audit import arm, audit, describe
+    folder = make_folder(tmp_path, names=[(f"t{i}_02", "tom") for i in (1, 2, 3, 4)], name="toms")
+    empty_page(app)
+    drop(app, folder)
+    expect(app.locator("#tracksModal")).to_be_visible()
+    got = {r["stem"]: r for r in rows(app)}
+    assert [got[f"t{i}_02"]["note"] for i in (1, 2, 3, 4)] == ["C2", "B1", "A1", "G1"]
+    row = app.locator('#tracksRows .urow[data-stem="t3_02"]')
+    row.locator(".urole").select_option("kick")
+    assert {r["stem"]: r for r in rows(app)}["t3_02"]["note"] == "C1"
+    row.locator(".urole").select_option("tom")                              # a role change by hand: the note of tom 3
+    assert {r["stem"]: r for r in rows(app)}["t3_02"]["note"] == "A1"
+    arm(app)
+    res = audit(app)
+    assert res["checked"] >= 5, res["checked"]
+    assert res["findings"] == [], describe(res)
+    app.click("#tracksAdd")
+    loaded(app, 4)
+    p = invoke(app, "project_get", sid=app.evaluate("() => S.sid"))
+    assert [p["tracks"][f"t{i}_02"]["note"] for i in (1, 2, 3, 4)] == [48, 47, 45, 43]
 
 
 def test_four_user_actions_from_the_folder_drop_to_export_all(app, tmp_path):

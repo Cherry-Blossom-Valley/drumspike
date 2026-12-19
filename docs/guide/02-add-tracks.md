@@ -16,7 +16,9 @@ and keeps the BWF time stamps, so your DAW session and the project stay in sync.
    Each role has a default MIDI note: kick 36 (C1), snare 38 (D1), hi-hat 42 (F#1), cymbal 49
    (C#2). A tom follows the number in its name on the General MIDI tom notes: "t1" 48 (C2),
    "t2" 47 (B1), "t3" 45 (A1), "t4" 43 (G1), "t5" 41 (F1). "floor" and "ft" give 43, and
-   "floor 2" or "ft2" gives 41. A tom without a number, or with a number above 5, gets 48.
+   "floor 2" or "ft2" gives 41. The number is the first one after the tom word: in "05 Tom 2"
+   the "05" is an index, and the tom is tom 2. A tom without a number, or with a number above 5,
+   gets 48.
    You can change the note in the list. A note that you set, and a note in a saved project,
    never changes.
 5. The buttons **Drums only** and **All** above the list check only the files with a drum
