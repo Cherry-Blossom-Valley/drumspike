@@ -2178,6 +2178,47 @@ fn version_12_walks_a_long_loud_stroke_to_its_start() {
 }
 
 #[test]
+fn version_12_keeps_a_detector_hit_within_half_a_frame_step() {
+    use super::backward::DETECTOR_LATE_S;
+    use crate::refine::track::refine_hits;
+    // #802: the detector is never later than half a step of its grid, so a correction that needs more is another event;
+    // a click can be late by any amount and keeps the full reach
+    let (mut limited, mut corrected) = (0, 0);
+    // fast strokes, and slow ones whose peak comes late (#789): there the first answer lies on the tail
+    let mut strokes: Vec<Vec<f32>> = strokes_785().into_iter().map(|(x, _)| x).collect();
+    for hz in [60.0, 90.0, 120.0] {
+        strokes.extend([3.0, 5.0, 8.0].map(|rise| slow_stroke(hz, rise, -15.0)));
+    }
+    strokes.push(slow_stroke(120.0, 2.0, -6.0)); // 4.8 ms late it is corrected from 10.9 to 0.2 ms after the start
+    for x in strokes {
+        let place = |coarse: f64, rule| refine_hits(&x, SR, &[coarse], W, rule, 33.0, false)[0].t;
+        let click = |coarse: f64| refine_rule(&x, coarse, SR, &[], W, RefineRule::Backward).t;
+        for coarse in [0.4975, 0.499, 0.501, 0.503, 0.5048, 0.506, 0.509, 0.512] {
+            let (hit, free) = (place(coarse, RefineRule::Backward), click(coarse));
+            if free >= coarse - DETECTOR_LATE_S {
+                assert_eq!(
+                    hit.to_bits(),
+                    free.to_bits(),
+                    "coarse {coarse}: inside the limit both paths agree"
+                );
+                corrected += usize::from(free < place(coarse, RefineRule::Baseline));
+            } else if free < place(coarse, RefineRule::Baseline) {
+                assert_eq!(
+                    hit.to_bits(),
+                    place(coarse, RefineRule::Baseline).to_bits(),
+                    "coarse {coarse}: past the limit the first answer stands"
+                );
+                limited += 1;
+            }
+        }
+    }
+    assert!(
+        limited > 0 && corrected > 0,
+        "both cases occur: {limited} limited, {corrected} corrected"
+    );
+}
+
+#[test]
 fn version_12_contains_version_11_on_a_track_with_an_offset() {
     use crate::refine::track::refine_hits;
     // #789 finding 3: the track's offset is removed before the reach, as in version 11 (not only the late coarse time)

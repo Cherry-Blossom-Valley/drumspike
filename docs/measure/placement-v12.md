@@ -141,6 +141,31 @@ Finding 4: the tail lines above.
 
 Also changed: the golden row of version 12 (new rule, not the default). Rows 1 to 11 are byte-identical.
 
+## The limit for detector hits (#802)
+
+Measured on one internal real session (8 tracks, 1,579 hits, full analysis): the detector's coarse time against the placed start.
+
+| role | hits | median | latest, rule 10 | latest, rule 12 before | latest, rule 12 now |
+| --- | --- | --- | --- | --- | --- |
+| kick | 798 | 5.9 ms before | 1.0 ms after | 1.5 ms after | 1.5 ms after |
+| snare | 515 | 7.8 ms before | 2.0 ms after | 2.8 ms after | 2.8 ms after |
+| tom | 266 | 6.5 to 6.8 ms before | 2.7 ms after | 11.4 ms after | 3.6 ms after |
+
+**The late coarse time.** The detector works on a 10 ms frame grid and is never 5 ms late on this session. The share of hits
+that stay late at +10 ms (4.8 %) is a case that the detector does not make. It needs no change of the rule.
+
+**The doubtful toms.** Rule 12 moved 26 hits. Three of them, all toms, went 8.8 to 11.4 ms before the coarse time, onto
+something 8 to 15 dB weaker: two into the noise before the stroke, one onto a separate weak event. The other 23 stay within
+3.6 ms of it. So the cause is a correction that needs a detector error which does not exist.
+
+**The limit.** For a hit of the analysis the second answer may lie at most half a frame step (5 ms, `DETECTOR_LATE_S`) before
+the coarse time; else the first answer stands. The value comes from the grid, not from these hits. A click of the user, a Learn mark
+and the second stroke of a flam keep the full reach: their start point can be late by more. Result on the session: the
+three hits stay where rule 10 puts them, the other 23 are identical.
+
+**What stays open.** One tom moves by 1.4 ms onto a small bump before the attack. The limit does not touch it, and the two guards tried in #800
+harmed true corrections. One of the three hits is late in rule 10 too (about 7 ms); the limit does not make it better.
+
 ## Not yet shown (the coordinator's lines, and the owner's other host)
 
 - (a) the same coarse time lines on the internal real session: under 2 % moved at +3, +5 and +10 ms, no line worse than
