@@ -68,8 +68,8 @@ function vlSyncRow(row) {   // the row gets or loses its vel canvas (releaseCanv
     if (wrap) wrap.remove(); else c.remove();
   }
   for (const hd of row.querySelectorAll(".rowResize")) {   // #437: the handles' text follows the lane it drags (the row's border and the header's edge, #439)
-    hd.title = VL.on ? "Drag: the height of the velocity lane (the handle is at its bottom edge). Double-click: the wave lane back to the Track Height"
-                     : "Drag: the height of this track's wave lane. Double-click: back to the Track Height";
+    hd.title = VL.on ? "Drag: height of the velocity lane. Double-click: reset"
+                     : "Drag: height of this lane. Double-click: reset";
   }
 }
 function vlYOf(v, H) { return Math.round(H - (v - 1) / 126 * (H - 4) - 2); }   // the y of a velocity (2 px padding)

@@ -71,7 +71,7 @@ function buildTrackDOM() {
     t.params = t.params || defaultParams(t.role);   // the Inspector edits these (P3-14a)
     row.innerHTML = `
       <div class="track-row">
-        <div class="thead" title="${hostMode() ? "Click: select the track (the Inspector shows it). Right-click: Re-analyze" : "Click: select the track (the Inspector shows it). Drag: reorder. Right-click: Export…, Re-analyze, Reset Volume and Pan"}">
+        <div class="thead" title="${hostMode() ? "Click: select the track (the Inspector shows it). Right-click: Re-analyze" : "Click: select the track. Drag: reorder."}">
           <span class="tstrip" style="background:${t.color}"></span>
           <div class="tname"></div>
           <div class="tnote">${t.role} · <span class="nnote">${nameFromNote(t.note)}</span>${hostMode() ? "" : ` (${t.note})`}<span class="tfollow"></span></div>
@@ -87,13 +87,13 @@ function buildTrackDOM() {
             <div class="mclip"></div>
             <div class="mbars"></div>
           </div>
-          <div class="rowResize" title="Drag: the height of this track's wave lane. Double-click: back to the Track Height"></div>
+          <div class="rowResize" title="Drag: height of this lane. Double-click: reset"></div>
         </div>
         <div class="tlanes">
           <canvas class="lane spike" height="34"></canvas>${hostMode() ? '<span class="laneState" aria-hidden="true"></span>' : ""}
           <canvas class="lane wave"  height="120"></canvas>
           ${VL.on ? velWrapHtml() : ""}
-          <div class="rowResize" title="Drag: the height of this track's wave lane. Double-click: back to the Track Height"></div>
+          <div class="rowResize" title="Drag: height of this lane. Double-click: reset"></div>
         </div>
       </div>`;
     scroll.appendChild(row);
@@ -124,7 +124,7 @@ function buildTrackDOM() {
     vlBind(row, name);   // P4-40f: the velocity lane's gestures
     bindRowResize(row, name);   // #167: drag the lower border of the row, double-click resets it
     bindRowResize(row, name, row.querySelector(".thead .rowResize"));   // #439: the header's bottom edge drags the same height
-    const edge = document.createElement("div"); edge.className = "rowEdge"; edge.title = "Drag: the height of this track's wave lane. Double-click: back to the Track Height";   // #655: the grab zone below the lower edge
+    const edge = document.createElement("div"); edge.className = "rowEdge"; edge.title = "Drag: height of this lane. Double-click: reset";   // #655: the grab zone below the lower edge
     row.appendChild(edge); bindRowResize(row, name, edge);
     bindTrackMix(row, name);   // P3-16
   }
@@ -330,7 +330,7 @@ function roleIconEl(role) {   // a role name is a fixed key, never data: the mar
 function headTip(name) {
   const t = S.tracks[name]; if (!t) return "";
   const own = `${t.role}, MIDI note ${nameFromNote(t.note)} (${t.note})${t.follows ? `, follows ${trackLabel(t.follows)}` : ""}.`;
-  return `${own} Click: select the track (the Inspector shows it). Drag: reorder. Right-click: Export…, Re-analyze, Reset Volume and Pan`;
+  return `${own} Drag: reorder.`;
 }
 function setHeadIcon(row, role) {   // the drawing sits right-aligned in the header's free area, in the track colour
   const th = row.querySelector(".thead"); if (!th) return;

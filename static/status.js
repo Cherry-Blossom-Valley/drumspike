@@ -210,6 +210,6 @@ function setupInfoLine() {
   $("#timeDisplay").style.cursor = "pointer";
   // #688: the nudge value is chosen in Edit > Nudge Value (the select left the transport); the keys read S.nudgeValue
   DSKeys.live.nudge_earlier = DSKeys.live.nudge_later = () => `now ${NUDGE_VALUES[S.nudgeValue].label}`;
-  $("#timeDisplay").title = `Main counter (${counterMode()}). Click: exchange the counters (View > Main Counter > Exchange Counters)`;
+  $("#timeDisplay").title = `Main counter (${counterMode()}). Click: exchange the counters.`;
   drawInfo();
 }
