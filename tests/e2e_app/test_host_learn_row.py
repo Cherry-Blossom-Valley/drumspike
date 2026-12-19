@@ -331,7 +331,8 @@ def test_the_standalone_message_of_a_mark_is_the_old_one(plain):
     mark(plain, A, 1.0, "Shift+K")
     text = plain.locator("#stMsg").inner_text()
     assert "not applied" not in text and "audio file" not in text, text
-    assert text.startswith(f"{A}: Forget This on 1 hit"), text
+    assert text.startswith(f"{A}: Forget This"), text
+    assert "Forget This on 1 hit" in (plain.locator("#stMsg").get_attribute("title") or text), text   # #823: the number of marked hits is in the tooltip
 
 
 def test_after_remove_example_on_the_origin_a_hint_shows_and_apply_takes_the_copy_back(host):

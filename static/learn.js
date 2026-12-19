@@ -231,7 +231,7 @@ const LN_NEXT_FILTER = "Tick Filter to use it";
 function lnResult(r) {   // P4-6c: the short result after a Learn change for the line: the grey hits, or the one next step of a refused filter
   if (r && r.filter_error) return `. ${LN_NEXT_REANALYZE}`;
   if (!r || !r.filter) return "";
-  return `. Learn takes ${lnOutCounts(r.track).learnOut} out`;
+  return `. ${countOf(lnOutCounts(r.track).learnOut, "hit")} out`;   // #823: "3 hits out" (the Learn row keeps the long form)
 }
 function lnMore(r) {   // #823: what lnResult leaves out, for the tooltip: the reason of a refused filter, the counts of the Learn row, the hint
   if (r && r.filter_error) return `The filter applies on the next Re-analyze: ${r.filter_error}`;
@@ -515,8 +515,8 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     }
     const next = r.filter_error ? "" : off && kind === "this" ? `. ${LN_NEXT_FILTER}` : "";   // at most one next step in the line (a refused filter has its own, in lnResult)
     const res = lnResult(r), filterOn = r.filter_on ? "Learn filter on" : "";   // #823: with "Learn takes N out" in the line, "Learn filter on" is for the tooltip (640 px)
-    lnSay(`${pre}${kind === "this" ? `${countOf(w.n, "hit")} learned` : `Forget This on ${countOf(w.n, "hit")}`}${filterOn && !res ? `, ${filterOn}` : ""}${res}${next}${fail}`,
-      [via, filterOn && res ? filterOn : "", r.flipped ? `${r.flipped} changed kind` : "", `${w.c.this} learn, ${w.c.not} forget`, lnMore(r), off && kind === "this" ? LN_HINT_OFF : "", matchHint, rowMore], lvl);
+    lnSay(`${pre}${kind === "this" ? `${countOf(w.n, "hit")} learned` : res ? "Forget This" : `Forget This on ${countOf(w.n, "hit")}`}${filterOn && !res ? `, ${filterOn}` : ""}${kind === "not" && res && !r.filter_error ? `,${res.slice(1)}` : res}${next}${fail}`,   // "Kick In: Forget This, 3 hits out"
+      [via, kind === "not" && res ? `Forget This on ${countOf(w.n, "hit")}` : "", filterOn && res ? filterOn : "", r.flipped ? `${r.flipped} changed kind` : "", `${w.c.this} learn, ${w.c.not} forget`, lnMore(r), off && kind === "this" ? LN_HINT_OFF : "", matchHint, rowMore], lvl);
   });
 }
 function lnTrackFor() { return S.selTrack || (LN.sel && LN.sel.track) || (LN.mark && LN.mark.track) || (S.sel && S.sel.track) || null; }

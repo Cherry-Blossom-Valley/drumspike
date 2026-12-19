@@ -91,9 +91,10 @@ def test_the_standalone_line_after_forget_this_at_1280_and_640(plain):
         plain.set_viewport_size({"width": w, "height": 800})
         host_mark(plain, A, 1.0, "Shift+K")
         m = read(plain)
-        assert m["text"].startswith(f"{A}: Forget This on 1 hit") and "Learn takes" in m["text"], m
-        if w == 1280:
-            assert not problems(m, want_more=False), (m, problems(m, want_more=False))
+        assert re.fullmatch(rf"{re.escape(A)}: Forget This, \d+ hits? out", m["text"]), m   # the short form; "on 1 hit" is the tooltip
+        assert "Forget This on 1 hit" in m["tip"], m
+        assert not m["cut"] and m["text"].endswith(" out"), (w, m)   # #823: whole at 640 px too
+        assert not problems(m), (w, m, problems(m))
         shoot(plain, f"learn-line-standalone-{w}.png")
         plain.evaluate("() => undo()")
         plain.evaluate("() => DSLearn.idle()")
@@ -104,10 +105,11 @@ def test_the_plugin_line_after_forget_this_at_1280_and_640(host):
         host.set_viewport_size({"width": w, "height": 800})
         host_mark(host, A, 1.0, "Shift+K")
         m = read(host)
-        assert m["text"].startswith("Drums: Forget This on 1 hit") and "audio file" not in m["text"], m
+        assert re.fullmatch(r"Drums: Forget This, \d+ hits? out", m["text"]), m
+        assert "Forget This on 1 hit" in m["tip"], m
         assert "audio file 1:" in m["tip"] and "audio file 2:" in m["tip"], m["tip"]   # the counts of the files are the tooltip
-        if w == 1280:
-            assert not problems(m), (m, problems(m))
+        assert not m["cut"] and m["text"].endswith(" out"), (w, m)   # #823: whole at 640 px too
+        assert not problems(m), (w, m, problems(m))
         shoot(host, f"learn-line-plugin-{w}.png")
         host.evaluate("() => undo()")
         host.evaluate("() => DSLearn.idle()")
