@@ -2,7 +2,8 @@
 //! points for one hit and for a whole track.
 
 use super::Refined;
-use super::baseline::{refine_baseline, track_baseline_removed};
+use super::backward::{refine_backward, refine_backward_on};
+use super::baseline::{corrected_track, refine_baseline};
 use super::edge::EdgeTail;
 use super::reach::{ReachStep, refine_reach};
 use super::reference::{RefineWindow, refine_sr};
@@ -66,6 +67,10 @@ pub enum RefineRule {
     /// ([`refine_baseline`]). A DC offset or hum moved the thresholds that read `|x|` from zero. Not the default:
     /// version 10 stays the rule of a new analysis.
     Baseline,
+    /// Version 12 (#789): [`RefineRule::Symmetric`] from the coarse time, then again from 10 ms before its answer
+    /// ([`refine_backward`]); the earlier answer stands. A late coarse time no longer ends the search on a later
+    /// feature of the stroke. Not the default.
+    Backward,
 }
 
 impl RefineRule {
@@ -87,6 +92,7 @@ impl RefineRule {
             RefineRule::Departure => 9,
             RefineRule::Symmetric => 10,
             RefineRule::Baseline => 11,
+            RefineRule::Backward => 12,
         }
     }
 
@@ -105,6 +111,7 @@ impl RefineRule {
             9 => Some(RefineRule::Departure),
             10 => Some(RefineRule::Symmetric),
             11 => Some(RefineRule::Baseline),
+            12 => Some(RefineRule::Backward),
             _ => None,
         }
     }
@@ -164,6 +171,46 @@ pub fn refine_rule(x: &[f32], t0: f64, sr: u32, neighbors: &[f64], win: RefineWi
     refine_rule_peak(x, t0, sr, neighbors, win, rule, FM_PEAK_DB)
 }
 
+/// A rule prepared for one track (#789): for versions 11 and 12 the track's baseline is estimated ONCE here, and every
+/// hit of the track is placed with [`TrackRule::refine`] on the corrected copy. A caller that places many hits of one
+/// track (the analysis, `parity refine`, the flam second strokes, the snap of added hits) builds one and keeps it.
+pub struct TrackRule {
+    corrected: Option<std::sync::Arc<[f32]>>,
+    rule: RefineRule,
+}
+
+impl TrackRule {
+    /// The rule for the track `x` at `sr`: the baseline is estimated here for versions 11 and 12, never later.
+    #[must_use]
+    pub fn new(x: &[f32], sr: u32, rule: RefineRule) -> Self {
+        let corrected = if matches!(rule, RefineRule::Baseline | RefineRule::Backward) {
+            corrected_track(x, sr)
+        } else {
+            None
+        };
+        Self { corrected, rule }
+    }
+
+    /// One hit of the track `x` (the track that built the rule).
+    #[must_use]
+    pub fn refine(
+        &self,
+        x: &[f32],
+        t0: f64,
+        sr: u32,
+        neighbors: &[f64],
+        win: RefineWindow,
+        peak_db: f64,
+    ) -> Refined {
+        let xr = self.corrected.as_deref().unwrap_or(x);
+        match self.rule {
+            RefineRule::Baseline => refine_rule_peak(xr, t0, sr, neighbors, win, RefineRule::Symmetric, peak_db),
+            RefineRule::Backward => super::backward::refine_backward_on(xr, t0, sr, neighbors, win, peak_db),
+            rule => refine_rule_peak(xr, t0, sr, neighbors, win, rule, peak_db),
+        }
+    }
+}
+
 /// [`refine_rule`] with the back-track peak margin `peak_db` (it matters for versions 3 to 8, the rules with a back-track).
 #[must_use]
 pub fn refine_rule_peak(
@@ -212,6 +259,7 @@ pub fn refine_rule_peak(
         RefineRule::Departure => back(None, Some(EdgeTail::Departure), Some(FootTune::V5)),
         RefineRule::Symmetric => back(None, Some(EdgeTail::Symmetric), Some(FootTune::V10)),
         RefineRule::Baseline => refine_baseline(x, t0, sr, neighbors, win, peak_db),
+        RefineRule::Backward => refine_backward(x, t0, sr, neighbors, win, peak_db),
     }
 }
 
@@ -277,9 +325,19 @@ pub(crate) fn refine_hits(
     // version 11 (#785): the baseline is a property of the track, estimated once; every hit is then placed by version 10
     // on the corrected copy (or on the track itself when it has no offset and no hum)
     if rule == RefineRule::Baseline {
-        let corrected = track_baseline_removed(x, sr);
+        let corrected = corrected_track(x, sr);
         let xr = corrected.as_deref().unwrap_or(x);
         return refine_hits(xr, sr, coarse, win, RefineRule::Symmetric, peak_db, parallel);
+    }
+    // version 12 (#789) contains version 11: the same baseline, then the reach on the corrected copy
+    if rule == RefineRule::Backward {
+        let corrected = corrected_track(x, sr);
+        let xr = corrected.as_deref().unwrap_or(x);
+        let one = |i: usize, t: f64| refine_backward_on(xr, t, sr, &neighbours(coarse, i), win, peak_db);
+        if !parallel {
+            return coarse.iter().enumerate().map(|(i, &t)| one(i, t)).collect();
+        }
+        return coarse.par_iter().enumerate().map(|(i, &t)| one(i, t)).collect();
     }
     if !parallel {
         return coarse

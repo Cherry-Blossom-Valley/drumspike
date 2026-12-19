@@ -27,6 +27,7 @@
 //! and the entry points for a track). The items callers outside the crate use keep their path `refine::<name>`;
 //! the tuning constants and stage helpers are `pub(crate)` and reached through their mechanism module (R8b).
 
+mod backward;
 mod baseline;
 mod edge;
 mod reach;
@@ -34,13 +35,14 @@ mod reference;
 mod track;
 mod walk;
 
-pub use baseline::track_baseline_removed;
+pub use baseline::{baseline_runs, corrected_track, track_baseline_removed};
+pub use backward::refine_backward_on;
 pub use edge::{PlacementDiag, placement_diag};
 pub use reach::{ReachStep, TAIL_S};
 pub use reference::{RefineWindow, refine_sr};
 pub(crate) use track::refine_track_rule_peak;
 pub use track::{
-    Hit, RefineRule, recompute_velocities, refine_first_motion, refine_rule, refine_rule_peak, refine_track,
+    Hit, RefineRule, TrackRule, recompute_velocities, refine_first_motion, refine_rule, refine_rule_peak, refine_track,
     refine_track_rule,
 };
 pub(crate) use walk::first_motion_mid;

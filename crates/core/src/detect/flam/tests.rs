@@ -1,5 +1,5 @@
 use super::*;
-use crate::refine::{RefineRule, RefineWindow, refine_track_rule};
+use crate::refine::{RefineRule, RefineWindow, refine_rule, refine_track_rule};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 

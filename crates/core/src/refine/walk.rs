@@ -142,7 +142,7 @@ pub(super) fn samples(s: f64, srf: f64) -> i64 {
 
 /// The 2-tap mean `|x[i] + x[i - 1]| / 2` (`x[-1]` = 0). It nulls the Nyquist ripple of a
 /// band-limited sharp start, so the walk does not read that ripple as motion.
-fn two_tap(x: &[f32], i: usize) -> f64 {
+pub(super) fn two_tap(x: &[f32], i: usize) -> f64 {
     let prev = if i > 0 { f64::from(x[i - 1]) } else { 0.0 };
     (f64::from(x[i]) + prev).abs() / 2.0
 }
@@ -341,7 +341,7 @@ pub fn first_motion_trace(
 
 /// The foot of the walk back from `s` over the samples at or above `thr` (gaps under `gap` do not end the run), and
 /// whether the walk ended on a gap before `lo`.
-fn walk_foot(x: &[f32], s: i64, lo: i64, thr: f64, gap: i64) -> (i64, bool) {
+pub(super) fn walk_foot(x: &[f32], s: i64, lo: i64, thr: f64, gap: i64) -> (i64, bool) {
     let mut i = s;
     let mut foot = s;
     while i > lo {

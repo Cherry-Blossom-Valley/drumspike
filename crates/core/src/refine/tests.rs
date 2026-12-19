@@ -236,9 +236,10 @@ fn rule_versions_and_the_reference_rule() {
             RefineRule::Line.version(),
             RefineRule::Departure.version(),
             RefineRule::Symmetric.version(),
-            RefineRule::Baseline.version()
+            RefineRule::Baseline.version(),
+            RefineRule::Backward.version()
         ),
-        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
     );
     for r in [
         RefineRule::Reference,
@@ -252,11 +253,12 @@ fn rule_versions_and_the_reference_rule() {
         RefineRule::Departure,
         RefineRule::Symmetric,
         RefineRule::Baseline,
+        RefineRule::Backward,
     ] {
         assert_eq!(RefineRule::from_version(u64::from(r.version())), Some(r));
     }
     assert_eq!(RefineRule::from_version(0), None);
-    assert_eq!(RefineRule::from_version(12), None);
+    assert_eq!(RefineRule::from_version(13), None);
     assert_eq!(RefineRule::CURRENT, RefineRule::Symmetric);
     // the reference rule is refine_sr, step Kept, on every kind of window
     let x = noisy(&track(&[(0.5, -3.0)], 1.5), -70.0);
@@ -2060,4 +2062,269 @@ fn version_11_is_reachable_by_number_and_is_not_the_current_rule() {
     assert_eq!(RefineRule::Baseline.version(), 11);
     assert_ne!(RefineRule::CURRENT, RefineRule::Baseline);
     assert_eq!(RefineRule::CURRENT.version(), 10);
+}
+
+#[test]
+fn version_12_places_a_stroke_the_same_from_a_late_coarse_time() {
+    // #789: the answer is a property of the audio. A coarse time 3, 5, 10 and 15 ms after the stroke's start gives the
+    // sample of a coarse time before it; version 10 ends on a later feature of the stroke from 10 ms on
+    let mut v10_late = 0;
+    for (x, _) in strokes_785() {
+        let at = refine_rule(&x, 0.4975, SR, &[], W, RefineRule::Backward).t;
+        for late in [0.503, 0.505, 0.510, 0.515] {
+            let b = refine_rule(&x, late, SR, &[], W, RefineRule::Backward).t;
+            // one sample is the start dependence of the rule's own walk (version 10 has it too, from any start)
+            let off = (b - at) * f64::from(SR);
+            assert!(off.abs() < 1.5, "coarse {late}: {off} samples");
+            let a = refine_rule(&x, late, SR, &[], W, RefineRule::Symmetric).t;
+            if ((a - at) * f64::from(SR)).abs() >= 1.5 {
+                v10_late += 1;
+            }
+        }
+    }
+    assert!(
+        v10_late >= 10,
+        "version 10 is late on {v10_late} of 60 only: the test has no fault to catch"
+    );
+}
+
+#[test]
+fn version_12_is_version_10_from_a_coarse_time_before_the_stroke_and_never_later() {
+    // #789: a coarse time 0 to 16 ms before the stroke (the detector's own) gives version 10's answer, bit for bit;
+    // a later one never gives a later answer than version 10
+    for (x, _) in strokes_785() {
+        for early in [0.4975, 0.494, 0.490, 0.486, 0.484] {
+            let a = refine_rule(&x, early, SR, &[], W, RefineRule::Symmetric).t;
+            let b = refine_rule(&x, early, SR, &[], W, RefineRule::Backward).t;
+            assert_eq!(a.to_bits(), b.to_bits(), "coarse {early}");
+        }
+        for late in [0.5005, 0.503, 0.510, 0.520] {
+            let a = refine_rule(&x, late, SR, &[], W, RefineRule::Symmetric).t;
+            let b = refine_rule(&x, late, SR, &[], W, RefineRule::Backward).t;
+            assert!(b <= a, "coarse {late}: {b} after {a}");
+        }
+    }
+}
+
+#[test]
+fn version_12_keeps_a_neighbour_on_its_side() {
+    // #789: the previous hit lies between the start of the second run and the coarse time: the first answer stands
+    let (x, _) = &strokes_785()[7];
+    let near = [0.495];
+    let a = refine_rule(x, 0.510, SR, &near, W, RefineRule::Symmetric).t;
+    let b = refine_rule(x, 0.510, SR, &near, W, RefineRule::Backward).t;
+    assert!(b <= a);
+}
+
+/// #789: a stroke from `strokes_785` with a weaker event `before_ms` ahead of the stroke, `event_db` under its peak, on a
+/// bed `bed_db` under the peak between them (the dip). The event is a short decaying burst.
+fn with_earlier_event(x: &[f32], peak: f64, before_ms: f64, event_db: f64, bed_db: f64) -> Vec<f32> {
+    let sr = f64::from(SR);
+    let on = (0.5 * sr) as usize;
+    let at = on - (before_ms / 1000.0 * sr) as usize;
+    let mut y = x.to_vec();
+    // the burst's own peak (a decaying 200 Hz sine, tau 2 ms, reaches 0.58 of its scale) stands at `event_db`
+    let ev = peak * 10f64.powf(event_db / 20.0) / 0.58;
+    let bed = peak * 10f64.powf(bed_db / 20.0);
+    for k in 0..(0.012 * sr) as usize {
+        let t = k as f64 / sr;
+        y[at + k] += (ev * (-t / 0.002).exp() * (2.0 * std::f64::consts::PI * 200.0 * t).sin()) as f32;
+    }
+    let from = at + (0.006 * sr) as usize;
+    for (i, v) in y.iter_mut().enumerate().take(on).skip(from) {
+        let t = i as f64 / sr;
+        *v += (bed * (2.0 * std::f64::consts::PI * 311.0 * t).sin()) as f32;
+    }
+    y
+}
+
+#[test]
+fn version_12_does_not_walk_into_an_earlier_event() {
+    // #789 finding 1: an event 12 to 24 ms ahead, 13 to 17 dB under the stroke, the audio between 21 to 23 dB under:
+    // the answer stays on the stroke, from an early and from a late coarse time
+    let mut checked = 0;
+    for (x, peak) in strokes_785().into_iter().filter(|(_, p)| *p > 0.4) {
+        for (ms, ev, bed) in [(12.0, -13.0, -21.0), (18.0, -15.0, -22.0), (24.0, -17.0, -23.0)] {
+            let y = with_earlier_event(&x, peak, ms, ev, bed);
+            for coarse in [0.503, 0.506] {
+                let a = refine_rule(&y, coarse, SR, &[], W, RefineRule::Symmetric).t;
+                let b = refine_rule(&y, coarse, SR, &[], W, RefineRule::Backward).t;
+                let ahead = ((a - b) * f64::from(SR)).abs();                assert!(
+                    b > 0.5 - (ms - 3.0) / 1000.0,
+                    "{ms} ms, coarse {coarse}: the answer {b} is on the earlier event"
+                );
+                assert!(b <= a, "{ms} ms, coarse {coarse}: later than version 10");
+                let _ = ahead;
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn version_12_walks_a_long_loud_stroke_to_its_start() {
+    // #789 finding 1: one long loud stroke, the coarse time 12 ms inside it: the answer is its start
+    for (x, _) in strokes_785() {
+        let at = refine_rule(&x, 0.4975, SR, &[], W, RefineRule::Backward).t;
+        let b = refine_rule(&x, 0.512, SR, &[], W, RefineRule::Backward).t;
+        assert!(((b - at) * f64::from(SR)).abs() < 1.5, "{} samples", (b - at) * f64::from(SR));
+    }
+}
+
+#[test]
+fn version_12_contains_version_11_on_a_track_with_an_offset() {
+    use crate::refine::track::refine_hits;
+    // #789 finding 3: the track's offset is removed before the reach, as in version 11 (not only the late coarse time)
+    let mut v11_moves = 0;
+    for (x, _) in strokes_785() {
+        let y: Vec<f32> = x.iter().map(|v| v + 0.01).collect();
+        for coarse in [0.4975, 0.499] {
+            let c = refine_hits(&y, SR, &[coarse], W, RefineRule::Backward, 33.0, false)[0].t;
+            let b11 = refine_hits(&y, SR, &[coarse], W, RefineRule::Baseline, 33.0, false)[0].t;
+            let clean = refine_hits(&x, SR, &[coarse], W, RefineRule::Backward, 33.0, false)[0].t;
+            // from a coarse time before the stroke version 12 is version 11 itself
+            assert_eq!(c.to_bits(), b11.to_bits(), "coarse {coarse}: version 12 is not version 11");
+            if ((refine_hits(&y, SR, &[coarse], W, RefineRule::Symmetric, 33.0, false)[0].t - clean) * f64::from(SR)).abs() >= 0.5 {
+                v11_moves += 1;
+            }
+        }
+    }
+    assert!(v11_moves > 0, "version 10 is not moved by the offset: no fault to catch");
+}
+
+/// #789 finding 4: a slow stroke whose first answer can fall on its tail. The body is a sine of `hz` that rises linearly
+/// over `rise_ms` to its peak and decays with tau 40 ms; the ring of a hit before (a decaying 70 Hz sine, tau 60 ms,
+/// `ring_db` under the peak) is the floor. The stroke starts at 0.5 s.
+fn slow_stroke(hz: f64, rise_ms: f64, ring_db: f64) -> Vec<f32> {
+    let sr = f64::from(SR);
+    let n = (1.0 * sr) as usize;
+    let on = 0.5;
+    let ring = 10f64.powf(ring_db / 20.0) * 0.5;
+    let mut x = vec![0.0f32; n];
+    for (i, v) in x.iter_mut().enumerate() {
+        let t = i as f64 / sr;
+        let mut s = 0.0;
+        if t < on {
+            s += ring * (-(t + 0.1) / 0.06).exp() * (2.0 * std::f64::consts::PI * 70.0 * t).sin();
+        } else {
+            let u = t - on;
+            let rise = rise_ms / 1000.0;
+            let env = if u < rise { u / rise } else { (-(u - rise) / 0.04).exp() };
+            s += ring * (-(u + 0.1) / 0.06).exp() * (2.0 * std::f64::consts::PI * 70.0 * t).sin();
+            s += 0.5 * env * (2.0 * std::f64::consts::PI * hz * u).sin();
+        }
+        *v = s as f32;
+    }
+    x
+}
+
+#[test]
+fn version_12_places_a_slow_stroke_the_same_when_the_first_answer_lies_on_its_tail() {
+    // #789 finding 1 and 4: the peak lies 3 to 8 ms after the start, the body is 60 to 120 Hz, the ring of a hit before
+    // is the floor (10 to 20 dB under the peak); the coarse time is 3, 5 and 10 ms late
+    let (mut v10_late, mut v12_late, mut total) = (0, 0, 0);
+    for hz in [60.0, 90.0, 120.0] {
+        for rise in [3.0, 5.0, 8.0] {
+            for ring in [-10.0, -15.0, -20.0] {
+                let x = slow_stroke(hz, rise, ring);
+                let at = refine_rule(&x, 0.4975, SR, &[], W, RefineRule::Backward).t;
+                for late in [0.503, 0.505, 0.510] {
+                    total += 1;
+                    let a = refine_rule(&x, late, SR, &[], W, RefineRule::Symmetric).t;
+                    let b = refine_rule(&x, late, SR, &[], W, RefineRule::Backward).t;
+                    // 5 samples (0.1 ms) is the start dependence of version 10's own walk on a slow body (one case:
+                    // 4 samples, the same from every late coarse time); the lateness of the tail is milliseconds
+                    if ((a - at) * f64::from(SR)).abs() >= 5.0 {
+                        v10_late += 1;
+                    }
+                    if ((b - at) * f64::from(SR)).abs() >= 5.0 {
+                        v12_late += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(v10_late * 4 >= total, "version 10 is late on {v10_late} of {total} only: no fault to catch");
+    assert_eq!(v12_late, 0, "version 12 is late on {v12_late} of {total} (version 10: {v10_late})");
+}
+
+#[test]
+fn version_12_does_not_land_on_a_weaker_event_after_a_quiet_stretch() {
+    // #789 finding 2: a quiet stretch and a weak event 25 dB under the stroke, 14 ms ahead of it: the second run may
+    // reach it; its 5 ms peak is far under the hit's own, so the first answer stands
+    let mut checked = 0;
+    for (x, peak) in strokes_785().into_iter().filter(|(_, p)| *p > 0.4) {
+        let y = with_earlier_event(&x, peak, 14.0, -25.0, -60.0);
+        let a = refine_rule(&y, 0.4975, SR, &[], W, RefineRule::Symmetric).t;
+        let b = refine_rule(&y, 0.4975, SR, &[], W, RefineRule::Backward).t;
+        assert_eq!(a.to_bits(), b.to_bits(), "moved {} samples", (a - b) * f64::from(SR));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn version_12_does_not_land_on_a_weak_event_that_rises_slowly_out_of_a_quiet_stretch() {
+    // #789 finding 2: the weak event (15 dB under the stroke) rises over 6 ms, so the first 2.5 ms that a scan which
+    // ends at the event's own start reads are 40 dB under the stroke: the scan saw no rise. A quiet stretch (60 dB
+    // under) lies between the event and the stroke. The first answer stands.
+    let sr = f64::from(SR);
+    let mut checked = 0;
+    for (x, peak) in strokes_785().into_iter().filter(|(_, p)| *p > 0.4) {
+        let mut y = x.clone();
+        let weak = ((0.5 - 0.0155) * sr) as usize; // 15.5 ms ahead of the stroke
+        for k in 0..(0.012 * sr) as usize {
+            let t = k as f64 / sr;
+            let env = if t < 0.006 { t / 0.006 } else { (-(t - 0.006) / 0.003).exp() };
+            y[weak + k] += (peak * 0.178 * env * (2.0 * std::f64::consts::PI * 150.0 * t).sin()) as f32;
+        }
+        let a = refine_rule(&y, 0.4975, SR, &[], W, RefineRule::Symmetric).t;
+        let b = refine_rule(&y, 0.4975, SR, &[], W, RefineRule::Backward).t;
+        assert_eq!(a.to_bits(), b.to_bits(), "moved {} samples", (a - b) * sr);
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn the_baseline_of_a_track_is_estimated_once_for_versions_11_and_12() {
+    use crate::refine::{TrackRule, baseline_runs};
+    // #789 finding 3: 200 hits, 1 estimate per track, through the analysis path, the prepared rule (snap, flam)
+    let (x, _) = &strokes_785()[3];
+    // a track with an offset has a baseline; the content is new for the cache of the corrected track
+    let mut y: Vec<f32> = x.iter().map(|v| v + 0.0137).collect();
+    y.extend(std::iter::repeat_n(0.0137f32, 7));
+    let coarse: Vec<f64> = (0..200).map(|i| 0.05 + 0.004 * f64::from(i)).collect();
+    for rule in [RefineRule::Baseline, RefineRule::Backward] {
+        let mut z = y.clone();
+        z.push(rule.version() as f32 * 1e-6); // another content per rule: the cache of an earlier call does not count
+        let before = baseline_runs();
+        let _ = crate::refine::track::refine_hits(&z, SR, &coarse, W, rule, 33.0, false);
+        assert_eq!(baseline_runs() - before, 1, "{rule:?}: analysis path");
+        let mut z2 = z.clone();
+        z2.push(3e-6);
+        let before = baseline_runs();
+        let tr = TrackRule::new(&z2, SR, rule);
+        for &t in &coarse {
+            let _ = tr.refine(&z2, t, SR, &[], W, 33.0);
+        }
+        assert_eq!(baseline_runs() - before, 1, "{rule:?}: prepared rule");
+        // a caller that places one hit per call (Learn This): the same audio gives the estimate of the call before
+        let mut z3 = z2.clone();
+        z3.push(5e-6);
+        let before = baseline_runs();
+        for &t in &coarse {
+            let _ = refine_rule(&z3, t, SR, &[], W, rule);
+        }
+        assert_eq!(baseline_runs() - before, 1, "{rule:?}: one hit per call");
+    }
+}
+
+#[test]
+fn version_12_is_reachable_by_number_and_is_not_the_current_rule() {
+    // #789: version 10 stays the rule of a new analysis
+    assert_eq!(RefineRule::from_version(12), Some(RefineRule::Backward));
+    assert_eq!(RefineRule::Backward.version(), 12);
+    assert_ne!(RefineRule::CURRENT, RefineRule::Backward);
 }
