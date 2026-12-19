@@ -519,6 +519,7 @@ mod tests {
             "#816: the kick-out doubt caps under DOUBT_BELOW"
         );
         assert_eq!(tag_cap(&json!({"t": 1.0, "learned": true})).unwrap().0, 0.4);
+        // the texts (no ticket number in them) are checked for every mark in doubt_text
         assert_eq!(
             tag_cap(&json!({"t": 1.0, "flam": true, "rescue": true})),
             Some((0.3, Mark::Rescue))
