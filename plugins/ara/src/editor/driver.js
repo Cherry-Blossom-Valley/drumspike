@@ -2,7 +2,7 @@
    test switch DS_ARA_EDITOR_MODE is set (a real host sets none). It runs on the real page and
    reports to the plugin through window.ipc (rows "page_report" of the plugin's report).
    window.__DS_TEST__ = {mode, arg, fault} comes from the plugin.
-   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition, (#745) compare, (#767) compare-restore. */
+   Modes: ready (boot report only), measure, keys, focus, resize, edit, shell, analyse, net, and (M1b11) hit, menu, geometry, (M1b13) selection, (M1d1) leftovers, (M1d4) firstopen, (#740) audition, (#745) compare, (#767) compare-restore, (#771) page-analyze. */
 (function () {
   "use strict";
   var T = window.__DS_TEST__ || { mode: "ready", arg: "", fault: "" };
@@ -108,6 +108,7 @@
     if (T.mode === "exportrows") exportRowsRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "delivery") deliveryRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "compare-restore") compareRestoreRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
+    if (T.mode === "page-analyze") pageAnalyzeRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "compare") compareRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "deliver") deliverRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
     if (T.mode === "firstopen") firstopenRun().catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
@@ -740,6 +741,65 @@
     out.t_cur3 = await settled("current");
     out.delivered3 = (await state()).delivered;
     post(Object.assign({ kind: "compare" }, out));
+  }
+  /* Mode page-analyze (#771): the host restored an archive whose tracks have hits (--restore-first, no request) and the run presses the REAL buttons of the page:
+     Analyze All (#analyzeAllBtn), then Re-analyze in the confirm modal. It samples the page every 100 ms until the page job is over and the status text has settled:
+     the status text (#stMsg), the progress bar, `analysisRunning`, the Compare button, what the service answers to analyze_status. The report `page-analyze`
+     has the samples (`samples`), the first sample at which the service said done (`t_done`), when the status text left "Analysis queued…" (`t_clear`),
+     and the state of Compare at the end (`cmp_end`, `btn_end`). Fault run: DS_ARA_PAGE_FAULT=no-end. */
+  async function pageAnalyzeRun() {
+    var out = {};
+    function inv(c, a) { return window.__TAURI__.core.invoke(c, a || {}).then(function (v) { return { ok: true, v: v }; }, function (e) { return { ok: false, code: e && (e.code || e.status), msg: String(e && (e.message || e)) }; }); }
+    function sleepD(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    async function until(fn, ms) { var t0 = performance.now(); for (;;) { var v = false; try { v = await fn(); } catch (e) { /* not yet */ } if (v) return Math.round(performance.now() - t0); if (performance.now() - t0 > ms) return -1; await sleepD(100); } }
+    function shown(id) { var e = document.getElementById(id); return !!e && !e.classList.contains("hidden"); }
+    await until(function () { return S.order.length > 0 && S.order.every(function (n) { return (S.events[n] || []).length > 0; }); }, 40000);
+    // the audio of a restored track is read after the restore (F6): the real flow starts the run when the tracks are online
+    out.t_online = await until(async function () { var g = await inv("tracks_get", { sid: S.sid }); return g.ok && S.order.every(function (n) { var t = g.v.tracks[n]; return t && !t.offline; }); }, 40000);
+    await settle();
+    out.order = S.order.slice();
+    out.hits0 = {};
+    for (var i = 0; i < S.order.length; i++) out.hits0[S.order[i]] = (S.events[S.order[i]] || []).length;
+    out.cmp0 = (await inv("plugin_host_compare", {})).v;
+    var ab = document.getElementById("analyzeAllBtn");
+    out.btn_found = !!ab; out.btn_disabled = !!(ab && ab.disabled);
+    if (!ab || ab.disabled) { post({ kind: "page-analyze", ...out }); return; }
+    ab.click();
+    out.t_modal = await until(function () { return shown("confirmModal"); }, 5000);
+    var go = document.querySelector('#confirmActions button[data-act="go"]');
+    out.modal_title = (document.getElementById("confirmTitle") || {}).textContent || "";
+    out.go_label = go ? go.textContent : null;
+    if (!go) { post({ kind: "page-analyze", ...out }); return; }
+    var t0 = performance.now();
+    go.click();
+    out.samples = [];
+    out.t_done = -1; out.t_clear = -1;
+    var last = "";
+    for (;;) {
+      var t = Math.round(performance.now() - t0);
+      var msg = (document.getElementById("stMsg") || {}).textContent || "";
+      var st = await inv("analyze_status", { sid: S.sid });
+      var cb = document.getElementById("compareBtn");
+      var prog = document.getElementById("progressWrap");
+      var smp = { t: t, msg: msg, progress_hidden: !prog || prog.classList.contains("hidden"), running: typeof analysisRunning !== "undefined" ? analysisRunning : null,
+        state: st.ok ? st.v.state : "err:" + st.msg, cmp_disabled: cb ? cb.disabled : null, cmp_available: typeof CMP !== "undefined" ? CMP.available : null };
+      var key = JSON.stringify([smp.msg, smp.progress_hidden, smp.running, smp.state, smp.cmp_disabled]);
+      if (key !== last) { out.samples.push(smp); last = key; }
+      // the state "done" before the click is the job of the process before; the end of the run is the page's own (analysisRunning false)
+      if (out.t_done < 0 && smp.running === false && smp.state === "done") out.t_done = t;
+      if (out.t_clear < 0 && out.t_done >= 0 && smp.msg !== "Analysis queued…") out.t_clear = t;
+      if (t > 25000 || (out.t_clear >= 0 && t - out.t_clear > 3000)) break;
+      await sleepD(100);
+    }
+    await settle();
+    out.msg_end = (document.getElementById("stMsg") || {}).textContent || "";
+    out.running_end = typeof analysisRunning !== "undefined" ? analysisRunning : null;
+    out.t_cmp = await until(async function () { var c = (await inv("plugin_host_compare", {})).v; return c && c.available; }, 15000);
+    out.cmp_end = (await inv("plugin_host_compare", {})).v;
+    var cb2 = document.getElementById("compareBtn");
+    out.t_btn = await until(function () { return typeof CMP !== "undefined" && CMP.available === !!(out.cmp_end && out.cmp_end.available); }, 8000);
+    out.btn_end = cb2 ? { disabled: cb2.disabled, title: cb2.title } : null;
+    post({ kind: "page-analyze", ...out });
   }
   /* Mode compare-restore (#767): the host restored an archive of an earlier run of mode `compare` and requested no analysis (--restore-first), so what the page
      shows comes from the archive alone. The run reads the hits (`restored`), the state of Compare (`cmp0`) and of its button (`btn`: disabled, title), and, when

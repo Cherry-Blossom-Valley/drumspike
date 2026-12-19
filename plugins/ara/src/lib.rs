@@ -4297,7 +4297,16 @@ impl Session {
         let outcome = guard("page sync", Err("the page sync panicked".to_string()), move || {
             let mut svc = worker_doc.lock_svc();
             // #692: a job of the page ended: the detected lists follow its result before the events are read
-            svc.page_job_ended(&jobs)?;
+            let ended = svc.page_job_ended(&jobs);
+            if !jobs.is_empty() {
+                // #771: the report says that the end of a job of the page reached the detected copy of Compare (and for which tracks)
+                self.log(
+                    json!({"event": "page_job_ended", "doc": worker_doc.id(), "jobs": jobs.len(), "ok": ended.is_ok(),
+                        "tracks": ended.as_ref().cloned().unwrap_or_default(), "error": ended.as_ref().err(), "unix_ns": now_ns().to_string()})
+                    .to_string(),
+                );
+            }
+            ended?;
             svc.sync_page_edits()
         });
         match outcome {

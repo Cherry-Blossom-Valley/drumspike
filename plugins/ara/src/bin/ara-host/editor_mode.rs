@@ -16,6 +16,7 @@
 //! data are set and the apply of the worker races the page of the editor.
 //! `--restore-first` (#767, with `--restore-archive`): the sources are added with no request and the archive is restored at once, as a
 //! DAW opens a saved project: no analysis ran in this process, so what the page shows comes from the archive alone.
+//! `--read-after-restore` (#771, with `--restore-first`): the host then enables the samples access of the restored sources (no request).
 //! `--store-at-edit <file>`: the archive is stored the moment the page's edit report arrives
 //! (modes `edit`, `edit-destroy`, `edit-region`); `edit-destroy` then closes the editor and the
 //! document at once. `edit-region`: after the edit the host trims the region of the edited
@@ -1014,6 +1015,12 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 eprintln!("{e}");
                 return 2;
             }
+            if restore_first && arg_flag(rest, "--read-after-restore") {
+                // #771: a DAW reads the audio of the restored sources and requests no analysis (LUNA): the plugin repairs the tracks
+                // from the archive, no round starts
+                enable_access(doc.inst, &doc.pairs);
+                pump_for(doc.inst, 800);
+            }
         }
         let plugin = match clap_plugin_of(&lib) {
             Ok(p) => p,
@@ -1149,7 +1156,12 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         let ready_limit = Duration::from_secs(25);
         // mode `deliver` (M1c3) waits for the first use of the wav kinds, an edit and the files after it: minutes, not one
         let phase_limit = Duration::from_secs(
-            if mode == "deliver" || mode == "exportrows" || mode == "compare" || mode == "compare-restore" {
+            if mode == "deliver"
+                || mode == "exportrows"
+                || mode == "compare"
+                || mode == "compare-restore"
+                || mode == "page-analyze"
+            {
                 300
             } else if mode == "firstopen" {
                 150
@@ -1194,7 +1206,9 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             let want_kind: Option<&str> = match mode.as_str() {
                 "keys" | "focus" | "resize" | "measure" | "shell" | "analyse" | "bigpost" | "refuse" | "transport"
                 | "playback" | "hit" | "menu" | "geometry" | "hostkeys" | "delivery" | "selection" | "exportdialog"
-                | "deliver" | "exportrows" | "noara" | "compare" | "compare-restore" => Some(mode.as_str()),
+                | "deliver" | "exportrows" | "noara" | "compare" | "compare-restore" | "page-analyze" => {
+                    Some(mode.as_str())
+                }
                 // the edit mode ends with the event report that follows the edit report
                 "edit" => Some("edit-events"),
                 // #568: the mode ends at the report that the page job was started (the editor
