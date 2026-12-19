@@ -235,9 +235,10 @@ fn rule_versions_and_the_reference_rule() {
             RefineRule::Visible.version(),
             RefineRule::Line.version(),
             RefineRule::Departure.version(),
-            RefineRule::Symmetric.version()
+            RefineRule::Symmetric.version(),
+            RefineRule::Baseline.version()
         ),
-        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+        (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     );
     for r in [
         RefineRule::Reference,
@@ -250,11 +251,12 @@ fn rule_versions_and_the_reference_rule() {
         RefineRule::Line,
         RefineRule::Departure,
         RefineRule::Symmetric,
+        RefineRule::Baseline,
     ] {
         assert_eq!(RefineRule::from_version(u64::from(r.version())), Some(r));
     }
     assert_eq!(RefineRule::from_version(0), None);
-    assert_eq!(RefineRule::from_version(11), None);
+    assert_eq!(RefineRule::from_version(12), None);
     assert_eq!(RefineRule::CURRENT, RefineRule::Symmetric);
     // the reference rule is refine_sr, step Kept, on every kind of window
     let x = noisy(&track(&[(0.5, -3.0)], 1.5), -70.0);
@@ -1901,4 +1903,161 @@ fn the_parallel_refinement_equals_the_serial_one_and_a_small_track_stays_serial(
             assert_eq!((p.step, p.back), (q.step, q.back), "{rule:?} hit {i}");
         }
     }
+}
+
+/// #785: kick strokes of several attacks and levels, each alone on a line of zeros; a stroke is `(signal, peak)`.
+fn strokes_785() -> Vec<(Vec<f32>, f64)> {
+    let mut v = Vec::new();
+    for attack in [0.3, 0.6, 1.0, 1.5, 2.0] {
+        for db in [-12.0, -6.0, -3.0] {
+            let h = kick_hit((0.4 * f64::from(SR)) as usize, attack);
+            let g = 10f64.powf(db / 20.0);
+            let mut x = vec![0.0f32; SR as usize];
+            let at = (0.5 * f64::from(SR)) as usize;
+            for (k, s) in h.iter().enumerate() {
+                x[at + k] = (s * g) as f32;
+            }
+            v.push((x, g));
+        }
+    }
+    v
+}
+
+/// How many placements of [`strokes_785`] differ by a sample or more once `change` is applied to the signal (the
+/// coarse time is a little before the stroke, at three offsets).
+fn moved_785(rule: RefineRule, change: impl Fn(&[f32], f64) -> Vec<f32>) -> usize {
+    let mut moved = 0;
+    for (x, peak) in strokes_785() {
+        let y = change(&x, peak);
+        for coarse in [0.4975, 0.499, 0.5005] {
+            let a = refine_rule(&x, coarse, SR, &[], W, rule).t;
+            let b = refine_rule(&y, coarse, SR, &[], W, rule).t;
+            if ((a - b) * f64::from(SR)).abs() >= 0.5 {
+                moved += 1;
+            }
+        }
+    }
+    moved
+}
+
+// The two tests of the first form (a single stroke on an offset, a single stroke on hum) pinned a per-hit estimate that
+// no longer exists; the track tests below (an offset of the whole track, a hum of the whole track) cover them.
+
+#[test]
+fn version_11_leaves_a_stroke_with_no_baseline_where_version_10_puts_it() {
+    // #785: the baseline of a line of zeros is 0. A flipped copy keeps its sample too
+    for (x, _) in strokes_785() {
+        for coarse in [0.4975, 0.499, 0.5005] {
+            let a = refine_rule(&x, coarse, SR, &[], W, RefineRule::Symmetric);
+            let b = refine_rule(&x, coarse, SR, &[], W, RefineRule::Baseline);
+            assert_eq!(a.t.to_bits(), b.t.to_bits(), "coarse {coarse}");
+        }
+    }
+    let flip = |x: &[f32], _: f64| x.iter().map(|v| -v).collect::<Vec<f32>>();
+    assert_eq!(moved_785(RefineRule::Baseline, flip), 0);
+}
+
+/// #785: a track of `n` strokes 0.45 s apart (kick-like, the 55 Hz body of a kick drum at a random phase each), under
+/// `line` (a noise floor), every sample `line(i)` added.
+fn track_785(n: usize, line: impl Fn(usize) -> f64) -> Vec<f32> {
+    let mut x = vec![0.0f32; (0.9 * n as f64 * f64::from(SR)) as usize + SR as usize];
+    for (k, &at) in strokes_at_785(n).iter().enumerate() {
+        // another attack and level for every stroke, as on a played kit
+        let h = kick_hit((0.4 * f64::from(SR)) as usize, 0.4 + 0.17 * (k % 7) as f64);
+        let g = 0.2 + 0.07 * (k % 5) as f64;
+        let at = (at * f64::from(SR)) as usize;
+        for (j, s) in h.iter().enumerate() {
+            x[at + j] += (s * g) as f32;
+        }
+    }
+    x.iter().enumerate().map(|(i, v)| v + line(i) as f32).collect()
+}
+
+/// The onsets (seconds) of the strokes of [`track_785`]: 0.55 s to 0.97 s apart, never on a grid.
+fn strokes_at_785(n: usize) -> Vec<f64> {
+    let mut t = 0.5;
+    (0..n)
+        .map(|k| {
+            let at = t;
+            t += 0.55 + 0.07 * ((k * 5) % 7) as f64;
+            at
+        })
+        .collect()
+}
+
+/// A deterministic noise, standard deviation `sd` (a linear congruential generator, summed to a bell).
+fn noise_785(sd: f64) -> impl Fn(usize) -> f64 {
+    move |i| {
+        const A: u64 = 6_364_136_223_846_793_005;
+        const C: u64 = 1_442_695_040_888_963_407;
+        let mut s = (i as u64).wrapping_mul(A).wrapping_add(C);
+        let mut t = 0.0;
+        for _ in 0..12 {
+            s = s.wrapping_mul(A).wrapping_add(C);
+            t += (s >> 33) as f64 / f64::from(1u32 << 31);
+        }
+        (t - 6.0) * sd
+    }
+}
+
+#[test]
+fn a_track_without_an_offset_and_without_hum_has_no_baseline_and_is_placed_as_version_10() {
+    // #785 (verify of the first form): bleed, a noise floor and the tails of the strokes are signal, not a baseline.
+    // Nothing is subtracted, so version 11 is version 10 to the bit on every hit
+    for sd in [0.0, 0.0005, 0.003] {
+        let x = track_785(30, noise_785(sd));
+        assert!(track_baseline_removed(&x, SR).is_none(), "noise {sd}");
+        let coarse: Vec<f64> = strokes_at_785(30).iter().map(|t| t - 0.0025).collect();
+        let a = refine_track_rule(&x, SR, &coarse, W, RefineRule::Symmetric);
+        let b = refine_track_rule(&x, SR, &coarse, W, RefineRule::Baseline);
+        for (p, q) in a.iter().zip(&b) {
+            assert_eq!(p.t.to_bits(), q.t.to_bits(), "noise {sd}");
+        }
+    }
+}
+
+#[test]
+fn an_offset_of_the_whole_track_is_removed_and_the_hits_do_not_move() {
+    // #785: 1 % of the peak on every sample of the track, measured through the full track entry point
+    let clean = track_785(30, |_| 0.0);
+    let coarse: Vec<f64> = strokes_at_785(30).iter().map(|t| t - 0.0025).collect();
+    let dc = track_785(30, |_| 0.005);
+    let base = refine_track_rule(&clean, SR, &coarse, W, RefineRule::Baseline);
+    let v10 = refine_track_rule(&dc, SR, &coarse, W, RefineRule::Symmetric);
+    let v11 = refine_track_rule(&dc, SR, &coarse, W, RefineRule::Baseline);
+    let moved = |r: &[Refined]| {
+        r.iter()
+            .zip(&base)
+            .filter(|(p, q)| ((p.t - q.t) * f64::from(SR)).abs() >= 0.5)
+            .count()
+    };
+    assert!(moved(&v10) > 3, "version 10 does not move: {}", moved(&v10));
+    assert!(moved(&v11) * 20 < 30, "version 11 moved {} of 30", moved(&v11));
+}
+
+#[test]
+fn a_hum_of_the_whole_track_is_found_at_50_and_at_60_hz() {
+    // #785: the mains frequency is tried both ways; a stem with neither has no baseline
+    let clean = track_785(30, |_| 0.0);
+    for f in [50.0, 60.0] {
+        let hum = track_785(30, |i| {
+            0.004 * (2.0 * std::f64::consts::PI * f * i as f64 / f64::from(SR)).sin()
+        });
+        let removed = track_baseline_removed(&hum, SR).expect("a hum is a baseline");
+        let left = removed
+            .iter()
+            .zip(&clean)
+            .map(|(a, b)| f64::from(a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(left < 0.0005, "{f} Hz: {left} is left of 0.004");
+    }
+}
+
+#[test]
+fn version_11_is_reachable_by_number_and_is_not_the_current_rule() {
+    // #785: version 10 stays the rule of a new analysis; a project records 11 only when it was analysed with it
+    assert_eq!(RefineRule::from_version(11), Some(RefineRule::Baseline));
+    assert_eq!(RefineRule::Baseline.version(), 11);
+    assert_ne!(RefineRule::CURRENT, RefineRule::Baseline);
+    assert_eq!(RefineRule::CURRENT.version(), 10);
 }

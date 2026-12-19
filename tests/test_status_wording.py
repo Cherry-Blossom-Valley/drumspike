@@ -88,6 +88,8 @@ def problems(text):
     bad = []
     for line, lit in message_literals(text):
         plain = lit.replace("\x00", "@")
+        if not lit:
+            continue   # setMsg(""): the line is emptied, there is no message to judge (#771)
         first = lit[:1]
         if not (first == "\x00" or first.isupper()):
             bad.append((line, "starts with a lower case letter", plain))
@@ -124,6 +126,7 @@ def test_the_check_fires_on_a_planted_bad_literal(text, why):
 
 def test_a_good_literal_and_an_interpolated_start_pass():
     assert problems('setMsg("Saved")') == []
+    assert problems('setMsg("")') == []   # an emptied line is no message
     assert problems("setMsg(`${trackLabel(n)} removed`)") == []
     assert problems('setMsg(`Added ${r.n} track${r.n === 1 ? "" : "s"}`, "error")') == []
     assert problems("setMsg(dynamic)") == []

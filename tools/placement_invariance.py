@@ -148,17 +148,26 @@ def shares(deltas, roles, tol=0.5):
     resampled lines, where the grids differ)."""
     out = {}
     for role in ("kick", "snare", "tom", "all"):
-        d = np.abs(deltas[roles == role]) if role != "all" else np.abs(deltas)
+        s = deltas[roles == role] if role != "all" else deltas
+        d = np.abs(s)
         if len(d) == 0:
             continue
         out[role] = {"n": int(len(d)), "moved1": 100 * float((d >= tol).mean()),
                      "moved2": 100 * float((d >= 1.5).mean()), "moved5": 100 * float((d >= 4.5).mean())}
+        # two-sided (#785): the changed copy lands earlier (negative) or later (positive) than the base
+        for side, sign in (("early", -1), ("late", 1)):
+            for key, lim in (("1", tol), ("2", 1.5), ("5", 4.5)):
+                out[role][f"{side}{key}"] = 100 * float((sign * s >= lim).mean())
     return out
 
 
-def measure_window_lines(hits, place, rng):
-    """Run every change line; {"lines": {line: shares}, "base": positions}."""
+BASELINE_LINES = ("DC offset 1% of peak", "50 Hz hum 2% of peak")
+
+
+def measure_window_lines(hits, place, rng, skip=()):
+    """Run every change line; {"lines": {line: shares}, "base": positions}. `skip` names lines left out."""
     base_records, lines = window_records(hits, rng)
+    lines = {k: v for k, v in lines.items() if k not in skip}
     base_pos = place(base_records)
     roles = np.array([h["role"] for h in hits])
     out = {}
@@ -217,8 +226,11 @@ def measure_delay_line(excerpts, analyze, delays, head_guard=HEAD_GUARD):
             inner = np.round(base[n])[(base[n] > sr // 2) & (base[n] < len(x) - head_guard - sr // 2)]
             g = np.round(got[n] - delay)
             for b in inner:
-                j = np.abs(g - b).min() if len(g) else 10 ** 9
-                t = tot.setdefault(e["role"], {"n": 0, "exact": 0, "off1": 0, "off2": 0, "off5": 0, "lost": 0})
+                k = int(np.abs(g - b).argmin()) if len(g) else -1
+                j = abs(g[k] - b) if k >= 0 else 10 ** 9
+                side = "late" if k >= 0 and g[k] > b else "early"
+                t = tot.setdefault(e["role"], {"n": 0, "exact": 0, "off1": 0, "off2": 0, "off5": 0, "lost": 0,
+                                               **{f"{w}{m}": 0 for w in ("early", "late") for m in (1, 2, 5)}})
                 t["n"] += 1
                 if j == 0:
                     t["exact"] += 1
@@ -230,41 +242,108 @@ def measure_delay_line(excerpts, analyze, delays, head_guard=HEAD_GUARD):
                     t["off5"] += 1
                 else:
                     t["lost"] += 1
+                if 1 <= j < 960:  # cumulative: moved by >= 1, >= 2, >= 5 samples, early and late apart
+                    for m in (1, 2, 5):
+                        if j >= m:
+                            t[f"{side}{m}"] += 1
         out[f"delay {delay} sample" + ("s" if delay != 1 else "")] = {
-            role: {"n": t["n"], "exact": 100 * t["exact"] / max(t["n"], 1),
-                   "off1": 100 * t["off1"] / max(t["n"], 1), "off2": 100 * t["off2"] / max(t["n"], 1),
-                   "off5": 100 * t["off5"] / max(t["n"], 1), "lost": 100 * t["lost"] / max(t["n"], 1)}
+            role: {"n": t["n"], **{k: 100 * v / max(t["n"], 1) for k, v in t.items() if k != "n"}}
             for role, t in sorted(tot.items())}
+    return out
+
+
+# ---------------------------------------------------------------- the track lines (#785)
+
+TRACK_DC = "track DC offset 1% of peak"
+TRACK_HUM = "track 50 Hz hum 2% of peak"
+SAME_AUDIO = "rule 10 vs this rule, unchanged audio"
+
+
+def track_changes(x, sr):
+    """The whole stem with a DC offset of 1 % and with 50 Hz hum of 2 % of the stem's peak added to EVERY sample: a
+    baseline is a property of the track, a per-excerpt offset between zero guards is not one."""
+    peak = float(np.abs(x).max())
+    t = np.arange(len(x)) / sr
+    hum = x + 0.02 * peak * np.sin(2 * np.pi * 50 * t)
+    return {TRACK_DC: (x + 0.01 * peak).astype(np.float32), TRACK_HUM: hum.astype(np.float32)}
+
+
+def matched_deltas(base, got, sr, length):
+    """The move of each base hit more than half a second from either end of a stem of `length` samples: its nearest hit
+    in `got` minus it, in samples (a hit 960 samples or more away is lost, not moved: the delay line counts those)."""
+    out = []
+    got = np.asarray(got, dtype=float)
+    for b in np.asarray(base, dtype=float):
+        if sr // 2 < b < length - sr // 2 and len(got):
+            d = got[int(np.abs(got - b).argmin())] - b
+            if abs(d) < 960:
+                out.append(d)
+    return out
+
+
+def measure_track_lines(excerpts, analyze, analyze_v10=None, head_guard=HEAD_GUARD):
+    """The track lines: the stem with an offset and with hum on every sample, through the FULL track analysis; and, for
+    a rule other than 10, the unchanged stem placed by version 10 and by this rule. {line: {role: shares}}."""
+    base_recs = [(e["x"][head_guard:], e["sr"], e["role"]) for e in excerpts]
+    base = analyze(base_recs)
+    # (line, reference positions, changed positions) per excerpt
+    pairs = {}
+    for name in (TRACK_DC, TRACK_HUM):
+        recs = [(track_changes(x, sr)[name], sr, role) for x, sr, role in base_recs]
+        pairs[name] = (base, analyze(recs))
+    if analyze_v10 is not None:  # the reference is version 10, the changed copy this rule on the same audio
+        pairs[SAME_AUDIO] = (analyze_v10(base_recs), base)
+    out = {}
+    for name, (ref, got) in pairs.items():
+        deltas, roles = [], []
+        for n, (x, sr, role) in enumerate(base_recs):
+            d = matched_deltas(ref[n], got[n], sr, len(x))
+            deltas += d
+            roles += [role] * len(d)
+        out[name] = shares(np.array(deltas), np.array(roles))
     return out
 
 
 # ---------------------------------------------------------------- reporting
 
-def print_report(window, delay, out=sys.stdout):
+def print_report(window, delay, out=sys.stdout, track=None):
     """One line per change and role; the count per line is printed, 0 hits is a FAIL."""
     fail = False
-    if not window and not delay:
+    track = track or {}
+    for line, by_role in track.items():
+        for role, m in by_role.items():
+            print(f"{line:40} {role:5} n={m['n']:4}  moved={m['moved1']:5.1f}%  2+={m['moved2']:5.1f}%  5+={m['moved5']:5.1f}%"
+                  f"  early>=1/2/5={m.get('early1', 0):.1f}/{m.get('early2', 0):.1f}/{m.get('early5', 0):.1f}%"
+                  f"  late>=1/2/5={m.get('late1', 0):.1f}/{m.get('late2', 0):.1f}/{m.get('late5', 0):.1f}%", file=out)
+        if not by_role:
+            print(f"FAIL: {line}: 0 hits", file=out)
+            fail = True
+    if not window and not delay and not track:
         print("FAIL: 0 hits measured", file=out)
         return 1
     for line, by_role in window.items():
         for role, m in by_role.items():
-            print(f"{line:32} {role:5} n={m['n']:4}  moved={m['moved1']:5.1f}%  2+={m['moved2']:5.1f}%  5+={m['moved5']:5.1f}%", file=out)
+            print(f"{line:32} {role:5} n={m['n']:4}  moved={m['moved1']:5.1f}%  2+={m['moved2']:5.1f}%  5+={m['moved5']:5.1f}%"
+                  f"  early>=1/2/5={m.get('early1', 0):.1f}/{m.get('early2', 0):.1f}/{m.get('early5', 0):.1f}%"
+                  f"  late>=1/2/5={m.get('late1', 0):.1f}/{m.get('late2', 0):.1f}/{m.get('late5', 0):.1f}%", file=out)
         if not by_role:
             print(f"FAIL: {line}: 0 hits", file=out)
             fail = True
     for line, by_role in delay.items():
         for role, m in by_role.items():
-            print(f"{line:32} {role:5} n={m['n']:4}  exact={m['exact']:5.1f}%  1off={m['off1']:4.1f}%  2-4={m['off2']:4.1f}%  5+off={m['off5']:5.1f}%  lost={m['lost']:4.1f}%", file=out)
+            print(f"{line:32} {role:5} n={m['n']:4}  exact={m['exact']:5.1f}%  1off={m['off1']:4.1f}%  2-4={m['off2']:4.1f}%  5+off={m['off5']:5.1f}%  lost={m['lost']:4.1f}%"
+                  f"  early>=1/2/5={m.get('early1', 0):.1f}/{m.get('early2', 0):.1f}/{m.get('early5', 0):.1f}%"
+                  f"  late>=1/2/5={m.get('late1', 0):.1f}/{m.get('late2', 0):.1f}/{m.get('late5', 0):.1f}%", file=out)
         if not by_role:
             print(f"FAIL: {line}: 0 hits", file=out)
             fail = True
     return 1 if fail else 0
 
 
-def over_bounds(window, delay, bounds):
+def over_bounds(window, delay, bounds, track=None):
     """The shares over their bound, as [(line, role, share, bound)]."""
     hits = []
-    for kind, res in (("window", window), ("delay", delay)):
+    for kind, res in (("window", window), ("delay", delay), ("track", track or {})):
         b = bounds.get(kind, {})
         for line, by_role in res.items():
             for role, m in by_role.items():
@@ -316,45 +395,124 @@ def load_hits(measure_dir, samples_root, per, seed):
     return hits, rng
 
 
+def _helpers():
+    """tests/helpers.py: the synthetic strokes that tools/parity/make_corpus.py writes too."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+    import helpers
+    return helpers
+
+
+def synthetic_hits(per, seed):
+    """Window hits from synthetic kick strokes: `per` strokes of varied level, attack and phase.
+
+    Same cut as load_hits (PRE before, POST after), so the same lines run. Kick role only."""
+    h = _helpers()
+    rng = np.random.default_rng(seed)
+    hits = []
+    n = max(per, 5)
+    onsets = [0.5 + 0.6 * i for i in range(n)]
+    x, idx = h.synth_track(onsets, onsets[-1] + 1.0, SR,
+                           gains_db=[float(g) for g in rng.uniform(-12, -3, n)],
+                           attacks_ms=[float(a) for a in rng.uniform(0.3, 2.0, n)],
+                           phases=[float(p) for p in rng.uniform(0, 2 * np.pi, n)])
+    x = x.astype(np.float32)
+    for s in idx:
+        a, b = s - int(PRE * SR), s + int(POST * SR)
+        hits.append({"role": "kick", "x": x[a:b].copy(), "at": s - a, "sr": SR})
+    print(f"synthetic hits {len(hits)} {{'kick': {len(hits)}}}")
+    return hits, rng
+
+
+def synthetic_excerpts(seconds, seed, tracks=3):
+    """`tracks` synthetic kick tracks of `seconds` each, with head room for the delay line."""
+    h = _helpers()
+    out = []
+    for k in range(tracks):
+        rng = np.random.default_rng(seed + 1 + k)
+        # irregular gaps, another attack and phase for every stroke, as on a played kit (a stroke repeated on a grid
+        # at one phase is a steady tone, which no estimate of a stationary hum can tell from hum)
+        onsets, t = [], 0.5
+        while t < seconds - 1.0:
+            onsets.append(t)
+            t += float(rng.uniform(0.45, 0.9))
+        n = len(onsets)
+        x, _ = h.synth_track(onsets, seconds, SR, gains_db=[float(g) for g in rng.uniform(-12, -3, n)],
+                             attacks_ms=[float(a) for a in rng.uniform(0.3, 2.0, n)],
+                             phases=[float(p) for p in rng.uniform(0, 2 * np.pi, n)])
+        x = np.concatenate([np.zeros(HEAD_GUARD), x]).astype(np.float32)
+        out.append({"role": "kick", "x": x, "sr": SR, "len": int(seconds * SR)})
+    return out
+
+
+def synthetic_section(rule):
+    """The bounds section of the synthetic corpus for a rule version: `synthetic` is rule version 10 (#778), a
+    later rule has its own `synthetic_rule<N>` (#785), so one rule's bounds never judge another's run."""
+    return "synthetic" if rule == RULE else f"synthetic_rule{rule}"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("measure_dir", help="the stored tool runs: *before.json")
-    ap.add_argument("samples_root", help="<session name>/Audio Files/*.wav")
+    ap.add_argument("measure_dir", nargs="?", help="the stored tool runs: *before.json")
+    ap.add_argument("samples_root", nargs="?", help="<session name>/Audio Files/*.wav")
     ap.add_argument("--bounds", help="the bounds file: one bound per line and role")
     ap.add_argument("--per", type=int, default=40, help="hits picked per track")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--parity", default="target/release/parity")
     ap.add_argument("--service-tool", default="target/release/service_tool")
-    ap.add_argument("--delays", default="1,2,3,4,5,6,7", help="the delay line's shifts, in samples")
+    ap.add_argument("--delays", default="1,2,3,4,5,6,7,37,100,173,240,331",
+                    help="the delay line's shifts, in samples (37 and 173 are the odd counts)")
+    ap.add_argument("--synthetic", action="store_true",
+                    help="measure the synthetic corpus of tools/parity (kick-like strokes of tests/helpers.py) "
+                         "instead of real stems; MEASURE_DIR and SAMPLES_ROOT are not needed")
     ap.add_argument("--len", type=float, default=20.0, help="seconds per delay-line excerpt")
     ap.add_argument("--excerpts", type=int, default=0, help="cap the delay line's excerpt count")
     ap.add_argument("--skip-delay", action="store_true", help="skip the full-track delay line")
     ap.add_argument("--rule", type=int, default=RULE,
                     help="the rule version of every line (window lines and the delay line)")
     a = ap.parse_args(argv)
+    print(f"rule version {a.rule}")  # a measure names its rule (#785)
     parity, service_tool = Path(a.parity), Path(a.service_tool)
     if not parity.is_file():
         sys.exit(f"FAIL: {parity} not built: cargo build --release -p drumspike-devtools")
     if not a.skip_delay and not service_tool.is_file():
         sys.exit(f"FAIL: {service_tool} not built: cargo build --release -p drumspike-devtools")
-    hits, rng = load_hits(a.measure_dir, a.samples_root, a.per, a.seed)
+    if a.synthetic:
+        hits, rng = synthetic_hits(a.per, a.seed)
+    elif a.measure_dir and a.samples_root:
+        hits, rng = load_hits(a.measure_dir, a.samples_root, a.per, a.seed)
+    else:
+        sys.exit("FAIL: give MEASURE_DIR and SAMPLES_ROOT, or --synthetic")
     if not hits:
         sys.exit("FAIL: 0 hits collected")
     with tempfile.TemporaryDirectory(prefix="placement-inv-") as td:
         tmp = Path(td)
         place = lambda records: place_with_parity(records, parity, tmp, a.rule)  # noqa: E731
-        window = measure_window_lines(hits, place, rng)["lines"]
-        delay = {}
+        # from rule 11 on, a baseline is a property of the track: the per-excerpt offset and hum lines (an offset between
+        # zero guards) are replaced by the track lines below
+        skip = BASELINE_LINES if a.rule > RULE else ()
+        if skip:
+            print(f"window lines {', '.join(skip)}: not run for rule {a.rule}; see the track lines")
+        window = measure_window_lines(hits, place, rng, skip)["lines"]
+        delay, track = {}, {}
         if not a.skip_delay:
-            excerpts = pick_excerpts(a.measure_dir, a.samples_root, a.len, a.excerpts)
+            excerpts = (synthetic_excerpts(a.len, a.seed) if a.synthetic
+                        else pick_excerpts(a.measure_dir, a.samples_root, a.len, a.excerpts))
             print(f"delay-line excerpts {len(excerpts)}")
             if excerpts:
                 delays = [int(d) for d in a.delays.split(",")]
                 analyze = lambda recs: analyze_with_service_tool(recs, service_tool, tmp, a.rule)  # noqa: E731
                 delay = measure_delay_line(excerpts, analyze, delays)
-    code = print_report(window, delay)
+                v10 = (lambda recs: analyze_with_service_tool(recs, service_tool, tmp, RULE)) if a.rule != RULE else None
+                track = measure_track_lines(excerpts, analyze, v10)
+    code = print_report(window, delay, track=track)
     if a.bounds:
-        bad = over_bounds(window, delay, json.load(open(a.bounds)))
+        bounds = json.load(open(a.bounds))
+        if a.synthetic:  # the synthetic corpus has its own section: baselines of generated strokes
+            section = synthetic_section(a.rule)
+            if section not in bounds:
+                sys.exit(f"FAIL: {a.bounds} has no section {section!r} for rule version {a.rule}")
+            bounds = bounds[section]
+        bad = over_bounds(window, delay, bounds, track)
         for line, key, val, bound in bad:
             print(f"OVER BOUND: {line} {key} {val:.1f} > {bound}", file=sys.stderr)
         if bad:

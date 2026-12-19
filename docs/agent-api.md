@@ -149,12 +149,13 @@ in the command registry decides; a command that only adds, only sets a value bac
   their ticks per quarter note from the track's source rate and the tempo map: one tick is one sample where the standard's 15 bits allow it (the
   answer's `ticks_per_quarter` is the value at the highest staged track's rate), else 32767, and every note-on is anchored at its hit's sample. The
   answer's `worst_error_samples` states the bound that the grid leaves, in samples (null without MIDI); the dialog shows the bound when it is over
-  half a sample. The MIDI file is exact where the tick grid allows it, else within that bound; the spike file is sample exact at every tempo and
+  half a sample. `worst_error_samples_file` is the same bound for a DAW that follows the file's written `set_tempo` values (whole microseconds per
+  quarter note) instead of the project's exact tempo; the dialog adds `File-tempo DAW: <n>` when it is over half a sample. The MIDI file is exact where the tick grid allows it, else within that bound; the spike file is sample exact at every tempo and
   rate. A spike export of one
   type (`spikes` or `audio`) also rewrites the other type's file of the same track (`<track>_audio_spike.wav` or `<track>_spike.wav`) when the folder
   holds one, from the same hits; the answer lists these files in `also_updated` (#274). `export_midi` and
   `export_spikes` take `dest` too; `export_midi` keeps the caller's `ppq` (a call without one takes the same
-  rule) and answers `ticks_per_quarter` and `worst_error_samples` with the grid it used. `export_existing` takes the same options and lists the files that `export_all` would replace (a bad `dest` is
+  rule) and answers `ticks_per_quarter`, `worst_error_samples` and `worst_error_samples_file` with the grid it used. `export_existing` takes the same options and lists the files that `export_all` would replace (a bad `dest` is
   the same 400 or 404). `export_dest_set {dest}` keeps a folder as the project's export folder (document field `export_dest`; none clears it): the
   Export dialog starts with it. The commands never use the kept folder themselves. A bad `dest` is 400 (relative path, not a folder, not writable)
   or 404 (missing); `check_dest` writes and removes a probe file `.drumspike-write-test-<pid>` in the folder.

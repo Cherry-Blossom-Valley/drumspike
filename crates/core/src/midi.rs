@@ -346,6 +346,35 @@ pub fn worst_error_samples(
     legacy_tempo: f64,
     rate: u32,
 ) -> Result<f64, MidiError> {
+    worst_error(events, ppq, map, legacy_tempo, rate, false)
+}
+
+/// #776: the worst note-on error for a DAW that follows the file: it plays every tempo as the
+/// written whole-microsecond `set_tempo` ([`TickMap::time_written`]), not as the exact tempo.
+/// Same arguments and rules as [`worst_error_samples`]. Both numbers agree where every tempo of
+/// the map is whole microseconds per quarter.
+///
+/// # Errors
+///
+/// [`MidiError::Map`] when `map` or `legacy_tempo` cannot build the tick map.
+pub fn worst_error_samples_file(
+    events: &[MidiEvent],
+    ppq: u16,
+    map: &TempoMap,
+    legacy_tempo: f64,
+    rate: u32,
+) -> Result<f64, MidiError> {
+    worst_error(events, ppq, map, legacy_tempo, rate, true)
+}
+
+fn worst_error(
+    events: &[MidiEvent],
+    ppq: u16,
+    map: &TempoMap,
+    legacy_tempo: f64,
+    rate: u32,
+    written: bool,
+) -> Result<f64, MidiError> {
     let tm = if map.is_default() {
         single_tick_map(ppq, legacy_tempo)?
     } else {
@@ -361,7 +390,8 @@ pub fn worst_error_samples(
                 py_round(e.t * f64::from(rate)) as f64
             };
             let on = tm.tick(sample_time(e.t, rate));
-            (tm.time(on) * f64::from(rate) - s).abs()
+            let at = if written { tm.time_written(on) } else { tm.time(on) };
+            (at * f64::from(rate) - s).abs()
         })
         .fold(0.0_f64, f64::max))
 }

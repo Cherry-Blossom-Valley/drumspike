@@ -398,6 +398,23 @@ impl TickMap {
         s.start_s + (tick - s.tick) as f64 * s.exact_us / (f64::from(self.ppq) * 1e6)
     }
 
+    /// #776: time in seconds of a tick for a DAW that follows the file: every segment runs at the
+    /// written whole-microsecond `set_tempo`, and each segment starts where the written tempos
+    /// before it end. It differs from [`TickMap::time`] by the rounding of the tempos.
+    #[must_use]
+    pub fn time_written(&self, tick: i64) -> f64 {
+        let per_tick = |us: u32| f64::from(us) / (f64::from(self.ppq) * 1e6);
+        let mut start = 0.0;
+        for w in self.segs.windows(2) {
+            if w[1].tick > tick {
+                break;
+            }
+            start += (w[1].tick - w[0].tick) as f64 * per_tick(w[0].us);
+        }
+        let s = self.seg_at_tick(tick);
+        start + (tick - s.tick) as f64 * per_tick(s.us)
+    }
+
     /// The tick nearest to a time (ties to even); 0 for a time at or before 0.
     #[must_use]
     pub fn tick(&self, t: f64) -> i64 {
