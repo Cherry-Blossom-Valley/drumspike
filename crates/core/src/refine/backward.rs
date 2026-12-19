@@ -29,6 +29,9 @@
 //! answer was tried and dropped: on a slow body (60 to 120 Hz, peak 3 to 8 ms after the start) the first 5 ms after the
 //! TRUE start are 6 to 11 dB under the peak, so it refused the corrections it exists for.
 //!
+//! A hit of the analysis has one more limit (#802): the second answer may not lie more than [`DETECTOR_LATE_S`] before
+//! the detector's coarse time, because the detector is never that late. A click has no such limit.
+//!
 //! Version 12 contains version 11: the track's offset and hum are removed first ([`refine_backward`]).
 //!
 //! The result is the earlier of the two answers: this rule never moves a hit later than version 10 does. For a hit
@@ -40,11 +43,17 @@ use super::max_abs;
 use super::reference::RefineWindow;
 use super::track::{RefineRule, refine_rule_peak};
 use super::walk::{FM_FLOOR_DB, FM_FLOOR_S, FM_PEAK_DB, FM_PEAK_S, floor_before, samples, two_tap};
+use crate::detect::onset::FPS;
 use crate::pyops::py_int;
 
 /// How far before the foot of the stroke the second run of version 10 starts (seconds). The measured earliness of the
 /// detector's own coarse time on generated strokes is 5.1 to 15.6 ms (median 10.9 ms; `docs/measure/placement-v12.md`).
 pub(crate) const BACK_S: f64 = 0.010;
+
+/// How late the detector's own coarse time can be (seconds): half a step of its 10 ms frame grid. Measured on one real
+/// session (1,579 hits) it lies 6 to 8 ms BEFORE the placed start (median) and never more than 2.8 ms after it. A second
+/// answer that lies further before the coarse time of the detector is another event, not the start of the stroke (#802).
+pub(crate) const DETECTOR_LATE_S: f64 = 0.5 / FPS;
 
 /// How far back from the answer of the first run the stroke is followed (seconds): a coarse time up to this much later
 /// than the stroke's start still gives the stroke's own foot. Version 10's walk reaches 10 ms.
@@ -175,6 +184,32 @@ pub(crate) fn refine_backward(
 /// `rise` and the steps are those of the run that gave the answer.
 #[must_use]
 pub fn refine_backward_on(x: &[f32], t0: f64, sr: u32, neighbors: &[f64], win: RefineWindow, peak_db: f64) -> Refined {
+    refine_backward_from(x, t0, sr, neighbors, win, peak_db, f64::NEG_INFINITY)
+}
+
+/// [`refine_backward_on`] for a coarse time of the detector: the second answer may lie up to [`DETECTOR_LATE_S`] before
+/// it. A coarse time from a click of the user can be late by any amount, so that path has no such limit.
+#[must_use]
+pub(crate) fn refine_backward_detected(
+    x: &[f32],
+    t0: f64,
+    sr: u32,
+    neighbors: &[f64],
+    win: RefineWindow,
+    peak_db: f64,
+) -> Refined {
+    refine_backward_from(x, t0, sr, neighbors, win, peak_db, t0 - DETECTOR_LATE_S)
+}
+
+fn refine_backward_from(
+    x: &[f32],
+    t0: f64,
+    sr: u32,
+    neighbors: &[f64],
+    win: RefineWindow,
+    peak_db: f64,
+    earliest: f64,
+) -> Refined {
     let first = refine_rule_peak(x, t0, sr, neighbors, win, RefineRule::Symmetric, peak_db);
     let srf = f64::from(sr);
     let (mut prev, mut next): (Option<f64>, Option<f64>) = (None, None);
@@ -204,7 +239,7 @@ pub fn refine_backward_on(x: &[f32], t0: f64, sr: u32, neighbors: &[f64], win: R
     // the scan reads the envelope up to ENV_S before the second answer: the 5 ms window at the answer itself holds only
     // the first 2.5 ms of an event that starts there, too little to see it rise out of a quiet stretch (#789 finding 2)
     let reach = end.min(foot) - samples(ENV_S, srf);
-    if second.t < first.t && !has_separate_event(x, s, reach, srf) {
+    if second.t < first.t && second.t >= earliest && !has_separate_event(x, s, reach, srf) {
         second
     } else {
         first

@@ -2,7 +2,7 @@
 //! points for one hit and for a whole track.
 
 use super::Refined;
-use super::backward::{refine_backward, refine_backward_on};
+use super::backward::{refine_backward, refine_backward_detected};
 use super::baseline::{corrected_track, refine_baseline};
 use super::edge::EdgeTail;
 use super::reach::{ReachStep, refine_reach};
@@ -325,7 +325,7 @@ pub(crate) fn refine_hits(
     if rule == RefineRule::Backward {
         let corrected = corrected_track(x, sr);
         let xr = corrected.as_deref().unwrap_or(x);
-        let one = |i: usize, t: f64| refine_backward_on(xr, t, sr, &neighbours(coarse, i), win, peak_db);
+        let one = |i: usize, t: f64| refine_backward_detected(xr, t, sr, &neighbours(coarse, i), win, peak_db);
         if !parallel {
             return coarse.iter().enumerate().map(|(i, &t)| one(i, t)).collect();
         }
