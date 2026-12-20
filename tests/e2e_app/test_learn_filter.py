@@ -420,4 +420,5 @@ def test_the_histogram_is_drawn_when_the_learn_section_opens(lrf):
     counts = info.split(" · ")[:2]
     msg = app.locator("#stMsg").get_attribute("title")   # #823: the counts of the Learn row are in the tooltip of the line
     assert ", ".join(counts) in msg, (info, msg)
-    assert counts[1] in app.locator("#stMsg").inner_text(), "the line keeps what the step took out"
+    n_out = counts[1].removeprefix("Learn takes ").removesuffix(" out")
+    assert f"{n_out} hit{'' if n_out == '1' else 's'} out" in app.locator("#stMsg").inner_text(), "the line keeps what the step took out"   # #823: the short form
