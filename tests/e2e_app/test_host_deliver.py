@@ -8,6 +8,7 @@ import pytest
 
 from test_host_page import FOUR, host_open
 from test_host_song_time import TRACKS, rows_payload
+from layout_audit import arm, audit, describe
 
 S_READY = {"state": "ready", "n": 1, "why": ""}
 S_PREP = {"state": "preparing", "n": 0, "why": ""}
@@ -19,8 +20,10 @@ def err(why):
     return {"state": "error", "n": 0, "why": why}
 
 
-def payload(gen=1, midi=S_READY, spike=S_OFF, audio=S_OFF, merged=S_READY, used=None):
+def payload(gen=1, midi=S_READY, spike=S_OFF, audio=S_OFF, merged=S_READY, used=None, rows_reversed=False):
     ids = [("q1", "Drums"), ("q2", "Toms"), ("s3", FOUR[3][0])]
+    if rows_reversed:
+        ids = ids[::-1]   # a moved DAW track: the plugin lists the rows in the new order
     srcs = {"q1": [FOUR[0][0], FOUR[1][0]], "q2": [FOUR[2][0]], "s3": [FOUR[3][0]]}
     return {"gen": gen, "rows": [{"id": i, "name": n, "srcs": srcs[i], "midi": midi, "spike": spike, "audio": audio} for i, n in ids],
             "merged": merged, "used": used or {"spike": False, "audio": False}, "hint": "Drop at the start of the session, not at the clip"}
@@ -474,3 +477,164 @@ def test_a_header_that_is_too_narrow_for_the_three_falls_back_to_the_one_handle_
     host.wait_for_selector("#dlvMenu .dlvItem")
     assert host.evaluate("() => [...document.querySelectorAll('#dlvMenu .dlvItem')].map(b => b.dataset.kind)") == ["midi", "spike", "audio"]
     host.keyboard.press("Escape")
+
+
+# ---- #835: the end of a drag reaches the page from the plugin ------------------------------------------------------------------------
+
+def drag_end(page, drag, result):
+    """The payload that the plugin pushes as the page event plugin-drag-end (plugins/ara/src/editor.rs `drag_end_payload`), through the handler of the event."""
+    page.evaluate("p => DLV.dragEnd(p)", {"drag": drag, "result": result})
+
+
+def start_plugin_drag(page, number):
+    """A drag as the plugin answers it: the call of the system drag returns {drag: n} when the drag STARTS; no pointer event follows."""
+    page.evaluate("n => { window.__dragAnswer = { drag: n }; B.dragFiles = async paths => window.__dragAnswer; }", number)
+    press_move(page, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='midi']" % FOUR[0][0])
+    page.wait_for_function("() => document.getElementById('stMsg').textContent.startsWith('Dragged')")
+
+
+def msg(page):
+    return page.evaluate("() => document.getElementById('stMsg').textContent")
+
+
+def test_the_drop_hint_goes_when_the_plugin_says_the_drag_is_over_with_no_pointer_event(host):
+    give(host, payload())
+    start_plugin_drag(host, 1)
+    assert host.locator("#dlvDrop").count() == 1, "the banner outlives the answer of the drag call"
+    drag_end(host, 1, "dropped")
+    assert host.locator("#dlvDrop").count() == 0, "the end of the drag removes the hint with no pointer, key or timer"
+    assert host.evaluate("() => DLV.bannerOff") is None, "the wait of the fallback is gone too"
+    assert msg(host).startswith("Dragged 1 item"), "a dropped drag keeps its text"
+
+
+def test_a_late_end_of_drag_1_keeps_the_hint_of_drag_2(host):
+    give(host, payload())
+    start_plugin_drag(host, 1)
+    # the second press comes before the end of the first drag arrives: the hint of drag 2 shows while its call has not answered yet
+    host.evaluate("() => { DLV.banner(true); }")
+    drag_end(host, 1, "cancelled")
+    assert host.locator("#dlvDrop").count() == 1, "an end of an old drag does not touch the hint of the new press"
+    host.evaluate("() => { window.__dragAnswer = { drag: 2 }; }")
+    press_move(host, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='midi']" % FOUR[0][0])
+    host.wait_for_function("() => DLV.cur === 2")
+    drag_end(host, 1, "dropped")
+    assert host.locator("#dlvDrop").count() == 1, "a late end of drag 1 keeps the hint of drag 2"
+    assert msg(host).startswith("Dragged 1 item")
+    drag_end(host, 2, "dropped")
+    assert host.locator("#dlvDrop").count() == 0
+
+
+def test_a_cancelled_drag_removes_the_hint_and_the_status_line_does_not_say_dragged(host):
+    give(host, payload())
+    start_plugin_drag(host, 3)
+    drag_end(host, 3, "cancelled")
+    assert host.locator("#dlvDrop").count() == 0
+    assert "Dragged" not in msg(host) and msg(host) == "Drag cancelled"
+    # the end came before the answer of the call (a quick drop): the same result, no "Dragged" text at any time afterwards
+    host.evaluate("() => { B.dragFiles = async paths => { DLV.dragEnd({ drag: 4, result: 'cancelled' }); return { drag: 4 }; }; }")
+    press_move(host, "#lanesScroll .track[data-name='%s'] .dlvH[data-kind='midi']" % FOUR[0][0])
+    host.wait_for_function("() => DLV.cur === 4")
+    assert host.locator("#dlvDrop").count() == 0 and msg(host) == "Drag cancelled"
+
+
+def test_the_end_of_a_gate_run_drag_and_a_foreign_payload_end_nothing(host):
+    give(host, payload())
+    start_plugin_drag(host, 5)
+    drag_end(host, 5, "test")   # a gate run: a private pasteboard, no drop happened
+    assert host.locator("#dlvDrop").count() == 1
+    assert host.evaluate("() => [DLV.dragEnd(null), DLV.dragEnd({ drag: 'x', result: 'dropped' }), DLV.dragEnd({ drag: 5 })]") == [False, False, False]
+    assert host.locator("#dlvDrop").count() == 1
+    host.evaluate("() => DLV.bannerOff()")
+
+
+# ---- #836: a moved DAW track ----------------------------------------------------------------------------------------------------------
+
+def settle(page):
+    page.wait_for_function("() => !FR.raf && FR.flags === 0")
+    page.wait_for_timeout(150)
+
+
+def strips(page):
+    """Per row with a strip: [name, number of handles in the header, collapsed?]."""
+    return page.evaluate("""() => [...document.querySelectorAll('#lanesScroll .track')].filter(r => r.querySelector('.tdel')).map(r => {
+      const s = r.querySelector('.tdel'); return [r.dataset.name, s.querySelectorAll('.dlvH').length, s.classList.contains('collapsed')]; })""")
+
+
+def move_daw_track(page):
+    """The DAW track moved to another place, as the plugin tells the page: the payload of the delivery and of the regions with the rows in the new order and
+    the answer of `tracks_get` with `order` sorted by it, in the same turn (the shell reloads the project on the event `plugin-reload`, the other events come
+    in the same batch). Returns the new order of the page."""
+    order = page.evaluate("() => S.order.slice()")
+    new = order[::-1]
+    page.evaluate("""async ([new_order, deliver, regions]) => {
+      const get = B.tracks.bind(B); B.tracks = async sid => ({ ...(await get(sid)), order: new_order });
+      HT.take(regions); DLV.take(deliver);   // the events of the batch, then the reload that the shell starts
+      await loadProject(); }""", [new, payload(gen=2, rows_reversed=True), reversed_regions()])
+    page.wait_for_function("() => S.loaded > 0 && !FR.raf && FR.flags === 0")
+    return new
+
+
+def reversed_regions():
+    p = rows_payload(gen=2)
+    p["rows"] = p["rows"][::-1]
+    return p
+
+
+def test_a_moved_daw_track_keeps_the_three_row_icons_and_the_selected_hit(host):
+    """#836. The rows have saved heights (low rows: the role drawing is hidden, so the header has room for three icons). A rebuild of the rows builds
+    them WITHOUT those heights first (loadProject applies them after its awaits), so the room that the strips are measured in is the one with the
+    drawing: too narrow for three icons. The page must give the final layout its form, and it must keep the selected hit."""
+    host.evaluate("() => document.documentElement.style.setProperty('--thead-w', '170px')")
+    host.evaluate("() => { B.rowHeightsGet = async () => ({ heights: Object.fromEntries(S.order.map(n => [n, 0.05])) }); }")
+    host.evaluate("async () => { await loadProject(); }")
+    give(host, payload())
+    settle(host)
+    first = host.evaluate("() => S.order[0]")
+    before = strips(host)
+    assert before and all(n == 3 and not c for _, n, c in before), f"low rows have room for three icons: {before}"
+    host.evaluate("n => { S.sel = { track: n, index: 1 }; updateStatus(); }", first)
+    fields = "() => [!document.getElementById('ilFields').classList.contains('hidden'), document.getElementById('ilIndex').textContent, document.getElementById('ilVel').value]"
+    fields_before = host.evaluate(fields)
+    assert fields_before[0] is True, "the info line shows Hit, Time and Velocity of the selected hit"
+    move_daw_track(host)
+    settle(host)
+    after = strips(host)
+    assert sorted(after) == sorted(before), f"the header keeps its three icons after a move: {after}"
+    assert host.evaluate("() => [S.sel && S.sel.track, S.sel && S.sel.index]") == [first, 1], "the selected hit is still selected"
+    assert host.evaluate(fields) == fields_before, "the info line still shows the hit"
+    arm(host)
+    res = audit(host)
+    assert res["checked"] >= 8 and res["findings"] == [], describe(res)
+    # a hit that is gone is not selected again
+    host.evaluate("n => { S.sel = { track: n, index: 1 }; }", first)
+    host.evaluate("""async n => { const g = B.events.bind(B); B.events = async (sid, name) => name === n ? (d => ({ ...d, events: d.events.slice(0, 1) }))(await g(sid, name)) : g(sid, name); await loadProject(); B.events = g; }""", first)
+    assert host.evaluate("() => S.sel") is None
+    # the form follows the box: a wider header gives three icons back, a narrower one takes them (no repaint is asked for)
+    host.evaluate("() => document.documentElement.style.setProperty('--thead-w', '230px')")
+    host.evaluate("() => { const t = document.querySelector('.thead'); void t.offsetWidth; }")
+    host.wait_for_function("() => [...document.querySelectorAll('#lanesScroll .tdel')].every(s => s.querySelectorAll('.dlvH').length === 3)")
+    host.evaluate("() => document.documentElement.style.setProperty('--thead-w', '100px')")
+    host.wait_for_function("() => [...document.querySelectorAll('#lanesScroll .tdel')].every(s => s.classList.contains('collapsed'))")
+    host.evaluate("() => document.documentElement.style.removeProperty('--thead-w')")
+
+
+@pytest.mark.parametrize("width", [640, 800, 1000, 1400])
+def test_layout_audit_with_and_without_the_drop_hint_and_after_a_move(host, width):
+    """#835 and #836: no text cut or covered at four widths, with the hint, without it, and after a DAW track moved."""
+    host.set_viewport_size({"width": width, "height": 700})
+    give(host, payload())
+    settle(host)
+    arm(host)
+    res = audit(host)
+    assert res["checked"] >= 8 and res["findings"] == [], describe(res)
+    host.evaluate("() => DLV.banner(true)")
+    host.wait_for_selector("#dlvDrop", state="visible")
+    arm(host)
+    res = audit(host)
+    assert res["checked"] >= 8 and res["findings"] == [], f"with the hint: {describe(res)}"
+    host.evaluate("() => DLV.banner(false)")
+    move_daw_track(host)
+    settle(host)
+    arm(host)
+    res = audit(host)
+    assert res["checked"] >= 8 and res["findings"] == [], f"after the move: {describe(res)}"

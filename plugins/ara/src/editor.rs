@@ -1653,6 +1653,8 @@ fn start_drag_command(sh: &Arc<Shared>, args: &Value) -> Answer {
     }
     let (tx, rx) = std::sync::mpsc::channel::<Result<(Vec<String>, &'static str), String>>();
     let (sh2, files2) = (Arc::clone(sh), files.clone());
+    // #835: the number of this drag; the end of a drag carries it, so a late end of an old drag leaves the hint of a new one
+    let drag = NEXT_DRAG.fetch_add(1, Ordering::SeqCst);
     // set when the request gave up waiting: a job that the main thread meets later starts no drag
     let abandoned = Arc::new(AtomicBool::new(false));
     let abandoned2 = Arc::clone(&abandoned);
@@ -1666,9 +1668,12 @@ fn start_drag_command(sh: &Arc<Shared>, args: &Value) -> Answer {
             return;
         }
         let n = sh2.n;
+        let log = Arc::clone(&sh2.backend.page.log);
         let r = unsafe {
             crate::deliver::start_drag(sh2.view, files2, png, move |res| {
                 session().log(json!({"event": "drag_result", "editor": n, "result": res}).to_string());
+                // #835: the page cannot see the drop; it gets the end on the channel that it polls already
+                push_drag_end(&log, drag, res);
             })
         };
         let _ = tx.send(r.map(|started| match started {
@@ -1685,7 +1690,7 @@ fn start_drag_command(sh: &Arc<Shared>, args: &Value) -> Answer {
                     "pasteboard": pasteboard})
                 .to_string(),
             );
-            Answer::json(200, &Value::Null)
+            Answer::json(200, &json!({"drag": drag}))
         }
         Ok(Err(e)) => Answer::err(409, e),
         Err(_) => {
@@ -2371,6 +2376,20 @@ pub struct Editor {
     current: Arc<Mutex<Option<Arc<Shared>>>>,
 }
 
+/// The number of the next file drag (#835). Counts over the whole process, so two editors never share a number.
+static NEXT_DRAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The payload of the page event `plugin-drag-end` (#835): the number of the drag and how it ended:
+/// "dropped" or "cancelled" (a system drag), "test" (a gate run: a private pasteboard, no drop happened).
+fn drag_end_payload(drag: u64, result: &str) -> Value {
+    json!({"drag": drag, "result": result})
+}
+
+/// Give the end of a drag to the page (#835), on the log that the page polls.
+fn push_drag_end(log: &drumspike_app::bridge::EventLog, drag: u64, result: &str) {
+    log.push("plugin-drag-end", drag_end_payload(drag, result));
+}
+
 static NEXT_EDITOR: AtomicUsize = AtomicUsize::new(1);
 
 impl Editor {
@@ -2922,6 +2941,23 @@ unsafe extern "C" fn g_suggest_title(_p: *const clap_plugin, _title: *const c_ch
 
 #[cfg(test)]
 mod tests {
+    /// #835: the end of a drag reaches the channel that the page polls, with the number of the drag and the result, in order.
+    #[test]
+    fn the_end_of_a_drag_goes_to_the_page_event_log_with_its_number() {
+        let log = drumspike_app::bridge::EventLog::default();
+        push_drag_end(&log, 1, "cancelled");
+        push_drag_end(&log, 2, "dropped");
+        let got = log.poll(0, std::time::Duration::from_millis(1));
+        let events = got["events"].as_array().expect("an array of events");
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            json!({"event": "plugin-drag-end", "payload": {"drag": 1, "result": "cancelled"}})
+        );
+        assert_eq!(events[1]["payload"], json!({"drag": 2, "result": "dropped"}));
+        assert!(NEXT_DRAG.fetch_add(1, Ordering::SeqCst) >= 1, "the numbers start at 1");
+    }
+
     /// #745: every command that Compare refuses is a command the page may run (so the refusal is reached), and the refusal keeps the
     /// reading commands and the delivery open.
     #[test]
