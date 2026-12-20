@@ -90,3 +90,42 @@ def test_scrolling_the_lanes_does_not_draw_the_overview_again(app, nine):
         app.evaluate("i => { document.querySelector('#lanesScroll').scrollTop = i * 7; setView(0.05 * (i % 5), maxDur() - 0.05 * (i % 3)); }", i)
         app.wait_for_function("() => !FR.raf && FR.flags === 0")
     assert app.evaluate("() => [window.__ovDraws, OV.canvas === window.__ovCanvas]") == [0, True]
+
+
+@pytest.fixture
+def long_rest(make_project, tmp_path):
+    """Nine tracks of 30 s: a tone to 10 s, a rest of 0.5 s, the tone again from 10.5 s. A 65536 bin is 1.4 s: the rest lies inside one."""
+    np = pytest.importorskip("numpy")
+    src = tmp_path / "long"
+    src.mkdir()
+    t = np.arange(30 * SR) / SR
+    x = 0.5 * np.sin(2 * np.pi * 110 * t) * ((t < 10.0) | (t >= 10.5))
+    specs = [(n, write_wav(src / f"{n}.wav", x), "tom", 40 + i) for i, n in enumerate(NAMES)]
+    return make_project.builder.build_project(tmp_path / "pj", "Long", specs, "copied")
+
+
+COLUMN = """t => { const c = OV.canvas, g = c.getContext('2d'), k = c.width / GEO.ovW, rowH = GEO.ovH / S.order.length;
+  const d = g.getImageData(Math.floor(t / maxDur() * GEO.ovW * k), Math.round(rowH * k), 1, Math.round(rowH * k) - 2).data; let best = 0;
+  for (let j = 0; j < d.length; j += 4) best = Math.max(best, d[j] + d[j + 1] + d[j + 2]);
+  return best; }"""
+
+
+def check_rest(page):
+    assert page.evaluate("() => GEO.ovH / S.order.length") < 12
+    before, rest, after = (page.evaluate(COLUMN, t) for t in (9.0, 10.25, 11.5))
+    assert before - rest >= 100 and after - rest >= 100, (before, rest, after)   # the rest of 0.5 s is a dark column between two loud parts
+
+
+def test_a_short_rest_inside_a_coarse_bin_shows_as_a_dark_column(app, long_rest):
+    open_project(app, long_rest)
+    shown(app)
+    check_rest(app)
+
+
+def test_a_short_rest_inside_a_coarse_bin_shows_as_a_dark_column_in_host_mode(host_app, long_rest):
+    host_open(host_app, long_rest)
+    host_app.evaluate("p => HT.take(p)", host_rows(host_app) | {"song_end": 30.0} | {"rows": [
+        {"id": f"q{i}", "name": n, "srcs": [n], "clips": [{"src": n, "a": 0.0, "b": 30.0, "s": 0.0, "k": 1.0}]} for i, n in enumerate(NAMES)]})
+    shown(host_app)
+    assert host_app.evaluate("() => HT.on()") is True
+    check_rest(host_app)

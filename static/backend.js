@@ -50,7 +50,7 @@ function ipcBackend(T) {
     return { sr: info.sr, n_samples: info.n_samples, levels };
   }
   /* P3-6b: the tiles as bytes for the tile worker: raw = { level: ArrayBuffer of a peaks_tile answer }; levels holds the
-     counts, and the arrays of the coarsest level only (the overview and the display gain use it). The page keeps no more. */
+     counts, and the arrays of the coarsest level and the 4096 level (the overview and the display gain use them). The page keeps no more. */
   async function peaksRaw(sid, name) {
     const info = await invoke("peaks_info", { sid, name });
     const raw = {}, levels = {}, keys = Object.keys(info.levels);
@@ -59,9 +59,11 @@ function ipcBackend(T) {
       raw[key] = await invoke("peaks_tile", { sid, name, level: +key, from: 0, to: n });
       levels[key] = { n: new Uint32Array(raw[key], 0, 3)[2] };   // the tile may hold fewer bins than asked
     }));
-    const top = keys.reduce((a, k) => (+k > +a ? k : a), keys[0]), got = levels[top].n;
-    const f = k => Array.from(new Float32Array(raw[top], 12 + 4 * k * got, got));
-    levels[top] = { n: got, min: f(0), max: f(1), rms: f(2) };
+    const top = keys.reduce((a, k) => (+k > +a ? k : a), keys[0]);
+    for (const key of new Set([top, ...keys.filter(k => +k === 4096)])) {   // #830: the 4096 level too (1 MB for an hour): the overview strip of a row under 12 px needs bins of under a pixel
+      const got = levels[key].n, f = k => Array.from(new Float32Array(raw[key], 12 + 4 * k * got, got));
+      levels[key] = { n: got, min: f(0), max: f(1), rms: f(2) };
+    }
     return { sr: info.sr, n_samples: info.n_samples, levels, raw };
   }
   async function samples(sid, name, start, end) {
