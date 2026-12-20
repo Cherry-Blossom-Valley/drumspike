@@ -815,6 +815,12 @@ struct DocShared {
     /// #640 part 3: the ids of the playback regions with the timestretch flag. Only these keep the linear mapping of
     /// the song time; every other clip is 1:1 (`deliver::clip_lengths`).
     timestretch: Mutex<std::collections::HashSet<u64>>,
+    /// #843: the clips that the host scales with a tempo change and plays stretched without the timestretch flag (LUNA
+    /// with Warp on), by id: the product of the tempo ratios (old BPM / new BPM). The plugin plays and places them 1:1, so
+    /// they count as `stretched` (the export dialog says so).
+    host_stretch: Mutex<HashMap<u64, f64>>,
+    /// #843: old BPM / new BPM of the last tempo change of the host (None: no change seen yet).
+    tempo_ratio: Mutex<Option<f64>>,
     /// #640: the instances of this document that hold the playback renderer role.
     renderers: Mutex<Vec<Arc<RenderInstance>>>,
     musical: Mutex<musical::Snapshot>,
@@ -1065,6 +1071,8 @@ impl DocShared {
             stretched: Mutex::new(std::collections::HashSet::new()),
             play_len: Mutex::new(HashMap::new()),
             timestretch: Mutex::new(std::collections::HashSet::new()),
+            host_stretch: Mutex::new(HashMap::new()),
+            tempo_ratio: Mutex::new(None),
             renderers: Mutex::new(Vec::new()),
             musical: Mutex::new(musical::Snapshot::default()),
             live_regions: Mutex::new(std::collections::HashSet::new()),
@@ -2460,6 +2468,15 @@ impl DocShared {
             },
         };
         let mut cur = self.musical.lock().unwrap_or_else(|e| e.into_inner());
+        // #843: a new BPM of the host: the clips that follow the tempo get their ranges scaled by old / new
+        if let (Some(old), Some(new)) = (
+            cur.tempo.as_ref().map(|c| c.map.bpm),
+            snap.tempo.as_ref().map(|c| c.map.bpm),
+        ) {
+            if old.is_finite() && new.is_finite() && old > 0.0 && new > 0.0 && (old - new).abs() > 1e-9 {
+                *self.tempo_ratio.lock().unwrap_or_else(|e| e.into_inner()) = Some(old / new);
+            }
+        }
         if cur.report != snap.report {
             let mut row = snap.report.clone();
             row["doc"] = json!(self.id());
@@ -6610,9 +6627,47 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
         let (sequence, name) = region_labels(p);
         let ctl = controller_of(c);
         session().log(region_row(p, region.id, true));
+        let flag = region_timestretch_flag(p);
+        let play = region_play_len(p);
+        let old_play = ctl
+            .doc
+            .play_len
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(region.id, play);
+        // #843: the ranges of the clip before this update (the record of its slot)
+        let old_rec = ctl.sources.lock().ok().and_then(|list| {
+            list.iter().find(|s| s.seq == region.seq).and_then(|src| {
+                src.regions
+                    .lock()
+                    .ok()?
+                    .iter()
+                    .find(|x| x.id == region.id)
+                    .map(|x| x.rec)
+            })
+        });
+        let ratio = *ctl.doc.tempo_ratio.lock().unwrap_or_else(|e| e.into_inner());
+        let host_stretched = {
+            let mut hs = ctl.doc.host_stretch.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(q), Some(old), Some(op)) = (ratio, old_rec.as_ref(), old_play) {
+                if service::tempo_scaled(old, op, &rec, play, q, flag) {
+                    let total = hs.get(&region.id).copied().unwrap_or(1.0) * q;
+                    if (total - 1.0).abs() < 1e-6 {
+                        hs.remove(&region.id);
+                    } else {
+                        hs.insert(region.id, total);
+                    }
+                    session().log(
+                        json!({"event": "host_stretch", "region": region.id, "ratio": q, "total": hs.get(&region.id).copied().unwrap_or(1.0)})
+                            .to_string(),
+                    );
+                }
+            }
+            hs.contains_key(&region.id)
+        };
         {
             let mut st = ctl.doc.stretched.lock().unwrap_or_else(|e| e.into_inner());
-            if region_stretched(p) {
+            if region_stretched(p) || host_stretched {
                 st.insert(region.id);
             } else {
                 st.remove(&region.id);
@@ -6620,17 +6675,12 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
         }
         {
             let mut ts = ctl.doc.timestretch.lock().unwrap_or_else(|e| e.into_inner());
-            if region_timestretch_flag(p) {
+            if flag {
                 ts.insert(region.id);
             } else {
                 ts.remove(&region.id);
             }
         }
-        ctl.doc
-            .play_len
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(region.id, region_play_len(p));
         let mut moved = false;
         if let Ok(list) = ctl.sources.lock() {
             if let Some(src) = list.iter().find(|s| s.seq == region.seq) {
@@ -6691,6 +6741,11 @@ unsafe extern "C" fn dc_destroyPlaybackRegion(c: ARADocumentControllerRef, r: AR
         }
         ctl.doc
             .stretched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&region.id);
+        ctl.doc
+            .host_stretch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&region.id);

@@ -2846,6 +2846,23 @@ pub fn cut_range(rate: f64, count: i64, r: &RegionRec) -> (f64, f64) {
     (start, end - start)
 }
 
+/// #843: the host scaled this clip with a tempo change: every time of the new record and the new song length is the old
+/// one times `ratio` (old BPM / new BPM), and the host gives no timestretch flag. LUNA does so for a track with Warp on:
+/// it plays the clip stretched, while the plugin plays and places it 1:1. A ratio of 1, a flag, a time that is not finite
+/// or one time that differs (a trim, a move) is no such scale.
+#[must_use]
+pub fn tempo_scaled(old: &RegionRec, old_play: f64, new: &RegionRec, new_play: f64, ratio: f64, flag: bool) -> bool {
+    let near = |a: f64, b: f64| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0);
+    !flag
+        && ratio.is_finite()
+        && ratio > 0.0
+        && (ratio - 1.0).abs() > 1e-9
+        && near(new.start_mod, old.start_mod * ratio)
+        && near(new.dur_mod, old.dur_mod * ratio)
+        && near(new.start_play, old.start_play * ratio)
+        && near(new_play, old_play * ratio)
+}
+
 /// The cut range of a region in whole samples `(start, end)`: two ranges with the same answer hold the same audio.
 #[must_use]
 pub fn cut_samples(rate: f64, count: i64, r: &RegionRec) -> (i64, i64) {
@@ -5150,6 +5167,74 @@ pub(crate) mod tests {
         // no length is known yet: the range stays as the host gave it
         assert_eq!(cut_range(rate, 0, &r(1.0, 400.0)), (1.0, 400.0));
         assert_eq!(cut_range(0.0, count, &r(1.0, 400.0)), (1.0, 400.0));
+    }
+
+    #[test]
+    fn a_clip_that_the_host_scales_with_the_tempo_is_a_host_stretch() {
+        let rec = |a: f64, d: f64, p: f64| RegionRec {
+            start_mod: a,
+            dur_mod: d,
+            start_play: p,
+        };
+        let old = rec(0.0, 304.857666667, 0.0);
+        let q = 120.0 / 126.0;
+        // LUNA with Warp on, 120 -> 126 BPM: every time times old / new
+        assert!(tempo_scaled(
+            &old,
+            304.857666667,
+            &rec(0.0, 290.340634921, 0.0),
+            290.340634921,
+            q,
+            false
+        ));
+        // slower, a clip that starts later in the song and in the source
+        let later = rec(2.0, 100.0, 8.0);
+        let k = 120.0 / 90.0;
+        assert!(tempo_scaled(
+            &later,
+            100.0,
+            &rec(2.0 * k, 100.0 * k, 8.0 * k),
+            100.0 * k,
+            k,
+            false
+        ));
+        // the timestretch flag: the host says it itself
+        assert!(!tempo_scaled(
+            &old,
+            304.857666667,
+            &rec(0.0, 290.340634921, 0.0),
+            290.340634921,
+            q,
+            true
+        ));
+        // a trim at another ratio, a move only, no tempo change, a time that is not finite
+        assert!(!tempo_scaled(
+            &old,
+            304.857666667,
+            &rec(0.0, 250.0, 0.0),
+            250.0,
+            q,
+            false
+        ));
+        assert!(!tempo_scaled(&later, 100.0, &rec(2.0, 100.0, 9.0), 100.0, k, false));
+        assert!(!tempo_scaled(&old, 304.857666667, &old, 304.857666667, 1.0, false));
+        assert!(!tempo_scaled(
+            &old,
+            f64::NAN,
+            &rec(0.0, 290.340634921, 0.0),
+            290.340634921,
+            q,
+            false
+        ));
+        // the song length alone not scaled: no
+        assert!(!tempo_scaled(
+            &old,
+            304.857666667,
+            &rec(0.0, 290.340634921, 0.0),
+            304.857666667,
+            q,
+            false
+        ));
     }
 
     #[test]
