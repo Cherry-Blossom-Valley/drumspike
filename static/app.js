@@ -365,10 +365,15 @@ function ovStrip(ctx, color, y0, rowH, lev) {
   }
   ctx.globalAlpha = 1;
 }
+/* #830: the loudest bin b0..b1 of a level: its rms, or the peak where a level has no rms */
+function ovLevel(L, b0, b1) {
+  let r = 0; for (let b = b0; b < b1; b++) r = Math.max(r, L.rms ? L.rms[b] : Math.max(L.max[b], -L.min[b]));
+  return r;
+}
 /* #830: the level (block size) of the peaks that a row draws. A waveform row takes the coarsest one as before; a strip takes the coarsest whose bin is not
    wider than one pixel column (`secPerPx` of the source), else the finest with arrays, so a rest of half a second is not lost in a 1.4 s bin. */
 function ovBlock(p, strip, secPerPx) {
-  const ks = [65536, 4096, 256].filter(k => p.levels[k] && p.levels[k].min);   // the page keeps the arrays of the coarsest level and of 4096 only (backend.js)
+  const ks = [65536, 4096, 256].filter(k => p.levels[k] && (p.levels[k].min || strip && p.levels[k].rms));   // the page keeps the arrays of the coarsest level and the rms of 4096 only (backend.js)
   return !strip ? ks[0] : ks.find(k => k / p.sr <= secPerPx) || ks[ks.length - 1];
 }
 
@@ -389,10 +394,10 @@ function drawOverviewSong(ctx, W, H) {
       for (let px = px0; px < px1; px++) {
         const t0 = Math.max(c.a, c.a + (px / W * maxD - c.s) / c.k), t1 = Math.min(c.b, c.a + ((px + 1) / W * maxD - c.s) / c.k);
         const b0 = Math.max(0, Math.floor(t0 * p.sr / bs)), b1 = Math.min(L.n, Math.max(b0 + 1, Math.ceil(t1 * p.sr / bs)));
-        let mn = 1, mx = -1, r = 0;
-        for (let b = b0; b < b1; b++) { mn = Math.min(mn, L.min[b]); mx = Math.max(mx, L.max[b]); if (strip && L.rms) r = Math.max(r, L.rms[b]); }
+        if (strip) { lev[px] = Math.max(lev[px], ovLevel(L, b0, b1) / amp); continue; }
+        let mn = 1, mx = -1;
+        for (let b = b0; b < b1; b++) { mn = Math.min(mn, L.min[b]); mx = Math.max(mx, L.max[b]); }
         if (mx < mn) continue;
-        if (strip) { lev[px] = Math.max(lev[px], (L.rms ? r : Math.max(mx, -mn)) / amp); continue; }
         const yy0 = y0 + rowH / 2 - mx * scale, yy1 = y0 + rowH / 2 - mn * scale;
         ctx.fillRect(px, yy0, 1, Math.max(1, yy1 - yy0));
       }
@@ -414,8 +419,7 @@ function drawOverviewTracks(ctx, W, H) {
       const lev = new Float32Array(W), bpp = maxDur() * p.sr / ovBlock(p, true, maxDur() / W) / W;   // bins per pixel column; the track is as long as it is, not as long as the song
       for (let px=0; px<W; px++) {
         const b0 = Math.floor(px*bpp), b1 = Math.min(L.n, Math.max(b0+1, Math.floor((px+1)*bpp)));
-        let r = 0; for (let b=b0;b<b1;b++) r = Math.max(r, Array.isArray(L.rms) ? L.rms[b] : Math.max(L.max[b], -L.min[b]));
-        lev[px] = r / amp;
+        lev[px] = ovLevel(L, b0, b1) / amp;
       }
       ovStrip(ctx, trackColor(name), y0, rowH, lev); return;
     }
