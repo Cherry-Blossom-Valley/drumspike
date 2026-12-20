@@ -1036,10 +1036,29 @@ def test_a_doubtful_hit_selected_standalone(plain):
     # 640 px is the minimum window width. Its old limits are not this ticket's: the top bar wraps and the info line cuts a field of the hit
     # (Sample, Velocity) with any selected hit. Every other finding, and any finding on the review controls or the Doubt field, fails.
     res = audit(plain)
-    old = [f for f in res["findings"] if f["path"] == "header#topbar" or "ilSample" in f["path"] or "ilVel" in f["path"] or "ilKeep" in f["path"]]
+    old = [f for f in res["findings"] if f["path"] == "header#topbar"]
     new = [f for f in res["findings"] if f not in old]
     assert new == [], f"640 px:\n{describe({**res, 'findings': new})}"
     assert not any("stReview" in f["path"] or "ilDoubt" in f["path"] for f in res["findings"])
+
+
+TIP_JS = "() => document.getElementById('infoLine').title"
+
+
+@pytest.mark.parametrize("plain", [(800, 600)], ids=ids([(800, 600)]), indirect=True)
+def test_the_tooltip_of_the_reason_goes_with_the_hit_standalone(plain):
+    doubtful_selected(plain)
+    plain.evaluate("() => { S.sel = { track: S.selTrack, index: 0 }; updateStatus(); }")
+    assert "Doubt" not in plain.evaluate(TIP_JS), "a sure hit: no reason in the tooltip"
+    plain.evaluate("() => { S.sel = null; updateStatus(); drawInfo(); }")
+    assert plain.evaluate(TIP_JS) == "", "no hit: no tooltip"
+
+
+@pytest.mark.parametrize("host", [(800, 600)], ids=ids([(800, 600)]), indirect=True)
+def test_the_tooltip_is_empty_without_a_hit_host(host):
+    doubtful_selected(host)
+    host.evaluate("() => { S.sel = null; updateStatus(); drawInfo(); }")
+    assert host.evaluate(TIP_JS) == "", "no hit: no tooltip of the last hit"
 
 
 @pytest.mark.parametrize("host", REVIEW_SIZES, ids=ids(REVIEW_SIZES), indirect=True)

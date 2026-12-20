@@ -252,7 +252,7 @@ HT.doubtFit = function () {
   const f = document.getElementById("ilDoubtF"), box = document.getElementById("infoLine");
   if (!f || !box) return;
   f.classList.remove("ilNoFit");
-  if (f.classList.contains("hidden")) return;
+  if (f.classList.contains("hidden")) { if (!hostMode() && box.title) box.title = ""; return; }   // #828: a sure hit has no reason to keep in the tooltip
   const fr = f.getBoundingClientRect(), br = box.getBoundingClientRect(), pad = parseFloat(getComputedStyle(box).paddingRight) || 0;
   const cut = f.offsetWidth === 0 || fr.right > br.right - pad + 0.5 || document.getElementById("ilFields").scrollWidth > box.clientWidth - pad;
   if (cut) f.classList.add("ilNoFit");
@@ -260,7 +260,8 @@ HT.doubtFit = function () {
     const tip = cut ? `Doubt: ${document.getElementById("ilDoubt").textContent}` : "";
     if (box.title !== tip) box.title = tip;
   }
-};/* #689: the fields of the info line that the strip does not show (Track, Sample, Origin, Offset, Bar, In file, Learn, Doubt, Match) are its tooltip, one line each. */
+};
+/* #689: the fields of the info line that the strip does not show (Track, Sample, Origin, Offset, Bar, In file, Learn, Doubt, Match) are its tooltip, one line each. */
 HT.infoTip = function () {
   const box = document.getElementById("infoLine"), f = document.getElementById("ilFields");
   if (!box || !f) return;
