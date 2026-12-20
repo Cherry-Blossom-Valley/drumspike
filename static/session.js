@@ -154,6 +154,9 @@ async function loadProject() {
   // #539: no export shape in host mode (no Export Again there)
   if (!hostMode()) try { S.exportAgain = !!(await B.exportLastGet(S.sid)).export_last; } catch (e) {}   // P4-31: File > Export Again follows the export shape of the project
   if (gen !== _gen) return;
+  // #836: in a DAW the project reloads when a DAW track moves (and after a round of the plugin): the selected hit is the same hit when the hit still exists
+  const selWas = hostMode() && SESSION_HOOKS.selMem().sid === S.sid && S.sel && S.events[S.sel.track] && S.events[S.sel.track][S.sel.index]
+    ? { track: S.sel.track, t: S.events[S.sel.track][S.sel.index].t } : null;
   S.tracks = r.tracks; S.order = r.order || Object.keys(r.tracks);
   trackColors(S.tracks);   // a track without a colour draws in the colour of its role
   if (r.name !== undefined) setProjName(r.name);
@@ -179,6 +182,10 @@ async function loadProject() {
     if (gen !== _gen) return;   // C5
   }
   if (gen !== _gen) return;   // C5
+  if (selWas && S.events[selWas.track]) {   // #836: the hit is selected again (by its time) when it is still there
+    const j = S.events[selWas.track].findIndex(e => Math.abs(e.t - selWas.t) < 1e-9);
+    if (j >= 0) S.sel = { track: selWas.track, index: j };
+  }
   try {   // #167: the saved lane-height factors of the rows (the tracks that left are skipped)
     const rh = await B.rowHeightsGet ? await B.rowHeightsGet(S.sid) : null;
     if (gen !== _gen) return;

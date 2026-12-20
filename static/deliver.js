@@ -92,8 +92,9 @@ DLV.arm = function (el, get, items, act) {
 };
 /* The banner of the drop: an overlay (it moves no lane) that shows only while a ready handle is pressed or dragged. At rest the page has no such element. */
 DLV.banner = function (on) {
+  if (on) DLV.cur = 0;   // #835: a new press: no drag is current until the plugin has numbered it, so a late end of an old drag cannot take this banner
+  if (on && DLV.bannerOff) DLV.bannerOff();   // a new press ends the wait of the last drag (it removes the banner: look for it after)
   let b = document.getElementById("dlvDrop");
-  if (on && DLV.bannerOff) DLV.bannerOff();   // a new press ends the wait of the last drag
   if (!on) { if (b) b.remove(); return; }
   if (b) return;
   b = document.createElement("div"); b.id = "dlvDrop"; b.className = "dlvDrop"; b.setAttribute("role", "status");
@@ -115,6 +116,27 @@ DLV.bannerEnd = function () {
   const t = setTimeout(off, DLV.BANNER_MS);
   DLV.bannerOff = off;
   document.addEventListener("mousemove", mv, true); document.addEventListener("keydown", key, true);
+};
+/* #835: the end of a system drag, from the plugin (the page event plugin-drag-end: {drag, result}; result "dropped" or "cancelled"). The plugin sees the
+   end of the drag session, the page cannot. The drags are numbered: the end of an old drag only goes into DLV.ends and never touches the banner of
+   the drag that is current. An end that came BEFORE the answer of its drag call (a fast drop) is applied when the answer gives the number. The pointer,
+   Escape and the 30 s limit of `bannerEnd` stay as the fallback (the standalone app has no such event). A "test" result (a gate run, no drop) ends nothing. */
+DLV.cur = 0;
+DLV.ends = new Map();   // drag number -> result, the last 16
+DLV.dragEnd = function (p) {
+  if (!p || typeof p !== "object" || !Number.isFinite(p.drag) || typeof p.result !== "string") return false;
+  DLV.ends.set(p.drag, p.result);
+  while (DLV.ends.size > 16) DLV.ends.delete(DLV.ends.keys().next().value);
+  if (p.drag !== DLV.cur) return false;
+  return DLV.dragEnded(p.result);
+};
+/* The current drag ended with `result`: the banner goes (the wait of `bannerEnd` with it), a cancelled drag says so and no "Dragged" text stays. */
+DLV.dragEnded = function (result) {
+  if (result !== "dropped" && result !== "cancelled") return false;
+  if (DLV.bannerOff) DLV.bannerOff();
+  DLV.banner(false);
+  if (result === "cancelled") setMsg("Drag cancelled");
+  return true;
 };
 /* Keyboard: Enter or Space on an element runs the press (prepare, try again); a drag is mouse only. */
 DLV.keys = function (el, get, act) {
@@ -167,7 +189,15 @@ DLV.drag = async function (items) {
 DLV.dragFiles = function (files) {
   const n = `${files.length} item${files.length === 1 ? "" : "s"}`;
   setMsg(`Dragging ${n}: ${DLV_HINT.charAt(0).toLowerCase() + DLV_HINT.slice(1)}`);   // R12: the hint shows at the START of the drag, before the system drag runs
-  return B.dragFiles(files).then(() => { DLV.bannerEnd(); setMsg(`Dragged ${n}. ${DLV_LATE}`); return "ok"; })
+  DLV.cur = 0;
+  return B.dragFiles(files).then(r => {
+    // the plugin numbers the drag (#835); the app answers when the drag is over and gives no number
+    DLV.cur = r && Number.isFinite(r.drag) ? r.drag : 0;
+    const end = DLV.cur && DLV.ends.get(DLV.cur);
+    if (end === "cancelled") { DLV.dragEnded(end); return "ok"; }   // the drag ended before its answer came: no "Dragged" text for a cancelled drag
+    if (end === "dropped") DLV.dragEnded(end); else DLV.bannerEnd();
+    setMsg(`Dragged ${n}. ${DLV_LATE}`); return "ok";
+  })
     .catch(e => { DLV.banner(false); setMsg(`drag failed: ${errText(e)}`, "error"); return String(e && e.message || e); });
 };
 
@@ -212,12 +242,25 @@ DLV.collapsed = function () {
   return !!(lanes && lanes.dataset.height === "small");
 };
 
-/* The strip of one row header: three icon handles; when they do not fit, one icon handle and a menu of the three. */
+/* The strip of one row header: three icon handles; when they do not fit, one icon handle and a menu of the three.
+   #836: the form is not decided once. A rebuild of the rows measures the strips while loadProject is still running (the saved row heights, and with them
+   the room that the role drawing leaves, come after its awaits), so the first form can be the wrong one for the final layout. The strip is therefore
+   watched (DLV.watch, a ResizeObserver): when its box changes, DLV.fit gives it the form that fits now, in place (the same element, so the box stays). */
 DLV.strip = function (rowEl, name, narrow) {
-  const row = DLV.rowFor(name), th = rowEl.querySelector(".thead");
+  const th = rowEl.querySelector(".thead");
   let old = th.querySelector(".tdel"); if (old) old.remove();
-  if (!row) return;
+  if (!DLV.rowFor(name)) return;
   const strip = document.createElement("div"); strip.className = "tdel";
+  DLV.fill(strip, name, narrow);
+  th.appendChild(strip);
+  strip._hs.forEach(h => h._paint());
+  return strip;
+};
+/* Fill `strip` (empty or not) with the handles of the row `name`: three handles, or the one handle and the menu button. */
+DLV.fill = function (strip, name, narrow) {
+  const row = DLV.rowFor(name);
+  strip.textContent = ""; strip.classList.remove("collapsed");
+  if (!row) { strip._hs = []; strip._form = "none"; return strip; }
   const cur = () => DLV.rowFor(name) || row;
   const get = k => () => { const r = DLV.rowFor(name); return r ? r[k] : { state: "none", n: 0, why: "" }; };
   const hs = DLV_KINDS.map(([k, label]) => DLV.handle(label, k, get(k), () => DLV.rowItems(cur(), [k]), k === "midi" ? DLV_TEMPO : "", [{ kind: k, row: row.id }]));
@@ -237,11 +280,38 @@ DLV.strip = function (rowEl, name, narrow) {
       ev.stopPropagation();
     };
     strip.classList.add("collapsed");
-    strip.append(one, more); strip._hs = [one];
-  } else { strip.append(...hs); strip._hs = hs; }
-  th.appendChild(strip);
-  strip._hs.forEach(h => h._paint());
+    strip.append(one, more); strip._hs = [one]; strip._form = "one";
+  } else { strip.append(...hs); strip._hs = hs; strip._form = "three"; }
   return strip;
+};
+/* The form that fits the strip as it is laid out NOW: the three handles when their width fits the box, else one handle and the menu. A strip that
+   was too narrow for the three remembers the width that they need (`_need`), so a wider box gives them back without a second guess. */
+DLV.fit = function (strip) {
+  const rowEl = strip.closest(".track"), name = rowEl && rowEl.dataset.name;
+  if (!name || !DLV.rowFor(name)) return false;
+  const was = strip._form;
+  if (DLV.collapsed()) { if (was !== "one") DLV.fill(strip, name, true); }
+  else if (!(was === "one" && strip._need && strip.clientWidth < strip._need)) {
+    if (was !== "three") DLV.fill(strip, name, false);
+    if (strip.scrollWidth > strip.clientWidth + 1) { strip._need = strip.scrollWidth; DLV.fill(strip, name, true); }
+  }
+  if (strip._form !== was) strip._hs.forEach(h => h._paint());
+  return strip._form !== was;
+};
+DLV.watch = function () {
+  if (typeof ResizeObserver !== "function") return;
+  if (!DLV.ro) {
+    DLV.ro = new ResizeObserver(entries => {
+      for (const en of entries) {
+        const s = en.target, w = Math.round(en.contentRect.width);
+        if (!s.isConnected || s._w === w) continue;   // the first notice of a strip, or a change of its height only: nothing to decide
+        s._w = w;
+        DLV.fit(s);
+      }
+    });
+  }
+  DLV.ro.disconnect();
+  document.querySelectorAll("#lanesScroll .tdel").forEach(s => { s._w = Math.round(s.getBoundingClientRect().width); DLV.ro.observe(s); });
 };
 
 /* The toolbar (#673): ONE handle with the name of the chosen kind, a state dot and a chevron that opens the menu of the kinds. */
@@ -332,7 +402,8 @@ DLV.paint = function () {
   document.querySelectorAll("#lanesScroll .track").forEach(el => { const s = DLV.strip(el, el.dataset.name); if (s && !s.classList.contains("collapsed")) made.push([el, s]); });
   // #592: the tiles have a fixed width, so only the width of the header decides the fit. A strip that is wider than its place (a narrow header)
   // becomes the one handle with the menu. All strips are made first and measured in one pass (one layout, not one per row).
-  made.filter(([, s]) => s.scrollWidth > s.clientWidth + 1).forEach(([el]) => DLV.strip(el, el.dataset.name, true));
+  made.filter(([, s]) => s.scrollWidth > s.clientWidth + 1).forEach(([el, s]) => { s._need = s.scrollWidth; DLV.strip(el, el.dataset.name, true)._need = s._need; });
+  DLV.watch();   // #836: the layout may still change (the rows get their saved heights after this): the strips look again when their box changes
   DLV.bar();
   DLV.repaint();
 };
@@ -368,6 +439,7 @@ DLV.init = function () {
   if (!hostMode() || DLV.ready) return;
   DLV.ready = true;
   if (B.listen) B.listen("plugin-deliver", p => DLV.take(p)).catch(() => {});
+  if (B.listen) B.listen("plugin-drag-end", p => DLV.dragEnd(p)).catch(() => {});   // #835
   const lanes = document.getElementById("lanesScroll");
   if (lanes) new MutationObserver(() => { if (!DLV.busyPaint) { DLV.busyPaint = true; queueMicrotask(() => { DLV.busyPaint = false; DLV.paint(); }); } }).observe(lanes, { childList: true });
   window.addEventListener("resize", () => DLV.paint());

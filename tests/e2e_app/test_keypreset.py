@@ -91,7 +91,7 @@ def test_cubase_keys_work_and_the_pro_tools_ones_do_not_and_the_reverse(preset_h
     press("N")                                                                  # the page alias: next hit on all tracks
     assert sel(app) == ["Snare Top", 0]
     press("Alt+Tab")                                                            # previous on the selected track
-    app.evaluate("() => { S.sel = {track: 'Kick In', index: 0}; S.playhead = 0.7; setView(2, 10); }")   # 0.7 s: a free sample (#637: a sample holds one hit)
+    app.evaluate("() => { S.sel = {track: 'Kick In', index: 0}; selectHitTrack('Kick In', false); S.playhead = 0.7; setView(2, 10); }")   # 0.7 s: a free sample (#637: a sample holds one hit); #829: N selected the snare, a click on the kick hit selects its track
     press("H")                                                                  # #207: add_hit here: a hit at the playhead on the selected track (the Cubase preset zooms in with H)
     edits_done(app)
     assert js(app, "() => S.events['Kick In'].length") == 4

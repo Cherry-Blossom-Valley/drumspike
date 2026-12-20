@@ -168,6 +168,16 @@ function setSelTrack(name) {   // the header click and the keys P and ; (P3-19)
   invalidate(F.HEAD);   // P3-14b: the sub counter uses the rate of the selected track
   updateStatus();
 }
+/* #829: a selected hit selects its track, as a click on the header does, so the Inspector never shows another track than the hit.
+   `row` is the row that holds the hit (a click: the row that was
+   clicked; a step: the track of the hit, setSelTrack maps a merged DAW source to its row). Nothing happens when that track is selected already,
+   so one click makes one redraw of the Inspector. `reveal`: a step scrolls the row into view; a click never does. */
+function selectHitTrack(row, reveal) {
+  if (!row || !S.tracks[row]) return;
+  const home = HT.homeFor(row);
+  if (S.selTrack !== home) setSelTrack(row);
+  if (reveal && typeof hostSelReveal === "function") hostSelReveal(home);
+}
 /* ---------------- track reordering (drag header, live reorder like Pro Tools) ---------------- */
 let headerDragged = false;
 function applyOrder(newOrder) {
@@ -494,7 +504,7 @@ function kOf(src, t) {   // the clip factor of the source at t in a DAW page (a 
   if (HT.on()) for (const e of HT.view) for (const c of e.clips) if (c.src === src && t >= c.a && t < c.b) return c.k;
   return 1;
 }
-function setDragGesture(ev, hr) {
+function setDragGesture(ev, hr, row) {
   const startT = xToT(laneXOf(ev), laneWidth()), ids = hsetMembers(), mem = [], gen = new Map(), sr0 = S.tracks[hr.src].sr;
   for (const [src, set] of ids) {
     gen.set(src, EDGEN[src] || 0);
@@ -532,7 +542,7 @@ function setDragGesture(ev, hr) {
     window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
     if (timer) clearInterval(timer);
     const d = dt; setDrag = null; touch();
-    if (!moved) { hsetClear(); S.sel = { track: hr.src, index: hr.i }; invalidateHits(hr.src); updateStatus(); return; }   // a click on a member: it alone is selected
+    if (!moved) { hsetClear(); S.sel = { track: hr.src, index: hr.i }; selectHitTrack(row, false); invalidateHits(hr.src); updateStatus(); return; }   // a click on a member: it alone is selected
     if (!hsetLive() || [...gen].some(([s, g]) => g !== (EDGEN[s] || 0))) { updateStatus(); setMsg("the hits changed during the drag: the move was dropped"); return; }
     const count = hsetCount(), smp = Math.round(d * sr0);
     if (!smp) { updateStatus(); return; }
@@ -627,11 +637,12 @@ function attachTrackHandlers(row, name) {
       const lm = lnMarkAt(name, px, ev.offsetY);
       if (lm) { lnClearSel(); S.sel = null; lnSetMark(lm.src || name, lm.id); updateStatus(); setMsg(`${trackLabel(lm.src || name)}: mark ${lm.id} (${lm.kind === "not" ? "not this" : "this"}, ${(lm.at || []).length} ${(lm.at || []).length === 1 ? "example" : "examples"}); Delete removes it, right-click for more`); return; }
     }
-    if (i >= 0 && hsetLive() && (hsetIds(src) || new Set()).has(S.events[src][i].id) && !SH.pending && !hgRepickBusy()) { setDragGesture(ev, hr); return; }   // #716: a drag of a hit of the set moves the set
+    if (i >= 0 && hsetLive() && (hsetIds(src) || new Set()).has(S.events[src][i].id) && !SH.pending && !hgRepickBusy()) { setDragGesture(ev, hr, name); return; }   // #716: a drag of a hit of the set moves the set
     lnClearSel(); if (LN.mark) lnSetMark(null); hsetClear();   // #698: a plain click ends a box selection
-    if (i >= 0 && followerLocked(src)) { S.sel = {track:src, index:i}; invalidateHits(src); updateStatus(); return; }   // P3-18: select, no drag
+    if (i >= 0 && followerLocked(src)) { S.sel = {track:src, index:i}; selectHitTrack(name, false); invalidateHits(src); updateStatus(); return; }   // P3-18: select, no drag; #829: and its row
     if (i >= 0) {
       S.sel = {track:src, index:i};
+      selectHitTrack(name, false);   // #829: the row that was clicked; a drag that follows changes nothing here
       if (SH.pending || hgRepickBusy()) { invalidateHits(src); updateStatus(); return; }   // an edit is on its way: select, no drag (the hits on the page are not the stored ones yet)
       if (hasPendingWrite(src)) pushEvents(src).catch(() => {});   // a write of another step goes out before the drag moves the page's copy; #249 R02: a refusal shows on the status line
       dragState = {i, src, clip: hr.clip, startX: px, origT: S.events[src][i].t, moved:false, sr: S.tracks[src].sr, gen: EDGEN[src] || 0};

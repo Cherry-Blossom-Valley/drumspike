@@ -699,6 +699,10 @@
     if (all.ok) {   // #679: the page's own drag path; the banner outlives the answer of the drag call and goes when the pointer is back
       DLV.banner(true); out.drag = await DLV.dragFiles(all.v.files);
       out.banner_held = !!document.getElementById("dlvDrop");
+      // #835: the plugin gives the page the number of the drag and, on the channel that the page polls, its end ("test": a gate run has a private pasteboard, no drop)
+      out.drag_no = DLV.cur;
+      out.drag_end_seen = await until(async function () { return DLV.ends.has(DLV.cur); }, 5000);
+      out.drag_end = DLV.ends.get(DLV.cur) || null;
       document.dispatchEvent(new MouseEvent("mousemove", { buttons: 0, bubbles: true }));
       out.banner_gone = !document.getElementById("dlvDrop");
     }

@@ -53,6 +53,7 @@ function gotoEvent(dir, forceGlobal) {
     if (!target) { setMsg(trackFilter ? `start of ${trackFilter} events` : "no previous event"); return; }
   }
   S.sel = {track: target.track, index: target.index};
+  selectHitTrack(target.track, true);   // #829: the Inspector shows the track of the hit; its row scrolls into view
   S.playhead = HT.on() && HT.fault !== "snap-song" ? target.t : snapSample(target.t, target.track);   // snap-song: the fault run (the old rule)   // #555: a song time is not snapped to the grid of one source: the compare above finds the same hit again
   centerOn(S.playhead);
   updateStatus();   // the status bar: "track: hit n/N"; the info line has the rest
@@ -99,6 +100,7 @@ async function reviewStep(dir) {   // Hits > Next Doubtful Hit (dir 1), Previous
 }
 function rqSelect(p) {   // select a queue item, put the playhead on it and scroll to it
   S.sel = { track: p.track, index: S.events[p.track].indexOf(p.e) };
+  selectHitTrack(p.track, true);   // #829
   S.playhead = HT.on() ? HT.songTime(p.track, p.e.t) : snapSample(p.e.t, p.track);   // #555: the playhead is song time, not snapped
   centerOn(S.playhead);
   updateStatus();
