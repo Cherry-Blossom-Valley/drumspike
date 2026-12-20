@@ -22,7 +22,12 @@ delete a hit, or move a hit by samples. Every edit is undoable, and the exports 
    wins over the automatic rules and stays after a new analysis, a threshold change and a
    Learn change; the exports, MIDI, spikes and clicks follow it. A deactivated hit shows
    grey with a dashed line.
-6. Undo with **Edit > Undo** (`Cmd+Z`), redo with `Shift+Cmd+Z`. **Edit > Undo History…**
+6. A hit and its track go together. A click on a hit selects the hit and the track of its row,
+   as a click on the track name does, so the Inspector always shows the track of the hit
+   and the Sensitivity you change is the one of that track. The steps to a hit (`Tab`, `N`,
+   `D`, `Y` and the buttons of the review) do the same, and the row scrolls into view. A
+   click never scrolls the rows. A click on an empty place keeps the selected track.
+7. Undo with **Edit > Undo** (`Cmd+Z`), redo with `Shift+Cmd+Z`. **Edit > Undo History…**
    (`Option+Cmd+Z`) lists the steps; a click goes back to that step.
 
 Edits stay edits: Drum Spike never changes your audio. Export again after an edit and the DAW
