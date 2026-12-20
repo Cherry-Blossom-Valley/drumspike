@@ -219,9 +219,22 @@ impl SourceSnapshot {
     fn same_regions(&self, other: &SourceSnapshot) -> bool {
         let strict = switch("DS_ARA_TOUCH_FAULT").as_deref() == Some("playback-time");
         self.regions.len() == other.regions.len()
-            && self.regions.iter().zip(&other.regions).all(|(a, b)| {
-                a.start_mod == b.start_mod && a.dur_mod == b.dur_mod && (!strict || a.start_play == b.start_play)
-            })
+            && self
+                .regions
+                .iter()
+                .zip(&other.regions)
+                .all(|(a, b)| self.cut_samples(a) == other.cut_samples(b) && (!strict || a.start_play == b.start_play))
+    }
+
+    /// #837: the modification range of a region cut to the length of the source: `(start, duration)` in seconds (see [`cut_range`]).
+    #[must_use]
+    pub fn cut_range(&self, r: &RegionRec) -> (f64, f64) {
+        cut_range(self.sample_rate, self.sample_count, r)
+    }
+
+    /// The cut range of a region in whole samples: what [`SourceSnapshot::same_regions`] compares.
+    fn cut_samples(&self, r: &RegionRec) -> (i64, i64) {
+        cut_samples(self.sample_rate, self.sample_count, r)
     }
 
     /// Why the audio of the source cannot be analysed now, or `None` when it can.
@@ -2820,6 +2833,26 @@ fn make_track_audited(s: &SourceSnapshot, dir: &Path) -> (Track, Option<usize>) 
     (t, bytes)
 }
 
+/// #837: the modification range of a region cut to the length of the source (`count / rate`), `(start, duration)` in seconds. A range
+/// that ends after the end of the file holds no more audio than the file: a host that lengthens a clip with the tempo changes no audio.
+#[must_use]
+pub fn cut_range(rate: f64, count: i64, r: &RegionRec) -> (f64, f64) {
+    if !rate.is_finite() || rate <= 0.0 || count <= 0 || !r.start_mod.is_finite() || !r.dur_mod.is_finite() {
+        return (r.start_mod, r.dur_mod);
+    }
+    let len = count as f64 / rate;
+    let start = r.start_mod.clamp(0.0, len);
+    let end = (r.start_mod + r.dur_mod).clamp(start, len);
+    (start, end - start)
+}
+
+/// The cut range of a region in whole samples `(start, end)`: two ranges with the same answer hold the same audio.
+#[must_use]
+pub fn cut_samples(rate: f64, count: i64, r: &RegionRec) -> (i64, i64) {
+    let (s, d) = cut_range(rate, count, r);
+    ((s * rate).round() as i64, ((s + d) * rate).round() as i64)
+}
+
 /// The track of one source without a role: the whole file or the playback regions as segments.
 fn track_layout(s: &SourceSnapshot, dir: &Path) -> Track {
     let segments: Option<Vec<Segment>> = if s.regions.is_empty() {
@@ -2828,12 +2861,15 @@ fn track_layout(s: &SourceSnapshot, dir: &Path) -> Track {
         Some(
             s.regions
                 .iter()
-                .map(|r| Segment {
-                    start: r.start_mod,
-                    offset: r.start_mod,
-                    length: r.dur_mod,
-                    source: Some(Some(wav_source(&s.wav, dir))),
-                    extra: Default::default(),
+                .map(|r| {
+                    let (start, length) = s.cut_range(r);
+                    Segment {
+                        start,
+                        offset: start,
+                        length,
+                        source: Some(Some(wav_source(&s.wav, dir))),
+                        extra: Default::default(),
+                    }
                 })
                 .collect(),
         )
@@ -5056,6 +5092,64 @@ pub(crate) mod tests {
         b.regions[0].dur_mod = 2.0;
         assert!(!a.same_as(&b), "the modification range changed");
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #837: a tempo change that lengthens a clip past the end of the file changes no audio: no round, and the
+    /// segment stays cut to the file. A range that grows inside the audio is a change.
+    #[test]
+    fn a_range_that_grows_past_the_end_of_the_source_is_no_change() {
+        let cache = scratch("pastend");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let mut kick = snapshot_of(&cache, &id, 0, "kick.wav"); // 2.5 s of audio
+        kick.regions = vec![RegionRec {
+            start_mod: 0.0,
+            dur_mod: 2.5,
+            start_play: 0.0,
+        }];
+        assert!(doc.analyse(std::slice::from_ref(&kick), false).unwrap().ran);
+        let mut longer = kick.clone();
+        longer.regions[0].dur_mod = 3.3; // the tempo change: longer than the file
+        longer.regions[0].start_play = 4.0; // and the clip moved
+        assert!(kick.same_as(&longer));
+        assert!(longer.same_as(&kick), "undo is no change either");
+        let r = doc.analyse(std::slice::from_ref(&longer), false).unwrap();
+        assert!(!r.ran, "no new round");
+        let mut inside = kick.clone();
+        inside.regions[0].dur_mod = 2.0;
+        assert!(!kick.same_as(&inside), "a real trim is a change");
+        assert_eq!(kick.cut_range(&longer.regions[0]), (0.0, 2.5));
+        let text = std::fs::read_to_string(document_path(&doc.project_dir())).unwrap();
+        let on_disk: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(on_disk["tracks"]["kick"]["segments"][0]["length"], 2.5);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #837: the numbers of a real tempo change in a DAW: the clip of a 304.86 s file became 403.81 s long, moved it was 406.48 s long.
+    /// The same audio each time, so the update of the region wakes no round. A trim by one sample is a change.
+    #[test]
+    fn the_range_of_a_clip_is_compared_as_the_audio_that_it_holds() {
+        let r = |start_mod: f64, dur_mod: f64| RegionRec {
+            start_mod,
+            dur_mod,
+            start_play: 0.0,
+        };
+        let (rate, count) = (48_000.0, 14_633_168);
+        let whole = cut_samples(rate, count, &r(0.0, 304.857_666_667));
+        assert_eq!(whole, (0, count));
+        for longer in [403.810_222_223, 406.476_888_889] {
+            assert_eq!(cut_samples(rate, count, &r(0.0, longer)), whole);
+        }
+        assert_ne!(
+            cut_samples(rate, count, &r(0.0, (count - 1) as f64 / rate)),
+            whole,
+            "one sample less"
+        );
+        assert_ne!(cut_samples(rate, count, &r(1.0 / rate, 400.0)), whole, "a later start");
+        // no length is known yet: the range stays as the host gave it
+        assert_eq!(cut_range(rate, 0, &r(1.0, 400.0)), (1.0, 400.0));
+        assert_eq!(cut_range(0.0, count, &r(1.0, 400.0)), (1.0, 400.0));
     }
 
     #[test]

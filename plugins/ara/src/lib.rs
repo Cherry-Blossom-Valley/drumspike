@@ -6633,6 +6633,10 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
         let mut moved = false;
         if let Ok(list) = ctl.sources.lock() {
             if let Some(src) = list.iter().find(|s| s.seq == region.seq) {
+                let (rate, count) = {
+                    let p = src.props();
+                    (p.sample_rate, p.sample_count)
+                };
                 if let Ok(mut rl) = src.regions.lock() {
                     if let Some(slot) = rl.iter_mut().find(|slot| slot.id == region.id) {
                         // a move of the region to another DAW track (or a new name of the region)
@@ -6645,8 +6649,8 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
                         // a move in playback time alone changes nothing the analysis uses: the
                         // record is kept, no round starts (`DS_ARA_TOUCH_FAULT=playback-time`
                         // brings back the round)
-                        moved = slot.rec.start_mod != rec.start_mod
-                            || slot.rec.dur_mod != rec.dur_mod
+                        // #837: the ranges are cut to the source, a clip that a tempo change makes longer than its file holds the same audio
+                        moved = service::cut_samples(rate, count, &slot.rec) != service::cut_samples(rate, count, &rec)
                             || crate::test_switch("DS_ARA_TOUCH_FAULT").as_deref() == Ok("playback-time");
                         slot.rec = rec;
                     }
