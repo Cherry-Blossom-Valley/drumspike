@@ -11178,6 +11178,10 @@ def deliver_parts(d: dict) -> dict:
                              f"as a private pasteboard (no system session)")
     parts["deliver-banner"] = (r.get("banner_held") is True and r.get("banner_gone") is True,
                                f"#679: the drop banner outlives the answer of the drag call ({r.get('banner_held')}) and goes when the pointer is back in the page ({r.get('banner_gone')})")
+    results = [x for x in d["rows"] if x.get("event") == "drag_result"]
+    parts["deliver-drag-end"] = (isinstance(r.get("drag_no"), int) and r.get("drag_no") > 0 and r.get("drag_end") == "test" and bool(results) and results[-1].get("result") == "test",
+                                 f"#835: the answer of the drag call carries its number ({r.get('drag_no')}) and the end of the drag reaches the page on the polled channel ({r.get('drag_end')!r}, "
+                                 f"the row drag_result says {results[-1].get('result') if results else None!r})")
     expo = Path(next(iter(prep_dirs))).parent if prep_dirs else None
     # #599: the folder as the host saw it while the editor was still open (the closing editor and the unload remove the audio sets, so the disk after the run holds the MIDI sets only)
     seen = [w for w in host_rows(d["rows_label"], "prepared_watch") if w.get("phase") == "open"] if d.get("rows_label") else []

@@ -1246,7 +1246,10 @@ impl Prep {
             (st.used, st.bump)
         };
         let mut out = HashMap::new();
-        let mut merged = std::collections::hash_map::DefaultHasher::new();
+        // #836: the merged MIDI has its notes sorted by tick and note, so its bytes do not depend on the ORDER of the rows (a move of a DAW
+        // track). Its fingerprint must not either: the row fingerprints go in by row id. In the order of the rows a pure move showed
+        // "changed since the last delivery" on the Export button.
+        let mut merged_parts: Vec<(&str, u64)> = Vec::new();
         let mut any = false;
         for r in &g.rows {
             if mapped_events(r).is_empty() {
@@ -1261,7 +1264,7 @@ impl Prep {
                 g.names.get(&(r.id.clone(), k)).cloned().unwrap_or_default()
             };
             let m = fingerprint(r, Kind::Midi, &name(Kind::Midi), &g.tempo_key, bump);
-            m.hash(&mut merged);
+            merged_parts.push((&r.id, m));
             out.insert((r.id.clone(), Kind::Midi), m);
             if used[0] {
                 out.insert(
@@ -1277,6 +1280,11 @@ impl Prep {
             }
         }
         if any {
+            let mut merged = std::collections::hash_map::DefaultHasher::new();
+            merged_parts.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (_, m) in &merged_parts {
+                m.hash(&mut merged);
+            }
             g.names.get(&(String::new(), Kind::Merged)).hash(&mut merged);
             out.insert((String::new(), Kind::Merged), merged.finish());
         }
@@ -4245,6 +4253,84 @@ mod tests {
             .insert(key.clone(), (1, "x".into(), Instant::now(), 1));
         let _ = prep.take(std::slice::from_ref(&key));
         assert!(prep.lock().failed.is_empty(), "a take");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #836: a move of a DAW track changes the ORDER of the rows, not a hit. The fingerprints of the sets, and the one of the merged MIDI
+    /// (its notes are sorted by tick and note, so its bytes do not depend on the order of the rows), stay the same: the page shows no
+    /// "changed since the last delivery" for a pure move.
+    #[test]
+    fn a_new_order_of_the_rows_gives_the_same_fingerprints_and_the_same_delivered_word() {
+        let (svc, sid, root) = two_tracks("order");
+        let prep = prep_of(&svc, &sid, &root);
+        let rows = vec![
+            row(
+                "q1",
+                "Kick",
+                vec![clip("a", 0.0, 4.0, 0.0, 1.0)],
+                vec![src("a", &[1.0, 2.0], 48_000)],
+            ),
+            row(
+                "q2",
+                "Snare",
+                vec![clip("b", 0.0, 4.0, 0.0, 1.0)],
+                vec![src("b", &[1.5, 3.0], 48_000)],
+            ),
+            row(
+                "q3",
+                "Toms",
+                vec![clip("c", 0.0, 4.0, 0.0, 1.0)],
+                vec![src("c", &[0.5], 48_000)],
+            ),
+        ];
+        let gathered = |rows: Vec<RowIn>| {
+            let stems = stems(&rows);
+            let names = final_names(&rows, &stems);
+            Gathered {
+                rows,
+                map: TempoMap::default(),
+                tempo_key: String::new(),
+                stems,
+                names,
+            }
+        };
+        let before = prep.fps(&gathered(rows.clone()));
+        let mut moved = rows;
+        moved.swap(0, 2);
+        let after = prep.fps(&gathered(moved));
+        assert!(
+            before.contains_key(&(String::new(), Kind::Merged)),
+            "the merged set has a fingerprint"
+        );
+        assert_eq!(before, after, "a pure move changes no fingerprint");
+        assert_eq!(delivery_sig(&before), delivery_sig(&after));
+        assert_eq!(
+            delivered_word(Some(delivery_sig(&before)), delivery_sig(&after), false, false),
+            "current"
+        );
+        // a real change of a hit is still a change
+        let mut edited = vec![
+            row(
+                "q1",
+                "Kick",
+                vec![clip("a", 0.0, 4.0, 0.0, 1.0)],
+                vec![src("a", &[1.0, 2.1], 48_000)],
+            ),
+            row(
+                "q2",
+                "Snare",
+                vec![clip("b", 0.0, 4.0, 0.0, 1.0)],
+                vec![src("b", &[1.5, 3.0], 48_000)],
+            ),
+            row(
+                "q3",
+                "Toms",
+                vec![clip("c", 0.0, 4.0, 0.0, 1.0)],
+                vec![src("c", &[0.5], 48_000)],
+            ),
+        ];
+        edited.reverse();
+        assert_ne!(delivery_sig(&before), delivery_sig(&prep.fps(&gathered(edited))));
         let _ = std::fs::remove_dir_all(&root);
     }
 
