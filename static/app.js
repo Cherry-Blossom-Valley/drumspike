@@ -347,6 +347,36 @@ function curOver(del, ev) { CUR.del = del; if (ev) { CUR.alt = !!ev.altKey; CUR.
 for (const t of ["keydown", "keyup", "mousemove"]) window.addEventListener(t, ev => { if (ev.target !== window) curMods(ev); }, { capture: true, passive: true });
 window.addEventListener("blur", () => { CUR.alt = CUR.shift = false; curApply(); });
 
+/* #830: a row under 12 px is too low for a waveform (the 4 px margin left under 1 px): it is a strip, the full row in the track colour, and the
+   loudness of each pixel column sets the strength. `lev[px]` is the level of the column, 0..1 of the track's peak. The strength follows the level in dB
+   relative to the track's own loud level `ref` (the 99th percentile of its columns, at least OV_HIT): a track whose rms is far under its peak is
+   as bright as a loud one, and a track that plays in a few places keeps its bleed dark and shows the hits (the floor keeps the 99th percentile
+   from sinking to bleed). The curve is squared, so a quiet part stays clearly under a loud one. One px of the row stays free below, as between waveform rows. */
+const OV_STRIP_H = 12, OV_HIT = 0.18;   // OV_HIT: -15 dB, the rms of a drum hit under its sample peak (crest factor)
+function ovStrip(ctx, color, y0, rowH, lev) {
+  const ya = Math.round(y0), h = Math.max(1, Math.round(y0 + rowH) - ya - (rowH >= 4 ? 1 : 0));
+  const sorted = Float32Array.from(lev).sort(), ref = Math.max(sorted[Math.floor(0.99 * (sorted.length - 1))], OV_HIT);
+  ctx.fillStyle = color;
+  for (let px = 0; px < lev.length; px++) {
+    if (!(lev[px] > 0)) continue;
+    const x = Math.max(0, Math.min(1, (20 * Math.log10(lev[px] / ref) + 42) / 42));
+    ctx.globalAlpha = 0.12 + 0.88 * x * x;
+    ctx.fillRect(px, ya, 1, h);
+  }
+  ctx.globalAlpha = 1;
+}
+/* #830: the loudest bin b0..b1 of a level: its rms, or the peak where a level has no rms */
+function ovLevel(L, b0, b1) {
+  let r = 0; for (let b = b0; b < b1; b++) r = Math.max(r, L.rms ? L.rms[b] : Math.max(L.max[b], -L.min[b]));
+  return r;
+}
+/* #830: the level (block size) of the peaks that a row draws. A waveform row takes the coarsest one as before; a strip takes the coarsest whose bin is not
+   wider than one pixel column (`secPerPx` of the source), else the finest with arrays, so a rest of half a second is not lost in a 1.4 s bin. */
+function ovBlock(p, strip, secPerPx) {
+  const ks = [65536, 4096, 256].filter(k => p.levels[k] && (p.levels[k].min || strip && p.levels[k].rms));   // the page keeps the arrays of the coarsest level and the rms of 4096 only (backend.js)
+  return !strip ? ks[0] : ks.find(k => k / p.sr <= secPerPx) || ks[ks.length - 1];
+}
+
 /* #555: the overview of a DAW: one row for each DAW track, every clip at its song position (the min/max envelope of the slice of its source) */
 function drawOverviewSong(ctx, W, H) {
   ctx.fillStyle = "#161920"; ctx.fillRect(0, 0, W, H);
@@ -354,15 +384,17 @@ function drawOverviewSong(ctx, W, H) {
   shown.forEach((name, idx) => {
     const y0 = idx * rowH;
     ctx.fillStyle = "rgba(255,255,255,0.04)"; ctx.fillRect(0, y0, W, rowH - 1);
+    const strip = rowH < OV_STRIP_H, lev = strip ? new Float32Array(W) : null;
     for (const c of HT.clips(name) || []) {
       const p = S.peaks[c.src]; if (!p) continue;
-      const bs = p.levels[65536] ? 65536 : p.levels[4096] ? 4096 : 256, L = p.levels[bs]; if (!L) continue;
-      const scale = ((rowH - 4) / 2) / (S.peakAmp[c.src] || 1);
+      const bs = ovBlock(p, strip, maxD / W / c.k), L = p.levels[bs]; if (!L) continue;
+      const amp = S.peakAmp[c.src] || 1, scale = ((rowH - 4) / 2) / amp;
       ctx.fillStyle = trackColor(name) + "66";
       const px0 = Math.max(0, Math.floor(c.s / maxD * W)), px1 = Math.min(W, Math.ceil((c.s + HT.songLen(c)) / maxD * W));
       for (let px = px0; px < px1; px++) {
         const t0 = Math.max(c.a, c.a + (px / W * maxD - c.s) / c.k), t1 = Math.min(c.b, c.a + ((px + 1) / W * maxD - c.s) / c.k);
         const b0 = Math.max(0, Math.floor(t0 * p.sr / bs)), b1 = Math.min(L.n, Math.max(b0 + 1, Math.ceil(t1 * p.sr / bs)));
+        if (strip) { lev[px] = Math.max(lev[px], ovLevel(L, b0, b1) / amp); continue; }
         let mn = 1, mx = -1;
         for (let b = b0; b < b1; b++) { mn = Math.min(mn, L.min[b]); mx = Math.max(mx, L.max[b]); }
         if (mx < mn) continue;
@@ -370,6 +402,7 @@ function drawOverviewSong(ctx, W, H) {
         ctx.fillRect(px, yy0, 1, Math.max(1, yy1 - yy0));
       }
     }
+    if (strip) ovStrip(ctx, trackColor(name), y0, rowH, lev);
   });
 }
 function drawOverviewTracks(ctx, W, H) {
@@ -378,10 +411,18 @@ function drawOverviewTracks(ctx, W, H) {
   const rowH = H / Math.max(1, S.order.length);
   S.order.forEach((name, idx) => {
     const p = S.peaks[name]; if (!p) return;
-    const L = p.levels[65536] || p.levels[4096] || p.levels[256]; if (!L) return;
+    const strip = rowH < OV_STRIP_H, L = p.levels[ovBlock(p, strip, maxDur() / W)]; if (!L) return;
     const y0 = idx*rowH;
     ctx.fillStyle = "rgba(255,255,255,0.04)"; ctx.fillRect(0, y0, W, rowH-1);
     const amp = S.peakAmp[name] || 1;
+    if (rowH < OV_STRIP_H) {
+      const lev = new Float32Array(W), bpp = maxDur() * p.sr / ovBlock(p, true, maxDur() / W) / W;   // bins per pixel column; the track is as long as it is, not as long as the song
+      for (let px=0; px<W; px++) {
+        const b0 = Math.floor(px*bpp), b1 = Math.min(L.n, Math.max(b0+1, Math.floor((px+1)*bpp)));
+        lev[px] = ovLevel(L, b0, b1) / amp;
+      }
+      ovStrip(ctx, trackColor(name), y0, rowH, lev); return;
+    }
     const scale = ((rowH-4)/2) / amp;
     if (Array.isArray(L.rms)) {
       ctx.fillStyle = trackColor(name);

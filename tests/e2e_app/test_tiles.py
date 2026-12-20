@@ -1,6 +1,6 @@
 """P3-6b: tile worker, no PCM in the UI. In the app the wave lanes are drawn by a worker (static/tiles-worker.js,
 an OffscreenCanvas with the WebGL2 engine of static/lanes-gl.js). The page sends it the tile bytes and the sample
-windows and keeps no PCM, no peak arrays (except the coarsest level for the overview) and no sample data. The
+windows and keeps no PCM, no peak arrays (except the coarsest level and the rms of the 4096 level for the overview) and no sample data. The
 sample windows sit in a small LRU in the worker. The memory and open-to-drawn numbers are scenario `memory` of
 the self-test (G5, the real WebView); these tests check the paths and the fallbacks."""
 import pytest
@@ -11,6 +11,7 @@ SETTLE = "() => new Promise(r => setTimeout(r, 120))"
 HELD = """() => { let n = 0; for (const name of S.order) { const p = S.peaks[name]; if (!p) continue;
     for (const L of Object.values(p.levels)) for (const k of ['min', 'max', 'rms']) if (L[k]) n += L[k].length; }
   return n; }"""
+BINS = "lv => S.order.reduce((a, n) => a + S.peaks[n].levels[lv].n, 0)"
 # P4-67: the state of the window pipeline, for the message of a failed wait
 WINDOWS = """() => { const e = GLQ.eng, c = S.samplesCache;
   return { eng: !!e, off: !!GLQ.off, lost: !!(e && e.lost), why: e && e.why || null, remote: !!(e && e.remote),
@@ -26,9 +27,10 @@ THIRTY = tuple((f"T{i:02d}", "kick" if i % 2 else "snare", 36 if i % 2 else 38) 
 def test_the_page_holds_no_pcm_no_samples_and_no_fine_peaks(app, make_project):
     open_project(app, make_project(tracks=THIRTY, seconds=2.0))
     app.wait_for_function("() => GLQ.eng.textures().peaks === 90")          # 3 levels of 30 tracks, all on the GPU side
-    # the page holds the 3 numbers of the coarsest level (65536 samples per bin) of each track, nothing else
-    held = app.evaluate(HELD)
-    assert 0 < held <= 30 * 3 * 4, held
+    # the page holds the 3 numbers of the coarsest level (65536 samples per bin) of each track and the rms of the 4096 level (#830), nothing else
+    held, coarse, rms = app.evaluate(HELD), app.evaluate(BINS, 65536), app.evaluate(BINS, 4096)
+    assert coarse >= 30 and rms > coarse and held == 3 * coarse + rms, (held, coarse, rms)
+    assert app.evaluate("() => S.order.every(n => S.peaks[n].levels[4096].rms instanceof Float32Array)") is True
     app.evaluate("() => setView(0.45, 0.6)")
     app.wait_for_function("() => GLQ.eng.textures().samples >= 1")
     assert app.evaluate("() => Object.values(S.samplesCache).every(c => !('data' in c))") is True
