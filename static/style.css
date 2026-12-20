@@ -792,7 +792,7 @@ body.host #statusbar .hstLine .hstRetryAll { flex: none; }
 body.host #stSel { display: none; }   /* the Hit field of the info line says it; the track name is in its tooltip */
 body.host #ilFields > .ilf:not(.ilKeep):not(#ilDoubtF) { display: none; }   /* #828: the Doubt field stays in the strip when it fits */
 @media (max-width: 1280px) { #ilFields > .ilf:not(.ilKeep):not(.ilEdit):not(#ilDoubtF):not(#ilMatchF) { display: none; } }   /* #762: in the status bar a narrow standalone window has room for Hit, Time, Sample and Velocity only (Sample is an input: the edit stays) */
-@media (max-width: 640px) { body:not(.host) #ilFields > .ilf:has(> #ilSample) { display: none; } }   /* #828: at the minimum width the counter and the check take the room of the Sample field: Hit, Time and Velocity show whole */
+@media (max-width: 860px) { body:not(.host) #ilFields > .ilf:has(> #ilSample) { display: none; } }   /* #828: in a narrow window the counter and the check take the room of the Sample field: Hit, Time and Velocity show whole */
 /* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
 body.host .hostCount { display: none; }
 /* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */

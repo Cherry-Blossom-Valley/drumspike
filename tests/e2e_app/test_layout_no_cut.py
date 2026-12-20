@@ -1042,6 +1042,19 @@ def test_a_doubtful_hit_selected_standalone(plain):
     assert not any("stReview" in f["path"] or "ilDoubt" in f["path"] for f in res["findings"])
 
 
+NARROW = [(w, 600) for w in (640, 641, 680, 720, 760, 800, 860, 861, 900)]
+
+
+@pytest.mark.parametrize("plain", NARROW, ids=ids(NARROW), indirect=True)
+def test_no_field_of_the_info_line_is_cut_in_a_narrow_standalone_window(plain):
+    """Not only at the minimum width: the Sample field leaves the line before Velocity loses its room."""
+    doubtful_selected(plain)
+    cut = plain.evaluate("""() => { const b = document.getElementById('infoLine').getBoundingClientRect();
+      return [...document.querySelectorAll('#ilFields > .ilf')].filter(e => e.getClientRects().length && e.getBoundingClientRect().right > b.right + 0.5)
+        .map(e => e.querySelector('i').textContent); }""")
+    assert cut == [], cut
+
+
 TIP_JS = "() => document.getElementById('infoLine').title"
 
 
