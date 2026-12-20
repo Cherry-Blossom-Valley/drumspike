@@ -10080,6 +10080,16 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(selection::PUSH_GAP_MS * 3));
     }
 
+    /// The most messages the gate may send in a window that took this long: the first one at once, one for each whole gap of
+    /// the window, and the waiting one after it. The window is the burst plus the wait for the gate: messages still arrive
+    /// while the test waits, so the limit counts them (the verify of #683 found the count of the wait missing on a fast host).
+    /// The rule is "at most one message in `PUSH_GAP_MS`", so the count follows the time of the window, not the speed of the
+    /// host (a fixed count failed on a loaded Intel host, #683). The wait of the test alone (`wait_gate`) keeps the limit at 5
+    /// on every host; a longer window raises it. The gate counts whole milliseconds, so a gap is taken 1 ms shorter here.
+    fn burst_limit(window: std::time::Duration) -> usize {
+        usize::try_from(window.as_millis() / u128::from(selection::PUSH_GAP_MS - 1)).unwrap() + 2
+    }
+
     #[test]
     fn a_selection_of_the_host_reaches_the_page_once_per_change_and_a_region_ref_is_read_only_when_it_is_live() {
         let (doc, _k, _s) = two_track_doc();
@@ -10206,17 +10216,45 @@ mod tests {
             .collect()
     }
 
+    /// The events, polled until `want` holds or a deadline passes. The tail of a burst goes out from a spawned thread (one
+    /// gap of sleep, then take and push); a starved host delays that thread past a single poll, so the test polls until the
+    /// state is seen (the #683 re-proof r3: lib run 1, the region log ended at gen 438 of 500; lib run 16, the ranges log
+    /// ended with only the first message, n=1 of 200). The deadline is scheduler slack, not a tuned limit: the tail is due
+    /// after one gap, the poll retries once per gap. A state that never arrives still fails.
+    fn events_until<F, G>(events: F, want: G) -> Vec<Value>
+    where
+        F: Fn() -> Vec<Value>,
+        G: Fn(&[Value]) -> bool,
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(selection::PUSH_GAP_MS * 40);
+        loop {
+            let evs = events();
+            if want(&evs) || std::time::Instant::now() >= deadline {
+                return evs;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(selection::PUSH_GAP_MS));
+        }
+    }
+
     #[test]
     fn a_burst_of_region_changes_sends_few_rows_and_the_last_state_always_arrives() {
         let (doc, _k, s) = two_track_doc();
         // a host without an edit cycle changes a region 500 times in a tight loop: the rows are built once for each change, the page gets few messages
+        let t0 = std::time::Instant::now();
         for i in 0..500 {
             s.regions.lock().unwrap()[0].rec.start_play = 10.0 + f64::from(i);
             doc.rows_changed();
         }
-        wait_gate();
-        let evs = region_events(&doc);
-        assert!(evs.len() <= 6, "{} messages for 500 changes", evs.len());
+        let evs = events_until(
+            || region_events(&doc),
+            |e| e.last().is_some_and(|l| l["payload"]["gen"].as_u64() == Some(500)),
+        );
+        let limit = burst_limit(t0.elapsed());
+        assert!(
+            evs.len() <= limit,
+            "{} messages for 500 changes, at most {limit} in the time of the burst",
+            evs.len()
+        );
         assert_eq!(
             doc.rows_pushes.load(Ordering::SeqCst),
             500,
@@ -10258,8 +10296,10 @@ mod tests {
             a.join().unwrap();
             b.join().unwrap();
             doc.rows_changed(); // the last change has been reported: the state now
-            wait_gate();
-            let evs = region_events(&doc);
+            let evs = events_until(
+                || region_events(&doc),
+                |e| e.last().is_some_and(|l| l["payload"]["rows"] == doc.rows_now()["rows"]),
+            );
             let last = evs.last().unwrap();
             assert_eq!(
                 last["payload"]["rows"],
@@ -10292,6 +10332,7 @@ mod tests {
     #[test]
     fn a_burst_of_ranges_sends_few_messages_and_the_newest_state_always_comes() {
         let (doc, _k, _s) = two_track_doc();
+        let start = std::time::Instant::now();
         for i in 0..200 {
             doc.selection_set(selection::RawSel {
                 sequences: vec![8],
@@ -10299,9 +10340,16 @@ mod tests {
                 ..selection::RawSel::default()
             });
         }
-        wait_gate();
-        let evs = selection_events(&doc);
-        assert!(evs.len() <= 6, "{} messages for 200 changes", evs.len());
+        let evs = events_until(
+            || selection_events(&doc),
+            |e| e.last().is_some_and(|l| l["payload"]["n"].as_u64() == Some(200)),
+        );
+        let limit = burst_limit(start.elapsed());
+        assert!(
+            evs.len() <= limit,
+            "{} messages for 200 changes, at most {limit} in the time of the burst",
+            evs.len()
+        );
         let last = evs.last().unwrap();
         assert_eq!(
             last["payload"]["n"],
