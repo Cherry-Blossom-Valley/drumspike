@@ -40,6 +40,7 @@ pub mod ara {
     #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code)]
     include!(concat!(env!("OUT_DIR"), "/ara.rs"));
 }
+pub mod aax_codes;
 pub mod cycle;
 pub mod deliver;
 pub mod editor;
@@ -8771,6 +8772,9 @@ unsafe extern "C" fn e_get_factory(id: *const c_char) -> *const c_void {
         }
         if id == EXT_ARA_FACTORY || id == EXT_ARA_FACTORY_DRAFT {
             return &ARA_FACTORY_EXT as *const _ as *const c_void;
+        }
+        if id == aax_codes::FACTORY_INFO_ID {
+            return &aax_codes::FACTORY_INFO as *const _ as *const c_void; // #833
         }
         std::ptr::null()
     })
