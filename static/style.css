@@ -790,8 +790,9 @@ body.host #statusbar .hstLine[data-state="nocip"] { display: none; }
 body.host #statusbar .hstLine .hstRetryAll { flex: none; }
 /* no empty texts in a DAW: "no selection" and "No hit selected" say nothing; the hit info is Hit, Time and Velocity, the rest is its tooltip (HT.infoTip) */
 body.host #stSel { display: none; }   /* the Hit field of the info line says it; the track name is in its tooltip */
-body.host #ilFields > .ilf:not(.ilKeep) { display: none; }
+body.host #ilFields > .ilf:not(.ilKeep):not(#ilDoubtF) { display: none; }   /* #828: the Doubt field stays in the strip when it fits */
 @media (max-width: 1280px) { #ilFields > .ilf:not(.ilKeep):not(.ilEdit):not(#ilDoubtF):not(#ilMatchF) { display: none; } }   /* #762: in the status bar a narrow standalone window has room for Hit, Time, Sample and Velocity only (Sample is an input: the edit stays) */
+@media (max-width: 860px) { body:not(.host) #ilFields > .ilf:has(> #ilSample) { display: none; } }   /* #828: in a narrow window the counter and the check take the room of the Sample field: Hit, Time and Velocity show whole */
 /* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
 body.host .hostCount { display: none; }
 /* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */
@@ -810,8 +811,17 @@ body.host .thead .roleOpen:hover, body.host .thead .roleOpen:focus-visible { col
 #insParams .pVelRow .stepper input[type=number] { width: 56px; }
 
 /* #697 */
-#stReview { flex: none; font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--warn); border-radius: 9px; color: var(--warn); font-variant-numeric: tabular-nums; }
+#stReview { flex: none; font: inherit; font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--warn); border-radius: 9px; background: none; color: var(--warn); font-variant-numeric: tabular-nums; cursor: pointer; }
 #stReview.done { border-color: var(--learn-this); color: var(--learn-this); }
+#stReview:hover, #stReview:focus-visible { background: rgba(255, 255, 255, .08); }
+/* #828: the check confirms the selected doubtful hit (Y); it stands right of the counter, icon only */
+#stReviewOk { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 18px; padding: 0; border: 1px solid var(--warn); border-radius: 9px; background: none; color: var(--warn); cursor: pointer; }
+#stReviewOk svg { display: block; }
+#stReviewOk:hover, #stReviewOk:focus-visible { background: rgba(255, 255, 255, .08); }
+#stReviewOk.hidden { display: none; }
+/* #828: in a DAW the strip shows the reason after Velocity; the field is hidden when the whole text does not fit (HT.doubtFit) */
+#ilFields > #ilDoubtF.ilNoFit { display: none; }
+#ilDoubtF { flex: none; }
 /* #698 */
 #hitBox { position: fixed; z-index: 30; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(255, 224, 102, 0.9); background: rgba(255, 224, 102, 0.1); }
 /* #704: the notes of the status line in a DAW start with no separator; a dot before a note shows only when a visible text precedes it (the live text of #stSel, or the note before) */

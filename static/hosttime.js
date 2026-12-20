@@ -246,6 +246,21 @@ HT.drawInfo = function (src, e) {
   ilSet("ilTime", !HT.on() ? `${fmt(e.t, 6)} s` : song === null ? "not in the song" : `${fmt(song, 6)} s`);
   if (HT.on()) ilSet("ilFile", `${fmt(e.t, 6)} s`);
 };
+/* #828: the reason of a doubtful hit stands after Velocity in the strip, as in the standalone app. A text is shown whole or not at all: when the line
+   is wider than its box with the field, the field gets ilNoFit (display none) and the tooltip of the line keeps the reason (HT.infoTip). */
+HT.doubtFit = function () {
+  const f = document.getElementById("ilDoubtF"), box = document.getElementById("infoLine");
+  if (!f || !box) return;
+  f.classList.remove("ilNoFit");
+  if (f.classList.contains("hidden")) { if (!hostMode() && box.title) box.title = ""; return; }   // #828: a sure hit has no reason to keep in the tooltip
+  const fr = f.getBoundingClientRect(), br = box.getBoundingClientRect(), pad = parseFloat(getComputedStyle(box).paddingRight) || 0;
+  const cut = f.offsetWidth === 0 || fr.right > br.right - pad + 0.5 || document.getElementById("ilFields").scrollWidth > box.clientWidth - pad;
+  if (cut) f.classList.add("ilNoFit");
+  if (!hostMode()) {   // standalone: the line has no tooltip of its own (a DAW strip has, HT.infoTip), so a hidden reason goes there
+    const tip = cut ? `Doubt: ${document.getElementById("ilDoubt").textContent}` : "";
+    if (box.title !== tip) box.title = tip;
+  }
+};
 /* #689: the fields of the info line that the strip does not show (Track, Sample, Origin, Offset, Bar, In file, Learn, Doubt, Match) are its tooltip, one line each. */
 HT.infoTip = function () {
   const box = document.getElementById("infoLine"), f = document.getElementById("ilFields");

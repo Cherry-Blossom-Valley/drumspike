@@ -273,7 +273,7 @@ def test_with_the_host_mode_off_the_host_only_parts_do_not_exist(plain):
         HT.take(%s); syncInspector(true); }""" % json.dumps(rows_payload()))
     for sel in ("#hostIntro", "#hdInsBox", "#hdMenuBtn", "#hdMenu", "#hdSaveBtn", "#hdResetBtn", "#insRowNote"):
         assert plain.locator(sel).count() == 0, sel
-    assert plain.evaluate("() => document.querySelectorAll('#statusbar > button').length") == 0, "no chip in the status bar"
+    assert plain.evaluate("() => document.querySelectorAll('#statusbar > button:not(#stReview):not(#stReviewOk)').length") == 0, "no chip in the status bar"
     shown = plain.inner_text("body")
     assert "Defaults" not in shown and "audio files" not in shown and "of 5" not in shown
     assert plain.evaluate("async () => !!(await B.appSettingsGet()).host_intro_done") is False
