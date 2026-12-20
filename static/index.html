@@ -398,7 +398,7 @@
   <span id="stSel">no selection</span>
   <span id="stSpeed" class="hidden" title="Half-speed playback (Shift+Space): one octave down; Space or Shift+Space stops">half speed</span>
   <span id="stTraining" class="hidden" title="Training Mode: every hit edit is logged with its audio context"></span>
-  <span id="stReview" class="hidden" title="Doubtful hits reviewed / found. Y: confirm and go to the next"></span>   <!-- #697 -->
+  <button id="stReview" type="button" class="hidden" title="Next doubtful hit (D). Shift+click: the previous one (Shift+D)"></button><button id="stReviewOk" type="button" class="hidden" aria-label="Confirm this hit and go to the next" title="Confirm this hit and go to the next (Y)"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.6 2.6L10 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>   <!-- #697, #828: both are buttons; a click does what D, Shift+D and Y do -->
   <div id="infoLine" class="infoLine" role="group" aria-label="Info line">   <!-- #762: in the status bar; empty while no hit is selected -->
   <span id="ilFields" class="ilFields hidden">
     <span class="ilf"><i>Track</i><b id="ilTrack"></b></span>

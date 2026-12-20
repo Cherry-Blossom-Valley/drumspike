@@ -146,8 +146,34 @@ function rqCountSoon() {   // debounced: the counter in the status bar, "3 / 12"
     el.classList.toggle("hidden", !c.total || c.done === c.total);   // #762: shown only while doubtful hits are open
     el.classList.remove("done");
     el.textContent = c.total ? `${c.done} / ${c.total}` : "";
+    el.title = rqCounterTip(c);
+    rqOkShow();
+    if (S.sel) { HT.doubtFit(); if (hostMode()) HT.infoTip(); }   // the counter's width moved the strip's room
   }, 120);
 }
+/* #828: the review with the mouse alone (a DAW may keep D and Y for itself). The counter is a button: a click is D, Shift+click is Shift+D.
+   The check right of it is Y; it shows only while a doubtful hit that no one confirmed is selected. Both call the functions of the keys. */
+function rqCounterTip(c) {
+  const open = c.total - c.done;
+  const counts = c.total ? ` ${c.done} of ${c.total} doubtful ${c.total === 1 ? "hit" : "hits"} reviewed, ${open} still open.` : "";
+  return `Next doubtful hit (D). Shift+click: the previous one (Shift+D).${counts}`;
+}
+function rqOkShow() {   // the check shows for a selected doubtful hit that is not confirmed, and in no other state
+  const b = document.getElementById("stReviewOk"); if (!b) return;
+  const e = S.sid && S.sel && (S.events[S.sel.track] || [])[S.sel.index];
+  const on = !!e && rqState(S.sel.track, e) === "doubt";
+  if (b.classList.contains("hidden") === on) b.classList.toggle("hidden", !on);
+}
+function rqButtonsInit() {
+  const keepFocus = el => {   // a click must not take the key focus from the lanes: D, Y and Space still work after it
+    el.addEventListener("mousedown", ev => ev.preventDefault());
+    el.addEventListener("click", () => { if (document.activeElement === el) el.blur(); });
+  };
+  const cnt = document.getElementById("stReview"), ok = document.getElementById("stReviewOk");
+  if (cnt) { keepFocus(cnt); cnt.addEventListener("click", ev => { reviewStep(ev.shiftKey ? -1 : 1); }); }
+  if (ok) { keepFocus(ok); ok.addEventListener("click", () => { reviewOk(); }); }
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", rqButtonsInit); else rqButtonsInit();
 async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the next doubtful hit is selected (without a doubtful selection: the first)
   if (!S.sid) return;
   let q;

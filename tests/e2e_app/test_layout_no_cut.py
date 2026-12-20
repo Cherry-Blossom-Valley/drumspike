@@ -1008,3 +1008,47 @@ def test_canvas_colours_read_the_tokens():
     print(f"canvas colours: {reads} literals are token-read fallbacks (the replaced literals)")
     assert reads > 0, "no canvas colour is a token-read fallback: the ticket replaced 0 literals"
     assert bad == [], "colour literals equal to a token value, not a token read:\n" + "\n".join(bad)
+
+
+# ---------------------------------------------------------------------------------------- #828: a doubtful hit is selected
+
+REVIEW_SIZES = [(640, 600), (1000, 600), (1280, 600), (1600, 600)]
+REVIEW_WHY = ["very soft hit, a ghost note", "quiet hit that sounds like a louder one"]
+
+
+def doubtful_selected(page):
+    """The second hit of Kick In is selected and rated doubtful (the longest reasons), so the counter, the check and the reason show."""
+    page.evaluate("""why => { const n = 'Kick In', e = S.events[n][1]; S.selTrack = n; S.sel = { track: n, index: 1 }; RQ.timer = -1;
+      RQ.at.set(e, { key: rqKey(e), r: { c: 0.25, doubt: true, why } });
+      const c = document.getElementById('stReview'); c.classList.remove('hidden', 'done'); c.textContent = '3 / 128';
+      updateStatus(); }""", REVIEW_WHY)
+    page.wait_for_function("() => !document.getElementById('stReviewOk').classList.contains('hidden')")
+    settle(page)
+
+
+@pytest.mark.parametrize("plain", REVIEW_SIZES, ids=ids(REVIEW_SIZES), indirect=True)
+def test_a_doubtful_hit_selected_standalone(plain):
+    doubtful_selected(plain)
+    assert plain.locator("#stReview").is_visible() and plain.locator("#stReviewOk").is_visible()
+    if plain.wh[0] > 640:
+        check(plain, "standalone-doubtful", plain.wh)
+        return
+    # 640 px is the minimum window width. Its old limits are not this ticket's: the top bar wraps and the info line cuts a field of the hit
+    # (Sample, Velocity) with any selected hit. Every other finding, and any finding on the review controls or the Doubt field, fails.
+    res = audit(plain)
+    old = [f for f in res["findings"] if f["path"] == "header#topbar" or "ilSample" in f["path"] or "ilVel" in f["path"] or "ilKeep" in f["path"]]
+    new = [f for f in res["findings"] if f not in old]
+    assert new == [], f"640 px:\n{describe({**res, 'findings': new})}"
+    assert not any("stReview" in f["path"] or "ilDoubt" in f["path"] for f in res["findings"])
+
+
+@pytest.mark.parametrize("host", REVIEW_SIZES, ids=ids(REVIEW_SIZES), indirect=True)
+def test_host_a_doubtful_hit_selected(host):
+    doubtful_selected(host)
+    assert host.locator("#stReview").is_visible() and host.locator("#stReviewOk").is_visible()
+    check(host, "host-doubtful", host.wh)
+    shown = host.evaluate("() => document.getElementById('ilDoubtF').getClientRects().length > 0")
+    tip = host.evaluate("() => document.getElementById('infoLine').title")
+    assert all(w in tip for w in REVIEW_WHY), tip              # shown or not, the tooltip keeps the whole reason
+    if host.wh[0] >= 1280:
+        assert shown, "1280 px and more: the strip has room for the reason after Velocity"

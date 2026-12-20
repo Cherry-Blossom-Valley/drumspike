@@ -690,6 +690,7 @@ function setupGlobal() {
     } else $("#lanesScroll").scrollBy({ top: dY });
   }, {passive:false});
 
+  window.addEventListener("resize", () => { if (S.sel) drawInfo(); });   // #828: the Doubt field of the info line is shown whole or not at all (HT.doubtFit)
   window.addEventListener("keydown", ev => {
     if (DSShell.menuOwnsKey(ev)) return;   // P3-4b: the native menu runs this key (app only), so it runs once
     // a field keeps its keys (P3-13a: a check box does not, so J still works after a click on the snap box).

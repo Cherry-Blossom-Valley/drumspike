@@ -56,6 +56,7 @@ function hitNo(track, index) {
 }
 function updateStatus() {   // P3-14b: the status bar is short; the info line has the details
   rqCountSoon();   // #697: the review counter follows the hits
+  rqOkShow();   // #828: the check of a selected doubtful hit follows the selection at once
   const e = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const cut = e ? (hgIsCut(e) || (lnLearn(S.sel.track) && lnGreyHit(S.sel.track, e))) : false;   // #175: a deactivated hit says so
   $("#stSel").classList.remove("live");   // #688: the selection text is the info line's; #stSel shows only the live text of a drag (class live)
@@ -168,7 +169,8 @@ function drawInfo() {
   const lm = lyLayer(S.sel.track) ? lyMatchOf(S.sel.track, e.t) : null, mf = $("#ilMatchF");   // P4-7b: the layer match of the hit
   ilSet("ilMatch", lm ? `${lm.match === null ? "-" : lm.match.toFixed(2)}${lm.uncertain ? " uncertain" : ""}${lm.sign !== null && LY.align[S.sel.track] && lm.sign !== (LY.align[S.sel.track].polarity === "inverted" ? -1 : 1) ? " flip" : ""}` : "");
   if (mf.classList.contains("hidden") === !!lm) mf.classList.toggle("hidden", !lm);
-  if (hostMode()) HT.infoTip();   // #689: in a DAW the strip shows Hit, Time and Velocity; the other fields are the tooltip
+  HT.doubtFit();   // #828: standalone too: with the counter and the check the status bar can lack room for the whole reason
+  if (hostMode()) HT.infoTip();   // #689: in a DAW the strip shows Hit, Time and Velocity; the other fields are the tooltip   // #828: and the reason of a doubtful hit when the whole text fits
 }
 function setInfoLine(on) {   // View > Show Info Line
   SETTINGS().ui.infoLine = !!on; saveSettings();

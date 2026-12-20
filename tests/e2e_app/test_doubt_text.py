@@ -69,7 +69,7 @@ def test_in_a_daw_the_tooltip_of_the_info_line_has_the_plain_reason_and_the_conf
     tip = strip.evaluate("() => document.getElementById('infoLine').title")
     assert "Doubt: 18 dB softer than usual; very soft hit, a ghost note (confidence 0.25)" in tip, tip
     shown = strip.evaluate("() => [...document.querySelectorAll('#ilFields > .ilf')].filter(e => e.getBoundingClientRect().width > 0).map(e => e.querySelector('i').textContent)")
-    assert shown == ["Hit", "Time", "Velocity"], shown       # the strip stays calm: the reason is the tooltip
+    assert shown == ["Hit", "Time", "Velocity", "Doubt"], shown       # #828: the reason stands after Velocity when the whole text fits (test_review_mouse.py: else it is the tooltip only)
     out = shot_dir("info-line-host-900x180.png")
     out.parent.mkdir(parents=True, exist_ok=True)
     strip.screenshot(path=str(out))
