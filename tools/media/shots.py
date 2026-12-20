@@ -203,7 +203,7 @@ def inspect_track(page, name, sections):
             title, msg = page.evaluate("() => [document.querySelector('#confirmTitle').textContent, "
                                        "document.querySelector('#confirmMsg').textContent]")
             raise RuntimeError(f"a dialog is open before the click on {name}: {title!r}: {msg!r}")
-        page.locator(f'.track[data-name="{name}"] .thead .tnote').click()
+        page.locator(f'.track[data-name="{name}"] .thead .tname').click()   # #688: the note is hidden in the standalone page; the name selects the track
     page.wait_for_function("n => S.selTrack === n && document.querySelector('#insName').value === n", arg=name)
     page.evaluate("s => { for (const k of INS_SEC_ORDER) INSSEC.open[k] = s.includes(k); insSecApply(); }", list(sections))
 

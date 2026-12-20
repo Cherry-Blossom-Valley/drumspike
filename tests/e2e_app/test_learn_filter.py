@@ -119,7 +119,7 @@ def test_the_first_shift_k_turns_the_filter_on_and_the_marked_hit_goes_grey(lrf)
     mark_hit(app, 1.0, "Shift+K")
     learn = learn_of(app, sid)
     assert learn["on"] is True and learn["auto"] is True
-    assert "Learn filter on" in app.locator("#stMsg").inner_text()
+    assert "Learn filter on" in (app.locator("#stMsg").get_attribute("title") or "")   # #823: in the tooltip when the line has "Learn takes N out"
     grey = grey_times(app)
     assert near(grey, 1.0), grey                                  # the marked hit is grey
     assert not any(near(grey, t, 0.005) for t in REAL), grey      # no real hit goes (one Forget This: near copies only)
@@ -361,16 +361,19 @@ def test_an_edit_is_refused_while_a_learn_change_is_on_its_way(lrf):
 def test_the_hints_for_not_this_alone_and_k_with_the_filter_off(lrf):
     app, sid = lrf
     mark_hit(app, 0.5, "K")
-    assert "Learn filter off: Shift+K on an unwanted hit or tick Filter to use it" in app.locator("#stMsg").inner_text()
+    line = app.locator("#stMsg")
+    # #823: the line says the result and one next step; the explanation is the tooltip
+    assert "Tick Filter to use it" in line.inner_text() and "Shift+K" not in line.inner_text()
+    assert "Learn filter off: Shift+K on an unwanted hit or tick Filter to use it" in line.get_attribute("title")
     hint = app.locator("#insParams .lnHintMsg")
     assert hint.is_hidden()
     undo(app)
     mark_hit(app, 1.0, "Shift+K")
     want = "Forget This alone takes only this hit and near copies: add a Learn This example (K) so similar hits go too."
-    assert want in app.locator("#stMsg").inner_text()
+    assert want in line.get_attribute("title") and want not in line.inner_text()
     assert hint.is_visible() and hint.inner_text() == want
     mark_hit(app, 0.5, "K")                                       # planted fault: with a This example the hint goes
-    assert hint.is_hidden() and want not in app.locator("#stMsg").inner_text()
+    assert hint.is_hidden() and want not in line.get_attribute("title")
 
 
 def test_a_not_example_still_in_the_output_is_tinted_not_grey_and_the_menu_follows(lrf):
@@ -415,5 +418,7 @@ def test_the_histogram_is_drawn_when_the_learn_section_opens(lrf):
     assert ink > 0
     info = app.locator("#insParams .lnHistInfo").inner_text()
     counts = info.split(" · ")[:2]
-    msg = app.locator("#stMsg").inner_text()
+    msg = app.locator("#stMsg").get_attribute("title")   # #823: the counts of the Learn row are in the tooltip of the line
     assert ", ".join(counts) in msg, (info, msg)
+    n_out = counts[1].removeprefix("Learn takes ").removesuffix(" out")
+    assert f"{n_out} hit{'' if n_out == '1' else 's'} out" in app.locator("#stMsg").inner_text(), "the line keeps what the step took out"   # #823: the short form

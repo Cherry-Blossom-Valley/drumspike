@@ -28,8 +28,8 @@
         {"do": "wait",
          "cond": "() => (S.events['s_top']||[]).some(e => e.filtered && Math.abs(e.t - 7.0312) <= 0.025)",
          "timeout": 15, "err": "the ghost greyed"},
-        {"do": "wait", "cond": "() => /Forget This on [3-9] hits/.test((document.querySelector('#stMsg')||{textContent:''}).textContent)",
-         "timeout": 10, "err": "the status line says Forget This on 3 or more hits"},
+        {"do": "wait", "cond": "() => /Forget This, [3-9] hits out/.test((document.querySelector('#stMsg')||{textContent:''}).textContent)",
+         "timeout": 10, "err": "the status line says Forget This, 3 or more hits out"},
         {"do": "hold", "s": 1.5}
       ]
     },
@@ -40,7 +40,7 @@
         {"do": "zoom_to", "track": "s_top", "t": 8.4, "span": 3},
         {"do": "wait", "cond": "() => (S.events['s_top']||[]).filter(e => e.filtered && Math.abs(e.t - 7.0312) <= 2.5).length >= 3",
          "timeout": 15, "err": "the marked hits and their near copies grey in the view (3 or more)"},
-        {"do": "wait", "cond": "() => (document.querySelector('#stMsg')||{textContent:''}).textContent.includes('Learn takes')",
+        {"do": "wait", "cond": "() => (document.querySelector('#stMsg')||{textContent:''}).textContent.includes(' out')",
          "timeout": 10, "err": "the status line counts the grey hits"},
         {"do": "lane_click", "track": "s_top", "lane": "spike", "t": 8.5938},
         {"do": "hold", "s": 1.5},

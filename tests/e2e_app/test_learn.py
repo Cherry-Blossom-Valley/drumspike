@@ -110,6 +110,11 @@ def msg(page):
     return page.locator("#stMsg").inner_text()
 
 
+def tip(page):
+    """#823: the whole text of the status line (the line is short, the explanation is its tooltip)."""
+    return page.locator("#stMsg").get_attribute("title") or ""
+
+
 def hit_x(page, name, i):
     return px(page, js(page, "([n, i]) => S.events[n][i].t", [name, i]))
 
@@ -204,7 +209,7 @@ def test_k_on_a_tight_range_gives_one_example_and_draws_the_mark(lrn):
     assert m["id"] == "m1" and m["kind"] == "this" and m["at"] == [pytest.approx(1.0, abs=1e-4)]
     assert m["t0"] == pytest.approx(0.95, abs=0.03) and m["t1"] == pytest.approx(1.05, abs=0.03)
     assert state(page)["sel"] is None, "K clears the selection"
-    assert "learned 1 hit" in msg(page) and "(1 learn, 0 forget)" in msg(page)
+    assert "1 hit learned" in msg(page) and "1 learn, 0 forget" in tip(page)
     # the bar (top 3 px of the spike lane, green) and the dot on the hit; the filter is off after K alone, so the
     # marks are drawn at 40 % (concept 2.4) until it is on
     bx = js(page, "() => DSLearn.barX('Kick In', 'm1')")
@@ -233,7 +238,7 @@ def test_a_wide_range_over_three_hits_gives_three_examples(lrn):
     assert len(m["at"]) == 3 and [round(a, 3) for a in m["at"]] == [1.0, 1.5, 2.0]
     st = state(page)
     assert js(page, "() => DSLearn.times('Kick In')")["this"] == pytest.approx([1.0, 1.5, 2.0], abs=1e-4)
-    assert "learned 3 hits" in msg(page)
+    assert "3 hits learned" in msg(page)
 
 
 def test_a_range_with_no_hit_takes_the_strongest_rise_and_a_range_with_nothing_makes_no_mark(lrn):
@@ -243,14 +248,14 @@ def test_a_range_with_no_hit_takes_the_strongest_rise_and_a_range_with_nothing_m
     mark(page)
     m = learn_of(page, sid)["marks"][0]
     assert len(m["at"]) == 1 and 3.49 < m["at"][0] < 3.56, m
-    assert "Added 1 hit" in msg(page)   # P4-38b: the rise range is no hit yet: K adds it
+    assert "1 hit added and learned" in msg(page) and "Added at " in tip(page)   # P4-38b: the rise range is no hit yet: K adds it
     # P4-38b: a stretch of silence is no longer refused for K: the hit at the range centre (#81) is
     # added (learned) and the example stored; Shift+K keeps today's no-mark answer
     select(page, "Kick In", 4.4, 4.9)
     mark(page)
     marks = learn_of(page, sid)["marks"]
     assert len(marks) == 2
-    assert "Added 1 hit" in msg(page)
+    assert "1 hit added" in msg(page)
     evs = invoke(page, "events_get", sid=sid, name="Kick In")["events"]
     added = [e for e in evs if e.get("learned")]
     assert len(added) == 2 and 3.49 <= added[0]["t"] <= 3.56 and 4.64 <= added[1]["t"] <= 4.66  # the rise range adds too
@@ -304,7 +309,7 @@ def test_the_last_kind_wins_and_one_undo_step_restores_the_first(lrn):
     learn = learn_of(page, sid)
     kinds = {m["id"]: (m["kind"], [round(a, 3) for a in m["at"]]) for m in learn["marks"]}
     assert kinds == {"m1": ("this", [1.0]), "m2": ("not", [1.5])}, kinds
-    assert "1 changed kind" in msg(page)
+    assert "1 changed kind" in tip(page) and "changed kind" not in msg(page)
     page.keyboard.press("Z")
     settled(page)
     assert learn_of(page, sid) == first
@@ -381,7 +386,7 @@ def test_a_follower_marks_its_source_track(lrn):
     assert learn_of(page, sid, "Kick Sub") is None
     m = learn_of(page, sid, "Kick In")["marks"][0]
     assert len(m["at"]) == 2
-    assert "Learned on Kick In (Kick Sub follows it)" in msg(page)
+    assert msg(page).startswith("Kick In: 2 hits learned") and "Kick Sub follows Kick In" in tip(page)   # #823: the track once in the line
     ins = inspect_track(page, "Kick Sub")
     expect(ins.locator(".lnCount")).to_contain_text("on Kick In: ✓ 2")
     # undo goes to the source too
@@ -670,7 +675,7 @@ def test_k_on_a_detected_hit_adds_no_second_hit(lrn):
     assert len(page_times(page)) == n
     m = learn_of(page, sid)
     assert len(m["marks"]) == 1 and m["marks"][0]["at"] == [1.5] and m["on"] is False   # K on a detected hit: no filter switch
-    assert "added" not in msg(page) and "learned 1 hit" in msg(page)
+    assert "added" not in msg(page) and "1 hit learned" in msg(page)
 
 
 def test_the_page_shows_the_hit_a_k_added_and_one_undo_removes_it_and_the_example(lrn):
@@ -697,14 +702,15 @@ def test_a_k_add_keeps_the_filter_off_and_the_status_says_what_the_add_rule_does
     js(page, "() => { LN.sel = { track: 'Kick In', t0: 4.4, t1: 4.45 }; S.sel = null; learnMark('this'); }")
     settled(page)
     assert learn_of(page, sid)["on"] is False              # planted fault: the old switch turns it on
-    text = msg(page)
-    assert text.startswith("Kick In: Added 1 hit at ") and "and learned it" in text, text
-    assert "Learn filter on" not in text and "Learn filter off" not in text, text
-    assert "Learn adds " in text and "(Add 0.85)" in text and "drag the Add line" not in text, text
+    text, more = msg(page), tip(page)
+    assert text.startswith("Kick In: 1 hit added and learned"), text
+    assert "Learn filter on" not in more and "Learn filter off" not in more, more
+    assert "Learn adds " in more and "(Add 0.85)" in more and "drag the Add line" not in more, more
+    assert "Added at " in more and "Learn adds" not in text, text   # #823: what the Add rule does is the tooltip
     # a second K-add keeps it off and says the same
     js(page, "() => { LN.sel = { track: 'Kick In', t0: 4.7, t1: 4.75 }; S.sel = null; learnMark('this'); }")
     settled(page)
-    assert learn_of(page, sid)["on"] is False and "Learn adds " in msg(page), msg(page)
+    assert learn_of(page, sid)["on"] is False and "Learn adds " in tip(page), tip(page)
     assert len(page_times(page)) == len(doc_hits(page, sid))
 
 
@@ -716,5 +722,5 @@ def test_a_k_on_a_detected_hit_then_a_k_add_keep_the_filter_off(lrn):
     js(page, "() => { LN.sel = { track: 'Kick In', t0: 4.4, t1: 4.45 }; S.sel = null; learnMark('this'); }")
     settled(page)
     assert learn_of(page, sid)["on"] is False              # planted fault: the old switch turns it on
-    text = msg(page)
+    text = tip(page)
     assert "Learn filter on" not in text and "Learn adds " in text, text

@@ -22,8 +22,8 @@ track (chapter 12) has no marks of its own: a mark on it goes to its source trac
    for **Hits > Forget This**. A range takes its hits. Where the detection has no hit, the
    strongest candidate of the range is taken, and if there is none, the strongest rise of
    6 dB or more: a ghost note that sits under the Sensitivity threshold is found too. The
-   status line says what the step did, for example `Learn This on 3 hits (2 learn, 1
-   forget)`.
+   status line says what the step did in one short line, for example `Drums: Forget This,
+   5 hits out`. The tooltip of the line has the details: the number of marked hits, the counts and the hints.
 2. The first Forget This turns the Learn filter on: **Hits > Learn Filter** in the menu is
    a check item, and from then on the track filters on every analysis. A hit the filter
    takes out goes grey at once, like a bleed hit: it stays in the lane, `Tab` skips it, and

@@ -40,13 +40,14 @@ def test_shift_k_status_says_what_the_current_match_takes(lrf):
     mark_hit(page, 0.9, "Shift+K")                                    # a bleed-like hit, alone: the "Forget This alone" hint, no Match hint
     idle(page)
     msg = page.locator("#stMsg").inner_text()
-    assert "Forget This alone" in msg and "current Match" not in msg, msg
+    tip = page.locator("#stMsg").get_attribute("title") or ""   # #823: the explanations are in the tooltip
+    assert "Forget This alone" in tip and "current Match" not in tip and "Forget This alone" not in msg, (msg, tip)
     mark_hit(page, 0.5, "K")                                          # a Learn This example: the Match hint takes over
     mark_hit(page, 1.0, "Shift+K")
     idle(page)
-    msg = page.locator("#stMsg").inner_text()
-    m = re.search(r"The current Match takes (\d+) similar hits? out", msg)
-    assert m and "Forget This alone" not in msg and ".." not in msg, msg   # planted fault: no hint -> fail
+    tip = page.locator("#stMsg").get_attribute("title") or ""
+    m = re.search(r"The current Match takes (\d+) similar hits? out", tip)
+    assert m and "Forget This alone" not in tip and ".." not in tip, tip   # planted fault: no hint -> fail
     assert int(m.group(1)) >= 1
 
 
