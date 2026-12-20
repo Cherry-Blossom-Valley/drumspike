@@ -219,9 +219,34 @@ impl SourceSnapshot {
     fn same_regions(&self, other: &SourceSnapshot) -> bool {
         let strict = switch("DS_ARA_TOUCH_FAULT").as_deref() == Some("playback-time");
         self.regions.len() == other.regions.len()
-            && self.regions.iter().zip(&other.regions).all(|(a, b)| {
-                a.start_mod == b.start_mod && a.dur_mod == b.dur_mod && (!strict || a.start_play == b.start_play)
-            })
+            && self
+                .regions
+                .iter()
+                .zip(&other.regions)
+                .all(|(a, b)| self.cut_samples(a) == other.cut_samples(b) && (!strict || a.start_play == b.start_play))
+    }
+
+    /// #837: the modification range of a region cut to the length of the source (`sample_count / sample_rate`).
+    /// A range that ends after the end of the file holds no more audio than the file: a tempo change of the host
+    /// that lengthens the clip is no change of the audio. Returns `(start, duration)` in seconds.
+    #[must_use]
+    pub fn cut_range(&self, r: &RegionRec) -> (f64, f64) {
+        if !(self.sample_rate > 0.0) || self.sample_count <= 0 || !r.start_mod.is_finite() || !r.dur_mod.is_finite() {
+            return (r.start_mod, r.dur_mod);
+        }
+        let len = self.sample_count as f64 / self.sample_rate;
+        let start = r.start_mod.clamp(0.0, len);
+        let end = (r.start_mod + r.dur_mod).clamp(start, len);
+        (start, end - start)
+    }
+
+    /// The cut range of a region in whole samples `(start, end)`: what [`SourceSnapshot::same_regions`] compares.
+    fn cut_samples(&self, r: &RegionRec) -> (i64, i64) {
+        let (s, d) = self.cut_range(r);
+        (
+            (s * self.sample_rate).round() as i64,
+            ((s + d) * self.sample_rate).round() as i64,
+        )
     }
 
     /// Why the audio of the source cannot be analysed now, or `None` when it can.
@@ -2828,12 +2853,15 @@ fn track_layout(s: &SourceSnapshot, dir: &Path) -> Track {
         Some(
             s.regions
                 .iter()
-                .map(|r| Segment {
-                    start: r.start_mod,
-                    offset: r.start_mod,
-                    length: r.dur_mod,
-                    source: Some(Some(wav_source(&s.wav, dir))),
-                    extra: Default::default(),
+                .map(|r| {
+                    let (start, length) = s.cut_range(r);
+                    Segment {
+                        start,
+                        offset: start,
+                        length,
+                        source: Some(Some(wav_source(&s.wav, dir))),
+                        extra: Default::default(),
+                    }
                 })
                 .collect(),
         )
@@ -5055,6 +5083,38 @@ pub(crate) mod tests {
         assert!(a.same_as(&b), "only the playback time moved");
         b.regions[0].dur_mod = 2.0;
         assert!(!a.same_as(&b), "the modification range changed");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #837: a tempo change that lengthens a clip past the end of the file changes no audio: no round, and the
+    /// segment stays cut to the file. A range that grows inside the audio is a change.
+    #[test]
+    fn a_range_that_grows_past_the_end_of_the_source_is_no_change() {
+        let cache = scratch("pastend");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let mut kick = snapshot_of(&cache, &id, 0, "kick.wav"); // 2.5 s of audio
+        kick.regions = vec![RegionRec {
+            start_mod: 0.0,
+            dur_mod: 2.5,
+            start_play: 0.0,
+        }];
+        assert!(doc.analyse(std::slice::from_ref(&kick), false).unwrap().ran);
+        let mut longer = kick.clone();
+        longer.regions[0].dur_mod = 3.3; // the tempo change: longer than the file
+        longer.regions[0].start_play = 4.0; // and the clip moved
+        assert!(kick.same_as(&longer));
+        assert!(longer.same_as(&kick), "undo is no change either");
+        let r = doc.analyse(std::slice::from_ref(&longer), false).unwrap();
+        assert!(!r.ran, "no new round");
+        let mut inside = kick.clone();
+        inside.regions[0].dur_mod = 2.0;
+        assert!(!kick.same_as(&inside), "a real trim is a change");
+        assert_eq!(kick.cut_range(&longer.regions[0]), (0.0, 2.5));
+        let text = std::fs::read_to_string(document_path(&doc.project_dir())).unwrap();
+        let on_disk: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(on_disk["tracks"]["kick"]["segments"][0]["length"], 2.5);
+        doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
 
