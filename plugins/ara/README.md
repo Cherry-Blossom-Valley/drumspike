@@ -693,6 +693,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_ERRORS_FAULT` | fault | swallow | the error of a single track is not read |
 | `DS_ARA_RETRY_FAULT` | fault | duplicate | a retried source makes a second track |
 | `DS_ARA_DELETES_FAULT` | fault | no-job-list, no-hash | no-job-list (#692): the detected list ignores a job of the page, so a delete of a hit that only the page's analysis has is no delete for the next round; no-hash: a new generation of the audio and a Retry end the deletes of a source also when the samples are the same |
+| `DS_ARA_CUT_FAULT` | fault | segments | the analysis uses only the clip ranges of the audio (the cut segments of #837), so a trim changes the hits inside the other clips |
 | `DS_ARA_TOUCH_FAULT` | fault | ignore, playback-time | a change of the regions or the properties of a source is not seen, or a move in playback time alone starts a round |
 | `DS_ARA_GUARD_FAULT` | fault | off | the reader thread and the worker thread run without the panic guard |
 | `DS_ARA_UNLOAD_FAULT` | fault | skip | the unload of the library does not stop the worker |
