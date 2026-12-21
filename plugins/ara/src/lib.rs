@@ -10289,10 +10289,14 @@ mod tests {
             s.regions.lock().unwrap()[0].rec.start_play = 10.0 + f64::from(i);
             doc.rows_changed();
         }
-        // the gate sends at most one message per push gap: the bound follows the time the loop took (a busy machine
-        // makes the loop slower, so more gaps pass), plus the first and the last message
-        let windows = started.elapsed().as_millis() / u128::from(selection::PUSH_GAP_MS) + 2;
         wait_gate();
+        // the gate sends at most one message per push gap: the bound follows the time from the first change to the end of
+        // the wait (a busy machine makes the loop slower, so more gaps pass): one for each gap that began, the first and the last
+        let windows = started
+            .elapsed()
+            .as_millis()
+            .div_ceil(u128::from(selection::PUSH_GAP_MS))
+            + 2;
         let evs = region_events(&doc);
         assert!(
             evs.len() as u128 <= windows.min(50),
