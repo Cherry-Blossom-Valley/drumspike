@@ -10284,13 +10284,21 @@ mod tests {
     fn a_burst_of_region_changes_sends_few_rows_and_the_last_state_always_arrives() {
         let (doc, _k, s) = two_track_doc();
         // a host without an edit cycle changes a region 500 times in a tight loop: the rows are built once for each change, the page gets few messages
+        let started = std::time::Instant::now();
         for i in 0..500 {
             s.regions.lock().unwrap()[0].rec.start_play = 10.0 + f64::from(i);
             doc.rows_changed();
         }
+        // the gate sends at most one message per push gap: the bound follows the time the loop took (a busy machine
+        // makes the loop slower, so more gaps pass), plus the first and the last message
+        let windows = started.elapsed().as_millis() / u128::from(selection::PUSH_GAP_MS) + 2;
         wait_gate();
         let evs = region_events(&doc);
-        assert!(evs.len() <= 6, "{} messages for 500 changes", evs.len());
+        assert!(
+            evs.len() as u128 <= windows.min(50),
+            "{} messages for 500 changes in {windows} push windows",
+            evs.len()
+        );
         assert_eq!(
             doc.rows_pushes.load(Ordering::SeqCst),
             500,
