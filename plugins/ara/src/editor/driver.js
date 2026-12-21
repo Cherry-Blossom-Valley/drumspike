@@ -567,12 +567,15 @@
     answer.rows.forEach(function (r) {
       var home = r.srcs[0], cv = document.querySelector('.track[data-name="' + CSS.escape(home) + '"] canvas.spike'), cx = cv.getContext("2d"), hits = [], outside = [];
       function drawn(song) { var x = Math.round(tToX(song, W)) + 0.5, d = cx.getImageData(Math.floor(x * dpr), Math.floor(cv.height / 2), 1, 1).data; return d[3] > 100; }
-      var seen = {};
+      var seen = {}, edges = [];
+      r.clips.forEach(function (c) { edges.push(c.s, c.s + (c.b - c.a) * c.k); });
+      // #845: the whole source is analysed, so hits lie outside the clips; a clip border line (drawn in the lane) is no hit line
+      function edge(song) { var x = tToX(song, W); return edges.some(function (s) { return Math.abs(tToX(s, W) - x) < 2; }); }
       r.clips.forEach(function (c) {
         (S.events[c.src] || []).forEach(function (e) {
           var song = c.s + (e.t - c.a) * c.k;   // the formula of the export, written here and not taken from the page
           if (e.t >= c.a && e.t < c.b) hits.push({ src: c.src, t: e.t, song: song, drawn: drawn(song) });
-          else outside.push({ src: c.src, t: e.t, song: song, drawn: drawn(song) });
+          else outside.push({ src: c.src, t: e.t, song: song, drawn: drawn(song), edge: edge(song) });
         });
       });
       rows[r.id] = { home: home, hits: hits, outside: outside };

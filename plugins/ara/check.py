@@ -8212,7 +8212,7 @@ def song_parts(run: dict) -> dict:
     out0 = (ra.get(row_a) or {}).get("outside", [])
     by_src = lambda hits, k: [h for h in hits if h["src"] == k]
     miss = [(h["src"][-12:], round(h["song"], 3)) for h in h0 + h1 if not h["drawn"]]
-    stray = [(h["src"][-12:], round(h["song"], 3)) for h in out0 + (ra.get(row_b) or {}).get("outside", []) if h["drawn"]]
+    stray = [(h["src"][-12:], round(h["song"], 3)) for h in out0 + (ra.get(row_b) or {}).get("outside", []) if h["drawn"] and not h.get("edge")]
     second = by_src(h0, keys[1])
     parts["editor-song-draw"] = (
         bool(h0) and bool(second) and bool(h1) and not miss and not stray and pa.get("shown") == [keys[0], keys[2]] and pa.get("headers") == ["Kick", "Snare"]

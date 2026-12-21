@@ -406,6 +406,7 @@ function insSource() {   // the state now; the file after one round trip (the pu
   st.textContent = t.offline ? `offline (${t.status})` : (t.source_mode || "copied");
   st.classList.toggle("offline", !!t.offline); $("#insRelink").classList.toggle("hidden", !t.offline); insSumRefresh();
   f.textContent = "…"; f.title = "";
+  if (hostMode()) { f.textContent = ""; return; }   // #845: the host owns the files (the row is hidden): no cache path in the page, not even in a tooltip
   B.projectGet(S.sid).then(p => {
     if (INS.name !== name) return;
     const src = p && p.tracks && p.tracks[name] ? p.tracks[name].source : null, path = src ? (src.path || src.relative || "") : "";
