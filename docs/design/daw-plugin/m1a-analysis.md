@@ -20,12 +20,12 @@ One chain: host -> CLAP -> ARA document controller in Rust -> the app service ->
 - **Where the project lives.** One Drum Spike project per document controller, at
   `<cache>/session/`: one track per audio source, named `safe_name` from the source name,
   with the role guessed from the name (the app's own `tracks_scan` rule) and the source
-  record of the cached WAV. The host's playback regions of a source are the segments of
-  the track (P1: `start` at the region's `startInModificationTime`, `offset` the same,
-  `length` the `durationInModificationTime`): ARA content is per audio source in the
-  source's own time, so the track's timeline is the source's timeline on the covered
-  slices; a hit of the source at `t` seconds exists only inside a region and sits at the
-  sample `t * rate`. A source with no regions is a plain track. The analysis is the app
+  record of the cached WAV. Since #845 the track is always the whole file, as in Melodyne:
+  the source is analysed once, and a playback region only selects the hits it shows and
+  plays (the rows, the notes to the host and the export keep a hit at `t` seconds only
+  inside a region, at the sample `t * rate`). A trim or a second region changes no hit.
+  Before #845 the regions were the segments of the track, so a shorter clip changed the
+  track threshold; the fault run `DS_ARA_CUT_FAULT=segments` brings that back for the check. The analysis is the app
   service itself: `drumspike_app::headless::analyze_projects`, the same call
   `service_tool analyze` makes, so the event lists are the service's own, byte for byte.
 - **What the archive holds.** One JSON blob with a version field (`version: 1`), the
@@ -142,6 +142,9 @@ review fixes (a docs-only commit on top). The rows `archive-paths-fault`,
 `archive-restore-pathname-names`, `compare-archive-restore-pathname`,
 `archive-restore-pathname-notes` and `notes-archive-restore-pathname` come from a later
 run of the stages on the change that adds them (#525 round 2), not from that head.
+
+Since #845 `regions-trim` is `regions-whole` (the hits after a region stay in the analysis), and
+the update and destroy records come from the clip ranges of the job row, not from segments.
 
 | Gate line | Result | Evidence |
 | --- | --- | --- |
