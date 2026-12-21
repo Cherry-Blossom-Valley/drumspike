@@ -4166,8 +4166,8 @@ impl Session {
         for f in old_files {
             let _ = std::fs::remove_file(f);
         }
-        if result.analysed.is_empty() && usable.is_empty() {
-            // a removal that left nothing to analyse
+        if result.analysed.is_empty() && usable.is_empty() && !result.regions_only {
+            // a removal that left nothing to analyse (#840: a change of the clips alone is a round of its own)
             self.log(
                 json!({"event": "round_end", "doc": id, "outcome": "idle", "unix_ns": now_ns().to_string()})
                     .to_string(),

@@ -299,6 +299,9 @@ pub struct JobResult {
     pub added: Vec<String>,
     /// The tracks the round analysed (together: every track whose audio is here).
     pub analysed: Vec<String>,
+    /// #840: the round took new clip ranges only (a trim, a split, a tempo change of the host) and analysed no track;
+    /// it is still a round of its own (a job row with the new clips), not an idle one.
+    pub regions_only: bool,
     /// The tracks of the project after the round.
     pub project_tracks: Vec<String>,
     /// Tracks that were not analysed in this round and whose events differ (the gate: 0).
@@ -353,6 +356,7 @@ impl JobResult {
             track_of: HashMap::new(),
             added: Vec::new(),
             analysed: Vec::new(),
+            regions_only: false,
             project_tracks,
             earlier_changed: 0,
             errors: Vec::new(),
@@ -1896,6 +1900,7 @@ impl DocService {
             track_of,
             added: names,
             analysed,
+            regions_only,
             project_tracks: self.track_names(),
             earlier_changed,
             errors,
