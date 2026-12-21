@@ -1554,6 +1554,8 @@ impl DocService {
             && !self.dirty
             && switch("DS_ARA_TRIM_FAULT").as_deref() != Some("analyse")
             && switch("DS_ARA_CUT_FAULT").as_deref() != Some("segments")
+            // the fault run of editor-regions-keep drops the hand data in the rebuild of the record: it takes that path
+            && switch("DS_ARA_EDITOR_FAULT").as_deref() != Some("drop-track-data")
             && changed
                 .iter()
                 .all(|s| s.audio_problem().is_none() && self.snaps.get(&s.seq).is_some_and(|old| old.same_audio(s)));
