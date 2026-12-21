@@ -2870,27 +2870,32 @@ pub fn cut_samples(rate: f64, count: i64, r: &RegionRec) -> (i64, i64) {
     ((s * rate).round() as i64, ((s + d) * rate).round() as i64)
 }
 
-/// The track of one source without a role: the whole file or the playback regions as segments.
+/// The track of one source without a role: always the whole file (#845). The clip ranges do not cut the audio of the
+/// analysis: the levels and the threshold of a track come from the whole recording, so a trim, a tempo change that
+/// shortens a clip or a second clip never changes a hit inside a clip (the ARA model of Melodyne: one analysis per
+/// audio source, a clip selects what it shows and plays). The rows and the export select the hits of each clip by its
+/// range. `DS_ARA_CUT_FAULT=segments` (the check's fault run) brings back the cut segments of #837.
 fn track_layout(s: &SourceSnapshot, dir: &Path) -> Track {
-    let segments: Option<Vec<Segment>> = if s.regions.is_empty() {
-        None
-    } else {
-        Some(
-            s.regions
-                .iter()
-                .map(|r| {
-                    let (start, length) = s.cut_range(r);
-                    Segment {
-                        start,
-                        offset: start,
-                        length,
-                        source: Some(Some(wav_source(&s.wav, dir))),
-                        extra: Default::default(),
-                    }
-                })
-                .collect(),
-        )
-    };
+    let segments: Option<Vec<Segment>> =
+        if s.regions.is_empty() || switch("DS_ARA_CUT_FAULT").as_deref() != Some("segments") {
+            None
+        } else {
+            Some(
+                s.regions
+                    .iter()
+                    .map(|r| {
+                        let (start, length) = s.cut_range(r);
+                        Segment {
+                            start,
+                            offset: start,
+                            length,
+                            source: Some(Some(wav_source(&s.wav, dir))),
+                            extra: Default::default(),
+                        }
+                    })
+                    .collect(),
+            )
+        };
     Track {
         mix_mode: Some("average".into()),
         source: segments.is_none().then(|| Some(wav_source(&s.wav, dir))),
@@ -2958,7 +2963,7 @@ pub fn notes_for(list: &[Value], regions: &[RegionRec], rate: f64, sample_count:
 /// The source sample of a timeline event `t`. The track's timeline is the source's own
 /// timeline (each region places the slice `[startInModificationTime, ..)` at its own
 /// modification position), so the event's sample is `t * rate`; a region must hold `t`
-/// (a hit in a gap or a trimmed-away part does not exist).
+/// (#845: the whole file is analysed, a hit in a gap or a trimmed-away part is no note).
 #[must_use]
 pub fn source_sample(t: f64, regions: &[RegionRec], rate: f64) -> Option<i64> {
     let in_a_region = regions.iter().any(|r| t >= r.start_mod && t < r.start_mod + r.dur_mod);
@@ -4943,18 +4948,27 @@ pub(crate) mod tests {
         }];
         let first = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
         let before = first.events["kick"].as_array().unwrap().len();
-        // the same source with a longer region: a new round, the segment is the new one
+        // #845: the same source with a longer region: a new round (the export maps by the regions of the round), and the
+        // hits are those of the whole file both times, byte for byte (a trim changes no hit)
         kick.regions[0].dur_mod = 2.0;
         let second = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
         assert!(second.ran, "a changed source starts a round");
-        let after = second.events["kick"].as_array().unwrap().len();
-        assert!(
-            after > before,
-            "the longer region holds more hits: {before} then {after}"
+        assert_eq!(
+            before, 3,
+            "the whole file is analysed: all three hits, also those after the region"
+        );
+        assert_eq!(
+            serde_json::to_string(&first.events["kick"]).unwrap(),
+            serde_json::to_string(&second.events["kick"]).unwrap(),
+            "a trim changes no hit"
         );
         let text = std::fs::read_to_string(document_path(&doc.project_dir())).unwrap();
         let on_disk: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(on_disk["tracks"]["kick"]["segments"][0]["length"], 2.0);
+        assert!(
+            on_disk["tracks"]["kick"].get("segments").is_none_or(Value::is_null),
+            "no segments: the whole file"
+        );
+        assert!(on_disk["tracks"]["kick"]["source"].is_object());
         // the same snapshot again: nothing changed, no round
         assert!(!doc.analyse(&[kick], false).unwrap().ran);
         doc.shutdown();
@@ -5111,8 +5125,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&cache);
     }
 
-    /// #837: a tempo change that lengthens a clip past the end of the file changes no audio: no round, and the
-    /// segment stays cut to the file. A range that grows inside the audio is a change.
+    /// #837: a tempo change that lengthens a clip past the end of the file changes no audio: no round (#845: the track
+    /// is the whole file). A range that grows inside the audio is a change.
     #[test]
     fn a_range_that_grows_past_the_end_of_the_source_is_no_change() {
         let cache = scratch("pastend");
@@ -5138,7 +5152,10 @@ pub(crate) mod tests {
         assert_eq!(kick.cut_range(&longer.regions[0]), (0.0, 2.5));
         let text = std::fs::read_to_string(document_path(&doc.project_dir())).unwrap();
         let on_disk: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(on_disk["tracks"]["kick"]["segments"][0]["length"], 2.5);
+        assert!(
+            on_disk["tracks"]["kick"].get("segments").is_none_or(Value::is_null),
+            "#845: the whole file, no segments"
+        );
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
@@ -5255,12 +5272,12 @@ pub(crate) mod tests {
         let mut offline = changed.clone();
         offline.ready = false;
         doc.analyse(std::slice::from_ref(&offline), false).unwrap();
-        // the audio comes back: the change is still seen, the segment is the new one
+        // the audio comes back: the change is still seen (a round), the track is the whole file (#845)
         let r = doc.analyse(std::slice::from_ref(&changed), false).unwrap();
         assert!(r.ran, "the change was kept for the round with audio");
         let text = std::fs::read_to_string(document_path(&doc.project_dir())).unwrap();
         let on_disk: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(on_disk["tracks"]["kick"]["segments"][0]["length"], 2.0);
+        assert!(on_disk["tracks"]["kick"]["source"].is_object());
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }

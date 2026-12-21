@@ -23,9 +23,12 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   identity-vst3  the plugin inside the wrapped VST3 (Contents/PlugIns) is byte-identical
                  to the standalone CLAP and analyses the same session with the same result
   regions        one source, two playback regions at different timeline positions, one of
-                 them trimmed; the plugin makes the track from segments; the events are
-                 byte for byte the service's on a project with the same segments, and the
-                 hits of the gap and of the trimmed-away part are absent. The update and
+                 them trimmed; the plugin analyses the whole file (#845, the ARA model of
+                 Melodyne: a clip selects hits, it does not cut the analysis); the events
+                 are byte for byte the service's on the plugin's own project, the hits of
+                 the gap and of the trimmed-away part are there, and a run with one region
+                 has the same events (the fault run DS_ARA_CUT_FAULT=segments, the cut
+                 analysis of #837, must change them). The update and
                  destroy case: the properties of the SECOND region are rewritten (the
                  first keeps its times) and the second region is removed (no record is
                  left behind).
@@ -653,9 +656,11 @@ def compare_events(label: str, got: bytes, want: bytes) -> bool:
     return pass_fail(f"compare-{label}", False, f"{len(got)} bytes against {len(want)}: {note} (out/compare-{label}.diff)")
 
 
-def check_notes(label: str, lines: list, events: bytes, rate_of: dict) -> bool:
+def check_notes(label: str, lines: list, events: bytes, rate_of: dict, clips: list | None = None) -> bool:
     """Gate item 5: the content reader of each source gives one note per event, at the
-    exact sample of the event (t * rate of the source)."""
+    exact sample of the event (t * rate of the source). With `clips` ((start, length, ..) in
+    the source) only the events inside a clip are notes (#845: the whole file is analysed,
+    the host gets the hits of its clips)."""
     try:
         ref = json.loads(events)
     except ValueError:
@@ -672,6 +677,8 @@ def check_notes(label: str, lines: list, events: bytes, rate_of: dict) -> bool:
             ok = pass_fail(f"notes-{label}", False, f"no reference events for track {track} ({name})") and ok
             continue
         rate = rate_of.get(name) or rate_of.get(stem_of(name)) or 0
+        if clips:
+            want = [ev for ev in want if any(c[0] <= ev["t"] < c[0] + c[1] for c in clips)]
         want_samples = [round(ev["t"] * rate) for ev in want]
         got_samples = [round(s) for s in row.get("samples", [])]
         total += len(got_samples)
@@ -732,21 +739,30 @@ def doc_of_run(cache: str) -> Path:
     return OUT / cache / "session" / "session.drumspike"
 
 
-def doc_segments(cache: str) -> list | None:
-    """The segments of the plugin's document in one run's cache folder (every track)."""
-    path = doc_of_run(cache)
-    if not path.exists():
-        return None
-    doc = json.loads(path.read_text())
-    segs: list = []
+def point_sources(doc: dict, rec: dict) -> None:
+    """Points every source record of a plugin document (the whole-file source of a track, and the segments of the
+    fault run) at the fixture record `rec`."""
     for track in (doc.get("tracks") or {}).values():
-        segs.extend(track.get("segments") or [])
-    return segs
+        if isinstance(track.get("source"), dict):
+            track["source"] = rec
+        for seg in track.get("segments") or []:
+            seg["source"] = rec
+
+
+def job_clips(label: str) -> list | None:
+    """#845: the clip ranges `[start, length]` of the last round of one run (the job row; every track)."""
+    jobs = job_rows(label)
+    if not jobs:
+        return None
+    clips: list = []
+    for ranges in (jobs[-1].get("clips") or {}).values():
+        clips.extend(ranges)
+    return clips
 
 
 def stage_regions() -> bool:
-    """Gate item 3: one source, two regions (one trimmed); the track is made from
-    segments; the events are the service's on a project with the same segments."""
+    """Gate item 3: one source, two regions (one trimmed); the track is the whole file
+    (#845); the events are the service's on the plugin's own project."""
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("regions", False, "no host or no CLAP: run check.sh build first")
     args = ["regions", "--file", str(FIXTURES / REGIONS_FILE)]
@@ -759,8 +775,8 @@ def stage_regions() -> bool:
     if not ok:
         return False
 
-    # the reference: a copy of the plugin's own document (the segments the plugin made
-    # from the ARA regions) with the source records pointed back at the fixture file
+    # the reference: a copy of the plugin's own document with the source records pointed
+    # back at the fixture file
     doc_path = doc_of_run("cache-regions")
     if not doc_path.exists():
         return pass_fail("regions", False, f"the plugin wrote no document at {doc_path}")
@@ -777,27 +793,26 @@ def stage_regions() -> bool:
     }
     ref_dir = OUT / "ref-regions"
     ref_dir.mkdir(parents=True, exist_ok=True)
-    for track in (doc.get("tracks") or {}).values():
-        for seg in track.get("segments") or []:
-            seg["source"] = rec
+    point_sources(doc, rec)
     (ref_dir / "ref-regions.drumspike").write_text(json.dumps(doc), encoding="utf-8")
     ok2, ref_events, n = service_tool_events(ref_dir, "regions")
     if not ok2:
         return False
     ok = compare_events("regions", events, ref_events) and ok
 
-    # the trim: the hits of the gap and of the part behind the regions are absent
+    # #845: the whole file is analysed: the hits of the gap and of the part behind the regions are there (the rows and
+    # the export select the hits of each clip by its range)
     listed = json.loads(ref_events)
     track_events = next(iter(listed.values()))
-    bad = [t for t in ABSENT if any(abs(ev["t"] - t) < 0.05 for ev in track_events)]
+    missing = [t for t in ABSENT if not any(abs(ev["t"] - t) < 0.05 for ev in track_events)]
     ok = pass_fail(
-        "regions-trim",
-        not bad,
-        f"no event at the gap hit (1.5 s) or behind the regions (2.6 s); {len(track_events)} events on the covered slices"
-        if not bad
-        else f"events at {bad} exist but their audio is trimmed away",
-    )
-    ok = check_notes("regions", lines, ref_events, rates_of()) and ok
+        "regions-whole",
+        not missing,
+        f"the events of the whole file hold the gap hit (1.5 s) and the hit behind the regions (2.6 s); {len(track_events)} events"
+        if not missing
+        else f"no event at {missing}: the analysis was cut to the regions",
+    ) and ok
+    ok = check_notes("regions", lines, ref_events, rates_of(), REGIONS) and ok
 
     # the update and destroy case: the properties of the SECOND region are rewritten and
     # the region is removed. A host region ref names its region, so the first region of
@@ -807,7 +822,8 @@ def stage_regions() -> bool:
         base += ["--region", f"{a},{d},{p}"]
 
     rc, _text, _lines = host_run("regions-update", CLAP, [*base, "--update-region", f"1:{REGIONS_UPDATE[0]},{REGIONS_UPDATE[1]},{REGIONS_UPDATE[2]}"], "cache-regions-update")
-    segs = doc_segments("cache-regions-update")
+    segs = job_clips("regions-update")
+    segs = [{"start": a, "length": d} for a, d in segs] if segs is not None else None
     landed = (
         segs is not None
         and len(segs) == 2
@@ -819,7 +835,7 @@ def stage_regions() -> bool:
     ok = pass_fail(
         "regions-update-record",
         rc == 0 and landed,
-        f"after the update of the second region the document carries {len(segs or [])} segment(s), "
+        f"after the update of the second region the round carries {len(segs or [])} clip(s), "
         f"first {segs[0]['start'] if segs else None}..{segs[0]['length'] if segs else None}, "
         f"second {segs[1]['start'] if segs and len(segs) > 1 else None}..{segs[1]['length'] if segs and len(segs) > 1 else None}",
     ) and ok
@@ -827,7 +843,8 @@ def stage_regions() -> bool:
     rc, _text, _lines_d = host_run(
         "regions-destroy", CLAP, [*base, "--update-region", f"1:{REGIONS_UPDATE[0]},{REGIONS_UPDATE[1]},{REGIONS_UPDATE[2]}", "--destroy-region", "1"], "cache-regions-destroy"
     )
-    segs = doc_segments("cache-regions-destroy")
+    segs = job_clips("regions-destroy")
+    segs = [{"start": a, "length": d} for a, d in segs] if segs is not None else None
     gone = (
         segs is not None
         and len(segs) == 1
@@ -837,7 +854,7 @@ def stage_regions() -> bool:
     ok = pass_fail(
         "regions-destroy-record",
         rc == 0 and gone,
-        f"after the destroy of the second region the document carries {len(segs or [])} segment(s) "
+        f"after the destroy of the second region the round carries {len(segs or [])} clip(s) "
         f"(the first region's times, no record of the removed region)",
     ) and ok
     rc, _text, lines_one = host_run("regions-one", CLAP, ["regions", "--file", str(FIXTURES / REGIONS_FILE), "--region", f"{REGIONS[0][0]},{REGIONS[0][1]},{REGIONS[0][2]}"], "cache-regions-one")
@@ -849,6 +866,24 @@ def stage_regions() -> bool:
         # the events of the mutated document are the one-region events: the removed
         # region contributes nothing and the surviving region kept its times
         ok = compare_events("regions-destroy", events_destroy, events_one) and ok
+    if ok_one:
+        # #845: one region or two: the same events (a clip selects hits, it does not change them)
+        ok = pass_fail(
+            "regions-stable",
+            events_one == events,
+            f"the run with one region has the events of the run with two regions: {events_one == events} "
+            f"({len(events_one)} and {len(events)} bytes)",
+        ) and ok
+        rc_f, _t, _l = host_run("regions-cut-fault", CLAP, args[:], "cache-regions-cut-fault", extra={"DS_ARA_CUT_FAULT": "segments"})
+        rc_g, _t, _l = host_run("regions-one-cut-fault", CLAP, ["regions", "--file", str(FIXTURES / REGIONS_FILE), "--region", f"{REGIONS[0][0]},{REGIONS[0][1]},{REGIONS[0][2]}"], "cache-regions-one-cut-fault", extra={"DS_ARA_CUT_FAULT": "segments"})
+        ok_f, events_f = plugin_service_row("regions-cut-fault")
+        ok_g, events_g = plugin_service_row("regions-one-cut-fault")
+        ok = pass_fail(
+            "regions-stable-fault",
+            rc_f == 0 and rc_g == 0 and ok_f and ok_g and events_f != events_g,
+            f"the fault run (the cut analysis of #837) gives other events for one region than for two, and the check refuses it: "
+            f"{events_f != events_g}",
+        ) and ok
     return ok
 
 
@@ -3394,9 +3429,7 @@ def service_reference_of_plugin_doc(cache: str, name: str) -> bytes | None:
         "mtime": int(st.st_mtime),
         "head_sha1": hashlib.sha1(fixture.read_bytes()[: 1 << 20]).hexdigest(),
     }
-    for track in (doc.get("tracks") or {}).values():
-        for seg in track.get("segments") or []:
-            seg["source"] = rec
+    point_sources(doc, rec)
     (ref_dir / f"ref-{name}.drumspike").write_text(json.dumps(doc), encoding="utf-8")
     ok, events, _n = service_tool_events(ref_dir, name)
     return events if ok else None
@@ -3408,21 +3441,22 @@ def regions_change_parts(label: str, cache: str, lines: list, ref_events: bytes,
     first = jobs[0] if jobs else {}
     after = [r for r in lines if r.get("event") == "host_notes" and r.get("phase") == "after-update"]
     before = [r for r in lines if r.get("event") == "host_notes" and r.get("phase") == "before-update"]
-    segs = doc_segments(cache) or []
+    segs = [{"start": a, "length": d} for a, d in (job_clips(label) or [])]
     track_events = next(iter(json.loads(ref_events).values()), [])
     parts = {
         "new_round": len(jobs) == 2 and [j.get("reason") for j in jobs] == ["request", "change"],
         "events": last.get("events_json", "").encode() == ref_events,
         "notes": bool(after) and after[0].get("samples") == (ref_notes[0].get("samples") if ref_notes else None),
-        "changed": bool(first) and first.get("events_json") != last.get("events_json"),
-        "segments": len(segs) == 2 and abs(segs[1]["start"] - REGIONS_CHANGED[1][0]) < 1e-9 and abs(segs[1]["length"] - REGIONS_CHANGED[1][1]) < 1e-9,
+        # #845: the whole file is analysed, a change of a region changes no hit
+        "unchanged": bool(first) and first.get("events_json") == last.get("events_json"),
+        "clips": len(segs) == 2 and abs(segs[1]["start"] - REGIONS_CHANGED[1][0]) < 1e-9 and abs(segs[1]["length"] - REGIONS_CHANGED[1][1]) < 1e-9,
         "new_hit": any(abs(ev["t"] - 1.5) < 0.05 for ev in track_events),
     }
     return parts, (
         f"analysed, then the second region changed: {len(jobs)} round(s) with reasons {[j.get('reason') for j in jobs]}; the events of the "
         f"last round are byte for byte the service reference of the new regions {parts['events']} ({len(track_events)} events, the hit at 1.5 s now in: "
         f"{parts['new_hit']}); notes after the change equal the reference run's {parts['notes']} ({len(after[0].get('samples', [])) if after else None} vs "
-        f"{len(before[0].get('samples', [])) if before else None} before); the document holds the new segment {parts['segments']}"
+        f"{len(before[0].get('samples', [])) if before else None} before); the hits did not change {parts['unchanged']}; the round holds the new clip {parts['clips']}"
     )
 
 
@@ -3471,7 +3505,7 @@ def stage_doc_regions_change_fault() -> bool:
     parts, evidence = regions_change_parts("doc-regions-change-fault", "cache-doc-regions-change-fault", lines, *reference)
     return pass_fail(
         "doc-regions-change-fault",
-        rc == 0 and parts["new_round"] is False and parts["events"] is False,
+        rc == 0 and parts["new_round"] is False and parts["clips"] is False,
         f"the fault switch did not see the change and the check refused it: {evidence}",
     )
 

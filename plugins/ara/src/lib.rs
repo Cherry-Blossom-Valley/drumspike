@@ -4230,6 +4230,17 @@ impl Session {
                 "service_home": home.display().to_string(),
                 "events_json": service::events_line(&result.events),
                 "track_json": track_json,
+                // #845: the clip ranges (start, length in the source) of each track in this round: the hits of a clip are
+                // those of the whole file inside its range (the document has no segments any more)
+                "clips": result
+                    .tracks
+                    .iter()
+                    .filter_map(|(n, seq)| {
+                        result.regions.get(seq).map(|(r, _)| {
+                            (n.clone(), json!(r.iter().map(|x| [x.start_mod, x.dur_mod]).collect::<Vec<_>>()))
+                        })
+                    })
+                    .collect::<serde_json::Map<String, Value>>(),
             })
             .to_string(),
         );
