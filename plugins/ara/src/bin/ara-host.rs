@@ -2502,7 +2502,7 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         }
         unsafe {
             print_notes(inst, state, pairs);
-            print_region_notes(inst, state, pairs, &read_ranges);
+            print_region_notes(inst, state, pairs, &read_ranges, &destroys);
         }
         Ok(())
     });
@@ -2545,12 +2545,14 @@ unsafe fn print_region_notes(
     state: &HostState,
     pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)],
     ranges: &[(f64, f64)],
+    destroyed: &[usize],
 ) {
     let dc = iface_of(inst);
     let dc_ref = dc_ref_of(inst);
     let notes_type = kARAContentTypeNotes as ARAContentType;
     for (i, r) in state.regions.iter().enumerate() {
-        if r.is_null() {
+        // a region the run destroyed (--destroy-region) is gone in the plugin: its ref must not be used again
+        if r.is_null() || destroyed.contains(&i) {
             continue;
         }
         let available = (dc
