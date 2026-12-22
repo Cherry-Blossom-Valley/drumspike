@@ -2390,29 +2390,111 @@ fn push_drag_end(log: &drumspike_app::bridge::EventLog, drag: u64, result: &str)
     log.push("plugin-drag-end", drag_end_payload(drag, result));
 }
 
+/// The window of a view, or null.
+fn view_window(v: &objc2_app_kit::NSView) -> *mut AnyObject {
+    unsafe { msg_send![v, window] }
+}
+
+/// What `Editor::build` makes: the editor, or (#805) the shield alone while the parent view has no window.
+pub enum Built {
+    Ready(Editor),
+    Waiting(Waiting),
+}
+
+/// #805: the shield is in the host's view, the host's view is in no window yet, so there is no web view. The shield tells
+/// the plugin (`crate::keys::watch_window`) when it arrives in a window; `window_arrived` then makes the web view. The
+/// plugin holds one of these in place of an editor. Dropping it (the host destroys the editor, a new parent, the end of
+/// the instance) takes the shield out of the host's view and cancels the wait: no web view is made after that.
+pub struct Waiting {
+    shield: objc2::rc::Retained<objc2_app_kit::NSView>,
+    w: f64,
+    h: f64,
+}
+
+impl Waiting {
+    /// Register for the arrival of the shield in a window; `who` is the address of the plugin instance.
+    pub(crate) fn watch(&self, who: usize) {
+        crate::keys::watch_window(&self.shield, who);
+    }
+
+    /// The host sized the editor while it waits.
+    pub(crate) fn set_size(&mut self, w: u32, h: u32) {
+        self.w = f64::from(w.max(320));
+        self.h = f64::from(h.max(240));
+        unsafe {
+            let frame = objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(0.0, 0.0),
+                objc2_foundation::NSSize::new(self.w, self.h),
+            );
+            let _: () = msg_send![&*self.shield, setFrame: frame];
+        }
+    }
+
+    /// The shield is in a window now: make the web view.
+    pub(crate) fn finish(self, backend: Backend) -> Result<Editor, String> {
+        main_check("finish");
+        crate::keys::unwatch_window(&self.shield);
+        // the shield stays in the host's view: this wait ends without the Drop that takes it out
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never used or dropped again; the shield moves out once.
+        let shield = unsafe { std::ptr::read(&this.shield) };
+        Editor::make(shield, this.w, this.h, backend)
+    }
+
+    pub(crate) fn has_window(&self) -> bool {
+        !view_window(&self.shield).is_null()
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        crate::keys::unwatch_window(&self.shield);
+        if objc2::MainThreadMarker::new().is_some() {
+            unsafe {
+                let _: () = msg_send![&*self.shield, removeFromSuperview];
+            }
+        }
+    }
+}
+
+/// #805: called by the shield (main thread) when it arrived in a window: the plugin at `who` makes its web view.
+pub(crate) fn window_arrived(who: usize) {
+    guard("editor.window_arrived", (), || {
+        if !on_main_thread() {
+            return;
+        }
+        // SAFETY: `who` is a plugin that registered itself and that cancels the registration before it is freed.
+        let plugin = unsafe { &*(who as *const Plugin) };
+        let Ok(mut cell) = plugin.waiting.try_borrow_mut() else {
+            return;
+        };
+        let Some(w) = cell.take() else { return };
+        drop(cell);
+        let backend = backend_of(plugin);
+        match w.finish(backend) {
+            Ok(ed) => {
+                *plugin.editor.borrow_mut() = Some(ed);
+                session().log(json!({"event": "editor_built_on_window"}).to_string());
+            }
+            Err(e) => {
+                eprintln!("drumspike-ara: {e}");
+                session().log(json!({"event": "editor_failed", "error": e}).to_string());
+            }
+        }
+        session().write_out();
+    })
+}
+
 static NEXT_EDITOR: AtomicUsize = AtomicUsize::new(1);
 
 impl Editor {
-    fn build(nsview: *mut c_void, backend: Backend) -> Result<Editor, String> {
+    /// Make the editor in the host's view. A parent view that is in no window yet (#805: the AU view of clap-wrapper calls
+    /// `set_parent` from its init, before the host puts the view into a window) gets the shield only: wry 0.57 panics on a
+    /// parent with no window, so the web view is made when the shield arrives in a window (`Waiting::finish`).
+    fn build(nsview: *mut c_void, backend: Backend) -> Result<Built, String> {
         main_check("build");
         if nsview.is_null() {
             return Err("the host passed no cocoa parent view".to_string());
-        }
-        let current: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
-        let mut init = String::new();
-        let mode = test_mode();
-        if let Some(m) = &mode {
-            init.push_str(&format!(
-                "window.__DS_TEST__={{mode:{m:?},arg:{:?},fault:{:?},song:{:?}}};\n",
-                test_arg(),
-                fault(),
-                crate::test_switch("DS_ARA_SONG_FAULT").unwrap_or_default()
-            ));
-        }
-        init.push_str(include_str!("editor/shell.js"));
-        init.push_str(include_str!("editor/keys.js"));
-        if mode.is_some() {
-            init.push_str(include_str!("editor/driver.js"));
         }
         // M1b12: the web view is a child of the key shield, the shield a child of the host's view
         let (w, h) = unsafe { view_size(nsview) };
@@ -2432,6 +2514,40 @@ impl Editor {
                 let _: () = msg_send![&*shield, setAutoresizingMask: mask];
             }
             let _: () = msg_send![nsview as *const AnyObject, addSubview: &*shield];
+        }
+        if view_window(&shield).is_null() && fault() != "immediate-build" {
+            session().log(json!({"event": "editor_deferred", "w": w, "h": h}).to_string());
+            return Ok(Built::Waiting(Waiting { shield, w, h }));
+        }
+        Editor::make(shield, w, h, backend).map(Built::Ready)
+    }
+
+    /// The web view in the shield, which is in a window (wry calls `window()` of its parent and panics with none).
+    fn make(
+        shield: objc2::rc::Retained<objc2_app_kit::NSView>,
+        w: f64,
+        h: f64,
+        backend: Backend,
+    ) -> Result<Editor, String> {
+        // never call wry with a parent that has no window (#805)
+        if view_window(&shield).is_null() && fault() != "immediate-build" {
+            return Err("the parent view of the editor has no window".to_string());
+        }
+        let current: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
+        let mut init = String::new();
+        let mode = test_mode();
+        if let Some(m) = &mode {
+            init.push_str(&format!(
+                "window.__DS_TEST__={{mode:{m:?},arg:{:?},fault:{:?},song:{:?}}};\n",
+                test_arg(),
+                fault(),
+                crate::test_switch("DS_ARA_SONG_FAULT").unwrap_or_default()
+            ));
+        }
+        init.push_str(include_str!("editor/shell.js"));
+        init.push_str(include_str!("editor/keys.js"));
+        if mode.is_some() {
+            init.push_str(include_str!("editor/driver.js"));
         }
         let shield_ptr = (&*shield) as *const objc2_app_kit::NSView as *mut c_void;
         let parent = ParentView(shield_ptr);
@@ -2582,6 +2698,7 @@ impl Editor {
             return Err("the host passed no cocoa parent view".to_string());
         }
         unsafe {
+            // no wry call here: the web view exists; a parent with no window only holds the shield (#805)
             let v = self.webview.webview();
             let (w, h) = view_size(nsview);
             let _: () = msg_send![nsview as *const AnyObject, addSubview: &*self.shield];
@@ -2819,6 +2936,8 @@ unsafe extern "C" fn g_set_parent(p: *const clap_plugin, window: *const clap_win
         }
         let nsview = w.specific.cocoa;
         // the cell is not borrowed while the web view is made or moved
+        // #805: a wait for a window that a new parent view ends (the old shield leaves the host's view)
+        drop(plugin.waiting.borrow_mut().take());
         let existing = plugin.editor.borrow_mut().take();
         let made = match existing {
             Some(ed) => {
@@ -2827,8 +2946,21 @@ unsafe extern "C" fn g_set_parent(p: *const clap_plugin, window: *const clap_win
                 *plugin.editor.borrow_mut() = Some(ed);
                 r
             }
-            None => Editor::build(nsview, backend_of(plugin)).map(|ed| {
-                *plugin.editor.borrow_mut() = Some(ed);
+            None => Editor::build(nsview, backend_of(plugin)).map(|built| match built {
+                Built::Ready(ed) => {
+                    *plugin.editor.borrow_mut() = Some(ed);
+                }
+                Built::Waiting(w) => {
+                    // the web view is made when the shield arrives in a window (`window_arrived`)
+                    w.watch(plugin as *const Plugin as usize);
+                    let in_window = w.has_window();
+                    *plugin.waiting.borrow_mut() = Some(w);
+                    session().write_out();
+                    if in_window {
+                        // the window came between the check and the registration: nothing would call us
+                        window_arrived(plugin as *const Plugin as usize);
+                    }
+                }
             }),
         };
         match made {
@@ -2856,6 +2988,11 @@ unsafe extern "C" fn g_destroy(p: *const clap_plugin) {
             return;
         }
         if let Some(plugin) = plugin_of(p) {
+            // #805: an editor that never got a window has no web view: the wait ends, the shield leaves the host's view
+            if let Some(w) = plugin.waiting.borrow_mut().take() {
+                drop(w);
+                session().log(json!({"event": "editor_deferred_cancelled"}).to_string());
+            }
             // the web view stays with the plugin instance (see `Editor`); it leaves the host's view
             if let Some(ed) = plugin.editor.borrow().as_ref() {
                 ed.detach();
@@ -2878,7 +3015,8 @@ unsafe extern "C" fn g_show(p: *const clap_plugin) -> bool {
                 e.focus();
                 true
             }
-            None => false,
+            // #805: the editor waits for its window; the host's show is not an error
+            None => plugin.waiting.borrow().is_some(),
         }
     })
 }
@@ -2955,6 +3093,9 @@ unsafe extern "C" fn g_set_size(p: *const clap_plugin, w: u32, h: u32) -> bool {
             .store((u64::from(w.max(320)) << 32) | u64::from(h.max(240)), Ordering::SeqCst);
         if let Some(ed) = plugin.editor.borrow().as_ref() {
             ed.set_size(w, h);
+        }
+        if let Some(wt) = plugin.waiting.borrow_mut().as_mut() {
+            wt.set_size(w, h);
         }
         true
     })

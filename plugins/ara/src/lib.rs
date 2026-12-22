@@ -8236,6 +8236,8 @@ struct Plugin {
     doc: Mutex<Option<Arc<DocShared>>>,
     /// The editor; made and dropped on the host's main thread only.
     editor: std::cell::RefCell<Option<editor::Editor>>,
+    /// #805: the editor of a parent view with no window yet: the shield only, the web view comes with the window.
+    waiting: std::cell::RefCell<Option<editor::Waiting>>,
     /// The name the host gave in `clap_host.name` (M1b7: the text of a missing playback control names it).
     host_name: String,
     /// The size the editor asks for, packed (width << 32 | height): read by any thread the host calls
@@ -9234,6 +9236,7 @@ unsafe extern "C" fn f_create(
             sample_rate: Mutex::new(0.0),
             doc: Mutex::new(None),
             editor: std::cell::RefCell::new(None),
+            waiting: std::cell::RefCell::new(None),
             host_name: host_name_of(host),
             gui_size: std::sync::atomic::AtomicU64::new((1000u64 << 32) | 640),
             attached: Mutex::new(None),

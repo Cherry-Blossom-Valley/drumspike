@@ -1209,9 +1209,69 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 api: cocoa.as_ptr(),
                 specific: clap_window_handle { cocoa: parent_view },
             };
+            // #805 (mode `nowindow`): the parent view is in no window when `set_parent` is called, as the AU view of
+            // clap-wrapper does. The plugin answers true and makes no web view; the host then puts the view into
+            // its window and the page must report.
+            let loose: Option<Retained<NSView>> = (mode == "nowindow").then(|| {
+                NSView::initWithFrame(
+                    NSView::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(880.0, 640.0)),
+                )
+            });
+            let parent = match &loose {
+                Some(v) => clap_window {
+                    api: cocoa.as_ptr(),
+                    specific: clap_window_handle {
+                        cocoa: (&**v) as *const NSView as *mut c_void,
+                    },
+                },
+                None => parent,
+            };
+            let opens_before = count_rows("editor_open", None);
             if parent_view.is_null() || !((*gui).set_parent.expect("set_parent"))(plugin, &parent) {
                 failed = Some("gui set_parent refused (the web view did not build)".into());
                 break;
+            }
+            if let Some(v) = &loose {
+                // the plugin's rows reach the file a moment later
+                for _ in 0..100 {
+                    pump(&app);
+                    if count_rows("editor_deferred", None) > 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                for _ in 0..15 {
+                    pump(&app);
+                }
+                let (deferred, opens, failures) = (
+                    count_rows("editor_deferred", None),
+                    count_rows("editor_open", None) - opens_before,
+                    count_rows("editor_failed", None),
+                );
+                eprintln!(
+                    "nowindow: before the window: deferred {deferred}, editor_open {opens}, editor_failed {failures}"
+                );
+                if deferred != 1 || opens != 0 || failures != 0 {
+                    failed = Some(format!(
+                        "nowindow: with no window the plugin must defer (deferred {deferred}, editor_open {opens}, editor_failed {failures})"
+                    ));
+                    break;
+                }
+                if let Some(cv) = window.contentView() {
+                    cv.addSubview(v);
+                }
+                for _ in 0..100 {
+                    pump(&app);
+                    if count_rows("editor_built_on_window", None) > 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                if count_rows("editor_built_on_window", None) != 1 {
+                    failed = Some("nowindow: no web view was built when the view came into the window".into());
+                    break;
+                }
             }
             if !((*gui).show.expect("show"))(plugin) {
                 failed = Some("gui show refused".into());
