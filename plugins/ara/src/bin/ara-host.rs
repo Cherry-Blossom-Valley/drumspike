@@ -2503,6 +2503,7 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         unsafe {
             print_notes(inst, state, pairs);
             print_region_notes(inst, state, pairs, &read_ranges, &destroys);
+            print_region_tempo(inst, state, pairs, &destroys);
         }
         Ok(())
     });
@@ -2593,6 +2594,140 @@ unsafe fn print_region_notes(
             "{{\"event\":\"host_mod_notes\",\"available\":{available},\"count\":{},\"positions\":{:?}}}",
             positions.len(),
             positions
+        );
+    }
+}
+
+/// #854: what a content reader of the tempo gave, as `(tempo entries [time, quarter], bar signatures [numerator, denominator,
+/// quarter])`. `what`: 0 a playback region, 1 an audio modification, 2 an audio source; the call is the one of the type.
+unsafe fn read_tempo(
+    dc: &ARADocumentControllerInterface,
+    dc_ref: ARADocumentControllerRef,
+    what: u8,
+    target: *mut std::ffi::c_void,
+) -> (i32, i32, Vec<[f64; 2]>, Vec<[f64; 3]>) {
+    let tempo_type = kARAContentTypeTempoEntries as ARAContentType;
+    let bars_type = kARAContentTypeBarSignatures as ARAContentType;
+    let available = |t: ARAContentType| -> i32 {
+        match what {
+            0 => (dc
+                .isPlaybackRegionContentAvailable
+                .expect("isPlaybackRegionContentAvailable"))(dc_ref, target as ARAPlaybackRegionRef, t),
+            1 => (dc
+                .isAudioModificationContentAvailable
+                .expect("isAudioModificationContentAvailable"))(
+                dc_ref, target as ARAAudioModificationRef, t
+            ),
+            _ => (dc.isAudioSourceContentAvailable.expect("isAudioSourceContentAvailable"))(
+                dc_ref,
+                target as ARAAudioSourceRef,
+                t,
+            ),
+        }
+    };
+    let create = |t: ARAContentType| -> ARAContentReaderRef {
+        match what {
+            0 => (dc
+                .createPlaybackRegionContentReader
+                .expect("createPlaybackRegionContentReader"))(
+                dc_ref,
+                target as ARAPlaybackRegionRef,
+                t,
+                std::ptr::null(),
+            ),
+            1 => (dc
+                .createAudioModificationContentReader
+                .expect("createAudioModificationContentReader"))(
+                dc_ref,
+                target as ARAAudioModificationRef,
+                t,
+                std::ptr::null(),
+            ),
+            _ => (dc
+                .createAudioSourceContentReader
+                .expect("createAudioSourceContentReader"))(
+                dc_ref, target as ARAAudioSourceRef, t, std::ptr::null()
+            ),
+        }
+    };
+    let events = |reader: ARAContentReaderRef| -> Vec<*const std::ffi::c_void> {
+        if reader.is_null() {
+            return Vec::new();
+        }
+        let n = (dc.getContentReaderEventCount.expect("getContentReaderEventCount"))(dc_ref, reader);
+        (0..n)
+            .map(|e| (dc.getContentReaderDataForEvent.expect("getContentReaderDataForEvent"))(dc_ref, reader, e))
+            .collect()
+    };
+    let (avail_t, avail_b) = (available(tempo_type), available(bars_type));
+    let reader = create(tempo_type);
+    let tempi: Vec<[f64; 2]> = events(reader)
+        .into_iter()
+        .filter(|p| !p.is_null())
+        .map(|p| {
+            let e = &*(p as *const ARAContentTempoEntry);
+            [e.timePosition, e.quarterPosition]
+        })
+        .collect();
+    if !reader.is_null() {
+        (dc.destroyContentReader.expect("destroyContentReader"))(dc_ref, reader);
+    }
+    let reader = create(bars_type);
+    let bars: Vec<[f64; 3]> = events(reader)
+        .into_iter()
+        .filter(|p| !p.is_null())
+        .map(|p| {
+            let e = &*(p as *const ARAContentBarSignature);
+            [f64::from(e.numerator), f64::from(e.denominator), e.position]
+        })
+        .collect();
+    if !reader.is_null() {
+        (dc.destroyContentReader.expect("destroyContentReader"))(dc_ref, reader);
+    }
+    (avail_t, avail_b, tempi, bars)
+}
+
+/// #854: one row per region (`host_region_tempo`), one for the modification of the first source (`host_mod_tempo`) and one for
+/// the source (`host_source_tempo`): whether each of the two tempo types is available, the tempo entries `[time, quarter]` and
+/// the bar signatures `[numerator, denominator, quarter]` as the host read them.
+unsafe fn print_region_tempo(
+    inst: Inst,
+    state: &HostState,
+    pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)],
+    destroyed: &[usize],
+) {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    let row = |event: &str, region: Option<usize>, r: (i32, i32, Vec<[f64; 2]>, Vec<[f64; 3]>)| {
+        println!(
+            "{{\"event\":{event:?},\"region\":{},\"available_tempo\":{},\"available_bars\":{},\"tempo\":{:?},\"bars\":{:?}}}",
+            region.map_or("null".to_string(), |i| i.to_string()),
+            r.0,
+            r.1,
+            r.2,
+            r.3
+        );
+    };
+    for (i, r) in state.regions.iter().enumerate() {
+        if r.is_null() || destroyed.contains(&i) {
+            continue;
+        }
+        row(
+            "host_region_tempo",
+            Some(i),
+            read_tempo(dc, dc_ref, 0, *r as *mut std::ffi::c_void),
+        );
+    }
+    if let Some((s, m)) = pairs.first() {
+        row(
+            "host_mod_tempo",
+            None,
+            read_tempo(dc, dc_ref, 1, *m as *mut std::ffi::c_void),
+        );
+        row(
+            "host_source_tempo",
+            None,
+            read_tempo(dc, dc_ref, 2, *s as *mut std::ffi::c_void),
         );
     }
 }
