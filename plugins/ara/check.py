@@ -12895,6 +12895,7 @@ def stage_display() -> bool:
     planted = display_note([(t + 10, t + 20)], t, t + 60)
     outside = display_note([(t - 50, t - 10)], t, t + 60)
     probe = display_asleep()
+    time.sleep(DISPLAY_POLL_S + 0.5)  # one sample of the display watch, so the off time below is measured, not empty by timing
     parts = {
         "held": no_hold or (held and hold),
         "note_fires": "the display was off for 12 s" in planted,
