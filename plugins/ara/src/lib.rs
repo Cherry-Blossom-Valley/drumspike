@@ -8385,6 +8385,44 @@ unsafe extern "C" fn ports_get(
     })
 }
 
+/// #805: the plugin takes no MIDI, so it offers no `clap.note-ports`: the AU wrapper then has no MIDI input to show. Only the
+/// gate build, with the test switch `DS_ARA_NOTE_PORTS_FAULT=input`, offers one input port, so the stage `au-midi` can be shown to fail.
+fn offers_note_input() -> bool {
+    test_switch("DS_ARA_NOTE_PORTS_FAULT").as_deref() == Ok("input")
+}
+
+unsafe extern "C" fn note_ports_count(_p: *const clap_plugin, is_input: bool) -> u32 {
+    u32::from(is_input)
+}
+
+unsafe extern "C" fn note_ports_get(
+    _p: *const clap_plugin,
+    index: u32,
+    is_input: bool,
+    info: *mut clap_sys::ext::note_ports::clap_note_port_info,
+) -> bool {
+    if index != 0 || !is_input || info.is_null() {
+        return false;
+    }
+    let mut name = [0 as c_char; clap_sys::string_sizes::CLAP_NAME_SIZE];
+    for (d, b) in name.iter_mut().zip(b"fault".iter()) {
+        *d = *b as c_char;
+    }
+    *info = clap_sys::ext::note_ports::clap_note_port_info {
+        id: 0,
+        supported_dialects: clap_sys::ext::note_ports::CLAP_NOTE_DIALECT_MIDI,
+        preferred_dialect: clap_sys::ext::note_ports::CLAP_NOTE_DIALECT_MIDI,
+        name,
+    };
+    true
+}
+
+static NOTE_PORTS_FAULT: clap_sys::ext::note_ports::clap_plugin_note_ports =
+    clap_sys::ext::note_ports::clap_plugin_note_ports {
+        count: Some(note_ports_count),
+        get: Some(note_ports_get),
+    };
+
 static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
     count: Some(ports_count),
     get: Some(ports_get),
@@ -8861,6 +8899,9 @@ unsafe extern "C" fn p_get_extension(_p: *const clap_plugin, id: *const c_char) 
         if id == CLAP_EXT_AUDIO_PORTS.to_bytes() {
             return &AUDIO_PORTS as *const _ as *const c_void;
         }
+        if id == clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS.to_bytes() && offers_note_input() {
+            return &NOTE_PORTS_FAULT as *const _ as *const c_void;
+        }
         if id == EXT_ARA_PLUGIN || id == EXT_ARA_PLUGIN_DRAFT {
             return &ARA_PLUGIN_EXT as *const _ as *const c_void;
         }
@@ -9271,6 +9312,17 @@ fn source_state_of(f: &firstopen::SrcFact, lim: &firstopen::Limits) -> firstopen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #805: with the switch off (every build without the fault run) the plugin has no note-ports extension, so the AU has no MIDI input.
+    #[test]
+    fn the_plugin_offers_no_note_ports_with_the_switch_off() {
+        assert!(!offers_note_input());
+        let id = std::ffi::CString::new(clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS.to_bytes()).unwrap();
+        let ext = unsafe { p_get_extension(std::ptr::null(), id.as_ptr()) };
+        assert!(ext.is_null());
+        let audio = std::ffi::CString::new(CLAP_EXT_AUDIO_PORTS.to_bytes()).unwrap();
+        assert!(!unsafe { p_get_extension(std::ptr::null(), audio.as_ptr()) }.is_null());
+    }
 
     #[test]
     fn notes_map_with_the_regions_of_the_round_not_the_live_ones() {

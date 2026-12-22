@@ -2301,6 +2301,7 @@ fn main() {
         "tables" => run_tables(bundle),
         "version" => run_version(bundle),
         "state" => run_state(bundle),
+        "note-ports" => run_note_ports(bundle),
         "grow" => run_grow(bundle, &files, &rest),
         "close-busy" => run_close_busy(bundle, &files, &rest),
         "restore2" => run_restore2(bundle, &files, &rest),
@@ -3672,6 +3673,43 @@ unsafe extern "C" fn state_read(stream: *const clap_sys::stream::clap_istream, b
 /// empty stream, a blob of a newer version and garbage, as a host does when it makes an
 /// instance. The plugin must accept all of them. Prints one `plugin_state` row; the exit code
 /// is 0 when the plugin has the extension and every call answered true.
+/// #805 `note-ports`: ask the plugin for `clap.note-ports` and print the counted result. The stage `au-midi` decides:
+/// the plugin takes no MIDI, so the extension must be null (an AU made from it has no MIDI input).
+fn run_note_ports(bundle: &str) -> i32 {
+    unsafe {
+        let lib = match load(bundle) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+        let plugin = match clap_plugin_of(&lib) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+        let id = CString::new(clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS.to_bytes()).unwrap();
+        let ext = ((*plugin).get_extension.expect("get_extension"))(plugin, id.as_ptr())
+            as *const clap_sys::ext::note_ports::clap_plugin_note_ports;
+        let (inputs, outputs) = if ext.is_null() {
+            (0, 0)
+        } else {
+            let n = |is_input: bool| (*ext).count.map_or(0, |f| f(plugin, is_input));
+            (n(true), n(false))
+        };
+        println!(
+            "{}",
+            serde_json::json!({"event": "note_ports", "has_ext": !ext.is_null(), "inputs": inputs, "outputs": outputs})
+        );
+        ((*plugin).destroy.expect("destroy"))(plugin);
+        ((*lib.entry).deinit.expect("deinit"))();
+    }
+    0
+}
+
 fn run_state(bundle: &str) -> i32 {
     unsafe {
         let lib = match load(bundle) {
