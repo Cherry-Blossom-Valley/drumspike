@@ -20,7 +20,7 @@
 
 use crate::service::PageHandle;
 use crate::{guard, session, Plugin};
-use clap_sys::ext::gui::{clap_plugin_gui, clap_window};
+use clap_sys::ext::gui::{clap_gui_resize_hints, clap_plugin_gui, clap_window};
 use clap_sys::plugin::clap_plugin;
 use drumspike_app::reply::{Channels, Reply};
 use drumspike_app::AppError;
@@ -2700,11 +2700,11 @@ pub static PLUGIN_GUI: clap_plugin_gui = clap_plugin_gui {
     set_scale: Some(g_set_scale),
     get_size: Some(g_get_size),
     can_resize: Some(g_can_resize),
-    get_resize_hints: None,
+    get_resize_hints: Some(g_get_resize_hints),
     adjust_size: Some(g_adjust_size),
     set_size: Some(g_set_size),
     set_parent: Some(g_set_parent),
-    set_transient: None,
+    set_transient: Some(g_set_transient),
     suggest_title: Some(g_suggest_title),
     show: Some(g_show),
     hide: Some(g_hide),
@@ -2910,6 +2910,29 @@ unsafe extern "C" fn g_can_resize(_p: *const clap_plugin) -> bool {
     guard("gui.can_resize", false, move || true)
 }
 
+/// #805: the AU wrapper calls this without a null check when can_resize is true (Logic crashed
+/// with a call to address 0 when the plugin window opened). Free resize on both axes.
+unsafe extern "C" fn g_get_resize_hints(_p: *const clap_plugin, hints: *mut clap_gui_resize_hints) -> bool {
+    guard("gui.get_resize_hints", false, move || {
+        if hints.is_null() {
+            return false;
+        }
+        *hints = clap_gui_resize_hints {
+            can_resize_horizontally: true,
+            can_resize_vertically: true,
+            preserve_aspect_ratio: false,
+            aspect_ratio_width: 0,
+            aspect_ratio_height: 0,
+        };
+        true
+    })
+}
+
+/// Only for floating windows, which this plugin refuses; set so that no host calls a null entry.
+unsafe extern "C" fn g_set_transient(_p: *const clap_plugin, _window: *const clap_window) -> bool {
+    guard("gui.set_transient", false, move || false)
+}
+
 unsafe extern "C" fn g_adjust_size(_p: *const clap_plugin, w: *mut u32, h: *mut u32) -> bool {
     guard("gui.adjust_size", false, move || {
         if w.is_null() || h.is_null() {
@@ -2941,6 +2964,42 @@ unsafe extern "C" fn g_suggest_title(_p: *const clap_plugin, _title: *const c_ch
 
 #[cfg(test)]
 mod tests {
+    /// #805: a host may call any entry of the GUI table without a null check (the AU view called
+    /// get_resize_hints, and Logic crashed on the null entry).
+    #[test]
+    fn every_entry_of_the_gui_table_is_set_and_the_resize_hints_allow_free_resize() {
+        let g = &PLUGIN_GUI;
+        let set = [
+            g.is_api_supported.is_some(),
+            g.get_preferred_api.is_some(),
+            g.create.is_some(),
+            g.destroy.is_some(),
+            g.set_scale.is_some(),
+            g.get_size.is_some(),
+            g.can_resize.is_some(),
+            g.get_resize_hints.is_some(),
+            g.adjust_size.is_some(),
+            g.set_size.is_some(),
+            g.set_parent.is_some(),
+            g.set_transient.is_some(),
+            g.suggest_title.is_some(),
+            g.show.is_some(),
+            g.hide.is_some(),
+        ];
+        assert!(set.iter().all(|x| *x), "a null entry in PLUGIN_GUI: {set:?}");
+        let mut h = clap_gui_resize_hints {
+            can_resize_horizontally: false,
+            can_resize_vertically: false,
+            preserve_aspect_ratio: true,
+            aspect_ratio_width: 7,
+            aspect_ratio_height: 7,
+        };
+        assert!(unsafe { g_get_resize_hints(std::ptr::null(), &mut h) });
+        assert!(h.can_resize_horizontally && h.can_resize_vertically && !h.preserve_aspect_ratio);
+        assert!(!unsafe { g_get_resize_hints(std::ptr::null(), std::ptr::null_mut()) });
+        assert!(!unsafe { g_set_transient(std::ptr::null(), std::ptr::null()) });
+    }
+
     /// #835: the end of a drag reaches the channel that the page polls, with the number of the drag and the result, in order.
     #[test]
     fn the_end_of_a_drag_goes_to_the_page_event_log_with_its_number() {
