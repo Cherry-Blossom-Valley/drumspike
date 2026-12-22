@@ -142,6 +142,8 @@ static REGIONS_ALL: Mutex<Option<(f64, f64, f64)>> = Mutex::new(None);
 /// `--regions-step s` (M1b7): with `--regions-all`, source k lies k * s seconds later in the song
 /// (tracks with different offsets).
 static REGIONS_STEP: Mutex<f64> = Mutex::new(0.0);
+/// #852: the length in the song of a region by index (`--stretch <i>:<seconds>` of `regions`): a clip the host stretches.
+static PLAY_LENS: Mutex<Vec<(usize, f64)>> = Mutex::new(Vec::new());
 static NO_PERSISTENT_ID: AtomicBool = AtomicBool::new(false);
 /// `--pids <id>...` (#686): the persistent IDs of the sources by index (default `ara-host-source-<i>`).
 static PIDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1670,6 +1672,9 @@ unsafe fn trim_region(inst: Inst, state: *mut HostState, i: usize, a: f64, d: f6
 /// that left them out would move the region to no sequence. The name pointer lives in `state`.
 fn playback_props_for(state: &HostState, i: usize, a: f64, d: f64, p: f64) -> ARAPlaybackRegionProperties {
     let mut props = playback_props(a, d, p);
+    if let Some((_, len)) = PLAY_LENS.lock().unwrap().iter().find(|(j, _)| *j == i) {
+        props.durationInPlaybackTime = *len;
+    }
     if let Some(meta) = state.region_meta.get(i) {
         if let Some(j) = meta.seq {
             props.regionSequenceRef = state.sequences.get(j).copied().unwrap_or(std::ptr::null_mut());
@@ -2412,6 +2417,28 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             }
         }
     }
+    for spec in args_list(rest, "--stretch") {
+        let parsed = spec
+            .split_once(':')
+            .and_then(|(i, l)| Some((i.parse::<usize>().ok()?, l.parse::<f64>().ok()?)));
+        let Some(entry) = parsed else {
+            eprintln!("bad --stretch {spec:?}: want <index>:<seconds in the song>");
+            return 64;
+        };
+        PLAY_LENS.lock().unwrap().push(entry);
+    }
+    // #852: `--read-range <start>,<duration> ..` (song time): one more read of every region for each time range
+    let mut read_ranges: Vec<(f64, f64)> = Vec::new();
+    for v in args_list(rest, "--read-range") {
+        let parsed = v
+            .split_once(',')
+            .and_then(|(a, d)| Some((a.parse::<f64>().ok()?, d.parse::<f64>().ok()?)));
+        let Some(r) = parsed else {
+            eprintln!("bad --read-range {v:?}: want <start>,<duration>");
+            return 64;
+        };
+        read_ranges.push(r);
+    }
     let mut destroys: Vec<usize> = Vec::new();
     for spec in args_list(rest, "--destroy-region") {
         match spec.parse::<usize>() {
@@ -2475,6 +2502,7 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         }
         unsafe {
             print_notes(inst, state, pairs);
+            print_region_notes(inst, state, pairs, &read_ranges, &destroys);
         }
         Ok(())
     });
@@ -2484,6 +2512,88 @@ fn run_regions(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             eprintln!("{e}");
             2
         }
+    }
+}
+
+/// #852: the notes of one content reader as `[startPosition, volume]` in seconds.
+unsafe fn read_notes(
+    dc: &ARADocumentControllerInterface,
+    dc_ref: ARADocumentControllerRef,
+    reader: ARAContentReaderRef,
+) -> Vec<f64> {
+    let mut out = Vec::new();
+    if reader.is_null() {
+        return out;
+    }
+    let count = (dc.getContentReaderEventCount.expect("getContentReaderEventCount"))(dc_ref, reader);
+    for e in 0..count {
+        let p = (dc.getContentReaderDataForEvent.expect("getContentReaderDataForEvent"))(dc_ref, reader, e)
+            as *const ARAContentNote;
+        if !p.is_null() {
+            out.push((*p).startPosition);
+        }
+    }
+    (dc.destroyContentReader.expect("destroyContentReader"))(dc_ref, reader);
+    out
+}
+
+/// #852: the notes of every region (song time) and of the modification of the first source through the content readers,
+/// one `host_region_notes` row per read (`range` null: the whole region; `--read-range` adds one row per range and region)
+/// and one `host_mod_notes` row. `positions` are seconds as the host read them.
+unsafe fn print_region_notes(
+    inst: Inst,
+    state: &HostState,
+    pairs: &[(ARAAudioSourceRef, ARAAudioModificationRef)],
+    ranges: &[(f64, f64)],
+    destroyed: &[usize],
+) {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    let notes_type = kARAContentTypeNotes as ARAContentType;
+    for (i, r) in state.regions.iter().enumerate() {
+        // a region the run destroyed (--destroy-region) is gone in the plugin: its ref must not be used again
+        if r.is_null() || destroyed.contains(&i) {
+            continue;
+        }
+        let available = (dc
+            .isPlaybackRegionContentAvailable
+            .expect("isPlaybackRegionContentAvailable"))(dc_ref, *r, notes_type);
+        let mut reads: Vec<Option<(f64, f64)>> = vec![None];
+        reads.extend(ranges.iter().map(|r| Some(*r)));
+        for rg in reads {
+            let c_range = rg.map(|(start, duration)| ARAContentTimeRange { start, duration });
+            let reader = (dc
+                .createPlaybackRegionContentReader
+                .expect("createPlaybackRegionContentReader"))(
+                dc_ref,
+                *r,
+                notes_type,
+                c_range
+                    .as_ref()
+                    .map_or(std::ptr::null(), |x| x as *const ARAContentTimeRange),
+            );
+            let positions = read_notes(dc, dc_ref, reader);
+            println!(
+                "{{\"event\":\"host_region_notes\",\"region\":{i},\"available\":{available},\"range\":{},\"count\":{},\"positions\":{:?}}}",
+                rg.map_or("null".to_string(), |(a, d)| format!("[{a:?},{d:?}]")),
+                positions.len(),
+                positions
+            );
+        }
+    }
+    if let Some((_, m)) = pairs.first() {
+        let available = (dc
+            .isAudioModificationContentAvailable
+            .expect("isAudioModificationContentAvailable"))(dc_ref, *m, notes_type);
+        let reader =
+            (dc.createAudioModificationContentReader
+                .expect("createAudioModificationContentReader"))(dc_ref, *m, notes_type, std::ptr::null());
+        let positions = read_notes(dc, dc_ref, reader);
+        println!(
+            "{{\"event\":\"host_mod_notes\",\"available\":{available},\"count\":{},\"positions\":{:?}}}",
+            positions.len(),
+            positions
+        );
     }
 }
 
