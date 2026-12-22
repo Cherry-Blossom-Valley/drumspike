@@ -277,6 +277,10 @@ ARCHIVE_FIXTURE = HERE / "fixtures" / "archive-v1.ara"
 
 FAILURES: list[str] = []
 T0: float = 0.0
+# #842: when the current stage started, and the times (start, end) the display was off in this run (the display watch)
+STAGE_T0: float = 0.0
+DISPLAY_OFF: list = []
+DISPLAY_POLL_S = 2.0
 
 # The synthetic session: name, rate, channels, seconds, hits (t, Hz, amp), bleed (t, Hz, amp)
 # from another track. The bleed makes every track carry content of a neighbour.
@@ -361,6 +365,8 @@ def run(
 
 
 def pass_fail(stage: str, ok: bool, evidence: str) -> bool:
+    if not ok:
+        evidence += display_note(DISPLAY_OFF, STAGE_T0, time.time())
     print(f"{'ok  ' if ok else 'FAIL'} {stage}: {evidence}")
     if not ok:
         FAILURES.append(stage)
@@ -12825,6 +12831,84 @@ def stage_editor_late_job_fault() -> bool:
     return fault_part("editor-late-job-fault", parts, "editor-late-job", "the plugin does not record the result of the page job after the editor closed")
 
 
+def display_asleep() -> bool | None:
+    """#842: is the main display asleep (CoreGraphics, no window needed)? None when the probe cannot run.
+    DS_ARA_DISPLAY_TEST=asleep (check only) makes the probe say asleep: the proof that the FAIL note can fire."""
+    if os.environ.get("DS_ARA_DISPLAY_TEST") == "asleep":
+        return True
+    try:
+        import ctypes
+        import ctypes.util
+
+        cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics") or "")
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        cg.CGDisplayIsAsleep.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayIsAsleep.restype = ctypes.c_bool
+        return bool(cg.CGDisplayIsAsleep(cg.CGMainDisplayID()))
+    except (OSError, AttributeError):
+        return None
+
+
+def display_watch() -> None:
+    """#842: a thread notes every stretch of time the display is off (DISPLAY_OFF): an editor page cannot show then, and the
+    FAIL line of a stage says so (display_note)."""
+    import threading
+
+    def loop():
+        while True:
+            now = time.time()
+            if display_asleep():
+                if DISPLAY_OFF and DISPLAY_OFF[-1][1] >= now - 2 * DISPLAY_POLL_S:
+                    DISPLAY_OFF[-1] = (DISPLAY_OFF[-1][0], now)
+                else:
+                    DISPLAY_OFF.append((now, now))
+            time.sleep(DISPLAY_POLL_S)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def display_off_s(off: list, start: float, end: float) -> float:
+    """#842: the seconds of [start, end] in which the display was off (each sample counts one poll interval)."""
+    return sum(max(0.0, min(b + DISPLAY_POLL_S, end) - max(a, start)) for a, b in off)
+
+
+def display_note(off: list, start: float, end: float) -> str:
+    """#842: the end of a FAIL line when the display was off during the stage, else nothing."""
+    secs = display_off_s(off, start, end)
+    if secs <= 0:
+        return ""
+    return (f" [the display was off for {secs:.0f} s of this stage: an editor page cannot show then; check.sh holds the display"
+            f" under caffeinate -d unless DS_ARA_NO_DISPLAY_HOLD=1]")
+
+
+def stage_display() -> bool:
+    """#842: check.sh holds the display for the run, and the FAIL note names a display that was off (and only then)."""
+    held = os.environ.get("DS_ARA_DISPLAY_HELD") == "1"
+    no_hold = os.environ.get("DS_ARA_NO_DISPLAY_HOLD") == "1"
+    try:
+        asserts = subprocess.run(["pmset", "-g", "assertions"], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        asserts = ""
+    # the caffeinate that check.sh started holds the display: its line names PreventUserIdleDisplaySleep
+    hold = any("caffeinate" in l and "PreventUserIdleDisplaySleep" in l for l in asserts.splitlines())
+    t = 1000.0
+    planted = display_note([(t + 10, t + 20)], t, t + 60)
+    outside = display_note([(t - 50, t - 10)], t, t + 60)
+    probe = display_asleep()
+    time.sleep(DISPLAY_POLL_S + 0.5)  # one sample of the display watch, so the off time below is measured, not empty by timing
+    parts = {
+        "held": no_hold or (held and hold),
+        "note_fires": "the display was off for 12 s" in planted,
+        "note_quiet": outside == "",
+        "probe": probe is not None,
+    }
+    return pass_fail("display", all(parts.values()),
+                     f"check.sh started the run under caffeinate -d {held} (hold off by DS_ARA_NO_DISPLAY_HOLD: {no_hold}), a caffeinate holds"
+                     f" the display {hold}; a planted off time of 10 s in a stage gives the note {parts['note_fires']}, one before the stage"
+                     f" gives none {parts['note_quiet']}; the display probe runs {parts['probe']} (now asleep: {probe}); the display was off"
+                     f" {display_off_s(DISPLAY_OFF, 0, time.time()):.0f} s in this run so far")
+
+
 STAGES = {
     "fixture": stage_fixture,
     "reference": stage_reference,
@@ -12990,6 +13074,7 @@ STAGES = {
     "editor-no-request": stage_editor_no_request,
     "editor-no-request-fault": stage_editor_no_request_fault,
     "switches": stage_switches,
+    "display": stage_display,
     "switches-fault": stage_switches_fault,
     "no-unwrap": stage_no_unwrap,
     "no-unwrap-fault": stage_no_unwrap_fault,
@@ -13176,7 +13261,7 @@ ORDER = [
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
-    "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
+    "display", "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
     "conformance", "au-tag", "au-tag-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
     "crate", "workspace",
@@ -13315,6 +13400,7 @@ def main() -> int:
         sys.exit(f"check.py defines a name twice: {', '.join(double_names())}")
     stages = sys.argv[1:] or ["all"]
     front_log()
+    display_watch()
     if stages == ["write-readme"]:
         write_readme()
         print("README.md: the switches block is made from switches.json")
@@ -13333,7 +13419,9 @@ def main_stages(stages: list) -> int:
     global T0
     if (OUT / "t0").exists() and "fixture" not in stages:
         T0 = float((OUT / "t0").read_text())
+    global STAGE_T0
     for s in stages:
+        STAGE_T0 = time.time()
         if s == "reference":
             stage_reference()
         elif s in STAGES:

@@ -673,6 +673,9 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_OUT` | config | a file | where the plugin writes its report, one JSON object per line |
 | `DS_ARA_DEPS` | check | a folder | check.sh only: the folder of the third-party parts (default .deps) |
 | `DS_ARA_FRONT_LOG` | check | a file path | check only (#670, diagnosis): the gate writes a line into this file at every change of the app in front; off by default |
+| `DS_ARA_NO_DISPLAY_HOLD` | check | 1 | check only (#842): check.sh runs without its display hold (otherwise check, stage and all run under caffeinate -dis, because an editor page cannot show on a display that is off); off by default |
+| `DS_ARA_DISPLAY_HELD` | check | 1 | check only (#842): set by check.sh when it started itself again under caffeinate -dis; the stage display checks it |
+| `DS_ARA_DISPLAY_TEST` | check | asleep | check only (#842): the display probe of the check says the display is off, so a FAIL line shows the display note; off by default |
 | `DS_ARA_BUSY_USER` | check | 1 | check only (#670, busy-user mode): the gate starts a helper process (ara-host busy-user) whose own small window is the active app and the key window while the editor stages run; the test host must still never be the active app and its key checks must still pass; off by default, because the helper takes the keyboard of a user who types at the machine |
 | `DS_ARA_TESTHOST` | check | a file | check.sh only: the ARATestHost binary of the conformance stage |
 | `DS_ARA_AU_BUNDLE` | check | a path of an AUv2 bundle | (#787) the test host only (the patch patches/ara-examples-2.3.0-au-local.patch): it registers the first AudioComponents entry of this bundle for its own process and uses it instead of the system registry; the plugin does not read it; unset in a normal run |
