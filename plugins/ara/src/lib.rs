@@ -695,6 +695,55 @@ impl RenderInstance {
 /// One content reader handed to the host.
 struct Reader {
     notes: Vec<ARAContentNote>,
+    /// #854: the tempo entries (content type tempo entries) and the bar signatures (bar signatures); each reader holds
+    /// one kind, the others stay empty.
+    tempi: Vec<ARAContentTempoEntry>,
+    bars: Vec<ARAContentBarSignature>,
+    /// The content type of the reader.
+    kind: ARAContentType,
+}
+
+impl Reader {
+    fn of_notes(notes: Vec<ARAContentNote>) -> Reader {
+        Reader {
+            notes,
+            tempi: Vec::new(),
+            bars: Vec::new(),
+            kind: kARAContentTypeNotes as ARAContentType,
+        }
+    }
+
+    /// An empty reader of any other type (a type the plugin does not give: no events).
+    fn empty() -> Reader {
+        Reader::of_notes(Vec::new())
+    }
+
+    /// #854: the reader of a content type of the tempo; `None` for another type.
+    fn of_tempo(
+        kind: ARAContentType,
+        tempo: Option<(Vec<ARAContentTempoEntry>, Vec<ARAContentBarSignature>)>,
+    ) -> Reader {
+        let mut r = Reader::empty();
+        r.kind = kind;
+        if let Some((tempi, bars)) = tempo {
+            if kind == kARAContentTypeTempoEntries as ARAContentType {
+                r.tempi = tempi;
+            } else if kind == kARAContentTypeBarSignatures as ARAContentType {
+                r.bars = bars;
+            }
+        }
+        r
+    }
+
+    fn len(&self) -> usize {
+        if self.kind == kARAContentTypeTempoEntries as ARAContentType {
+            self.tempi.len()
+        } else if self.kind == kARAContentTypeBarSignatures as ARAContentType {
+            self.bars.len()
+        } else {
+            self.notes.len()
+        }
+    }
 }
 
 /// Everything the plugin keeps for one document controller: the service and the project
@@ -5078,7 +5127,12 @@ fn send(s: &'static Session, msg: Msg) -> bool {
 
 // ---------------------------------------------------------------- ARA factory
 
-static CONTENT_TYPES: [ARAContentType; 1] = [kARAContentTypeNotes as ARAContentType];
+/// #854: notes, and the tempo of the drums as tempo entries and bar signatures.
+static CONTENT_TYPES: [ARAContentType; 3] = [
+    kARAContentTypeNotes as ARAContentType,
+    kARAContentTypeTempoEntries as ARAContentType,
+    kARAContentTypeBarSignatures as ARAContentType,
+];
 
 static FACTORY: SyncPtr<ARAFactory> = SyncPtr(ARAFactory {
     structSize: std::mem::size_of::<ARAFactory>(),
@@ -5095,7 +5149,7 @@ static FACTORY: SyncPtr<ARAFactory> = SyncPtr(ARAFactory {
     documentArchiveID: cs!("com.cherryblossomvalley.drumspike.ara.archive.v1"),
     compatibleDocumentArchiveIDsCount: 0,
     compatibleDocumentArchiveIDs: std::ptr::null(),
-    analyzeableContentTypesCount: 1,
+    analyzeableContentTypesCount: 3,
     analyzeableContentTypes: CONTENT_TYPES.as_ptr(),
     supportedPlaybackTransformationFlags: 0,
     supportsStoringAudioFileChunks: 0,
@@ -5526,8 +5580,8 @@ unsafe extern "C" fn dc_isAudioModificationContentAvailable(
 ) -> ARABool {
     guard("isAudioModificationContentAvailable", 0, move || {
         // #852: the modification holds the notes of its source (the plugin does not change the audio)
-        (t == kARAContentTypeNotes as ARAContentType
-            && modification_source(c, m).is_some_and(|s| s.has_events.load(Ordering::SeqCst))) as ARABool
+        // #854: and its tempo, when the detection found one
+        modification_source(c, m).is_some_and(|s| content_available(&s, t)) as ARABool
     })
 }
 unsafe extern "C" fn dc_getAudioModificationContentGrade(
@@ -5535,13 +5589,7 @@ unsafe extern "C" fn dc_getAudioModificationContentGrade(
     _m: ARAAudioModificationRef,
     t: ARAContentType,
 ) -> ARAContentGrade {
-    guard("getAudioModificationContentGrade", 0, move || {
-        if t == kARAContentTypeNotes as ARAContentType {
-            kARAContentGradeDetected as ARAContentGrade
-        } else {
-            0
-        }
-    })
+    guard("getAudioModificationContentGrade", 0, move || content_grade(t))
 }
 unsafe extern "C" fn dc_createAudioModificationContentReader(
     c: ARADocumentControllerRef,
@@ -5553,11 +5601,14 @@ unsafe extern "C" fn dc_createAudioModificationContentReader(
         "createAudioModificationContentReader",
         std::ptr::null_mut(),
         move || {
-            let notes = match modification_source(c, m) {
-                Some(src) if t == kARAContentTypeNotes as ARAContentType => source_notes(&src, time_range(range)),
-                _ => Vec::new(),
+            let reader = match modification_source(c, m) {
+                Some(src) if t == kARAContentTypeNotes as ARAContentType => {
+                    Reader::of_notes(source_notes(&src, time_range(range)))
+                }
+                Some(src) if is_tempo_type(t) => Reader::of_tempo(t, source_tempo_content(&src, None)),
+                _ => Reader::empty(),
             };
-            Box::into_raw(Box::new(Reader { notes })) as ARAContentReaderRef
+            Box::into_raw(Box::new(reader)) as ARAContentReaderRef
         },
     )
 }
@@ -5569,8 +5620,8 @@ unsafe extern "C" fn dc_isPlaybackRegionContentAvailable(
     guard("isPlaybackRegionContentAvailable", 0, move || {
         // #852: a region has the notes of its clip when its source has a result
         let region: &PlaybackRegion = &*(r as *const PlaybackRegion);
-        (t == kARAContentTypeNotes as ARAContentType
-            && region.src.as_ref().is_some_and(|s| s.has_events.load(Ordering::SeqCst))) as ARABool
+        // #854: and its tempo, when the detection found one
+        region.src.as_ref().is_some_and(|s| content_available(s, t)) as ARABool
     })
 }
 unsafe extern "C" fn dc_getPlaybackRegionContentGrade(
@@ -5578,13 +5629,7 @@ unsafe extern "C" fn dc_getPlaybackRegionContentGrade(
     _r: ARAPlaybackRegionRef,
     t: ARAContentType,
 ) -> ARAContentGrade {
-    guard("getPlaybackRegionContentGrade", 0, move || {
-        if t == kARAContentTypeNotes as ARAContentType {
-            kARAContentGradeDetected as ARAContentGrade
-        } else {
-            0
-        }
-    })
+    guard("getPlaybackRegionContentGrade", 0, move || content_grade(t))
 }
 unsafe extern "C" fn dc_createPlaybackRegionContentReader(
     _c: ARADocumentControllerRef,
@@ -5594,13 +5639,14 @@ unsafe extern "C" fn dc_createPlaybackRegionContentReader(
 ) -> ARAContentReaderRef {
     guard("createPlaybackRegionContentReader", std::ptr::null_mut(), move || {
         let region: &PlaybackRegion = &*(r as *const PlaybackRegion);
-        let notes = match &region.src {
+        let reader = match &region.src {
             Some(src) if t == kARAContentTypeNotes as ARAContentType => {
-                region_notes_of(src, region.id, time_range(range))
+                Reader::of_notes(region_notes_of(src, region.id, time_range(range)))
             }
-            _ => Vec::new(),
+            Some(src) if is_tempo_type(t) => Reader::of_tempo(t, region_tempo_content(src, region.id)),
+            _ => Reader::empty(),
         };
-        Box::into_raw(Box::new(Reader { notes })) as ARAContentReaderRef
+        Box::into_raw(Box::new(reader)) as ARAContentReaderRef
     })
 }
 /// True when the `structSize` a host declared covers the field that ends at `offset + size`
@@ -6413,7 +6459,7 @@ unsafe extern "C" fn dc_isAudioSourceContentAvailable(
 ) -> ARABool {
     guard("isAudioSourceContentAvailable", 0, move || {
         let Some(src) = state_of(audioSourceRef) else { return 0 };
-        (t == kARAContentTypeNotes as ARAContentType && src.has_events.load(Ordering::SeqCst)) as ARABool
+        content_available(&src, t) as ARABool
     })
 }
 
@@ -6424,6 +6470,189 @@ unsafe extern "C" fn dc_getAudioSourceContentGrade(
 ) -> ARAContentGrade {
     guard("getAudioSourceContentGrade", 0, move || {
         kARAContentGradeDetected as ARAContentGrade
+    })
+}
+
+/// #854: the two content types of the tempo.
+fn is_tempo_type(t: ARAContentType) -> bool {
+    t == kARAContentTypeTempoEntries as ARAContentType || t == kARAContentTypeBarSignatures as ARAContentType
+}
+
+/// #854: the grade of a content type: detected for the notes and the tempo, none for the others.
+fn content_grade(t: ARAContentType) -> ARAContentGrade {
+    if t == kARAContentTypeNotes as ARAContentType || is_tempo_type(t) {
+        kARAContentGradeDetected as ARAContentGrade
+    } else {
+        0
+    }
+}
+
+/// #854: the tempo that the detection finds in the hits of a source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TempoInfo {
+    /// Whole BPM (the owner rule).
+    bpm: f64,
+    /// Bar 1 beat 1 in seconds of the source.
+    bar1_s: f64,
+    /// The meter.
+    numerator: i32,
+    denominator: i32,
+}
+
+/// #854: the tempo of the drum hits `[sample, volume]` of a source (`role`: the role of its track, when the DAW name gave one),
+/// by `drumspike_core::tempo_detect` (the Detect Tempo of the app); `None` when the detection finds no tempo (too few hits).
+/// A constant tempo: the start tempo of the detection, whole BPM.
+fn detect_tempo(hits: &[[f64; 2]], rate: f64, role: Option<&str>) -> Option<TempoInfo> {
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let voice = drumspike_core::tempo_detect::BeatVoice::from_name(role.unwrap_or("other"));
+    let mut list: Vec<drumspike_core::tempo_detect::Hit> = hits
+        .iter()
+        .filter(|[sample, volume]| sample.is_finite() && volume.is_finite())
+        .map(|[sample, volume]| drumspike_core::tempo_detect::Hit {
+            t: sample / rate,
+            role: voice,
+            v: (volume * 127.0).clamp(1.0, 127.0),
+        })
+        .collect();
+    list.sort_by(|a, b| a.t.total_cmp(&b.t));
+    let d = drumspike_core::tempo_detect::detect(&list, &drumspike_core::tempo_detect::DetectParams::default()).ok()?;
+    let bpm = d.map.bpm.round();
+    (bpm.is_finite() && bpm > 0.0 && d.bar1_s.is_finite() && d.bar1_s >= 0.0).then_some(TempoInfo {
+        bpm,
+        bar1_s: d.bar1_s,
+        numerator: i32::from(d.meter.0),
+        denominator: i32::from(d.meter.1),
+    })
+}
+
+/// #854: the tempo entries and the bar signatures of a tempo, with `at` mapping a time of the source (seconds) to the time
+/// of the reader. Quarter 0 is bar 1. Two entries (a constant tempo): bar 1, and the end of the last bar that holds the audio
+/// (`length_s` long). One bar signature at quarter 0.
+fn tempo_content(
+    info: &TempoInfo,
+    length_s: f64,
+    at: &dyn Fn(f64) -> f64,
+) -> (Vec<ARAContentTempoEntry>, Vec<ARAContentBarSignature>) {
+    let quarter_s = 60.0 / info.bpm;
+    let bar_quarters = f64::from(info.numerator) * 4.0 / f64::from(info.denominator.max(1));
+    let bar_s = bar_quarters * quarter_s;
+    let bars = if length_s > info.bar1_s {
+        ((length_s - info.bar1_s) / bar_s).ceil().max(1.0)
+    } else {
+        1.0
+    };
+    let end_quarters = bars * bar_quarters;
+    let tempi = vec![
+        ARAContentTempoEntry {
+            timePosition: at(info.bar1_s),
+            quarterPosition: 0.0,
+        },
+        ARAContentTempoEntry {
+            timePosition: at(info.bar1_s + end_quarters * quarter_s),
+            quarterPosition: end_quarters,
+        },
+    ];
+    let signatures = vec![ARAContentBarSignature {
+        numerator: info.numerator,
+        denominator: info.denominator,
+        position: 0.0,
+    }];
+    (tempi, signatures)
+}
+
+/// #854: the tempo of a source, when the detection finds one in its notes.
+fn source_tempo(src: &SourceState) -> Option<TempoInfo> {
+    if !src.has_events.load(Ordering::SeqCst) {
+        return None;
+    }
+    let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
+    // the role of the track (the user's or the guess of the round), else the one the DAW name gives
+    let track = src.track.lock().ok().and_then(|t| t.clone());
+    let role = track
+        .and_then(|name| {
+            src.doc
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&name)
+                .and_then(|st| st.get("role"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            src.label_role_seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map(str::to_string)
+        });
+    detect_tempo(&hits, src.props().sample_rate, role.as_deref())
+}
+
+/// #854: is a content type available for a source: the notes when it has a result, the tempo when the detection found one.
+fn content_available(src: &SourceState, t: ARAContentType) -> bool {
+    if t == kARAContentTypeNotes as ARAContentType {
+        src.has_events.load(Ordering::SeqCst)
+    } else if is_tempo_type(t) {
+        source_tempo(src).is_some()
+    } else {
+        false
+    }
+}
+
+/// #854: the tempo content of a source in source time (`None`: no tempo found).
+fn source_tempo_content(
+    src: &SourceState,
+    _range: Option<(f64, f64)>,
+) -> Option<(Vec<ARAContentTempoEntry>, Vec<ARAContentBarSignature>)> {
+    let info = source_tempo(src)?;
+    let p = src.props();
+    let length = if p.sample_rate > 0.0 {
+        p.sample_count as f64 / p.sample_rate
+    } else {
+        0.0
+    };
+    Some(tempo_content(&info, length, &|t| t))
+}
+
+/// #854: the tempo content of a playback region in song time, by the time mapping of the notes of #852
+/// (`start_play + (t - start_mod) * k`). `DS_ARA_CONTENT_FAULT=tempo-time` gives it in source time (the check's fault run).
+fn region_tempo_content(
+    src: &SourceState,
+    id: u64,
+) -> Option<(Vec<ARAContentTempoEntry>, Vec<ARAContentBarSignature>)> {
+    let info = source_tempo(src)?;
+    let (rec, play_len) = region_rec_of(src, id)?;
+    let p = src.props();
+    let length = if p.sample_rate > 0.0 {
+        p.sample_count as f64 / p.sample_rate
+    } else {
+        0.0
+    };
+    let source_time = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("tempo-time");
+    Some(region_tempo(&info, length, &rec, play_len, source_time))
+}
+
+/// The mapping of [`region_tempo_content`] on plain values.
+fn region_tempo(
+    info: &TempoInfo,
+    length_s: f64,
+    rec: &service::RegionRec,
+    play_len: f64,
+    source_time: bool,
+) -> (Vec<ARAContentTempoEntry>, Vec<ARAContentBarSignature>) {
+    let k = if rec.dur_mod > 0.0 && play_len > 0.0 {
+        play_len / rec.dur_mod
+    } else {
+        1.0
+    };
+    tempo_content(info, length_s, &|t| {
+        if source_time {
+            t
+        } else {
+            rec.start_play + (t - rec.start_mod) * k
+        }
     })
 }
 
@@ -6442,13 +6671,20 @@ fn note_of(sample: f64, volume: f64, rate: f64) -> ARAContentNote {
 unsafe extern "C" fn dc_createAudioSourceContentReader(
     _c: ARADocumentControllerRef,
     audioSourceRef: ARAAudioSourceRef,
-    _t: ARAContentType,
+    t: ARAContentType,
     range: *const ARAContentTimeRange,
 ) -> ARAContentReaderRef {
     guard("createAudioSourceContentReader", std::ptr::null_mut(), move || {
         let Some(src) = state_of(audioSourceRef) else {
-            return Box::into_raw(Box::new(Reader { notes: Vec::new() })) as ARAContentReaderRef;
+            return Box::into_raw(Box::new(Reader::empty())) as ARAContentReaderRef;
         };
+        // #854: the tempo types of the source (source time; the event count of the notes is the one of the log row)
+        if is_tempo_type(t) {
+            return Box::into_raw(Box::new(Reader::of_tempo(
+                t,
+                source_tempo_content(&src, time_range(range)),
+            ))) as ARAContentReaderRef;
+        }
         let notes = source_notes(&src, time_range(range));
         let s = session();
         s.log(format!(
@@ -6456,7 +6692,7 @@ unsafe extern "C" fn dc_createAudioSourceContentReader(
             src.props().name,
             notes.len()
         ));
-        Box::into_raw(Box::new(Reader { notes })) as ARAContentReaderRef
+        Box::into_raw(Box::new(Reader::of_notes(notes))) as ARAContentReaderRef
     })
 }
 
@@ -6498,16 +6734,24 @@ fn source_notes(src: &SourceState, range: Option<(f64, f64)>) -> Vec<ARAContentN
 /// (playback length / modification length). The notes that intersect `range` (playback time) are kept.
 /// `DS_ARA_CONTENT_FAULT=source-time` gives the notes in source time (the check's fault run).
 fn region_notes_of(src: &SourceState, id: u64, range: Option<(f64, f64)>) -> Vec<ARAContentNote> {
-    let Some(rec) = src
+    let Some((rec, play_len)) = region_rec_of(src, id) else {
+        return Vec::new();
+    };
+    let rate = src.props().sample_rate;
+    let source_time = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("source-time");
+    let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
+    region_notes(&hits, rate, &rec, play_len, range, source_time)
+}
+
+/// #852: the clip of a region of a source and the length that the host plays it (the clip's own length when it gave none).
+fn region_rec_of(src: &SourceState, id: u64) -> Option<(service::RegionRec, f64)> {
+    let rec = src
         .regions
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .find(|slot| slot.id == id)
-        .map(|slot| slot.rec)
-    else {
-        return Vec::new();
-    };
+        .map(|slot| slot.rec)?;
     let play_len = src
         .doc
         .play_len
@@ -6516,10 +6760,7 @@ fn region_notes_of(src: &SourceState, id: u64, range: Option<(f64, f64)>) -> Vec
         .get(&id)
         .copied()
         .unwrap_or(rec.dur_mod);
-    let rate = src.props().sample_rate;
-    let source_time = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("source-time");
-    let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
-    region_notes(&hits, rate, &rec, play_len, range, source_time)
+    Some((rec, play_len))
 }
 
 /// The mapping of [`region_notes_of`] on plain values (`hits` are `[sample, volume]` of the source).
@@ -6568,7 +6809,7 @@ unsafe fn modification_source(c: ARADocumentControllerRef, m: ARAAudioModificati
 unsafe extern "C" fn dc_getContentReaderEventCount(_c: ARADocumentControllerRef, r: ARAContentReaderRef) -> ARAInt32 {
     guard("getContentReaderEventCount", 0, move || {
         let reader: &Reader = &*(r as *mut Reader);
-        reader.notes.len() as ARAInt32
+        reader.len() as ARAInt32
     })
 }
 
@@ -6579,7 +6820,23 @@ unsafe extern "C" fn dc_getContentReaderDataForEvent(
 ) -> *const c_void {
     guard("getContentReaderDataForEvent", std::ptr::null(), move || {
         let reader: &Reader = &*(r as *mut Reader);
-        &reader.notes[i as usize] as *const ARAContentNote as *const c_void
+        let i = i as usize;
+        // #854: the event of the type of the reader (the host asks for an index below the count)
+        if reader.kind == kARAContentTypeTempoEntries as ARAContentType {
+            reader
+                .tempi
+                .get(i)
+                .map_or(std::ptr::null(), |e| e as *const ARAContentTempoEntry as *const c_void)
+        } else if reader.kind == kARAContentTypeBarSignatures as ARAContentType {
+            reader.bars.get(i).map_or(std::ptr::null(), |e| {
+                e as *const ARAContentBarSignature as *const c_void
+            })
+        } else {
+            reader
+                .notes
+                .get(i)
+                .map_or(std::ptr::null(), |e| e as *const ARAContentNote as *const c_void)
+        }
     })
 }
 
@@ -9678,6 +9935,72 @@ mod tests {
             false,
         );
         assert!(none.is_empty());
+    }
+
+    /// #854: the hits of a kick pattern at `bpm` with bar 1 at `bar1` s (`bars` bars of 4/4), as `[sample, volume]` at 48 kHz.
+    fn kick_pattern(bpm: f64, bar1: f64, bars: usize) -> Vec<[f64; 2]> {
+        let beat = 60.0 / bpm;
+        let mut out = Vec::new();
+        for b in 0..bars {
+            let t0 = bar1 + b as f64 * 4.0 * beat;
+            // four on the floor with a push before beat 3 (a kick-only part: the beat is clear)
+            for (off, v) in [(0.0, 1.0), (1.0, 0.7), (2.0, 0.7), (3.0, 0.7), (3.5, 0.9)] {
+                out.push([((t0 + off * beat) * 48000.0).round(), v]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_tempo_of_a_kick_pattern_is_a_whole_bpm_with_bar_1() {
+        let hits = kick_pattern(120.0, 0.5, 6);
+        let t = detect_tempo(&hits, 48000.0, Some("kick")).expect("a tempo");
+        assert_eq!(t.bpm, 120.0, "{t:?}");
+        assert!((t.bar1_s - 0.5).abs() < 0.001, "{t:?}");
+        assert_eq!((t.numerator, t.denominator), (4, 4));
+        // too few hits: no tempo (no empty reader either)
+        assert!(detect_tempo(&hits[..4], 48000.0, Some("kick")).is_none());
+        assert!(detect_tempo(&[], 48000.0, None).is_none());
+        assert!(detect_tempo(&hits, 0.0, None).is_none());
+    }
+
+    #[test]
+    fn the_tempo_content_is_two_entries_and_one_bar_signature_in_song_time() {
+        let info = TempoInfo {
+            bpm: 120.0,
+            bar1_s: 0.5,
+            numerator: 4,
+            denominator: 4,
+        };
+        // source time: bar 1 at 0.5 s, a 7 s source holds 4 bars (the last ends at 8.5 s)
+        let (tempi, sigs) = tempo_content(&info, 7.0, &|t| t);
+        assert_eq!(tempi.len(), 2);
+        assert_eq!((tempi[0].timePosition, tempi[0].quarterPosition), (0.5, 0.0));
+        assert_eq!((tempi[1].timePosition, tempi[1].quarterPosition), (8.5, 16.0));
+        assert_eq!(sigs.len(), 1);
+        assert_eq!((sigs[0].numerator, sigs[0].denominator, sigs[0].position), (4, 4, 0.0));
+        // a clip [0.4, 1.4) that plays from 10 s, stretched x2: bar 1 at 10.2 s, the tempo is half as fast
+        let rec = service::RegionRec {
+            start_mod: 0.4,
+            dur_mod: 1.0,
+            start_play: 10.0,
+        };
+        let (tempi, _) = region_tempo(&info, 7.0, &rec, 2.0, false);
+        assert!((tempi[0].timePosition - 10.2).abs() < 1e-9, "{}", tempi[0].timePosition);
+        assert!((tempi[1].timePosition - (10.0 + (8.5 - 0.4) * 2.0)).abs() < 1e-9);
+        // the fault: source time
+        let (tempi, _) = region_tempo(&info, 7.0, &rec, 2.0, true);
+        assert_eq!(tempi[0].timePosition, 0.5);
+        // a reader holds one kind
+        let r = Reader::of_tempo(
+            kARAContentTypeBarSignatures as ARAContentType,
+            Some(tempo_content(&info, 7.0, &|t| t)),
+        );
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            Reader::of_tempo(kARAContentTypeTempoEntries as ARAContentType, None).len(),
+            0
+        );
     }
 
     #[test]

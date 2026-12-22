@@ -983,6 +983,129 @@ def stage_content_region_fault() -> bool:
     )
 
 
+# #854: the tempo fixture of the stage content-tempo: a kick part at 120 BPM in 4/4 with bar 1 at 0.5 s (five bars of five
+# kicks, four on the floor with a push before beat 1). Own file (not in SPEC: the other stages keep their four tracks).
+TEMPO_FILE = "m1a_tempo_kick_48k_mono.wav"
+TEMPO_BPM, TEMPO_BAR1, TEMPO_BARS, TEMPO_SECS = 120, 0.5, 5, 11.0
+TEMPO_OFFSETS = [(0.0, 1.0), (1.0, 0.7), (2.0, 0.7), (3.0, 0.7), (3.5, 0.9)]  # in beats within the bar, amplitude
+# the two clips (start in the file, length, start in the song) of the stage: the whole file, and a trimmed clip that the
+# host stretches to twice its length (the second spec: `--stretch 1:12.0`)
+TEMPO_CLIPS = [(0.0, TEMPO_SECS, 0.0, TEMPO_SECS), (2.0, 6.0, 15.0, 12.0)]
+
+
+def tempo_fixture() -> Path:
+    """The tempo fixture (made once, deterministic)."""
+    path = FIXTURES / TEMPO_FILE
+    if not path.exists():
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        beat = 60.0 / TEMPO_BPM
+        hits = [
+            (TEMPO_BAR1 + b * 4 * beat + off * beat, 60.0, amp)
+            for b in range(TEMPO_BARS)
+            for off, amp in TEMPO_OFFSETS
+        ]
+        make_wav(path, 48000, 1, TEMPO_SECS, hits, [])
+    return path
+
+
+def content_tempo_run(label: str, extra: dict | None = None) -> tuple[list, list]:
+    """One `regions` run of the tempo fixture with its two clips: (host rows, error list)."""
+    args = ["regions", "--file", str(tempo_fixture())]
+    for a, d, p, _l in TEMPO_CLIPS:
+        args += ["--region", f"{a},{d},{p}"]
+    args += ["--stretch", f"1:{TEMPO_CLIPS[1][3]}"]
+    rc, _text, lines = host_run(label, CLAP, args, f"cache-{label}", extra=extra)
+    return lines, ([] if rc == 0 else [f"ara-host regions rc={rc} (out/host-{label}.log)"])
+
+
+def content_tempo_parts(lines: list) -> tuple[dict, str]:
+    """The tempo rows against the fixture: both types available, the BPM a whole number that equals the fixture's after the
+    stretch is undone, bar 1 within 1 ms in song time (the mapping of the note reader), one bar signature 4/4 at quarter 0."""
+    reg = {r.get("region"): r for r in lines if r.get("event") == "host_region_tempo"}
+    mod = [r for r in lines if r.get("event") == "host_mod_tempo"]
+    src = [r for r in lines if r.get("event") == "host_source_tempo"]
+    avail = bool(reg) and all(r.get("available_tempo") == 1 and r.get("available_bars") == 1 for r in [*reg.values(), *mod, *src])
+    avail = avail and len(mod) == 1 and len(src) == 1
+    bpms: list = []
+    bar1_err: list = []
+    bars_ok = bool(reg)
+    for i, (a, d, p, play) in enumerate(TEMPO_CLIPS):
+        k = play / d
+        r = reg.get(i, {})
+        tempo, bars = r.get("tempo", []), r.get("bars", [])
+        if len(tempo) != 2 or tempo[1][1] <= tempo[0][1] or tempo[1][0] <= tempo[0][0]:
+            bpms.append(None)
+            bar1_err.append(None)
+        else:
+            # song seconds per quarter note = 60 / bpm * k
+            bpms.append((tempo[1][1] - tempo[0][1]) * 60.0 / (tempo[1][0] - tempo[0][0]) * k)
+            bar1_err.append(abs(tempo[0][0] - (p + (TEMPO_BAR1 - a) * k)) + abs(tempo[0][1]))
+        bars_ok = bars_ok and bars == [[4.0, 4.0, 0.0]]
+    stempo = src[0].get("tempo", []) if src else []
+    s_bpm = (stempo[1][1] - stempo[0][1]) * 60.0 / (stempo[1][0] - stempo[0][0]) if len(stempo) == 2 and stempo[1][0] > stempo[0][0] else None
+    s_err = abs(stempo[0][0] - TEMPO_BAR1) if len(stempo) == 2 else None
+    whole = all(b is not None and round(b) == TEMPO_BPM and abs(b - TEMPO_BPM) < 1e-6 for b in [*bpms, s_bpm])
+    parts = {
+        "available": avail,
+        "whole_bpm": whole,
+        "bar1_song_time": all(e is not None and e <= 0.001 for e in bar1_err) and s_err is not None and s_err <= 0.001,
+        "bar_signature": bars_ok and (src[0].get("bars") == [[4.0, 4.0, 0.0]] if src else False),
+    }
+    evidence = (
+        f"BPM per clip {[None if b is None else round(b, 6) for b in bpms]} and source {None if s_bpm is None else round(s_bpm, 6)} "
+        f"(want {TEMPO_BPM}), bar 1 error per clip {[None if e is None else round(e * 1000, 3) for e in bar1_err]} ms and source "
+        f"{None if s_err is None else round(s_err * 1000, 3)} ms (limit 1 ms), parts {parts}"
+    )
+    return parts, evidence
+
+
+def stage_content_tempo() -> bool:
+    """#854: the tempo of the drum hits as ARA content (tempo entries and bar signatures) on the source, the modification and
+    the playback region (song time); a source with too few hits gives no tempo content (not available)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("content-tempo", False, "no host or no CLAP: run check.sh build first")
+    lines, errors = content_tempo_run("content-tempo")
+    if errors:
+        return pass_fail("content-tempo", False, "; ".join(errors))
+    parts, evidence = content_tempo_parts(lines)
+    # the tom fixture has five hits: no tempo found, so the host gets "not available" and no events (the notes stay available)
+    rc, _text, none = host_run(
+        "content-tempo-none",
+        CLAP,
+        ["regions", "--file", str(FIXTURES / REGIONS_FILE), "--region", f"{REGIONS[0][0]},{REGIONS[0][1]},{REGIONS[0][2]}"],
+        "cache-content-tempo-none",
+    )
+    rows = [r for r in none if r.get("event") in ("host_region_tempo", "host_mod_tempo", "host_source_tempo")]
+    notes = [r for r in none if r.get("event") == "host_region_notes"]
+    none_ok = (
+        rc == 0
+        and len(rows) == 3
+        and all(r.get("available_tempo") == 0 and r.get("available_bars") == 0 and not r.get("tempo") and not r.get("bars") for r in rows)
+        and bool(notes)
+        and all(r.get("available") == 1 for r in notes)
+    )
+    return pass_fail(
+        "content-tempo",
+        all(parts.values()) and none_ok,
+        f"{evidence}; a source with too few hits gives no tempo content and keeps its notes: {none_ok}",
+    )
+
+
+def stage_content_tempo_fault() -> bool:
+    """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("content-tempo-fault", False, "no host or no CLAP: run check.sh build first")
+    lines, errors = content_tempo_run("content-tempo-fault", {"DS_ARA_CONTENT_FAULT": "tempo-time"})
+    if errors:
+        return pass_fail("content-tempo-fault", False, "; ".join(errors))
+    parts, evidence = content_tempo_parts(lines)
+    return pass_fail(
+        "content-tempo-fault",
+        parts["bar1_song_time"] is False and parts["available"] and parts["bar_signature"],
+        f"the fault switch gave the tempo of a region in source time and the check refused it: {evidence}",
+    )
+
+
 def restore_decode_evidence(label: str, cache: str) -> tuple[list, list]:
     """The decode evidence of one restore run: its read rows and its cache WAVs."""
     report = OUT / f"report-{label}.jsonl"
@@ -13009,6 +13132,8 @@ STAGES = {
     "regions": stage_regions,
     "content-region": stage_content_region,
     "content-region-fault": stage_content_region_fault,
+    "content-tempo": stage_content_tempo,
+    "content-tempo-fault": stage_content_tempo_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13319,7 +13444,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
