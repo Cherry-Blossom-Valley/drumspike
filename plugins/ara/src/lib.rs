@@ -174,6 +174,9 @@ struct SourceState {
     regions: Mutex<Vec<RegionSlot>>,
     /// The notes of the source: `(sample, volume)` per event.
     notes: Mutex<Vec<[f64; 2]>>,
+    /// #854: the tempo of the last detection with what it was computed from (notes, rate, role); a query with the same input
+    /// reads it, so a host that polls does not detect again.
+    tempo_cache: Mutex<Option<TempoCache>>,
     /// #678: the detected list of the track of the source as of its last round or the restore (the archive stores
     /// it, see `DocService::keep_detected`); `None`: no round gave one.
     detected: Mutex<Option<Vec<f64>>>,
@@ -5965,6 +5968,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 failed: AtomicBool::new(false),
                 regions: Mutex::new(Vec::new()),
                 notes: Mutex::new(Vec::new()),
+                tempo_cache: Mutex::new(None),
                 detected: Mutex::new(None),
                 has_events: AtomicBool::new(false),
                 requested: AtomicBool::new(false),
@@ -6487,6 +6491,9 @@ fn content_grade(t: ARAContentType) -> ARAContentGrade {
     }
 }
 
+/// #854: a detection with its input: the notes, the rate and the role it was computed from, and the result.
+type TempoCache = (Vec<[f64; 2]>, f64, Option<String>, Option<TempoInfo>);
+
 /// #854: the tempo that the detection finds in the hits of a source.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TempoInfo {
@@ -6587,7 +6594,16 @@ fn source_tempo(src: &SourceState) -> Option<TempoInfo> {
                 .unwrap_or_else(|e| e.into_inner())
                 .map(str::to_string)
         });
-    detect_tempo(&hits, src.props().sample_rate, role.as_deref())
+    let rate = src.props().sample_rate;
+    let mut cache = src.tempo_cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((h, r, ro, info)) = cache.as_ref() {
+        if *h == hits && *r == rate && *ro == role {
+            return *info;
+        }
+    }
+    let info = detect_tempo(&hits, rate, role.as_deref());
+    *cache = Some((hits, rate, role, info));
+    info
 }
 
 /// #854: is a content type available for a source: the notes when it has a result, the tempo when the detection found one.
@@ -9814,6 +9830,7 @@ mod tests {
             failed: AtomicBool::new(false),
             regions: Mutex::new(Vec::new()),
             notes: Mutex::new(Vec::new()),
+            tempo_cache: Mutex::new(None),
             detected: Mutex::new(None),
             has_events: AtomicBool::new(false),
             requested: AtomicBool::new(true),
@@ -9962,6 +9979,37 @@ mod tests {
         assert!(detect_tempo(&hits[..4], 48000.0, Some("kick")).is_none());
         assert!(detect_tempo(&[], 48000.0, None).is_none());
         assert!(detect_tempo(&hits, 0.0, None).is_none());
+    }
+
+    #[test]
+    fn a_second_tempo_query_reads_the_cache_and_new_notes_detect_again() {
+        let (_doc, a, _b) = first_open_doc();
+        a.has_events.store(true, Ordering::SeqCst);
+        *a.track.lock().unwrap() = None;
+        *a.label_role_seen.lock().unwrap() = Some("kick");
+        *a.notes.lock().unwrap() = kick_pattern(120.0, 0.5, 6);
+        let first = source_tempo(&a).expect("a tempo");
+        assert!(content_available(&a, kARAContentTypeTempoEntries as ARAContentType));
+        assert!(content_available(&a, kARAContentTypeBarSignatures as ARAContentType));
+        // the cache holds the result; plant another value in it: a second query with the same input must return the planted
+        // value (it did not detect again)
+        let planted = TempoInfo { bpm: 77.0, ..first };
+        a.tempo_cache.lock().unwrap().as_mut().expect("cached").3 = Some(planted);
+        assert_eq!(source_tempo(&a), Some(planted));
+        assert!(content_available(&a, kARAContentTypeTempoEntries as ARAContentType));
+        // a change of the role detects again
+        *a.label_role_seen.lock().unwrap() = Some("snare");
+        assert_eq!(source_tempo(&a), Some(first));
+        a.tempo_cache.lock().unwrap().as_mut().unwrap().3 = Some(planted);
+        // new notes (a slower part) change the key and the result
+        *a.notes.lock().unwrap() = kick_pattern(100.0, 0.5, 6);
+        let second = source_tempo(&a).expect("a tempo");
+        assert_eq!(second.bpm, 100.0, "new notes detect again, the planted value is gone");
+        assert_eq!(a.tempo_cache.lock().unwrap().as_ref().unwrap().3, Some(second));
+        // a part with too few hits is cached as no tempo
+        *a.notes.lock().unwrap() = kick_pattern(100.0, 0.5, 1);
+        assert!(source_tempo(&a).is_none());
+        assert!(a.tempo_cache.lock().unwrap().as_ref().unwrap().3.is_none());
     }
 
     #[test]
