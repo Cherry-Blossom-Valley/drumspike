@@ -27,6 +27,7 @@
 #   DS_ARA_FRONT_LOG=<file> ./check.sh ...   (#670, diagnosis) a line in <file> at every change of the app in front
 #   DS_ARA_BUSY_USER=1 ./check.sh stage <stage>...   (#670) the busy-user mode: a helper process of the gate (ara-host busy-user)
 #                      is the active app with the key window while the stages run (README.md, "The test window and the keyboard")
+#   DS_ARA_NO_DISPLAY_HOLD=1 ./check.sh ...   (#842) no display hold: check, stage and all run under caffeinate -dis otherwise
 #   ./check.sh guard   only the start guard: fails when a fault or test switch of
 #                      switches.json is set in the caller's environment (every mode runs it)
 #
@@ -306,6 +307,16 @@ PY
   fi
 }
 guard || exit $?
+
+# #842: the editor stages need the display on (a page on a display that is off never shows, and every stage then
+# waits for its timeout). A keep-awake hold stops system sleep, not display sleep: the script holds the display
+# itself for the whole run (caffeinate -d -i -s, ended with the script). DS_ARA_NO_DISPLAY_HOLD=1 runs without it.
+case ${1:-all} in
+  check|stage|all)
+    if [[ ${DS_ARA_DISPLAY_HELD:-} != 1 && ${DS_ARA_NO_DISPLAY_HOLD:-} != 1 ]]; then
+      DS_ARA_DISPLAY_HELD=1 exec /usr/bin/caffeinate -dis "$PWD/check.sh" "$@"
+    fi ;;
+esac
 
 case ${1:-all} in
   guard) ;;
