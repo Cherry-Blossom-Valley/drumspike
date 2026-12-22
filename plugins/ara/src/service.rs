@@ -213,6 +213,17 @@ impl SourceSnapshot {
             && self.same_regions(other)
     }
 
+    /// #840: the same audio and role, whatever the regions: the track record and the hits do not change (#845: the
+    /// whole file is analysed), so a change of the regions alone needs no analysis.
+    fn same_audio(&self, other: &SourceSnapshot) -> bool {
+        self.name == other.name
+            && self.persistent_id == other.persistent_id
+            && self.sample_rate == other.sample_rate
+            && self.sample_count == other.sample_count
+            && self.audio_gen == other.audio_gen
+            && (other.label_role().is_none() || self.label_role() == other.label_role())
+    }
+
     /// The regions the analysis uses: the modification range of each. A move in playback
     /// time alone (`start_play`) changes nothing in the events or the notes.
     /// `DS_ARA_TOUCH_FAULT=playback-time` (the check's fault run) compares it too.
@@ -288,6 +299,9 @@ pub struct JobResult {
     pub added: Vec<String>,
     /// The tracks the round analysed (together: every track whose audio is here).
     pub analysed: Vec<String>,
+    /// #840: the round took new clip ranges only (a trim, a split, a tempo change of the host) and analysed no track;
+    /// it is still a round of its own (a job row with the new clips), not an idle one.
+    pub regions_only: bool,
     /// The tracks of the project after the round.
     pub project_tracks: Vec<String>,
     /// Tracks that were not analysed in this round and whose events differ (the gate: 0).
@@ -342,6 +356,7 @@ impl JobResult {
             track_of: HashMap::new(),
             added: Vec::new(),
             analysed: Vec::new(),
+            regions_only: false,
             project_tracks,
             earlier_changed: 0,
             errors: Vec::new(),
@@ -1526,8 +1541,26 @@ impl DocService {
             self.detected.clear();
         }
         let dir = self.project_dir();
+        // #840: only the clips of sources that are here changed (a trim, a split, a tempo change of the host): the track records
+        // and the hits stay (#845), the round only takes the new regions for the notes and the export, with no analysis.
+        // `DS_ARA_TRIM_FAULT=analyse` (the check's fault run) analyses all tracks again, as before; the cut segments of
+        // `DS_ARA_CUT_FAULT=segments` depend on the regions and are analysed again too.
+        let regions_only = !force
+            && new.is_empty()
+            && !changed.is_empty()
+            && redo.is_empty()
+            && only.is_none()
+            && new_audio.is_empty()
+            && !self.dirty
+            && switch("DS_ARA_TRIM_FAULT").as_deref() != Some("analyse")
+            && switch("DS_ARA_CUT_FAULT").as_deref() != Some("segments")
+            // the fault run of editor-regions-keep drops the hand data in the rebuild of the record: it takes that path
+            && switch("DS_ARA_EDITOR_FAULT").as_deref() != Some("drop-track-data")
+            && changed
+                .iter()
+                .all(|s| s.audio_problem().is_none() && self.snaps.get(&s.seq).is_some_and(|old| old.same_audio(s)));
         // a changed source: its track record is made again (the new segments), in its place
-        for s in &changed {
+        for s in changed.iter().filter(|_| !regions_only) {
             let Some(at) = self.tracks.iter().position(|(_, seq)| *seq == s.seq) else {
                 continue;
             };
@@ -1711,7 +1744,7 @@ impl DocService {
         let only_new = switch("DS_ARA_ROUND_FAULT").as_deref() == Some("new-only");
         let mut analysed: Vec<String> = Vec::new();
         let mut skipped: Vec<(String, String)> = Vec::new();
-        for (name, seq) in &self.tracks {
+        for (name, seq) in self.tracks.iter().filter(|_| !regions_only) {
             if only_new && !names.contains(name) {
                 continue;
             }
@@ -1869,6 +1902,7 @@ impl DocService {
             track_of,
             added: names,
             analysed,
+            regions_only,
             project_tracks: self.track_names(),
             earlier_changed,
             errors,
@@ -3725,6 +3759,7 @@ pub(crate) mod tests {
             dur_mod: 2.0,
             start_play: 0.0,
         }];
+        kick.audio_gen += 1; // #840: other audio (a change of the regions alone makes no new record)
         doc.fail_restores = 1;
         let e = doc.analyse(std::slice::from_ref(&kick), false).unwrap_err();
         assert!(e.contains("the old record is back"), "{e}");
@@ -3753,6 +3788,7 @@ pub(crate) mod tests {
             dur_mod: 2.0,
             start_play: 0.0,
         }];
+        kick.audio_gen += 1; // #840: other audio (a change of the regions alone makes no new record)
         doc.fail_restores = 2;
         let e = doc.analyse(std::slice::from_ref(&kick), false).unwrap_err();
         assert!(
@@ -4953,6 +4989,19 @@ pub(crate) mod tests {
         kick.regions[0].dur_mod = 2.0;
         let second = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
         assert!(second.ran, "a changed source starts a round");
+        // #840: only the region changed: no track is analysed again, the round carries the new region for the notes
+        assert!(
+            second.analysed.is_empty(),
+            "a trim analyses nothing: {:?}",
+            second.analysed
+        );
+        assert_eq!(second.regions[&0].0[0].dur_mod, 2.0, "the round holds the new region");
+        assert!(
+            second.notes[&0].len() > first.notes[&0].len(),
+            "the longer region holds more notes: {} after, {} before",
+            second.notes[&0].len(),
+            first.notes[&0].len()
+        );
         assert_eq!(
             before, 3,
             "the whole file is analysed: all three hits, also those after the region"

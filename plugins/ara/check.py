@@ -3451,12 +3451,15 @@ def regions_change_parts(label: str, cache: str, lines: list, ref_events: bytes,
         "unchanged": bool(first) and first.get("events_json") == last.get("events_json"),
         "clips": len(segs) == 2 and abs(segs[1]["start"] - REGIONS_CHANGED[1][0]) < 1e-9 and abs(segs[1]["length"] - REGIONS_CHANGED[1][1]) < 1e-9,
         "new_hit": any(abs(ev["t"] - 1.5) < 0.05 for ev in track_events),
+        # #840: a change of the clips alone analyses no track
+        "no_analysis": len(jobs) == 2 and last.get("analysed") == [],
     }
     return parts, (
         f"analysed, then the second region changed: {len(jobs)} round(s) with reasons {[j.get('reason') for j in jobs]}; the events of the "
         f"last round are byte for byte the service reference of the new regions {parts['events']} ({len(track_events)} events, the hit at 1.5 s now in: "
         f"{parts['new_hit']}); notes after the change equal the reference run's {parts['notes']} ({len(after[0].get('samples', [])) if after else None} vs "
-        f"{len(before[0].get('samples', [])) if before else None} before); the hits did not change {parts['unchanged']}; the round holds the new clip {parts['clips']}"
+        f"{len(before[0].get('samples', [])) if before else None} before); the hits did not change {parts['unchanged']}; the round holds the new clip {parts['clips']}; "
+        f"the change round analysed {last.get('analysed')} (want none)"
     )
 
 
@@ -3507,6 +3510,23 @@ def stage_doc_regions_change_fault() -> bool:
         "doc-regions-change-fault",
         rc == 0 and parts["new_round"] is False and parts["clips"] is False,
         f"the fault switch did not see the change and the check refused it: {evidence}",
+    )
+
+
+def stage_doc_regions_trim_fault() -> bool:
+    """#840, the fault run: a change of the clips alone analyses every track again; the check must see the analysis."""
+    if not HOST.exists() or not CLAP.exists() or not SERVICE_TOOL.exists():
+        return pass_fail("doc-regions-trim-fault", False, "no host, no CLAP or no service_tool: run check.sh build first")
+    reference = regions_change_reference()
+    if reference is None:
+        return pass_fail("doc-regions-trim-fault", False, "the reference run with the new regions failed or differs from the service")
+    rc, lines = regions_change_run("doc-regions-trim-fault", {"DS_ARA_TRIM_FAULT": "analyse"})
+    parts, evidence = regions_change_parts("doc-regions-trim-fault", "cache-doc-regions-trim-fault", lines, *reference)
+    others = {k: v for k, v in parts.items() if k != "no_analysis"}
+    return pass_fail(
+        "doc-regions-trim-fault",
+        rc == 0 and all(others.values()) and parts["no_analysis"] is False,
+        f"the fault switch analysed the tracks again, the hits are the same and the check refused it: {evidence}",
     )
 
 
@@ -12922,6 +12942,7 @@ STAGES = {
     "doc-errors-fault": stage_doc_errors_fault,
     "doc-regions-change": stage_doc_regions_change,
     "doc-regions-change-fault": stage_doc_regions_change_fault,
+    "doc-regions-trim-fault": stage_doc_regions_trim_fault,
     "doc-panic": stage_doc_panic,
     "doc-source-names": stage_doc_source_names,
     "doc-source-names-fault": stage_doc_source_names_fault,
@@ -13130,7 +13151,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
