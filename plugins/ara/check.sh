@@ -28,6 +28,7 @@
 #   DS_ARA_BUSY_USER=1 ./check.sh stage <stage>...   (#670) the busy-user mode: a helper process of the gate (ara-host busy-user)
 #                      is the active app with the key window while the stages run (README.md, "The test window and the keyboard")
 #   DS_ARA_NO_DISPLAY_HOLD=1 ./check.sh ...   (#842) no display hold: check, stage and all run under caffeinate -dis otherwise
+#   DS_ARA_DISPLAY_TEST=asleep ./check.sh stage <stage>...   (#842) the display probe says the display is off: a FAIL line ends with the display note
 #   ./check.sh guard   only the start guard: fails when a fault or test switch of
 #                      switches.json is set in the caller's environment (every mode runs it)
 #
