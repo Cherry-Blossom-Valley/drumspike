@@ -590,7 +590,10 @@ against `service_tool analyze` on the CLAP and on the plugin inside the VST3, th
 fixture (two regions, one trimmed; the track is made from segments), the archive store /
 restore with the decode counter at 0 and the committed fixture `fixtures/archive-v1.ara`,
 the audio-thread check with its fault run, the file probe, pluginval (strictness 10, on both variants of the VST3) and
-clap-validator, the standalone rule, and the crate and workspace trios. The M1b1 stages
+clap-validator, the standalone rule, and the crate and workspace trios. The stages `content-region` and `content-region-fault` (#852) read the notes of the playback regions and of the
+audio modification through the content readers: the notes of a region are the hits of its clip in song time (a trimmed, a moved and a
+stretched clip, within 1 sample), a time range gives the notes that intersect it, and the fault switch `DS_ARA_CONTENT_FAULT=source-time` must be refused.
+The M1b1 stages
 (`doc-*`, each with a fault run) drive the host modes `grow` (sources arrive in batches, one
 can be destroyed) and `docs` (two document controllers in one process): one service per
 document, all tracks analysed together (a fixture whose split result differs), one round for
@@ -698,6 +701,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_DELETES_FAULT` | fault | no-job-list, no-hash | no-job-list (#692): the detected list ignores a job of the page, so a delete of a hit that only the page's analysis has is no delete for the next round; no-hash: a new generation of the audio and a Retry end the deletes of a source also when the samples are the same |
 | `DS_ARA_CUT_FAULT` | fault | segments | the analysis uses only the clip ranges of the audio (the cut segments of #837), so a trim changes the hits inside the other clips |
 | `DS_ARA_TRIM_FAULT` | fault | analyse | a change of the clips alone (a trim, a split, a tempo change of the host) analyses every track again, as before #840 |
+| `DS_ARA_CONTENT_FAULT` | fault | source-time | (#852) the notes of a playback region are in source time (not mapped to the song time of the clip) |
 | `DS_ARA_TOUCH_FAULT` | fault | ignore, playback-time | a change of the regions or the properties of a source is not seen, or a move in playback time alone starts a round |
 | `DS_ARA_GUARD_FAULT` | fault | off | the reader thread and the worker thread run without the panic guard |
 | `DS_ARA_UNLOAD_FAULT` | fault | skip | the unload of the library does not stop the worker |

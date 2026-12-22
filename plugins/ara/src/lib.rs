@@ -5520,53 +5520,87 @@ unsafe extern "C" fn dc_deactivateAudioModificationForUndoHistory(
     guard("deactivateAudioModificationForUndoHistory", (), move || {})
 }
 unsafe extern "C" fn dc_isAudioModificationContentAvailable(
-    _c: ARADocumentControllerRef,
-    _m: ARAAudioModificationRef,
-    _t: ARAContentType,
+    c: ARADocumentControllerRef,
+    m: ARAAudioModificationRef,
+    t: ARAContentType,
 ) -> ARABool {
-    guard("isAudioModificationContentAvailable", 0, move || 0)
+    guard("isAudioModificationContentAvailable", 0, move || {
+        // #852: the modification holds the notes of its source (the plugin does not change the audio)
+        (t == kARAContentTypeNotes as ARAContentType
+            && modification_source(c, m).is_some_and(|s| s.has_events.load(Ordering::SeqCst))) as ARABool
+    })
 }
 unsafe extern "C" fn dc_getAudioModificationContentGrade(
     _c: ARADocumentControllerRef,
     _m: ARAAudioModificationRef,
-    _t: ARAContentType,
+    t: ARAContentType,
 ) -> ARAContentGrade {
-    guard("getAudioModificationContentGrade", 0, move || 0)
+    guard("getAudioModificationContentGrade", 0, move || {
+        if t == kARAContentTypeNotes as ARAContentType {
+            kARAContentGradeDetected as ARAContentGrade
+        } else {
+            0
+        }
+    })
 }
 unsafe extern "C" fn dc_createAudioModificationContentReader(
-    _c: ARADocumentControllerRef,
-    _m: ARAAudioModificationRef,
-    _t: ARAContentType,
-    _r: *const ARAContentTimeRange,
+    c: ARADocumentControllerRef,
+    m: ARAAudioModificationRef,
+    t: ARAContentType,
+    range: *const ARAContentTimeRange,
 ) -> ARAContentReaderRef {
     guard(
         "createAudioModificationContentReader",
         std::ptr::null_mut(),
-        move || Box::into_raw(Box::new(Reader { notes: Vec::new() })) as ARAContentReaderRef,
+        move || {
+            let notes = match modification_source(c, m) {
+                Some(src) if t == kARAContentTypeNotes as ARAContentType => source_notes(&src, time_range(range)),
+                _ => Vec::new(),
+            };
+            Box::into_raw(Box::new(Reader { notes })) as ARAContentReaderRef
+        },
     )
 }
 unsafe extern "C" fn dc_isPlaybackRegionContentAvailable(
     _c: ARADocumentControllerRef,
-    _r: ARAPlaybackRegionRef,
-    _t: ARAContentType,
+    r: ARAPlaybackRegionRef,
+    t: ARAContentType,
 ) -> ARABool {
-    guard("isPlaybackRegionContentAvailable", 0, move || 0)
+    guard("isPlaybackRegionContentAvailable", 0, move || {
+        // #852: a region has the notes of its clip when its source has a result
+        let region: &PlaybackRegion = &*(r as *const PlaybackRegion);
+        (t == kARAContentTypeNotes as ARAContentType
+            && region.src.as_ref().is_some_and(|s| s.has_events.load(Ordering::SeqCst))) as ARABool
+    })
 }
 unsafe extern "C" fn dc_getPlaybackRegionContentGrade(
     _c: ARADocumentControllerRef,
     _r: ARAPlaybackRegionRef,
-    _t: ARAContentType,
+    t: ARAContentType,
 ) -> ARAContentGrade {
-    guard("getPlaybackRegionContentGrade", 0, move || 0)
+    guard("getPlaybackRegionContentGrade", 0, move || {
+        if t == kARAContentTypeNotes as ARAContentType {
+            kARAContentGradeDetected as ARAContentGrade
+        } else {
+            0
+        }
+    })
 }
 unsafe extern "C" fn dc_createPlaybackRegionContentReader(
     _c: ARADocumentControllerRef,
-    _r: ARAPlaybackRegionRef,
-    _t: ARAContentType,
-    _range: *const ARAContentTimeRange,
+    r: ARAPlaybackRegionRef,
+    t: ARAContentType,
+    range: *const ARAContentTimeRange,
 ) -> ARAContentReaderRef {
     guard("createPlaybackRegionContentReader", std::ptr::null_mut(), move || {
-        Box::into_raw(Box::new(Reader { notes: Vec::new() })) as ARAContentReaderRef
+        let region: &PlaybackRegion = &*(r as *const PlaybackRegion);
+        let notes = match &region.src {
+            Some(src) if t == kARAContentTypeNotes as ARAContentType => {
+                region_notes_of(src, region.id, time_range(range))
+            }
+            _ => Vec::new(),
+        };
+        Box::into_raw(Box::new(Reader { notes })) as ARAContentReaderRef
     })
 }
 /// True when the `structSize` a host declared covers the field that ends at `offset + size`
@@ -6409,22 +6443,13 @@ unsafe extern "C" fn dc_createAudioSourceContentReader(
     _c: ARADocumentControllerRef,
     audioSourceRef: ARAAudioSourceRef,
     _t: ARAContentType,
-    _range: *const ARAContentTimeRange,
+    range: *const ARAContentTimeRange,
 ) -> ARAContentReaderRef {
     guard("createAudioSourceContentReader", std::ptr::null_mut(), move || {
         let Some(src) = state_of(audioSourceRef) else {
             return Box::into_raw(Box::new(Reader { notes: Vec::new() })) as ARAContentReaderRef;
         };
-        let rate = src.props().sample_rate;
-        let notes: Vec<ARAContentNote> = src
-            .notes
-            .lock()
-            .map(|n| {
-                n.iter()
-                    .map(|[sample, volume]| note_of(*sample, *volume, rate))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let notes = source_notes(&src, time_range(range));
         let s = session();
         s.log(format!(
             "{{\"event\":\"notes\",\"name\":{:?},\"count\":{}}}",
@@ -6433,6 +6458,111 @@ unsafe extern "C" fn dc_createAudioSourceContentReader(
         ));
         Box::into_raw(Box::new(Reader { notes })) as ARAContentReaderRef
     })
+}
+
+/// #852: the time range a host gave for a reader as `(start, duration)`; None (no range, or a NULL pointer) is all.
+unsafe fn time_range(r: *const ARAContentTimeRange) -> Option<(f64, f64)> {
+    if r.is_null() {
+        return None;
+    }
+    let start = std::ptr::addr_of!((*r).start).read_unaligned();
+    let duration = std::ptr::addr_of!((*r).duration).read_unaligned();
+    Some((start, duration))
+}
+
+/// #852: a note intersects a time range when it starts before the end of the range and ends after its start.
+/// No range keeps every note.
+fn note_in_range(n: &ARAContentNote, range: Option<(f64, f64)>) -> bool {
+    match range {
+        None => true,
+        Some((start, duration)) => n.startPosition < start + duration && n.startPosition + n.noteDuration > start,
+    }
+}
+
+/// The notes of a source in source time, the ones that intersect `range` (source time).
+fn source_notes(src: &SourceState, range: Option<(f64, f64)>) -> Vec<ARAContentNote> {
+    let rate = src.props().sample_rate;
+    src.notes
+        .lock()
+        .map(|n| {
+            n.iter()
+                .map(|[sample, volume]| note_of(*sample, *volume, rate))
+                .filter(|note| note_in_range(note, range))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// #852: the notes of one playback region in song time. A note is a hit of the source inside the clip
+/// `[start_mod, start_mod + dur_mod)`; its time is `start_play + (t - start_mod) * k` with `k` the stretch of the host
+/// (playback length / modification length). The notes that intersect `range` (playback time) are kept.
+/// `DS_ARA_CONTENT_FAULT=source-time` gives the notes in source time (the check's fault run).
+fn region_notes_of(src: &SourceState, id: u64, range: Option<(f64, f64)>) -> Vec<ARAContentNote> {
+    let Some(rec) = src
+        .regions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|slot| slot.id == id)
+        .map(|slot| slot.rec)
+    else {
+        return Vec::new();
+    };
+    let play_len = src
+        .doc
+        .play_len
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .copied()
+        .unwrap_or(rec.dur_mod);
+    let rate = src.props().sample_rate;
+    let source_time = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("source-time");
+    let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
+    region_notes(&hits, rate, &rec, play_len, range, source_time)
+}
+
+/// The mapping of [`region_notes_of`] on plain values (`hits` are `[sample, volume]` of the source).
+fn region_notes(
+    hits: &[[f64; 2]],
+    rate: f64,
+    rec: &service::RegionRec,
+    play_len: f64,
+    range: Option<(f64, f64)>,
+    source_time: bool,
+) -> Vec<ARAContentNote> {
+    if !rec.dur_mod.is_finite() || rec.dur_mod <= 0.0 || !rate.is_finite() || rate <= 0.0 {
+        return Vec::new();
+    }
+    let k = if play_len > 0.0 { play_len / rec.dur_mod } else { 1.0 };
+    hits.iter()
+        .filter_map(|[sample, volume]| {
+            let t = sample / rate;
+            if t < rec.start_mod || t >= rec.start_mod + rec.dur_mod {
+                return None;
+            }
+            let mut note = note_of(*sample, *volume, rate);
+            if !source_time {
+                note.startPosition = rec.start_play + (t - rec.start_mod) * k;
+                note.noteDuration *= k;
+                note.signalDuration *= k;
+            }
+            note_in_range(&note, range).then_some(note)
+        })
+        .collect()
+}
+
+/// #852: the source of a modification (by the creation index it carries).
+unsafe fn modification_source(c: ARADocumentControllerRef, m: ARAAudioModificationRef) -> Option<Arc<SourceState>> {
+    if m.is_null() {
+        return None;
+    }
+    let seq = (*(m as *mut Modification)).seq;
+    controller_of(c)
+        .sources
+        .lock()
+        .ok()
+        .and_then(|l| l.iter().find(|s| s.seq == seq).cloned())
 }
 
 unsafe extern "C" fn dc_getContentReaderEventCount(_c: ARADocumentControllerRef, r: ARAContentReaderRef) -> ARAInt32 {
@@ -9513,6 +9643,41 @@ mod tests {
             .find(|r| r["id"] == json!(id))
             .cloned()
             .unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn region_notes_are_the_clip_hits_in_song_time() {
+        // hits at 0.5 s, 1.0 s, 2.0 s of a 1000 Hz source; the clip is [0.4, 1.4) of the source, plays from 10 s, stretched x2
+        let hits = [[500.0, 0.5], [1000.0, 0.6], [2000.0, 0.7]];
+        let rec = service::RegionRec {
+            start_mod: 0.4,
+            dur_mod: 1.0,
+            start_play: 10.0,
+        };
+        let notes = region_notes(&hits, 1000.0, &rec, 2.0, None, false);
+        let pos: Vec<f64> = notes.iter().map(|n| n.startPosition).collect();
+        assert_eq!(pos.len(), 2);
+        assert!((pos[0] - 10.2).abs() < 1e-9 && (pos[1] - 11.2).abs() < 1e-9, "{pos:?}");
+        // the end of the clip is open: a hit at 1.4 s is not in it
+        let edge = region_notes(&[[1400.0, 0.5]], 1000.0, &rec, 2.0, None, false);
+        assert!(edge.is_empty());
+        // a range in song time keeps the notes that intersect it
+        let ranged = region_notes(&hits, 1000.0, &rec, 2.0, Some((11.0, 1.0)), false);
+        assert_eq!(ranged.len(), 1);
+        assert!((ranged[0].startPosition - 11.2).abs() < 1e-9);
+        // the fault: source time
+        let fault = region_notes(&hits, 1000.0, &rec, 2.0, None, true);
+        assert!((fault[0].startPosition - 0.5).abs() < 1e-9);
+        // a clip with no length has no notes
+        let none = region_notes(
+            &hits,
+            1000.0,
+            &service::RegionRec { dur_mod: 0.0, ..rec },
+            2.0,
+            None,
+            false,
+        );
+        assert!(none.is_empty());
     }
 
     #[test]

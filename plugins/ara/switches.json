@@ -28,6 +28,7 @@
   {"name": "DS_ARA_DELETES_FAULT", "kind": "fault", "values": "no-job-list, no-hash", "meaning": "no-job-list (#692): the detected list ignores a job of the page, so a delete of a hit that only the page's analysis has is no delete for the next round; no-hash: a new generation of the audio and a Retry end the deletes of a source also when the samples are the same"},
   {"name": "DS_ARA_CUT_FAULT", "kind": "fault", "values": "segments", "meaning": "the analysis uses only the clip ranges of the audio (the cut segments of #837), so a trim changes the hits inside the other clips"},
   {"name": "DS_ARA_TRIM_FAULT", "kind": "fault", "values": "analyse", "meaning": "a change of the clips alone (a trim, a split, a tempo change of the host) analyses every track again, as before #840"},
+  {"name": "DS_ARA_CONTENT_FAULT", "kind": "fault", "values": "source-time", "meaning": "(#852) the notes of a playback region are in source time (not mapped to the song time of the clip)"},
   {"name": "DS_ARA_TOUCH_FAULT", "kind": "fault", "values": "ignore, playback-time", "meaning": "a change of the regions or the properties of a source is not seen, or a move in playback time alone starts a round"},
   {"name": "DS_ARA_GUARD_FAULT", "kind": "fault", "values": "off", "meaning": "the reader thread and the worker thread run without the panic guard"},
   {"name": "DS_ARA_UNLOAD_FAULT", "kind": "fault", "values": "skip", "meaning": "the unload of the library does not stop the worker"},

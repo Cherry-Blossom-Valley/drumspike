@@ -893,6 +893,96 @@ def stage_regions() -> bool:
     return ok
 
 
+# #852: the clips of the stage content-region: a trimmed clip, a moved clip (it plays at 2.5 s, it starts at 1.8 s in
+# the file) and a clip the host stretches to twice its length (the third spec, `--stretch 2:2.0`).
+CONTENT_CLIPS = [(0.0, 1.2, 0.0, 1.2), (1.8, 0.5, 2.5, 0.5), (0.2, 1.0, 4.0, 2.0)]  # start, length, song start, song length
+# the time ranges (song time) of the ranged reads: two hits of the first clip, two of the stretched clip
+CONTENT_RANGES = [(0.5, 0.5), (4.8, 1.0)]
+
+
+def content_region_run(label: str, extra: dict | None = None) -> tuple[list, list]:
+    """One `regions` run with the three clips, the stretch and the two ranged reads: (host rows, error list)."""
+    args = ["regions", "--file", str(FIXTURES / REGIONS_FILE)]
+    for a, d, p, _l in CONTENT_CLIPS:
+        args += ["--region", f"{a},{d},{p}"]
+    args += ["--stretch", f"2:{CONTENT_CLIPS[2][3]}", "--read-range", *[f"{a},{d}" for a, d in CONTENT_RANGES]]
+    rc, _text, lines = host_run(label, CLAP, args, f"cache-{label}", extra=extra)
+    return lines, ([] if rc == 0 else [f"ara-host regions rc={rc} (out/host-{label}.log)"])
+
+
+def content_region_parts(lines: list) -> tuple[dict, str]:
+    """The region notes against the source hits inside each clip, mapped to song time (within 1 sample), the ranged
+    reads against the same notes cut to the range, and the notes of the modification."""
+    src_rows = [r for r in lines if r.get("event") == "host_notes"]
+    rate = (src_rows[0].get("rate") if src_rows else 0) or 0
+    hits = [x / rate for x in src_rows[0].get("samples", [])] if rate else []
+    reg_rows = [r for r in lines if r.get("event") == "host_region_notes"]
+    mod_rows = [r for r in lines if r.get("event") == "host_mod_notes"]
+    tol = 1.0 / rate if rate else 0.0
+    full_ok, ranged_ok, avail_ok = bool(reg_rows), bool(reg_rows), bool(reg_rows)
+    counts: list = []
+    for i, (a, d, p, play) in enumerate(CONTENT_CLIPS):
+        k = play / d
+        want = [p + (t - a) * k for t in hits if a <= t < a + d]
+        counts.append(len(want))
+        full = [r for r in reg_rows if r.get("region") == i and r.get("range") is None]
+        got = full[0].get("positions", []) if full else []
+        full_ok = full_ok and bool(want) and len(got) == len(want) and all(abs(g - w) <= tol for g, w in zip(got, want))
+        avail_ok = avail_ok and bool(full) and full[0].get("available") == 1
+        for rg in CONTENT_RANGES:
+            cut = [w for w in want if w < rg[0] + rg[1] and w + 0.01 * k > rg[0]]
+            rows = [r for r in reg_rows if r.get("region") == i and r.get("range") == [rg[0], rg[1]]]
+            got = rows[0].get("positions", []) if rows else []
+            ranged_ok = ranged_ok and bool(rows) and len(got) == len(cut) and all(abs(g - w) <= tol for g, w in zip(got, cut))
+    # a range must take part of a clip: fewer than all of its notes, more than none
+    part = [r for r in reg_rows if r.get("range") is not None and 0 < r.get("count", 0) < counts[r.get("region", 0)]]
+    mod_ok = (
+        len(mod_rows) == 1
+        and mod_rows[0].get("available") == 1
+        and len(mod_rows[0].get("positions", [])) == len(hits)
+        and all(abs(g - w) <= tol for g, w in zip(mod_rows[0].get("positions", []), hits))
+    )
+    parts = {
+        "available": avail_ok,
+        "song_time": full_ok,
+        "ranges": ranged_ok and len(part) >= 2,
+        "modification": mod_ok and len(hits) > 0,
+    }
+    evidence = (
+        f"{len(hits)} source hits at {[round(h, 4) for h in hits]}, notes per clip {counts} "
+        f"(trimmed, moved, stretched x{CONTENT_CLIPS[2][3] / CONTENT_CLIPS[2][1]:.0f}); song time within 1 sample {parts['song_time']}, "
+        f"{len(part)} ranged reads took part of a clip {parts['ranges']}, available {parts['available']}, "
+        f"modification notes {parts['modification']}"
+    )
+    return parts, evidence
+
+
+def stage_content_region() -> bool:
+    """#852: the playback region and the audio modification give the notes of their clip in song time (as Melodyne)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("content-region", False, "no host or no CLAP: run check.sh build first")
+    lines, errors = content_region_run("content-region")
+    if errors:
+        return pass_fail("content-region", False, "; ".join(errors))
+    parts, evidence = content_region_parts(lines)
+    return pass_fail("content-region", all(parts.values()), evidence)
+
+
+def stage_content_region_fault() -> bool:
+    """#852, the fault run: the region notes in source time; the check must refuse them."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("content-region-fault", False, "no host or no CLAP: run check.sh build first")
+    lines, errors = content_region_run("content-region-fault", {"DS_ARA_CONTENT_FAULT": "source-time"})
+    if errors:
+        return pass_fail("content-region-fault", False, "; ".join(errors))
+    parts, evidence = content_region_parts(lines)
+    return pass_fail(
+        "content-region-fault",
+        parts["song_time"] is False and parts["modification"],
+        f"the fault switch gave the notes in source time and the check refused them: {evidence}",
+    )
+
+
 def restore_decode_evidence(label: str, cache: str) -> tuple[list, list]:
     """The decode evidence of one restore run: its read rows and its cache WAVs."""
     report = OUT / f"report-{label}.jsonl"
@@ -12917,6 +13007,8 @@ STAGES = {
     "identity-clap": lambda: stage_identity("clap", CLAP),
     "identity-vst3": lambda: stage_identity("vst3", EMBEDDED_CLAP),
     "regions": stage_regions,
+    "content-region": stage_content_region,
+    "content-region-fault": stage_content_region_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13227,7 +13319,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
