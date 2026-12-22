@@ -1,0 +1,55 @@
+diff --git a/src/detail/auv2/wrappedview.asinclude.mm b/src/detail/auv2/wrappedview.asinclude.mm
+index 0de2b3c..8af818e 100644
+--- a/src/detail/auv2/wrappedview.asinclude.mm
++++ b/src/detail/auv2/wrappedview.asinclude.mm
+@@ -46,18 +46,21 @@ @implementation CLAP_WRAPPER_COCOA_CLASS
+ 
+ - (NSView *)uiViewForAudioUnit:(AudioUnit)inAudioUnit withSize:(NSSize)inPreferredSize
+ {
+-  free_audio::auv2_wrapper::ui_connection uiconn;
++  free_audio::auv2_wrapper::ui_connection *uiconn = nullptr;
+ 
+   // free_audio::auv2_wrapper::ui_connection connection;
+   // Remember we end up being called here because that's what AUCocoaUIView does in the initiation
+   // collaboration with hosts
+ 
+-  UInt32 size = sizeof(free_audio::auv2_wrapper::ui_connection);
++  // the property gives a pointer to the connection of the AU instance (spike: the struct holds
++  // std::function members, and a byte copy of them by an out-of-process host crashed Logic)
++  UInt32 size = sizeof(uiconn);
+   if (AudioUnitGetProperty(inAudioUnit, kAudioUnitProperty_ClapWrapper_UIConnection_id,
+-                           kAudioUnitScope_Global, 0, &uiconn, &size) != noErr)
++                           kAudioUnitScope_Global, 0, &uiconn, &size) != noErr ||
++      size != sizeof(uiconn) || !uiconn)
+     return nil;
+ 
+-  return [[[CLAP_WRAPPER_COCOA_CLASS_NSVIEW alloc] initWithAUv2:&uiconn
++  return [[[CLAP_WRAPPER_COCOA_CLASS_NSVIEW alloc] initWithAUv2:uiconn
+                                                   preferredSize:inPreferredSize] autorelease];
+   LOGINFO("[clap-wrapper] get ui View for AudioUnit");
+ }
+diff --git a/src/wrapasauv2.cpp b/src/wrapasauv2.cpp
+index b63ab9d..3618b4c 100644
+--- a/src/wrapasauv2.cpp
++++ b/src/wrapasauv2.cpp
+@@ -1144,7 +1144,9 @@ OSStatus WrapAsAUV2::GetPropertyInfo(AudioUnitPropertyID inID, AudioUnitScope in
+         // custom
+       case kAudioUnitProperty_ClapWrapper_UIConnection_id:
+         outWritable = false;
+-        outDataSize = sizeof(free_audio::auv2_wrapper::ui_connection);
++        // a pointer, not the struct: the struct holds std::function and std::shared_ptr, which
++        // break when a host copies the property bytes (Logic hosts the AU out of process)
++        outDataSize = sizeof(free_audio::auv2_wrapper::ui_connection *);
+         return noErr;
+         break;
+       default:
+@@ -1227,7 +1229,8 @@ OSStatus WrapAsAUV2::GetProperty(AudioUnitPropertyID inID, AudioUnitScope inScop
+             *(this->_uiconn._canary) = 0;
+           }
+         };
+-        *static_cast<ui_connection *>(outData) = _uiconn;
++        // the view and the AU live in one process; _uiconn lives as long as this instance
++        *static_cast<ui_connection **>(outData) = &_uiconn;
+         return noErr;
+ 
+       // ARA: the host passes the struct in with the magic number set and reads the result
