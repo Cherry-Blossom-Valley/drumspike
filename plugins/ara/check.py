@@ -92,6 +92,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   editor-clip-name  #772: DAW tracks named "Drums" with the clips "Kick In" and "Snare Top": the tracks show the clip names (the DAW track name is the tooltip), the roles
                  follow the clip names, a DAW track name that gives a role wins, a role set by hand stays (faults: the clip names are not used; a clip name wins over a
                  DAW name with a role; a new name overwrites the role of the user)
+  editor-no-window  #805: the host calls set_parent with a parent view that is in no window (the AU view of clap-wrapper does, from its init): the plugin
+                 answers true, makes no web view and no editor_failed row (editor_deferred); the view then goes into the window and the web view is built
+                 (editor_built_on_window) and the page reports ready and loads its data (fault: the web view is built at once, wry panics on the parent with no window)
   editor-order  #795: three sources on DAW tracks with the places 2, 0, 1: the page lists the tracks 0, 1, 2 (new tracks, and a restore of the archive in the order
                  of the sources); the host then gives the DAW tracks the places 1, 2, 0 and the page follows with no analysis round (fault: the page keeps the order
                  of the document)
@@ -6171,6 +6174,35 @@ def stage_editor_no_ara() -> bool:
 def stage_editor_no_ara_fault() -> bool:
     rc, summary, rows = editor_run("editor-fault-no-ara", "noara", CLAP, 1, {"DS_ARA_EDITOR_FAULT": "no-unbound-state"}, ["--no-ara"], timeout=600)
     return fault_part("editor-no-ara-fault", noara_parts(rc, rows), "editor-no-ara", "the page gets no mode of an unbound editor")
+
+
+def nowindow_parts(rc: int, summary: dict, rows: list, ref: bytes) -> dict:
+    """#805: set_parent with a parent view in no window defers the web view; it is built when the view gets its window."""
+    def n(event: str) -> int:
+        return len([r for r in rows if r.get("event") == event])
+    parts = open_parts(rc, summary, rows, 1, ref, "DrumSpikeAra.clap/Contents/Resources/page")
+    ready, data = parts["editor-ready"], parts["editor-data"]
+    return {"editor-no-window": (
+        rc == 0 and n("editor_deferred") == 1 and n("editor_built_on_window") == 1 and n("editor_failed") == 0
+        and ready[0] and data[0],
+        f"rc={rc}: editor_deferred {n('editor_deferred')}, editor_built_on_window {n('editor_built_on_window')}, editor_failed {n('editor_failed')}; "
+        f"{ready[1]}; {data[1]}")}
+
+
+def stage_editor_no_window() -> bool:
+    ref = _reference()
+    if ref is None or not HOST.exists() or not CLAP.exists():
+        return pass_fail("editor-no-window", False, "no reference, host or bundle: run the earlier stages and check.sh build")
+    rc, summary, rows = editor_run("editor-no-window", "nowindow", CLAP, 1)
+    return print_parts("", nowindow_parts(rc, summary, rows, ref))
+
+
+def stage_editor_no_window_fault() -> bool:
+    ref = _reference()
+    if ref is None or not HOST.exists() or not CLAP.exists():
+        return pass_fail("editor-no-window-fault", False, "no reference, host or bundle: run the earlier stages and check.sh build")
+    rc, summary, rows = editor_run("editor-fault-no-window", "nowindow", CLAP, 1, {"DS_ARA_EDITOR_FAULT": "immediate-build"})
+    return fault_part("editor-no-window-fault", nowindow_parts(rc, summary, rows, ref), "editor-no-window", "the web view is built at once in a parent with no window")
 
 
 def stage_editor_fault() -> bool:
@@ -13409,6 +13441,8 @@ STAGES = {
     "editor-vst3-view-fault": stage_editor_vst3_view_fault,
     "editor-data": stage_editor_data,
     "editor-no-ara": stage_editor_no_ara,
+    "editor-no-window": stage_editor_no_window,
+    "editor-no-window-fault": stage_editor_no_window_fault,
     "editor-no-ara-fault": stage_editor_no_ara_fault,
     "editor-edit-sync": stage_editor_edit_sync,
     "editor-edit-sync-fault": stage_editor_edit_sync_fault,
@@ -13534,7 +13568,7 @@ ORDER = [
     "no-request-files", "no-request-files-fault", "state", "state-fault",
     "editor-open", "editor-fault", "editor-gui", "editor-gui-fault", "editor-shell", "editor-shell-fault",
     "editor-edit", "editor-edit-fault", "editor-threads", "editor-threads-fault",
-    "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault", "editor-data", "editor-no-ara", "editor-no-ara-fault",
+    "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault", "editor-data", "editor-no-ara", "editor-no-ara-fault", "editor-no-window", "editor-no-window-fault",
     "editor-edit-sync", "editor-edit-sync-fault", "editor-edit-destroy", "editor-edit-destroy-fault", "editor-late-job", "editor-late-job-fault", "editor-regions-keep", "editor-regions-keep-fault", "editor-race-destroy", "editor-race-destroy-fault", "editor-shell-functions", "editor-shell-functions-fault", "editor-shell-report", "editor-shell-report-fault", "editor-no-request", "editor-no-request-fault",
     "transport-handover", "transport-handover-fault", "editor-transport", "editor-transport-fault",
     "editor-transport-measure", "editor-transport-measure-fault", "editor-transport-none", "editor-transport-none-fault",

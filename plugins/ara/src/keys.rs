@@ -437,6 +437,10 @@ fn shield_class() -> &'static AnyClass {
                 unsafe {
                     b.add_method(sel!(keyDown:), key_down as extern "C-unwind" fn(_, _, _));
                     b.add_method(sel!(keyUp:), key_up as extern "C-unwind" fn(_, _, _));
+                    b.add_method(
+                        sel!(viewDidMoveToWindow),
+                        view_did_move_to_window as extern "C-unwind" fn(_, _),
+                    );
                     b.add_method(sel!(flagsChanged:), flags_changed as extern "C-unwind" fn(_, _, _));
                     b.add_method(
                         sel!(performKeyEquivalent:),
@@ -504,6 +508,47 @@ pub fn new_shield(_mtm: MainThreadMarker, frame: NSRect) -> Retained<NSView> {
         let raw: *mut AnyObject = msg_send![raw, initWithFrame: frame];
         Retained::from_raw(raw as *mut NSView).expect("the shield was made")
     }
+}
+
+/// #805: the shields that wait for a window: (shield address, plugin address). Any thread may end a wait (the plugin's drop).
+static WINDOW_WAIT: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// The plugin at `who` wants to hear when the shield arrives in a window (`crate::editor::window_arrived`).
+pub fn watch_window(shield: &NSView, who: usize) {
+    let me = shield as *const NSView as usize;
+    let mut w = WINDOW_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    w.retain(|(s, _)| *s != me);
+    w.push((me, who));
+}
+
+/// End the wait of a shield (it has its window, or it is going away).
+pub fn unwatch_window(shield: &NSView) {
+    let me = shield as *const NSView as usize;
+    WINDOW_WAIT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(s, _)| *s != me);
+}
+
+/// The plugin that waits for this shield, taken out of the list (a wait ends once); a view that left its window keeps its wait.
+fn take_waiter(shield: usize) -> Option<usize> {
+    let mut w = WINDOW_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    let i = w.iter().position(|(s, _)| *s == shield)?;
+    Some(w.remove(i).1)
+}
+
+extern "C-unwind" fn view_did_move_to_window(this: &AnyObject, _sel: Sel) {
+    // SAFETY: the superclass method with the same signature.
+    let _: () = unsafe { msg_send![super(this, NSView::class()), viewDidMoveToWindow] };
+    crate::guard("key shield window", (), || {
+        let win: *mut AnyObject = unsafe { msg_send![this, window] };
+        if win.is_null() {
+            return; // it left a window: the wait (if any) stays
+        }
+        if let Some(who) = take_waiter(this as *const AnyObject as usize) {
+            crate::editor::window_arrived(who);
+        }
+    })
 }
 
 /// The web view that sits in the shield. It is its own next key view: a Tab at the last element of the page (WebKit asks
@@ -1088,6 +1133,27 @@ pub fn unwatch(monitors: Monitors) {
 
 #[cfg(test)]
 mod tests {
+    /// #805: a shield waits for its window once; a wait that ended (or was cancelled) calls nobody.
+    #[test]
+    fn a_window_wait_ends_once_and_can_be_cancelled() {
+        let a = 0x1000usize;
+        let b = 0x2000usize;
+        {
+            let mut w = WINDOW_WAIT.lock().unwrap();
+            w.retain(|(s, _)| *s != a && *s != b);
+            w.push((a, 7));
+            w.push((b, 8));
+        }
+        assert_eq!(take_waiter(a), Some(7), "the plugin of the shield is told");
+        assert_eq!(take_waiter(a), None, "once");
+        WINDOW_WAIT.lock().unwrap().retain(|(s, _)| *s != b);
+        assert_eq!(
+            take_waiter(b),
+            None,
+            "a cancelled wait calls nobody (the editor was destroyed)"
+        );
+    }
+
     use super::*;
 
     #[test]
