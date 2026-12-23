@@ -730,7 +730,10 @@ mod tests {
         let mut seen = 0;
         // the first read that does not agree: (k of the position, frames, time)
         let mut torn = None;
-        for _ in 0..200_000 {
+        // bounded by reads that saw a value and by time, not by tries: under load (a parallel cargo test) the
+        // writers may get few turns, and a count of tries left too few good reads (176 of 200 000 tries on a loaded run)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while seen < 20_000 && std::time::Instant::now() < deadline {
             if let Some(s) = read() {
                 let k = (s.pos_s / 1000.0).round() as i64;
                 if k > 0 {
