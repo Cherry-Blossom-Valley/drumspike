@@ -1127,6 +1127,56 @@ def stage_preserving_fault() -> bool:
                      f"the fault switch DS_ARA_CONTENT_FAULT=not-preserving and the check refused it: {evidence}")
 
 
+def progress_parts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """#867: one `grow` run of the four-source fixture; the host rows `host_progress` of every source start with Started (0),
+    carry at least one Updated, never fall and end with Completed (1.0), one Started and one Completed each."""
+    rc, lines = grow_run(label, SERVICE_FILES, 2, extra=extra)
+    if rc != 0:
+        return False, f"ara-host grow rc={rc} (out/host-{label}.log)"
+    by: dict = {}
+    for r in lines:
+        if r.get("event") == "host_progress":
+            by.setdefault(r.get("index"), []).append((r.get("state"), r.get("value")))
+    problems = []
+    if len(by) < len(SERVICE_FILES):
+        problems.append(f"{len(by)} of {len(SERVICE_FILES)} sources got progress")
+    for idx, rows in sorted(by.items(), key=lambda kv: str(kv[0])):
+        states = [s for s, _v in rows]
+        values = [v for _s, v in rows]
+        bad = (
+            len(rows) < 2
+            or states[0] != 0
+            or values[0] != 0
+            or states[-1] != 2
+            or values[-1] != 1.0
+            or states.count(0) != 1
+            or states.count(2) != 1
+            or 1 not in states
+            or any(b < a for a, b in zip(values, values[1:]))
+        )
+        if bad:
+            problems.append(f"source {idx}: {rows}")
+    summary = ", ".join(f"{i}:{len(r)} rows" for i, r in sorted(by.items(), key=lambda kv: str(kv[0])))
+    return not problems, f"{summary}{'; ' + '; '.join(problems) if problems else ''}"
+
+
+def stage_progress() -> bool:
+    """#867: the host hears the analysis progress of every source (Started, Updated, Completed)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("progress", False, "no host or no CLAP: run check.sh build first")
+    ok, evidence = progress_parts("progress")
+    return pass_fail("progress", ok, f"every source: Started, Updated values that do not fall, Completed 1.0: {evidence}")
+
+
+def stage_progress_fault() -> bool:
+    """#867, the fault run: `DS_ARA_CONTENT_FAULT=no-completed` drops the Completed row; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("progress-fault", False, "no host or no CLAP: run check.sh build first")
+    ok, evidence = progress_parts("progress-fault", {"DS_ARA_CONTENT_FAULT": "no-completed"})
+    return pass_fail("progress-fault", not ok and "got progress" not in evidence and "source " in evidence,
+                     f"the fault switch DS_ARA_CONTENT_FAULT=no-completed and the check refused it: {evidence}")
+
+
 def stage_content_tempo_fault() -> bool:
     """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
     if not HOST.exists() or not CLAP.exists():
@@ -13374,6 +13424,8 @@ STAGES = {
     "content-tempo-fault": stage_content_tempo_fault,
     "preserving": stage_preserving,
     "preserving-fault": stage_preserving_fault,
+    "progress": stage_progress,
+    "progress-fault": stage_progress_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13693,7 +13745,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",

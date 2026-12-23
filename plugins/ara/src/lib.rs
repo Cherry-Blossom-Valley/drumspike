@@ -180,6 +180,8 @@ struct SourceState {
     /// #678: the detected list of the track of the source as of its last round or the restore (the archive stores
     /// it, see `DocService::keep_detected`); `None`: no round gave one.
     detected: Mutex<Option<Vec<f64>>>,
+    /// #867: what the host was told about the analysis of this source (see `progress_step`).
+    progress: Mutex<ProgressState>,
     /// A job covered this source (its content is available).
     has_events: AtomicBool,
     /// The source takes part in the rounds once its audio is here: the host asked for its
@@ -5386,6 +5388,7 @@ unsafe extern "C" fn dc_notifyModelUpdates(c: ARADocumentControllerRef) {
         for s in due {
             start_read(&s);
         }
+        send_progress(ctl);
         let mut pending: Vec<Arc<SourceState>> = match ctl.doc.pending.lock() {
             Ok(mut p) => std::mem::take(&mut *p),
             Err(_) => return,
@@ -6023,6 +6026,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 notes: Mutex::new(Vec::new()),
                 tempo_cache: Mutex::new(None),
                 detected: Mutex::new(None),
+                progress: Mutex::new(ProgressState::default()),
                 has_events: AtomicBool::new(false),
                 requested: AtomicBool::new(false),
                 asked: AtomicBool::new(false),
@@ -6580,6 +6584,95 @@ unsafe extern "C" fn dc_requestAudioSourceContentAnalysis(
     })
 }
 
+/// The analysis of a source is not over for the host: it has no result and did not fail, or new samples wait for their
+/// analysis. A failed or cancelled analysis (the samples access went off) is over, so the host never waits for ever.
+fn analysis_incomplete(src: &SourceState) -> bool {
+    let failed = src.analysis_failed.load(Ordering::SeqCst);
+    !(src.has_events.load(Ordering::SeqCst) || failed) || (src.reanalyse.load(Ordering::SeqCst) && !failed)
+}
+
+/// #867: what the host was told about the analysis of one source.
+#[derive(Default)]
+struct ProgressState {
+    /// `Started` went out and `Completed` did not yet.
+    active: bool,
+    /// The last value sent (the values never fall).
+    last: f32,
+    /// An `Updated` went out since `Started`.
+    updated: bool,
+}
+
+/// #867: the rows (state, value) to tell the host now, given whether the analysis is incomplete and how far it is
+/// (`value`, 0 to 1). `Started` (0), then `Updated` with a value that never falls (one at least, also when the analysis
+/// ends before the next call), then `Completed` (1) when the analysis is over, whether it gave a result, failed or was
+/// cancelled: the host needs the two ends balanced. `skip_completed` is the check's fault run.
+fn progress_step(st: &mut ProgressState, incomplete: bool, value: f32, skip_completed: bool) -> Vec<(u32, f32)> {
+    let mut rows = Vec::new();
+    let value = value.clamp(0.0, 0.99);
+    if incomplete {
+        if !st.active {
+            st.active = true;
+            st.updated = false;
+            st.last = 0.0;
+            rows.push((kARAAnalysisProgressStarted as u32, 0.0));
+        }
+        if !st.updated || value > st.last {
+            st.last = st.last.max(value);
+            st.updated = true;
+            rows.push((kARAAnalysisProgressUpdated as u32, st.last));
+        }
+    } else if st.active {
+        st.active = false;
+        if !st.updated {
+            rows.push((kARAAnalysisProgressUpdated as u32, st.last.max(0.99)));
+        }
+        if !skip_completed {
+            rows.push((kARAAnalysisProgressCompleted as u32, 1.0));
+        }
+    }
+    rows
+}
+
+/// #867: tell the host how far the analysis of every source is (`notifyAudioSourceAnalysisProgress`). Only inside
+/// `notifyModelUpdates` (the host's main thread: the ARA rule for every call into the model update controller), never from
+/// the audio thread or a worker; the workers only change the flags this reads. A host that never calls
+/// `notifyModelUpdates` gets its analysis all the same, without progress.
+unsafe fn send_progress(ctl: &Controller) {
+    let host = ctl.host;
+    if host.is_null() {
+        return;
+    }
+    let declared = std::ptr::addr_of!((*host).structSize).read_unaligned();
+    let end = std::mem::offset_of!(ARADocumentControllerHostInstance, modelUpdateControllerInterface)
+        + std::mem::size_of::<usize>();
+    if declared < end {
+        return;
+    }
+    let iface = std::ptr::addr_of!((*host).modelUpdateControllerInterface).read_unaligned();
+    let host_ref = std::ptr::addr_of!((*host).modelUpdateControllerHostRef).read_unaligned();
+    if iface.is_null() {
+        return;
+    }
+    let Some(call) = (*iface).notifyAudioSourceAnalysisProgress else {
+        return;
+    };
+    let skip_completed = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("no-completed");
+    let list: Vec<Arc<SourceState>> = ctl.sources.lock().map(|l| l.clone()).unwrap_or_default();
+    for s in list {
+        if s.removed.load(Ordering::SeqCst) {
+            continue; // the host destroys it: no call about a source that goes away
+        }
+        let value = if has_wav(&s) { 0.5 } else { 0.1 };
+        let rows = match s.progress.lock() {
+            Ok(mut st) => progress_step(&mut st, analysis_incomplete(&s), value, skip_completed),
+            Err(_) => continue,
+        };
+        for (state, v) in rows {
+            call(host_ref, s.host_ref.0, state as ARAAnalysisProgressState, v);
+        }
+    }
+}
+
 unsafe extern "C" fn dc_isAudioSourceContentAnalysisIncomplete(
     _c: ARADocumentControllerRef,
     audioSourceRef: ARAAudioSourceRef,
@@ -6590,11 +6683,7 @@ unsafe extern "C" fn dc_isAudioSourceContentAnalysisIncomplete(
         // incomplete until the source has a result or its analysis ended without one (a failed
         // round, a track the service could not analyse): the host never waits for ever, and a
         // new request tries again
-        let failed = src.analysis_failed.load(Ordering::SeqCst);
-        // new samples (a content update) make a source with a result incomplete again
-        let pending =
-            !(src.has_events.load(Ordering::SeqCst) || failed) || (src.reanalyse.load(Ordering::SeqCst) && !failed);
-        pending as ARABool
+        analysis_incomplete(&src) as ARABool
     })
 }
 
@@ -9456,6 +9545,42 @@ fn source_state_of(f: &firstopen::SrcFact, lim: &firstopen::Limits) -> firstopen
 
 #[cfg(test)]
 mod tests {
+    /// #867: Started first, Updated values that never fall, Completed (1) last; one Started and one Completed per analysis.
+    #[test]
+    fn progress_is_balanced_and_never_falls() {
+        let (st_s, st_u, st_c) = (
+            kARAAnalysisProgressStarted as u32,
+            kARAAnalysisProgressUpdated as u32,
+            kARAAnalysisProgressCompleted as u32,
+        );
+        let mut st = ProgressState::default();
+        assert!(progress_step(&mut st, false, 0.1, false).is_empty(), "no analysis: nothing to tell");
+        assert_eq!(progress_step(&mut st, true, 0.1, false), vec![(st_s, 0.0), (st_u, 0.1)]);
+        assert!(progress_step(&mut st, true, 0.1, false).is_empty(), "same value: no row");
+        assert_eq!(progress_step(&mut st, true, 0.5, false), vec![(st_u, 0.5)]);
+        assert!(progress_step(&mut st, true, 0.2, false).is_empty(), "a lower value is not sent");
+        assert_eq!(progress_step(&mut st, false, 0.5, false), vec![(st_c, 1.0)]);
+        assert!(progress_step(&mut st, false, 0.5, false).is_empty(), "Completed once");
+        // a new analysis (new samples) starts again
+        assert_eq!(progress_step(&mut st, true, 0.1, false)[0], (st_s, 0.0));
+    }
+
+    /// #867: an analysis that ends before the first call still gets an Updated before Completed, and a failed one ends the same
+    /// way; the fault run drops the Completed.
+    #[test]
+    fn progress_short_and_faulty_analysis() {
+        let mut st = ProgressState::default();
+        let rows = progress_step(&mut st, true, 0.1, false);
+        assert_eq!(rows.len(), 2);
+        let mut st = ProgressState { active: true, last: 0.0, updated: false };
+        let rows = progress_step(&mut st, false, 0.1, false);
+        assert_eq!(rows.len(), 2, "Updated then Completed");
+        assert_eq!(rows[1], (kARAAnalysisProgressCompleted as u32, 1.0));
+        let mut st = ProgressState { active: true, last: 0.5, updated: true };
+        assert!(progress_step(&mut st, false, 0.5, true).is_empty(), "the fault run sends no Completed");
+        assert!(!st.active);
+    }
+
     use super::*;
 
     /// #805: with the switch off (every build without the fault run) the plugin has no note-ports extension, so the AU has no MIDI input.
@@ -10029,6 +10154,7 @@ mod tests {
             notes: Mutex::new(Vec::new()),
             tempo_cache: Mutex::new(None),
             detected: Mutex::new(None),
+            progress: Mutex::new(ProgressState::default()),
             has_events: AtomicBool::new(false),
             requested: AtomicBool::new(true),
             asked: AtomicBool::new(false),

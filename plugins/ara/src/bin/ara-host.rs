@@ -447,10 +447,18 @@ unsafe extern "C" fn mu_document_changed(_ctl: ARAModelUpdateControllerHostRef) 
 
 unsafe extern "C" fn mu_progress(
     _ctl: ARAModelUpdateControllerHostRef,
-    _source: ARAAudioSourceHostRef,
-    _state: ARAAnalysisProgressState,
-    _value: f32,
+    source: ARAAudioSourceHostRef,
+    state: ARAAnalysisProgressState,
+    value: f32,
 ) {
+    // #867: one row per call (the host ref of a source is its index)
+    println!(
+        "{{\"event\":\"host_progress\",\"phase\":{:?},\"index\":{},\"state\":{},\"value\":{}}}",
+        PHASE.lock().unwrap().as_str(),
+        source as usize,
+        state as u32,
+        value
+    );
 }
 
 /// The content of a source changed: the row names the source (the host ref is its index).
