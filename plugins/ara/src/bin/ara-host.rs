@@ -64,6 +64,8 @@
 //! every source (no request) and waits 3 s. `--fail-reads <k>:<n>` (#586): the first n reads of source k fail;
 //! `--no-model-updates` (#805): the host never calls `notifyModelUpdates` (its pump runs the main run loop instead; Logic Pro
 //! makes no such call).
+//! `restore ... --read-first` (#805): the host turns the samples access of every source on BEFORE the restore (Logic Pro reads
+//! first); with `--slow-read 0:<ms>` the read still runs while the plugin restores.
 //! `--reread <k>`: after 1.5 s the host turns the samples access of source k off and on again (a good read follows).
 //! `--store-in-window <file>` (#806): instead of the 3 s wait the host waits for the row `candidates_window` of the plugin (the
 //! window of the candidate rebuild, held open by `DS_ARA_SCENARIO=slow-candidates:<ms>`), stores the archive there into `<file>`
@@ -2313,6 +2315,7 @@ fn main() {
             rest.iter().any(|a| a == "--enable-access"),
             args_value(&rest, "--reread").and_then(|v| v.parse().ok()),
             args_value(&rest, "--store-in-window"),
+            rest.iter().any(|a| a == "--read-first"),
         ),
         "restore-readd" => run_restore_readd(bundle, &files, &rest),
         "blocks" => run_blocks(bundle, &files, &rest),
@@ -3875,6 +3878,7 @@ fn run_restore(
     with_access: bool,
     reread: Option<usize>,
     store_in_window: Option<String>,
+    read_first: bool,
 ) -> i32 {
     let Some(archive) = archive else {
         eprintln!("restore: no --archive");
@@ -3899,6 +3903,11 @@ fn run_restore(
         &|inst, state, pairs| unsafe {
             let dc = iface_of(inst);
             let dc_ref = dc_ref_of(inst);
+            if read_first {
+                // #805: the reads start under the temporary document id, before the restore
+                enable_access(inst, pairs);
+                pump_for(inst, 300);
+            }
             // the loaded archive reaches the plugin through the archiving controller
             // callbacks, which read the host state; no request, no analysis, no decode
             let ok = (dc.restoreObjectsFromArchive.expect("restoreObjectsFromArchive"))(

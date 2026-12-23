@@ -809,6 +809,9 @@ struct DocShared {
     /// refusal and when the project failed to open (P2). Two restores that overlap count
     /// twice, so the apply of the first one does not release the window of the second.
     restore_pending: AtomicUsize,
+    /// #805: the temporary document id whose folder still waits for a read that was running when the restore took the stored id
+    /// (`drop_temp_folder` leaves the folder; the read moves its file to the new folder at its end and takes the folder away).
+    temp_pending: Mutex<Option<String>>,
     /// #797: a restored track took the role of its label and its hits are not found again yet: the next round with its audio does it (a
     /// source whose audio is read later asks for that round when its repair ends).
     role_owed: AtomicBool,
@@ -1107,6 +1110,7 @@ impl DocShared {
             row_heights: Mutex::new(serde_json::Map::new()),
             tempo_map: Mutex::new(None),
             restore_pending: AtomicUsize::new(0),
+            temp_pending: Mutex::new(None),
             role_owed: AtomicBool::new(false),
             doc_refused: Mutex::new(DocRefused::default()),
             kept_seq: Mutex::new(HashMap::new()),
@@ -4804,7 +4808,7 @@ impl Session {
                 }
                 self.log(row.to_string());
                 if let Some(old) = &old {
-                    self.drop_temp_folder(doc, old, &id);
+                    self.drop_temp_folder(doc, old, &id, None);
                 }
             }
             Err(e) => {
@@ -4832,7 +4836,11 @@ impl Session {
     /// new file; then the old folder goes. Only `<cache>/documents/<temporary id>` is touched, and only when the id is the
     /// form the plugin makes, no live document of this process has it, and the path is a real folder (no link).
     /// One report row `temp_folder_removed` says what happened. (`DS_ARA_RESTORE_FAULT=keep-temp`: the folder stays, the way before.)
-    fn drop_temp_folder(&self, doc: &Arc<DocShared>, old: &str, new: &str) {
+    /// #805: a read that is still running (its file is not final: the writer holds a temporary file in that folder) must not
+    /// lose its folder. The folder stays, one row `temp_folder_deferred` names the reads, and the read itself calls this again
+    /// at its end (`skip` is that read) after it moved its file to the audio folder of the new id.
+    /// (`DS_ARA_RESTORE_FAULT=drop-running-read`: the folder goes under the running read, the way before.)
+    fn drop_temp_folder(&self, doc: &Arc<DocShared>, old: &str, new: &str, skip: Option<&Arc<SourceState>>) {
         if crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("keep-temp") {
             return;
         }
@@ -4867,9 +4875,17 @@ impl Session {
             .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
             .unwrap_or_default();
         let mut moved = 0usize;
+        let mut reads_running = 0usize;
+        // set before the scan: a read that ends meanwhile finds the mark and calls this again
+        *doc.temp_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(old.to_string());
         for src in &members {
             let mut w = src.wav.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(p) = w.clone() else { continue };
+            let Some(p) = w.clone() else {
+                if !skip.is_some_and(|k| Arc::ptr_eq(k, src)) && reader_running(src) {
+                    reads_running += 1;
+                }
+                continue;
+            };
             if p.parent() != Some(old_audio.as_path()) {
                 continue;
             }
@@ -4881,11 +4897,20 @@ impl Session {
                 moved += 1;
             }
         }
+        if reads_running > 0 && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() != Ok("drop-running-read") {
+            self.log(
+                json!({"event": "temp_folder_deferred", "doc": old, "new_doc": new,
+                    "folder": folder.display().to_string(), "files_moved": moved, "reads_running": reads_running})
+                .to_string(),
+            );
+            return;
+        }
+        *doc.temp_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let left = std::fs::read_dir(&old_audio).map(|d| d.count()).unwrap_or(0);
         let removed = std::fs::remove_dir_all(&folder);
         self.log(
             json!({"event": "temp_folder_removed", "doc": old, "new_doc": new,
-                "folder": folder.display().to_string(), "files_moved": moved, "files_removed": left,
+                "folder": folder.display().to_string(), "files_moved": moved, "files_removed": left, "reads_running": reads_running,
                 "error": removed.err().map(|e| e.to_string())})
             .to_string(),
         );
@@ -6348,6 +6373,7 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
         audio: None,
     });
     let mut outcome = outcome;
+    let mut dest = dest;
     if outcome.ok {
         // commit under the lock the snapshots and the content update use, and only for the live
         // generation: a content update that came while this read ran has raised it (T3), and
@@ -6358,6 +6384,15 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
             if live {
                 src.wav_len
                     .store(wav::file_len(count.max(0) as usize, ch as u16), Ordering::SeqCst);
+                // #805: a restore that ran meanwhile took the stored id: the file goes to the audio folder of the id the
+                // document has now (the folder of the temporary id is taken away when the last read of it has ended)
+                let now_dest = src.doc.wav_path(src.seq, &props.name, gen);
+                if now_dest != dest
+                    && now_dest.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+                    && std::fs::rename(&dest, &now_dest).is_ok()
+                {
+                    dest = now_dest;
+                }
                 *w = Some(dest.clone());
                 *src.content_hash.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome.hash);
                 *src.audio.lock().unwrap_or_else(|e| e.into_inner()) = outcome.audio.take();
@@ -6371,6 +6406,11 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
         } else {
             src.doc.rebuild_renderers(); // #640: a clip that waited for this audio plays from now on
         }
+    }
+    // #805: a restore that left the folder of the temporary id for this read finishes it now
+    let pending = src.doc.temp_pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(old) = pending {
+        s.drop_temp_folder(&src.doc, &old, &src.doc.id(), Some(&src));
     }
     if outcome.ok {
         s.log(format!(
