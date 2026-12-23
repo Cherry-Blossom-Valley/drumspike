@@ -3119,7 +3119,7 @@ fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 } else {
                     CString::new(format!("ara-host-source-{k}")).unwrap()
                 };
-                let channel_count = (*doc.state).sources[k].channels.len() as ARAChannelCount;
+                let channel_count = (&(*doc.state).sources)[k].channels.len() as ARAChannelCount;
                 let props = ARAAudioSourceProperties {
                     structSize: std::mem::size_of::<ARAAudioSourceProperties>(),
                     name: name.as_ptr(),
