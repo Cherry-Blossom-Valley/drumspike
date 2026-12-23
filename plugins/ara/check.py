@@ -1100,6 +1100,33 @@ def stage_content_tempo() -> bool:
     )
 
 
+def preserving_parts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """#866: one `regions` run; every modification answers `isAudioModificationPreservingAudioSourceSignal` with 1 (the
+    plugin plays its source 1:1 and never changes the sound). (all 1, evidence)."""
+    lines, errors = content_tempo_run(label, extra)
+    rows = [r for r in lines if r.get("event") == "host_mod_preserving"]
+    values = [r.get("preserving") for r in rows]
+    ok = not errors and len(rows) >= 1 and all(v == 1 for v in values)
+    return ok, f"{len(rows)} modification(s), answers {values}{'; ' + '; '.join(errors) if errors else ''}"
+
+
+def stage_preserving() -> bool:
+    """#866: the DAW is told that Drum Spike keeps the sound of every clip (Pro Tools shows the clip as not altered)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("preserving", False, "no host or no CLAP: run check.sh build first")
+    ok, evidence = preserving_parts("preserving")
+    return pass_fail("preserving", ok, f"every modification keeps the signal of its source: {evidence}")
+
+
+def stage_preserving_fault() -> bool:
+    """#866, the fault run: `DS_ARA_CONTENT_FAULT=not-preserving` answers 0; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("preserving-fault", False, "no host or no CLAP: run check.sh build first")
+    ok, evidence = preserving_parts("preserving-fault", {"DS_ARA_CONTENT_FAULT": "not-preserving"})
+    return pass_fail("preserving-fault", not ok and "answers [0" in evidence,
+                     f"the fault switch DS_ARA_CONTENT_FAULT=not-preserving and the check refused it: {evidence}")
+
+
 def stage_content_tempo_fault() -> bool:
     """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
     if not HOST.exists() or not CLAP.exists():
@@ -13345,6 +13372,8 @@ STAGES = {
     "content-region-fault": stage_content_region_fault,
     "content-tempo": stage_content_tempo,
     "content-tempo-fault": stage_content_tempo_fault,
+    "preserving": stage_preserving,
+    "preserving-fault": stage_preserving_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13664,7 +13693,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
