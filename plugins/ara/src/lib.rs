@@ -6619,20 +6619,23 @@ fn progress_step(
             st.active = true;
             st.updated = false;
             st.last = 0.0;
-            rows.push((kARAAnalysisProgressStarted, 0.0));
+            rows.push((kARAAnalysisProgressStarted as ARAAnalysisProgressState, 0.0));
         }
         if !st.updated || value > st.last {
             st.last = st.last.max(value);
             st.updated = true;
-            rows.push((kARAAnalysisProgressUpdated, st.last));
+            rows.push((kARAAnalysisProgressUpdated as ARAAnalysisProgressState, st.last));
         }
     } else if st.active {
         st.active = false;
         if !st.updated {
-            rows.push((kARAAnalysisProgressUpdated, st.last.max(0.99)));
+            rows.push((
+                kARAAnalysisProgressUpdated as ARAAnalysisProgressState,
+                st.last.max(0.99),
+            ));
         }
         if !skip_completed {
-            rows.push((kARAAnalysisProgressCompleted, 1.0));
+            rows.push((kARAAnalysisProgressCompleted as ARAAnalysisProgressState, 1.0));
         }
     }
     rows
@@ -9554,9 +9557,9 @@ mod tests {
     #[test]
     fn progress_is_balanced_and_never_falls() {
         let (st_s, st_u, st_c) = (
-            kARAAnalysisProgressStarted,
-            kARAAnalysisProgressUpdated,
-            kARAAnalysisProgressCompleted,
+            kARAAnalysisProgressStarted as ARAAnalysisProgressState,
+            kARAAnalysisProgressUpdated as ARAAnalysisProgressState,
+            kARAAnalysisProgressCompleted as ARAAnalysisProgressState,
         );
         let mut st = ProgressState::default();
         assert!(
@@ -9593,7 +9596,10 @@ mod tests {
         };
         let rows = progress_step(&mut st, false, 0.1, false);
         assert_eq!(rows.len(), 2, "Updated then Completed");
-        assert_eq!(rows[1], (kARAAnalysisProgressCompleted, 1.0));
+        assert_eq!(
+            rows[1],
+            (kARAAnalysisProgressCompleted as ARAAnalysisProgressState, 1.0)
+        );
         let mut st = ProgressState {
             active: true,
             last: 0.5,
