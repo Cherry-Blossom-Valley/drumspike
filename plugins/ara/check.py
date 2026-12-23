@@ -177,6 +177,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   au-tag         #787: both AU bundles (gate, delivery) have one AudioComponents entry aufx/DsAr/CBVl with the exact tag "ARA"
                  (plutil), x86_64 and arm64, a verifying signature and their own CLAP inside (fault: the tag taken out of a real
                  plist, the generic tag alone, a wrong subtype)
+  au-midi        #805: the plugin takes no MIDI: ara-host note-ports on the gate CLAP and the delivery CLAP finds no clap.note-ports
+                 extension (so the AU has no MIDI input); fault: DS_ARA_NOTE_PORTS_FAULT=input must be seen and refused
   au-conformance #787: the five ARATestHost cases of `conformance` on the AUv2 (-au aufx DsAr CBVl; the component is registered
                  for the test host's own process only, no plug-in folder is written; patches/ara-examples-2.3.0-au-local.patch)
                  on the gate AU and the delivery AU (fault: a subtype of no component, an AU without its CLAP)
@@ -5371,6 +5373,72 @@ def stage_au_tag_fault() -> bool:
         any('"ARA"' in b for b in cut) and any("subtype" in b for b in au_tag_problems(wrong))
         and any("sandboxSafe" in b for b in au_tag_problems(boxed)) and not real,
         f"the real Info.plist with the tag taken out is refused ({'; '.join(cut)[:110]}), a wrong subtype is refused, sandboxSafe=true is refused, the real entry passes ({real})",
+    )
+
+
+def note_ports_row(clap: Path, label: str, extra: dict | None = None) -> tuple[int, dict | None]:
+    """One `ara-host note-ports` run: the rc and the counted row (None when the host printed none)."""
+    rc, text = run(
+        [str(HOST), str(clap), "note-ports"],
+        env={**no_switch(), "DS_ARA_CACHE": str(OUT / f"cache-{label}"), **(extra or {})},
+        log=f"{label}.log",
+    )
+    row = None
+    for line in reversed((text or "").strip().splitlines()):
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("event") == "note_ports":
+            row = candidate
+            break
+    return rc, row
+
+
+def note_ports_problems(rc: int, row: dict | None, label: str) -> list:
+    """What is wrong with one note-ports run: the plugin takes no MIDI, so no extension and 0 input ports."""
+    if rc != 0 or row is None:
+        return [f"{label}: ara-host note-ports rc={rc}, no counted row"]
+    bad = []
+    if row.get("has_ext") is not False or row.get("inputs") != 0:
+        bad.append(f"{label}: clap.note-ports offered (has_ext={row.get('has_ext')}, inputs={row.get('inputs')})")
+    return bad
+
+
+def stage_au_midi() -> bool:
+    """#805: the plugin takes no MIDI, and the AU has the MIDI calls only by the wrapper's factory. The CLAP (gate build and delivery
+    build; the AU wraps the CLAP) must answer `clap.note-ports` with null: 0 input ports are counted."""
+    if not HOST.exists():
+        return pass_fail("au-midi", False, "no host: run check.sh build first")
+    bad, seen = [], []
+    for label, clap in (("gate CLAP", CLAP), ("delivery CLAP", DELIVERY_CLAP)):
+        if not clap.exists():
+            bad.append(f"no {label} at {clap} (run check.sh build first)")
+            continue
+        rc, row = note_ports_row(clap, f"au-midi-{label.split()[0]}")
+        bad += note_ports_problems(rc, row, label)
+        seen.append(label)
+    return pass_fail(
+        "au-midi",
+        not bad and len(seen) == 2,
+        "gate CLAP and delivery CLAP offer no clap.note-ports extension: 0 note input ports counted, so the AU has no MIDI input"
+        if not bad else "; ".join(bad),
+    )
+
+
+def stage_au_midi_fault() -> bool:
+    """The au-midi check can fail: the gate CLAP with DS_ARA_NOTE_PORTS_FAULT=input offers one note input port, the check must see it
+    and refuse it; with the switch off the same CLAP passes."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("au-midi-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, row = note_ports_row(CLAP, "au-midi-fault", {"DS_ARA_NOTE_PORTS_FAULT": "input"})
+    problems = note_ports_problems(rc, row, "gate CLAP")
+    rc0, row0 = note_ports_row(CLAP, "au-midi-fault-off")
+    clean = not note_ports_problems(rc0, row0, "gate CLAP")
+    return pass_fail(
+        "au-midi-fault",
+        bool(row) and row.get("inputs") == 1 and bool(problems) and clean,
+        f"the check refuses the planted input port ({'; '.join(problems)[:110]}), and passes with the switch off (inputs={row0.get('inputs') if row0 else None})",
     )
 
 
@@ -13300,6 +13368,8 @@ STAGES = {
     "conformance": stage_conformance,
     "au-tag": stage_au_tag,
     "au-tag-fault": stage_au_tag_fault,
+    "au-midi": stage_au_midi,
+    "au-midi-fault": stage_au_midi_fault,
     "au-conformance": stage_au_conformance,
     "au-conformance-fault": stage_au_conformance_fault,
     "files": stage_files,
@@ -13480,7 +13550,7 @@ ORDER = [
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "display", "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
-    "conformance", "au-tag", "au-tag-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
+    "conformance", "au-tag", "au-tag-fault", "au-midi", "au-midi-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
     "crate", "workspace",
 ]
 
