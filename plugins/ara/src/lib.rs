@@ -5915,11 +5915,19 @@ unsafe extern "C" fn dc_storeAudioSourceToAudioFileChunk(
 ) -> ARABool {
     guard("storeAudioSourceToAudioFileChunk", 0, move || 0)
 }
+/// #866: the plugin plays the audio of its source 1:1 and never changes the sound, so every known modification keeps the
+/// signal (a host such as Pro Tools shows a clip as not altered). `DS_ARA_CONTENT_FAULT=not-preserving` answers 0 (the
+/// check's fault run).
 unsafe extern "C" fn dc_isAudioModificationPreservingAudioSourceSignal(
-    _c: ARADocumentControllerRef,
-    _m: ARAAudioModificationRef,
+    c: ARADocumentControllerRef,
+    m: ARAAudioModificationRef,
 ) -> ARABool {
-    guard("isAudioModificationPreservingAudioSourceSignal", 0, move || 0)
+    guard("isAudioModificationPreservingAudioSourceSignal", 0, move || {
+        if crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("not-preserving") {
+            return 0;
+        }
+        modification_source(c, m).is_some() as ARABool
+    })
 }
 
 /// The document controller interface: the M1a surface (sources, content, archiving); the

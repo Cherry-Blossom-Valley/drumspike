@@ -2619,6 +2619,13 @@ unsafe fn print_region_notes(
             positions
         );
     }
+    // #866: does each modification keep the sound of its source (the indicator of hosts such as Pro Tools)
+    for (i, (_, m)) in pairs.iter().enumerate() {
+        let keeps = (dc
+            .isAudioModificationPreservingAudioSourceSignal
+            .expect("isAudioModificationPreservingAudioSourceSignal"))(dc_ref, *m);
+        println!("{{\"event\":\"host_mod_preserving\",\"modification\":{i},\"preserving\":{keeps}}}");
+    }
 }
 
 /// #854: what a content reader of the tempo gave, as `(tempo entries [time, quarter], bar signatures [numerator, denominator,
