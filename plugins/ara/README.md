@@ -77,8 +77,11 @@ A fourth warning, or another text, is new: find its cause before an install.
 Logic Pro 13.0.1 on Apple silicon runs third-party Audio Units in a separate host process (`AUHostingServiceXPC`).
 There, the plugin window opens and shows the page, but Logic binds no ARA document controller: the page says
 "No ARA". Melodyne (ARA) behaves the same in that Logic: it runs in the same host process and stays in Transfer mode.
-This is a property of the host, not of the plugin. User reports name Logic under Rosetta as the way back to ARA
-(plugins run in the Logic process there); the plugin has an x86_64 slice for this, the check under Rosetta is open.
+This is a property of the host, not of the plugin.
+
+Under Rosetta (Get Info of Logic Pro: "Open using Rosetta", or one run with `arch -x86_64`), Logic runs the plugin in
+its own process and binds ARA: the page shows the track with its role, note and hits. The first start under Rosetta
+scans all Audio Units again. Checked with Logic Pro 13.0.1; save and reopen under Rosetta are not yet checked.
 
 ## The editor (M1b2)
 
