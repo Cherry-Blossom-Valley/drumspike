@@ -3730,7 +3730,14 @@ mod tests {
         let t1 = Instant::now();
         let ended = stop_all(Duration::from_millis(4000));
         let took = t1.elapsed();
-        // THE point: when stop_all has returned no thread of the export is inside the plugin code any more
+        // THE point: when stop_all has returned the export has left its work (its guard is gone). The thread itself
+        // still returns through a few instructions after the guard: under load (a parallel cargo test) that took
+        // longer than the first look, so the end of the thread is given 100 ms (the library is not unmapped at an
+        // unload on macOS: it registers Objective-C classes)
+        let t2 = Instant::now();
+        while !runner.is_finished() && t2.elapsed() < Duration::from_millis(100) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let still_running = !runner.is_finished();
         STOP.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(ended, "stop_all saw the export end");
