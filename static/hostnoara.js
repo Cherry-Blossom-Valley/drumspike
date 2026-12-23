@@ -6,12 +6,18 @@
    page has no new element, no new style and no new text. The CSS is in this file (one style element, made only in the mode). */
 "use strict";
 
-const NOA = { on: false, line: null, watch: null, style: null };
+const NOA = { on: false, logic: false, line: null, watch: null, style: null };
 /* The commands that need tracks (ids of static/keymap.js). In the mode the panel does not list them, and their keys and menu events say the line
    instead of calling the service (noaraRefuses). */
 const NOA_REFUSED = ["analyze_all", "analyze_track", "reanalyze_selection", "export", "export_again", "export_selected",
   "learn_this", "learn_not", "learn_forget_this", "learn_filter", "learn_forget", "review_next", "review_prev"];
-const NOA_LABEL ="No ARA: insert as ARA extension";
+const NOA_LABEL = "No ARA: insert as ARA extension";
+const NOA_LABEL_LOGIC = "No ARA: open Logic with Rosetta";
+const NOA_HOWTO_LOGIC = [
+  "Logic Pro runs plugins out of process on Apple silicon, and there ARA does not work.",
+  "ARA needs Rosetta: Get Info of Logic Pro > Open using Rosetta.",
+  "Then insert Drum Spike ARA (ARA) on the audio track.",
+].join("\n");
 const NOA_HOWTO = [
   "The DAW loaded Drum Spike as a plain effect. Drum Spike needs ARA to read your audio clips, so it has nothing to show here.",
   "Load it as the ARA plugin of an audio track or clip:",
@@ -19,7 +25,8 @@ const NOA_HOWTO = [
   "Studio One: select the audio event and add Drum Spike as its ARA extension.",
   "Cubase: select the audio event, then Audio > Extensions > Drum Spike.",
   "REAPER: add it as track FX or item FX with ARA on (Preferences > Plug-ins > ARA).",
-  "Pro Tools and Logic Pro: they do not load this VST3/CLAP build; use the Drum Spike app.",
+  "Logic Pro: insert \"Drum Spike ARA (ARA)\" on the audio track (under Rosetta on Apple silicon).",
+  "Pro Tools: not supported yet; use the Drum Spike app.",
 ].join("\n");
 const NOA_CSS = `
 body.noara #addTracksBtn, body.noara #analyzeAllBtn, body.noara #exportAllBtn, body.noara #exportAllBtn + .sep, body.noara #hstLine, body.noara #hostIntro,
@@ -33,17 +40,20 @@ body.hostLow #noAraLine { padding: 12px 24px; }`;
 /* Called with every states answer of the plugin (HST.take is wrapped below): only mode "no-ara" does anything. */
 NOA.see = function (p) {
   if (!hostMode() || !p || typeof p !== "object") return;
-  if (p.mode === "no-ara" && !NOA.on) NOA.set(true);
+  const logic = p.mode === "no-ara" && p.outOfProcess === true;
+  if (p.mode === "no-ara" && !NOA.on) { NOA.logic = logic; NOA.set(true); }
   else if (p.mode !== "no-ara" && NOA.on) NOA.set(false);
+  else if (NOA.on && logic !== NOA.logic) { NOA.logic = logic; if (NOA.line) { NOA.line.remove(); NOA.line = null; } NOA.place(); }
 };
 
 NOA.make = function () {
   const el = document.createElement("div");
   el.id = "noAraLine"; el.setAttribute("role", "status"); el.tabIndex = 0;
-  el.title = NOA_HOWTO; el.setAttribute("aria-label", `${NOA_LABEL}. ${NOA_HOWTO.split("\n")[0]}`);
+  const label = NOA.logic ? NOA_LABEL_LOGIC : NOA_LABEL, howto = NOA.logic ? NOA_HOWTO_LOGIC : NOA_HOWTO;
+  el.title = howto; el.setAttribute("aria-label", `${label}. ${howto.split("\n")[0]}`);
   const ic = document.createElement("span"); ic.className = "noAraIcon"; ic.setAttribute("aria-hidden", "true");
   ic.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 8v5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="5.3" r="1" fill="currentColor"/></svg>';
-  const tx = document.createElement("span"); tx.className = "noAraText"; tx.textContent = NOA_LABEL;
+  const tx = document.createElement("span"); tx.className = "noAraText"; tx.textContent = label;
   el.append(ic, tx);
   return el;
 };
@@ -75,7 +85,7 @@ function noaraHides(id) { return NOA.on && NOA_REFUSED.includes(id); }
 /* A key or a menu event of such a command: the status line shows the line text and the caller returns, no command runs. */
 function noaraRefuses(id) {
   if (!noaraHides(id)) return false;
-  setMsg(NOA_LABEL);
+  setMsg(NOA.logic ? NOA_LABEL_LOGIC : NOA_LABEL);
   return true;
 }
 

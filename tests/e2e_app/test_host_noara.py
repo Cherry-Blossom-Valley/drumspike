@@ -156,3 +156,14 @@ def test_the_standalone_page_shows_nothing_of_it(app, make_project):
     assert app.evaluate("() => document.querySelectorAll('#noAraLine, #noAraStyle').length") == 0
     assert app.evaluate("() => NOA.on") is False
     assert all(shown(app, c) for c in CONTROLS)
+
+
+def test_in_the_audio_unit_host_process_the_line_says_rosetta(noara):
+    noara.evaluate("p => HST.take(p)", {**states("no-ara"), "outOfProcess": True})
+    noara.wait_for_selector("#noAraLine")
+    line = noara.locator("#noAraLine")
+    assert line.inner_text() == "No ARA: open Logic with Rosetta"
+    title = line.get_attribute("title")
+    assert "Rosetta" in title and len(title.splitlines()) <= 3
+    noara.evaluate("p => HST.take(p)", states("no-ara"))   # the field gone: the plain line again
+    assert noara.locator("#noAraLine").inner_text() == "No ARA: insert as ARA extension"

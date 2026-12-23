@@ -2906,8 +2906,40 @@ fn unbound_states() -> Value {
     let mut v = crate::firstopen::States::default().to_json(0, "unbound");
     if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() != Ok("no-unbound-state") {
         v["mode"] = json!("no-ara");
+        if out_of_process() {
+            v["outOfProcess"] = json!(true);
+        }
     }
     v
+}
+
+/// #805: Logic Pro on Apple silicon runs an Audio Unit in Apple's own host process (`AUHostingServiceXPC`), where it binds no ARA.
+fn is_au_hosting_service(exe_name: &str) -> bool {
+    exe_name.contains("AUHostingService")
+}
+
+/// True in that host process. (`DS_ARA_OUT_OF_PROCESS=1`: a gate run says it, whatever the process is.)
+fn out_of_process() -> bool {
+    if crate::test_switch("DS_ARA_OUT_OF_PROCESS").is_ok() {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|n| is_au_hosting_service(&n))
+}
+
+#[cfg(test)]
+mod out_of_process_tests {
+    use super::is_au_hosting_service;
+
+    #[test]
+    fn only_the_au_hosting_service_counts() {
+        assert!(is_au_hosting_service("AUHostingServiceXPC_arrow"));
+        assert!(is_au_hosting_service("com.apple.audio.AUHostingService.x86"));
+        assert!(!is_au_hosting_service("Logic Pro X"));
+        assert!(!is_au_hosting_service("Pro Tools"));
+    }
 }
 
 /// F7: a gui entry that touches the web view runs on the host's main thread only; anywhere else
