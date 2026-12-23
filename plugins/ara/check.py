@@ -79,6 +79,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  online (F6b, #586) (faults: a failed read gives up the repair; the removed track stays in the project)
   read-retry-no-notify  a host that never calls notifyModelUpdates (Logic Pro): the first read of a restored track fails,
                  the plugin tries again on the main queue, the track is repaired (fault: only notifyModelUpdates retries) (#805)
+  restore-read-in-flight  a read that runs while the restore takes the stored id is not lost: read_ok on the first try, its file
+                 in the folder of the stored id, no temporary folder left (fault: the folder goes under the read) (#805)
   doc-retry      a round that fails once, then a new request: one track per source, the
                  reference result (fault: a second track for every retried source)
   doc-rerequest  a request for sources that are complete starts no round (fault: a full
@@ -3380,6 +3382,58 @@ def stage_read_retry_no_notify(fault: str | None = None) -> bool:
 
 def stage_read_retry_no_notify_fault() -> bool:
     return stage_read_retry_no_notify("no-read-kick")
+
+
+def stage_restore_read_in_flight(fault: str | None = None) -> bool:
+    """#805 (Logic Pro): the host turns the samples access on BEFORE the restore (`--read-first`) and the first read is slow
+    (`--slow-read 0:2000`), so the restore takes the stored id while the read runs in the folder of the temporary id. The
+    read must not lose its file: it is `read_ok` on the first try (no failed read row), its file ends in the audio folder of
+    the stored id, no folder of the temporary id is left (#664), and the track is repaired with the stored hits. The plugin
+    says that it left the folder for the running read (`temp_folder_deferred`, one running read) and removed it later.
+    Fault run (`drop-running-read`, the way before): the folder goes under the running read, its commit fails."""
+    label = "restore-read-in-flight" + ("-fault" if fault else "")
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail(label, False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail(label, False, why)
+    blob = json.loads(archive.read_text())
+    track = blob["sources"][READD_SOURCE]["track"]
+    events = blob["events"]
+    doc_id = blob.get("doc_id")
+    env = {"DS_ARA_RESTORE_FAULT": fault} if fault else None
+    f = readd_run(label, archive, [FILES[READD_SOURCE]], env, by_name=True, host_args=["--read-first", "--slow-read", "0:2000"])
+    same, ev = readd_same(f, [track], events)
+    fails = [r for r in event_rows(label, "read") if r.get("read_ok") is False]
+    deferred = event_rows(label, "temp_folder_deferred")
+    removed = event_rows(label, "temp_folder_removed")
+    docs_root = OUT / f"cache-{label}" / "documents"
+    folders = sorted(p.name for p in docs_root.iterdir() if p.is_dir()) if docs_root.is_dir() else []
+    leftover = [x for x in folders if x != doc_id]
+    audio = list((docs_root / str(doc_id) / "audio").glob("*.wav")) if docs_root.is_dir() else []
+    parts = {
+        "first-try": (f["reads"] == [True] and not fails, f"the reads of the source: {f['reads']} (want one that worked), failed rows: {[r.get('why') for r in fails]}"),
+        "deferred": (len(deferred) == 1 and deferred[0].get("reads_running") == 1, f"{len(deferred)} temp_folder_deferred row(s) {[r.get('reads_running') for r in deferred]} (want one, one running read)"),
+        "removed": (len(removed) == 1 and removed[0].get("error") is None, f"{len(removed)} temp_folder_removed row(s) {[r.get('error') for r in removed]}"),
+        "no-temp-folder": (not leftover and len(audio) == 1, f"{len(leftover)} folder(s) of another id left of {len(folders)}, {len(audio)} WAV(s) in the stored folder (want 0 and 1)"),
+        "repaired": (same, ev),
+    }
+    ok = True
+    for name, (good, evidence) in parts.items():
+        ok = bool(good) and ok
+        print(f"    {'ok  ' if good else ('refused' if fault else 'FAIL')} {label}:{name}: {evidence}")
+    if fault:
+        refused = bool(fails) and f["reads"][:1] == [False] and "commit failed" in str(fails[0].get("why"))
+        return pass_fail(
+            label,
+            f["healthy"] and refused and not parts["first-try"][0],
+            f"the folder went under the running read: the reads were {f['reads']}, the first failed with {[r.get('why') for r in fails][:1]}, and the check refused it ({refused})",
+        )
+    return pass_fail(label, ok, f"{len(parts)} parts")
+
+
+def stage_restore_read_in_flight_fault() -> bool:
+    return stage_restore_read_in_flight("drop-running-read")
 
 
 def stage_doc_readd_removed(fault: str | None = None) -> bool:
@@ -13392,6 +13446,8 @@ STAGES = {
     "doc-readd-failed-read-fault": stage_doc_readd_failed_read_fault,
     "read-retry-no-notify": stage_read_retry_no_notify,
     "read-retry-no-notify-fault": stage_read_retry_no_notify_fault,
+    "restore-read-in-flight": stage_restore_read_in_flight,
+    "restore-read-in-flight-fault": stage_restore_read_in_flight_fault,
     "doc-readd-removed": stage_doc_readd_removed,
     "doc-readd-removed-fault": stage_doc_readd_removed_fault,
     "doc-retry": stage_doc_retry,
@@ -13615,7 +13671,7 @@ ORDER = [
     "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
-    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "doc-readd-removed", "doc-readd-removed-fault",
+    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "restore-read-in-flight", "restore-read-in-flight-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
