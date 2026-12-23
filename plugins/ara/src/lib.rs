@@ -6606,7 +6606,12 @@ struct ProgressState {
 /// (`value`, 0 to 1). `Started` (0), then `Updated` with a value that never falls (one at least, also when the analysis
 /// ends before the next call), then `Completed` (1) when the analysis is over, whether it gave a result, failed or was
 /// cancelled: the host needs the two ends balanced. `skip_completed` is the check's fault run.
-fn progress_step(st: &mut ProgressState, incomplete: bool, value: f32, skip_completed: bool) -> Vec<(u32, f32)> {
+fn progress_step(
+    st: &mut ProgressState,
+    incomplete: bool,
+    value: f32,
+    skip_completed: bool,
+) -> Vec<(ARAAnalysisProgressState, f32)> {
     let mut rows = Vec::new();
     let value = value.clamp(0.0, 0.99);
     if incomplete {
@@ -6614,20 +6619,20 @@ fn progress_step(st: &mut ProgressState, incomplete: bool, value: f32, skip_comp
             st.active = true;
             st.updated = false;
             st.last = 0.0;
-            rows.push((kARAAnalysisProgressStarted as u32, 0.0));
+            rows.push((kARAAnalysisProgressStarted, 0.0));
         }
         if !st.updated || value > st.last {
             st.last = st.last.max(value);
             st.updated = true;
-            rows.push((kARAAnalysisProgressUpdated as u32, st.last));
+            rows.push((kARAAnalysisProgressUpdated, st.last));
         }
     } else if st.active {
         st.active = false;
         if !st.updated {
-            rows.push((kARAAnalysisProgressUpdated as u32, st.last.max(0.99)));
+            rows.push((kARAAnalysisProgressUpdated, st.last.max(0.99)));
         }
         if !skip_completed {
-            rows.push((kARAAnalysisProgressCompleted as u32, 1.0));
+            rows.push((kARAAnalysisProgressCompleted, 1.0));
         }
     }
     rows
@@ -6668,7 +6673,7 @@ unsafe fn send_progress(ctl: &Controller) {
             Err(_) => continue,
         };
         for (state, v) in rows {
-            call(host_ref, s.host_ref.0, state as ARAAnalysisProgressState, v);
+            call(host_ref, s.host_ref.0, state, v);
         }
     }
 }
@@ -9549,16 +9554,25 @@ mod tests {
     #[test]
     fn progress_is_balanced_and_never_falls() {
         let (st_s, st_u, st_c) = (
-            kARAAnalysisProgressStarted as u32,
-            kARAAnalysisProgressUpdated as u32,
-            kARAAnalysisProgressCompleted as u32,
+            kARAAnalysisProgressStarted,
+            kARAAnalysisProgressUpdated,
+            kARAAnalysisProgressCompleted,
         );
         let mut st = ProgressState::default();
-        assert!(progress_step(&mut st, false, 0.1, false).is_empty(), "no analysis: nothing to tell");
+        assert!(
+            progress_step(&mut st, false, 0.1, false).is_empty(),
+            "no analysis: nothing to tell"
+        );
         assert_eq!(progress_step(&mut st, true, 0.1, false), vec![(st_s, 0.0), (st_u, 0.1)]);
-        assert!(progress_step(&mut st, true, 0.1, false).is_empty(), "same value: no row");
+        assert!(
+            progress_step(&mut st, true, 0.1, false).is_empty(),
+            "same value: no row"
+        );
         assert_eq!(progress_step(&mut st, true, 0.5, false), vec![(st_u, 0.5)]);
-        assert!(progress_step(&mut st, true, 0.2, false).is_empty(), "a lower value is not sent");
+        assert!(
+            progress_step(&mut st, true, 0.2, false).is_empty(),
+            "a lower value is not sent"
+        );
         assert_eq!(progress_step(&mut st, false, 0.5, false), vec![(st_c, 1.0)]);
         assert!(progress_step(&mut st, false, 0.5, false).is_empty(), "Completed once");
         // a new analysis (new samples) starts again
@@ -9572,12 +9586,23 @@ mod tests {
         let mut st = ProgressState::default();
         let rows = progress_step(&mut st, true, 0.1, false);
         assert_eq!(rows.len(), 2);
-        let mut st = ProgressState { active: true, last: 0.0, updated: false };
+        let mut st = ProgressState {
+            active: true,
+            last: 0.0,
+            updated: false,
+        };
         let rows = progress_step(&mut st, false, 0.1, false);
         assert_eq!(rows.len(), 2, "Updated then Completed");
-        assert_eq!(rows[1], (kARAAnalysisProgressCompleted as u32, 1.0));
-        let mut st = ProgressState { active: true, last: 0.5, updated: true };
-        assert!(progress_step(&mut st, false, 0.5, true).is_empty(), "the fault run sends no Completed");
+        assert_eq!(rows[1], (kARAAnalysisProgressCompleted, 1.0));
+        let mut st = ProgressState {
+            active: true,
+            last: 0.5,
+            updated: true,
+        };
+        assert!(
+            progress_step(&mut st, false, 0.5, true).is_empty(),
+            "the fault run sends no Completed"
+        );
         assert!(!st.active);
     }
 
