@@ -77,6 +77,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-readd-failed-read  a restored track whose first read fails is repaired by the next good read; doc-readd-removed
                  a restored track that is removed and comes back in one document: the same tracks, once each, all
                  online (F6b, #586) (faults: a failed read gives up the repair; the removed track stays in the project)
+  read-retry-no-notify  a host that never calls notifyModelUpdates (Logic Pro): the first read of a restored track fails,
+                 the plugin tries again on the main queue, the track is repaired (fault: only notifyModelUpdates retries) (#805)
   doc-retry      a round that fails once, then a new request: one track per source, the
                  reference result (fault: a second track for every retried source)
   doc-rerequest  a request for sources that are complete starts no round (fault: a full
@@ -3332,6 +3334,52 @@ def stage_doc_readd_failed_read(fault: str | None = None) -> bool:
 
 def stage_doc_readd_failed_read_fault() -> bool:
     return stage_doc_readd_failed_read("fail-clears-mark")
+
+
+def stage_read_retry_no_notify(fault: str | None = None) -> bool:
+    """#805 (Logic Pro): the host NEVER calls `notifyModelUpdates` (`--no-model-updates`; it runs its main run loop instead) and
+    never turns the samples access off and on. The first read of a restored track fails; the plugin must try again on its
+    own (a time on the host's main queue), the second read works, the track is repaired, no round runs, and the report holds
+    no `notify_model_updates` row (the proof that the host made no such call). The failed read names its cause (`why`).
+    Fault run (`no-read-kick`: only `notifyModelUpdates` runs a retry, the old way): the retry never comes, the reads stay
+    one failed read."""
+    label = "read-retry-no-notify" + ("-fault" if fault else "")
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail(label, False, "no host or no CLAP: run check.sh build first")
+    ok_store, archive, why = archive_store()
+    if not ok_store:
+        return pass_fail(label, False, why)
+    blob = json.loads(archive.read_text())
+    track = blob["sources"][READD_SOURCE]["track"]
+    events = blob["events"]
+    env = {"DS_ARA_RETRY_MS": "300", **({"DS_ARA_ROUND_FAULT": fault} if fault else {})}
+    f = readd_run(label, archive, [FILES[READD_SOURCE]], env, by_name=True, host_args=["--fail-reads", "0:1", "--no-model-updates"])
+    same, ev = readd_same(f, [track], events)
+    notified = event_rows(label, "notify_model_updates")
+    fails = [r for r in event_rows(label, "read") if r.get("read_ok") is False]
+    parts = {
+        "reads": (f["reads"] == [False, True], f"the reads of the source: {f['reads']} (want one that failed, then one that worked)"),
+        "no-host-call": (not notified, f"{len(notified)} notify_model_updates row(s) (want 0: the host made no such call)"),
+        "why": (len(fails) == 1 and "readAudioSamples returned 0" in str(fails[0].get("why")), f"the failed read says why: {[r.get('why') for r in fails]}"),
+        "repair-after-good-read": (f["order"] == ["read:False", "read:True", "track_repair"], f"the order of the rows: {f['order']}"),
+        "repaired": (same, ev),
+    }
+    ok = True
+    for name, (good, evidence) in parts.items():
+        ok = bool(good) and ok
+        print(f"    {'ok  ' if good else ('refused' if fault else 'FAIL')} {label}:{name}: {evidence}")
+    if fault:
+        refused = f["reads"] == [False] and not same
+        return pass_fail(
+            label,
+            f["healthy"] and refused and parts["no-host-call"][0],
+            f"only notifyModelUpdates ran a retry and the host never called it: the reads were {f['reads']}, no repair, and the check refused it ({refused})",
+        )
+    return pass_fail(label, ok, f"{len(parts)} parts")
+
+
+def stage_read_retry_no_notify_fault() -> bool:
+    return stage_read_retry_no_notify("no-read-kick")
 
 
 def stage_doc_readd_removed(fault: str | None = None) -> bool:
@@ -13342,6 +13390,8 @@ STAGES = {
     "doc-readd-unknown-fault": stage_doc_readd_unknown_fault,
     "doc-readd-failed-read": stage_doc_readd_failed_read,
     "doc-readd-failed-read-fault": stage_doc_readd_failed_read_fault,
+    "read-retry-no-notify": stage_read_retry_no_notify,
+    "read-retry-no-notify-fault": stage_read_retry_no_notify_fault,
     "doc-readd-removed": stage_doc_readd_removed,
     "doc-readd-removed-fault": stage_doc_readd_removed_fault,
     "doc-retry": stage_doc_retry,
@@ -13565,7 +13615,7 @@ ORDER = [
     "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
-    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "doc-readd-removed", "doc-readd-removed-fault",
+    "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",

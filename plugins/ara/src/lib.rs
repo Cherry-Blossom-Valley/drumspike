@@ -779,6 +779,8 @@ struct DocShared {
     /// #693: the document data of the archive changed (an edit of the page, or the data a restore took): `notifyModelUpdates`
     /// tells the host with `notifyDocumentDataChanged`.
     data_notice: AtomicBool,
+    /// #805: the row `notify_model_updates` was written (once per document).
+    notify_logged: AtomicBool,
     /// #697: the page changed document data (export settings, markers, row heights, tempo map) in this document after its
     /// creation or after the last restore that took the document data. A restore with live tracks leaves such data alone;
     /// without the flag the data are the archive's (a session load calls restore per source first, then once for the data).
@@ -1154,6 +1156,7 @@ impl DocShared {
             members: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
             data_notice: AtomicBool::new(false),
+            notify_logged: AtomicBool::new(false),
             data_edited: AtomicBool::new(false),
             playback: Mutex::new(None),
             playback_offer: Mutex::new(playback::Offer::default()),
@@ -2166,7 +2169,7 @@ impl DocShared {
                 } else {
                     // the reader is made on the host's main thread: the due time is read there
                     asked += 1;
-                    *s.read_retry_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+                    plan_read_retry(s, std::time::Instant::now()); // #805: the main thread runs it with no host call
                 }
             }
             if any {
@@ -3619,8 +3622,7 @@ impl Session {
                     if retry {
                         s.read_tries.store(tries + 1, Ordering::SeqCst);
                         let wait = retry_base().saturating_mul(2u32.pow(tries.min(6)));
-                        *s.read_retry_at.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(std::time::Instant::now() + wait);
+                        plan_read_retry(&s, std::time::Instant::now() + wait);
                     } else {
                         s.analysis_failed.store(true, Ordering::SeqCst);
                         tell_host_of_failure(&s);
@@ -3640,6 +3642,20 @@ impl Session {
                         s.repair.store(false, Ordering::SeqCst);
                     }
                     set_fail(&s, firstopen::Fail::Read); // M1d4: the first read failed: the page says so (the round marks it later)
+                                                         // #805: a host that never turns the access off and on (Logic) would leave this track offline for ever: the
+                                                         // plugin tries the read again by itself (the same tries and waits as a read of new audio)
+                    let tries = s.read_tries.load(Ordering::SeqCst);
+                    if s.access.load(Ordering::SeqCst)
+                        && tries < RETRY_MAX
+                        && !has_wav(&s)
+                        && crate::test_switch("DS_ARA_ROUND_FAULT").as_deref() != Ok("no-read-retry")
+                    {
+                        s.read_tries.store(tries + 1, Ordering::SeqCst);
+                        plan_read_retry(
+                            &s,
+                            std::time::Instant::now() + retry_base().saturating_mul(2u32.pow(tries.min(6))),
+                        );
+                    }
                 }
                 s.doc.states_changed();
             }
@@ -5337,6 +5353,10 @@ unsafe extern "C" fn dc_notifyModelUpdates(c: ARADocumentControllerRef) {
         let ctl = controller_of(c);
         // R3: a read of new audio that failed is tried again here, on the host's main thread (the
         // reader is made there); the worker only sets the time
+        // #805: one row the first time the host makes this call (a host that never does is then to be seen in the report)
+        if !ctl.doc.notify_logged.swap(true, Ordering::SeqCst) {
+            session().log(json!({"event": "notify_model_updates", "doc": ctl.doc.id()}).to_string());
+        }
         let due = ctl.sources.lock().map(|l| due_read_retries(&l)).unwrap_or_default();
         for s in due {
             start_read(&s);
@@ -6169,6 +6189,62 @@ fn due_read_retries(sources: &[Arc<SourceState>]) -> Vec<Arc<SourceState>> {
         .collect()
 }
 
+/// #805: plan the retry of a read for the time `at`, and make the host's main thread run it then. The old way ran a due
+/// retry only inside `notifyModelUpdates`; Logic Pro never makes that call, so a failed read was never tried again and a
+/// press on Retry started nothing. `notifyModelUpdates` stays a second trigger (`due_read_retries` takes the time once, so
+/// the two never start the read twice). `DS_ARA_ROUND_FAULT=no-read-kick`: only that call runs the retry (the old way).
+fn plan_read_retry(src: &Arc<SourceState>, at: std::time::Instant) {
+    *src.read_retry_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    if crate::test_switch("DS_ARA_ROUND_FAULT").as_deref() == Ok("no-read-kick") {
+        return;
+    }
+    main_thread_after(at.saturating_duration_since(std::time::Instant::now()), src.clone());
+}
+
+/// The retry of this source is due now: start its read (on the calling thread, which must be the host's main thread).
+/// Returns whether a read was started. A time that is not due, a running reader, a source that has its audio, one whose
+/// access is off or that is gone start nothing; a second call after the first finds no time (never a double start).
+fn kick_due_read(src: &Arc<SourceState>) -> bool {
+    if due_read_retries(std::slice::from_ref(src)).is_empty() {
+        return false;
+    }
+    guard("read-retry", (), || unsafe { start_read(src) });
+    true
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+mod main_queue {
+    use super::*;
+    use std::ffi::c_void;
+    extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_time(when: u64, delta: i64) -> u64;
+        fn dispatch_after_f(when: u64, queue: *const c_void, ctx: *mut c_void, work: extern "C" fn(*mut c_void));
+    }
+    extern "C" fn run(ctx: *mut c_void) {
+        let src = unsafe { Box::from_raw(ctx as *mut Arc<SourceState>) };
+        kick_due_read(&src);
+    }
+    pub fn after(delay: std::time::Duration, src: Arc<SourceState>) {
+        let ctx = Box::into_raw(Box::new(src)) as *mut c_void;
+        unsafe {
+            let when = dispatch_time(0, delay.as_nanos().min(i64::MAX as u128) as i64); // DISPATCH_TIME_NOW + delay
+            dispatch_after_f(when, std::ptr::addr_of!(_dispatch_main_q), ctx, run);
+        }
+    }
+}
+
+/// Run `kick_due_read` for `src` on the main dispatch queue after `delay` (macOS; a unit test and other systems have no
+/// main queue: nothing is planned there, `notifyModelUpdates` stays the trigger).
+fn main_thread_after(delay: std::time::Duration, src: Arc<SourceState>) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    main_queue::after(delay, src);
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        let _ = (delay, src);
+    }
+}
+
 /// The reader is created on the calling (the host's main) thread and the reads run on
 /// their own thread (the ARA rule). A source that has its WAV is not read again; one whose
 /// read is still running is left alone; one whose read failed is read again.
@@ -6189,6 +6265,10 @@ unsafe fn start_read(src: &Arc<SourceState>) {
         // no reader can be made: the read failed, and the worker is told (the round of the
         // document must not wait for this source)
         src.failed.store(true, Ordering::SeqCst);
+        session().log(
+            json!({"event": "read", "name": src.props().name, "read_ok": false, "why": "the host has no createAudioReaderForSource"})
+                .to_string(),
+        );
         send(
             session(),
             Msg::Failed(src.clone(), src.audio_gen.load(Ordering::SeqCst)),
@@ -6227,6 +6307,8 @@ unsafe fn start_read(src: &Arc<SourceState>) {
 /// What one read gave: whether it worked, the hash of the samples, and its time.
 struct ReadOutcome {
     ok: bool,
+    /// #805: why a read failed (empty when it worked): the row of the failed read names it.
+    why: String,
     hash: u64,
     /// #640: the samples, kept for the playback renderer.
     audio: Option<Arc<render::SourceAudio>>,
@@ -6261,6 +6343,7 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
     }
     let outcome = outcome.unwrap_or(ReadOutcome {
         ok: false,
+        why: "panic in the reader thread".to_string(),
         hash: 0,
         audio: None,
     });
@@ -6284,6 +6367,7 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
         if !kept {
             let _ = std::fs::remove_file(&dest);
             outcome.ok = false;
+            outcome.why = "the audio was replaced while the read ran (an older generation)".to_string();
         } else {
             src.doc.rebuild_renderers(); // #640: a clip that waited for this audio plays from now on
         }
@@ -6307,8 +6391,8 @@ fn read_source(src: Arc<SourceState>, s: &'static Session, gen: u64) {
     } else {
         src.failed.store(true, Ordering::SeqCst);
         s.log(format!(
-            "{{\"event\":\"read\",\"name\":{:?},\"read_ok\":false}}",
-            props.name
+            "{{\"event\":\"read\",\"name\":{:?},\"read_ok\":false,\"why\":{:?}}}",
+            props.name, outcome.why
         ));
         send(s, Msg::Failed(src, gen));
     }
@@ -6337,23 +6421,25 @@ fn read_samples(src: &Arc<SourceState>, dest: &std::path::Path, count: i64, rate
     // #640: the samples stay in memory for the playback renderer (planar, one vector per channel)
     let kept = std::cell::RefCell::new(vec![Vec::<f32>::with_capacity(count.max(0) as usize); ch]);
     test_panic("reader");
-    let ok = (|| -> bool {
-        let Ok(mut writer) = wav::WavWriter::create(dest, rate as u32, ch as u16, count.max(0) as usize) else {
-            return false;
-        };
+    let result = (|| -> Result<(), String> {
+        let mut writer = wav::WavWriter::create(dest, rate as u32, ch as u16, count.max(0) as usize)
+            .map_err(|e| format!("writer: cannot create the WAV file: {e}"))?;
         if src.host.0.is_null() {
-            return false;
+            return Err("no host".to_string());
         }
         let table = unsafe { (*src.host.0).audioAccessControllerInterface };
         if table.is_null() {
-            return false;
+            return Err("the host has no audio access controller interface".to_string());
         }
         let iface = unsafe { &*table };
         let Some(read_samples) = iface.readAudioSamples else {
-            return false;
+            return Err("the host has no readAudioSamples".to_string());
         };
         let ctl = unsafe { (*src.host.0).audioAccessControllerHostRef };
         let reader = src.reader.lock().unwrap_or_else(|e| e.into_inner()).0;
+        if reader.is_null() {
+            return Err("reader null (createAudioReaderForSource gave none)".to_string());
+        }
         const BLOCK: usize = 65536;
         let mut bufs: Vec<Vec<f32>> = (0..ch).map(|_| vec![0f32; BLOCK]).collect();
         let mut pos = 0i64;
@@ -6365,7 +6451,7 @@ fn read_samples(src: &Arc<SourceState>, dest: &std::path::Path, count: i64, rate
             let ptrs: Vec<*mut c_void> = bufs.iter_mut().map(|b| b.as_mut_ptr() as *mut c_void).collect();
             let read = unsafe { read_samples(ctl, reader, pos, n as i64, ptrs.as_ptr()) };
             if read == 0 {
-                return false;
+                return Err(format!("readAudioSamples returned 0 at position {pos} of {count}"));
             }
             src.life.read_progress.store(now1(), Ordering::SeqCst);
             {
@@ -6386,16 +6472,24 @@ fn read_samples(src: &Arc<SourceState>, dest: &std::path::Path, count: i64, rate
                     hash.set(h);
                 }
             }
-            if writer.write_interleaved_f32(&inter).is_err() {
-                return false;
+            if let Err(e) = writer.write_interleaved_f32(&inter) {
+                return Err(format!("writer: write failed at position {pos} of {count}: {e}"));
             }
             pos += n as i64;
         }
         // a read that was cancelled is no finished file: the temporary is never committed
-        !src.cancel.load(Ordering::SeqCst) && writer.commit().is_ok()
+        if src.cancel.load(Ordering::SeqCst) {
+            return Err(format!("cancelled at position {pos} of {count}"));
+        }
+        writer.commit().map_err(|e| format!("writer: commit failed: {e}"))
     })();
+    let (ok, why) = match result {
+        Ok(()) => (true, String::new()),
+        Err(w) => (false, w),
+    };
     ReadOutcome {
         ok,
+        why,
         hash: hash.get(),
         audio: ok.then(|| {
             Arc::new(render::SourceAudio {
@@ -11689,6 +11783,68 @@ mod tests {
         src.access.store(false, Ordering::SeqCst);
         assert!(due_read_retries(std::slice::from_ref(&src)).is_empty());
         assert!(src.read_retry_at.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_due_retry_starts_with_no_host_call_and_never_twice() {
+        // #805: the kick (the main queue, no `notifyModelUpdates`) takes a due time and starts the read once
+        let doc = DocShared::new();
+        let src = bare_source(&doc, 0);
+        src.access.store(true, Ordering::SeqCst);
+        // nothing planned: nothing starts
+        assert!(!kick_due_read(&src));
+        // planned for later: not due, the time stays
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        plan_read_retry(&src, later);
+        assert!(!kick_due_read(&src));
+        assert!(src.read_retry_at.lock().unwrap().is_some());
+        // due: the first trigger starts it, a second trigger (the other path) finds nothing
+        plan_read_retry(&src, std::time::Instant::now());
+        assert!(kick_due_read(&src), "a due retry starts");
+        assert!(!kick_due_read(&src), "no second start");
+        assert!(
+            due_read_retries(std::slice::from_ref(&src)).is_empty(),
+            "notifyModelUpdates finds nothing either"
+        );
+        // a source with its audio, a source whose access is off and a removed source start nothing
+        plan_read_retry(&src, std::time::Instant::now());
+        src.access.store(false, Ordering::SeqCst);
+        assert!(!kick_due_read(&src));
+        src.access.store(true, Ordering::SeqCst);
+        plan_read_retry(&src, std::time::Instant::now());
+        src.removed.store(true, Ordering::SeqCst);
+        assert!(!kick_due_read(&src));
+        assert!(
+            src.read_retry_at.lock().unwrap().is_none(),
+            "a dead time is taken, not kept"
+        );
+    }
+
+    #[test]
+    fn a_retry_press_plans_its_read_for_now() {
+        // #805: the press sets the time to now, so the kick that follows it is due at once
+        let doc = DocShared::new();
+        let src = bare_source(&doc, 0);
+        src.access.store(true, Ordering::SeqCst);
+        plan_read_retry(&src, std::time::Instant::now());
+        assert!(due_read_retries(std::slice::from_ref(&src)).len() == 1);
+    }
+
+    #[test]
+    fn a_failed_read_says_why() {
+        // #805: the row of a failed read names the cause (here: the source has no host)
+        let doc = DocShared::new();
+        let src = bare_source(&doc, 0);
+        let dir = std::env::temp_dir().join(format!("ds-why-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let out = read_samples(&src, &dir.join("a.wav"), 100, 48000.0, 1);
+        assert!(!out.ok);
+        assert!(out.why.contains("no host"), "{}", out.why);
+        // a file that cannot be made is a writer failure
+        std::fs::write(dir.join("plain"), b"x").unwrap();
+        let out = read_samples(&src, &dir.join("plain").join("a.wav"), 100, 48000.0, 1);
+        assert!(out.why.starts_with("writer:"), "{}", out.why);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

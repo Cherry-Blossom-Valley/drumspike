@@ -62,6 +62,8 @@
 //! pumping for n ms at the end;
 //! `restore ... --enable-access`: after the restore the host enables the samples access of
 //! every source (no request) and waits 3 s. `--fail-reads <k>:<n>` (#586): the first n reads of source k fail;
+//! `--no-model-updates` (#805): the host never calls `notifyModelUpdates` (its pump runs the main run loop instead; Logic Pro
+//! makes no such call).
 //! `--reread <k>`: after 1.5 s the host turns the samples access of source k off and on again (a good read follows).
 //! `--store-in-window <file>` (#806): instead of the 3 s wait the host waits for the row `candidates_window` of the plugin (the
 //! window of the candidate rebuild, held open by `DS_ARA_SCENARIO=slow-candidates:<ms>`), stores the archive there into `<file>`
@@ -183,6 +185,17 @@ static LINGER_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 /// `--no-access <k>`: the host never enables the samples access of the k-th source of a
 /// request (and still requests its analysis): its audio never comes.
+/// `--no-model-updates` (#805): the host never calls `notifyModelUpdates` (Logic Pro does not); its pump runs the main run
+/// loop instead, as a real host's main thread does (the plugin's own main-queue work runs there).
+static NO_MODEL_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopDefaultMode: *const c_void;
+    fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source_handled: bool) -> i32;
+}
+
 static NO_ACCESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 
 /// `--no-request` (M1b4): the host enables the samples access and never calls
@@ -1747,6 +1760,11 @@ unsafe fn analyse(inst: Inst, pairs: &[(ARAAudioSourceRef, ARAAudioModificationR
 
 /// The host asks the plugin to send its pending model updates (outside of editing).
 unsafe fn pump(inst: Inst) {
+    if NO_MODEL_UPDATES.load(Ordering::SeqCst) {
+        #[cfg(target_os = "macos")]
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
+        return;
+    }
     let dc = iface_of(inst);
     if let Some(f) = dc.notifyModelUpdates {
         f(dc_ref_of(inst));
@@ -2239,6 +2257,7 @@ fn main() {
         NO_ACCESS.store(k, Ordering::SeqCst);
     }
     NO_REQUEST.store(rest.iter().any(|a| a == "--no-request"), Ordering::SeqCst);
+    NO_MODEL_UPDATES.store(rest.iter().any(|a| a == "--no-model-updates"), Ordering::SeqCst);
     match args_value(&rest, "--request-order").as_deref() {
         Some("read-first") => REQUEST_ORDER.store(1, Ordering::SeqCst),
         Some("request-first") => REQUEST_ORDER.store(2, Ordering::SeqCst),
