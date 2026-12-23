@@ -6137,7 +6137,7 @@ def fault_part(stage: str, parts: dict, name: str, what: str) -> bool:
     return pass_fail(stage, not good, f"the fault run ({what}) makes {name} fail: {ev}")
 
 
-def noara_parts(rc: int, rows: list) -> dict:
+def noara_parts(rc: int, rows: list, logic: bool = False) -> dict:
     """#747: an editor with no ARA document says so at once: one short line with an icon, the how-to per DAW in the tooltip, and no
     Add Tracks, Analyze or Export control."""
     reps = page_reports(rows, "noara")
@@ -6147,12 +6147,15 @@ def noara_parts(rc: int, rows: list) -> dict:
     if not r.get("found"):
         bad.append("no line")
     else:
-        if r.get("text") != "No ARA: insert as ARA extension":
+        want = "No ARA: open Logic with Rosetta" if logic else "No ARA: insert as ARA extension"
+        if r.get("text") != want:
             bad.append(f"text {r.get('text')!r}")
         if not r.get("icon"):
             bad.append("no icon")
-        if len(howto) != 6:
+        if not logic and len(howto) != 6:
             bad.append(f"the tooltip names {howto}")
+        if logic and "Rosetta" not in r.get("title", ""):
+            bad.append("the tooltip does not name Rosetta")
         if r.get("add") or r.get("analyze") or r.get("export"):
             bad.append(f"controls shown (add {r.get('add')}, analyze {r.get('analyze')}, export {r.get('export')})")
         if not r.get("inside") or r.get("clipped"):
@@ -6160,7 +6163,7 @@ def noara_parts(rc: int, rows: list) -> dict:
     foreign = [x for x in r.get("resources", []) if not x.startswith("dspage://")]
     if foreign or r.get("violations"):
         bad.append("foreign request or CSP violation")
-    return {"editor-no-ara": (
+    return {"editor-no-ara-logic" if logic else "editor-no-ara": (
         rc == 0 and bool(reps) and not bad and bool(r.get("hostMode")),
         f"{len(reps)} report(s): the line {r.get('text')!r} with an icon and the how-to of {len(howto)} DAWs in the tooltip, "
         f"Add Tracks, Analyze and Export hidden, the line inside the window ({r.get('innerW')} x {r.get('innerH')}); problems: {bad or 'none'}")}
@@ -6169,6 +6172,12 @@ def noara_parts(rc: int, rows: list) -> dict:
 def stage_editor_no_ara() -> bool:
     rc, summary, rows = editor_run("editor-no-ara", "noara", CLAP, 1, {}, ["--no-ara"], timeout=600)
     return print_parts("", noara_parts(rc, rows))
+
+
+def stage_editor_no_ara_logic() -> bool:
+    """#805: in the Audio Unit host process of Logic Pro the line says Rosetta (forced here by DS_ARA_OUT_OF_PROCESS)."""
+    rc, summary, rows = editor_run("editor-no-ara-logic", "noara", CLAP, 1, {"DS_ARA_OUT_OF_PROCESS": "1"}, ["--no-ara"], timeout=600)
+    return print_parts("", noara_parts(rc, rows, logic=True))
 
 
 def stage_editor_no_ara_fault() -> bool:
@@ -13441,6 +13450,7 @@ STAGES = {
     "editor-vst3-view-fault": stage_editor_vst3_view_fault,
     "editor-data": stage_editor_data,
     "editor-no-ara": stage_editor_no_ara,
+    "editor-no-ara-logic": stage_editor_no_ara_logic,
     "editor-no-window": stage_editor_no_window,
     "editor-no-window-fault": stage_editor_no_window_fault,
     "editor-no-ara-fault": stage_editor_no_ara_fault,
@@ -13568,7 +13578,7 @@ ORDER = [
     "no-request-files", "no-request-files-fault", "state", "state-fault",
     "editor-open", "editor-fault", "editor-gui", "editor-gui-fault", "editor-shell", "editor-shell-fault",
     "editor-edit", "editor-edit-fault", "editor-threads", "editor-threads-fault",
-    "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault", "editor-data", "editor-no-ara", "editor-no-ara-fault", "editor-no-window", "editor-no-window-fault",
+    "editor-follow", "editor-follow-fault", "editor-refuse", "editor-refuse-fault", "editor-race", "editor-race-fault", "editor-page-copy", "editor-page-copy-fault", "editor-vst3-view", "editor-vst3-view-fault", "editor-data", "editor-no-ara", "editor-no-ara-logic", "editor-no-ara-fault", "editor-no-window", "editor-no-window-fault",
     "editor-edit-sync", "editor-edit-sync-fault", "editor-edit-destroy", "editor-edit-destroy-fault", "editor-late-job", "editor-late-job-fault", "editor-regions-keep", "editor-regions-keep-fault", "editor-race-destroy", "editor-race-destroy-fault", "editor-shell-functions", "editor-shell-functions-fault", "editor-shell-report", "editor-shell-report-fault", "editor-no-request", "editor-no-request-fault",
     "transport-handover", "transport-handover-fault", "editor-transport", "editor-transport-fault",
     "editor-transport-measure", "editor-transport-measure-fault", "editor-transport-none", "editor-transport-none-fault",
