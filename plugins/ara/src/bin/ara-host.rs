@@ -3110,7 +3110,10 @@ fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                         .ok_or_else(|| format!("--update-props {k}: no source"))?;
                     hs.rate = rate;
                     hs.channels = channels;
-                    (hs.name.clone(), hs.channels.first().map_or(0, |c| c.len() as ARASampleCount))
+                    (
+                        hs.name.clone(),
+                        hs.channels.first().map_or(0, |c| c.len() as ARASampleCount),
+                    )
                 };
                 let pid = if NO_PERSISTENT_ID.load(Ordering::SeqCst) {
                     CString::default()
@@ -3140,8 +3143,11 @@ fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 if let Some(f) = dc.beginEditing {
                     f(dc_ref_of(doc.inst));
                 }
-                (dc.updateAudioSourceProperties
-                    .expect("updateAudioSourceProperties"))(dc_ref_of(doc.inst), src, &props);
+                (dc.updateAudioSourceProperties.expect("updateAudioSourceProperties"))(
+                    dc_ref_of(doc.inst),
+                    src,
+                    &props,
+                );
                 if let Some(f) = dc.endEditing {
                     f(dc_ref_of(doc.inst));
                 }

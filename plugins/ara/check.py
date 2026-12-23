@@ -1249,15 +1249,15 @@ def stage_source_rate_change() -> bool:
 
 
 def stage_source_rate_change_fault() -> bool:
-    """#868, the fault run: `DS_ARA_TOUCH_FAULT=ignore` (a change of the properties is not seen) keeps the old analysis at the old rate; the check must refuse it."""
+    """#868, the fault run: `DS_ARA_ROUND_FAULT=ignore-update` (the new samples are never read) keeps the old analysis; the check must refuse it."""
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("source-rate-change-fault", False, "no host or no CLAP: run check.sh build first")
-    rc, lines = rate_change_run("source-rate-change-fault", {"DS_ARA_TOUCH_FAULT": "ignore"}, PANIC_WAIT)
+    rc, lines = rate_change_run("source-rate-change-fault", {"DS_ARA_ROUND_FAULT": "ignore-update"}, PANIC_WAIT)
     parts, evidence = rate_change_parts("source-rate-change-fault", rc, lines)
     return pass_fail(
         "source-rate-change-fault",
         not parts["new_round"] and not parts["new_read_at_new_rate"],
-        f"the fault switch did not see the change of the properties and the check refused it: {evidence}",
+        f"the fault switch never read the new samples and the check refused it: {evidence}",
     )
 
 
