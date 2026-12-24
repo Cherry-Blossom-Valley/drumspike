@@ -277,7 +277,9 @@ async function rowRepick(name, others, params) {   // #555: the stored re-pick o
     home.params = { ...home.params, thresholds: base.thresholds, sensitivity: base.sensitivity };
     let pick = params;
     for (const o of [name, ...others]) {
-      try { got.push({ o, r: await rowRetry(() => B.repick(sid, o, { ...pick, thresholds: pick.thresholds.slice() }, true), sid) }); }   // #623: a store that meets another write of the project tries again
+      // #899: a stored re-pick stores the params it is sent: another file of the row gets its own ones, with the new slider values
+      const sent = o === name ? { ...pick } : { ...snap.files.find(f => f.name === o).stored.params, thresholds: pick.thresholds, sensitivity: pick.sensitivity };
+      try { got.push({ o, r: await rowRetry(() => B.repick(sid, o, { ...sent, thresholds: sent.thresholds.slice() }, true), sid) }); }   // #623: a store that meets another write of the project tries again
       catch (e) {
         if (o === name && /re-analyze it once/.test(e.message)) throw e;   // nothing is stored yet: the slider applies on the next re-analyze
         await rowBack("Re-pick Hits", snap, o, []);

@@ -111,6 +111,47 @@ def test_a_row_re_pick_shows_every_file_when_the_inspector_leaves_the_track_mean
     assert host.evaluate("() => S.undo.at(-1).steps.map(s => [s.type, s.track])") == [["repick", A], ["repick", B]]
 
 
+OWN = {A: {"vel_lo_db": -40, "vel_hi_db": -6, "vel_cut_db": -30, "refine_lo_ms": -3, "refine_hi_ms": 9, "min_gap_ms": 25, "shift": 5},
+       B: {"vel_lo_db": -33, "vel_hi_db": -3, "vel_cut_db": -36, "refine_lo_ms": -7, "refine_hi_ms": 15, "min_gap_ms": 35, "shift": 48}}
+
+
+def own_settings(page):
+    """Each file of the row with its own shift, loudness range, cut, refine window and minimum gap."""
+    for n, own in OWN.items():
+        page.evaluate("""async ([n, o]) => { const { shift, ...rest } = o, t = S.tracks[n];
+          Object.assign(t.params, rest); await B.paramsSet(S.sid, n, t.params); await shiftApply(n, shift); syncInspector(true); }""", [n, own])
+    idle(page)
+
+
+def settings(page, sid):
+    """The stored parameters without the two that a re-pick sets."""
+    return {n: {k: v for k, v in f["params"].items() if k not in ("sensitivity", "thresholds")} for n, f in stored(page, sid).items()}
+
+
+def step(page, fn):
+    page.evaluate("f => { window[f](); }", fn)
+    idle(page)
+
+
+def test_a_row_re_pick_keeps_the_own_settings_of_every_file(host):
+    sid = sid_of(host)
+    own_settings(host)
+    want, before = settings(host, sid), stored(host, sid)
+    assert want[A] != want[B] and want[B]["shift_samples"] == 48
+    ACTIONS["repick"][1](host)
+    idle(host)
+    after = stored(host, sid)
+    assert all(after[n]["params"]["sensitivity"] == 60 for n in (A, B))
+    assert settings(host, sid) == want
+    unshifted = host.evaluate("async n => (await B.repick(S.sid, n, { ...S.tracks[n].params, shift_samples: 0 }, false)).events.map(e => e.t)", B)
+    sr = host.evaluate("n => S.tracks[n].sr", B)
+    assert [round(e["t"] * sr) for e in after[B]["events"]] == [round(t * sr) + 48 for t in unshifted], "the hits of file 2 carry its shift"
+    for fn, sens in (("undo", before[B]["params"].get("sensitivity")), ("redo", 60)):
+        step(host, fn)
+        wait_until(lambda: [stored(host, sid)[n]["params"].get("sensitivity") for n in (A, B)][1] == sens, msg=fn)
+        assert settings(host, sid) == want, fn
+
+
 @pytest.fixture
 def joined(host_app, make_project, tmp_path):
     """Two DAW tracks with a Forget This each, then one DAW track: each file lacks the copy of the other's mark."""
