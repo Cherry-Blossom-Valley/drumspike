@@ -1433,8 +1433,9 @@ def stage_region_resize_fault() -> bool:
 
 
 # #880: two playback regions that play an overlapping range of one source (an alias or a loop) share its hits: the count of the state row
-# is the largest group of overlapping clips (half-open ranges, so the two parts of a split do not count).
-ALIAS_WANT = [1, 2, 3, 2, 1, 0, 1]  # the group size after each change: one clip, the same range, a third in part, back, none, a split pair
+# is the largest group of clips that overlap by more than half of the shorter clip (so a split and a crossfade do not count).
+# the group size after each change: one clip, the same range, a third over half, back, none, a split pair, none, a crossfade pair
+ALIAS_WANT = [1, 2, 3, 2, 1, 0, 1, 0, 1]
 
 
 def region_alias_run(label: str, extra: dict | None = None) -> tuple[int, list, list]:
@@ -1445,20 +1446,20 @@ def region_alias_run(label: str, extra: dict | None = None) -> tuple[int, list, 
 
 def region_alias_parts(rc: int, steps: list, counts: list) -> tuple[dict, str]:
     """The group size after every change is the wanted one; the state row says the same (the report row gives 1 for a track with a clip and 0 when the
-    state has no row); at the end of the split pair the row of the track is not shared."""
+    state has no row); the split pair and the crossfade pair are not shared."""
     got = [c.get("alias") for c in counts]
     row_mods = [max((x.get("mods", 1) for x in c.get("rows", [])), default=0) for c in counts]
     parts = {
-        "ran": rc == 0 and [s.get("which") for s in steps] == ["same", "partial", "back", "none", "split"],
+        "ran": rc == 0 and [s.get("which") for s in steps] == ["same", "partial", "back", "none", "split", "crossfade"],
         "sizes": got == ALIAS_WANT,
         "rows": row_mods == ALIAS_WANT,
-        "split_none": bool(got) and got[-1] == 1 and row_mods[-1] == 1,
+        "split_none": got[-3:] == [1, 0, 1] and row_mods[-3:] == [1, 0, 1],
     }
     return parts, f"group sizes {got} (want {ALIAS_WANT}), the mods of the state rows {row_mods}; parts that failed {[k for k, v in parts.items() if not v]}"
 
 
 def stage_region_alias() -> bool:
-    """#880: two clips of the same range count 2, a third in part 3, back to 1 and none after the destroys; the two parts of a split count 1."""
+    """#880: two clips of the same range count 2, a third over half of them 3, back to 1 and none after the destroys; the two parts of a split count 1, and so do two clips with a crossfade of 5 ms."""
     if not HOST.exists() or not CLAP.exists():
         return pass_fail("region-alias", False, "no host or no CLAP: run check.sh build first")
     rc, steps, counts = region_alias_run("region-alias")
