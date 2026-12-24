@@ -2,6 +2,9 @@
 
 Base: branch `fix/900-row-add-keep` at c19b501. The hunt wrote tests only. No product code changed.
 
+Later state: findings 2 to 7 are fixed (#903, #904). The first open question is decided: only the changed loudness value goes to
+the other files. The text below is the state that the hunt found.
+
 ## Method
 
 - A row with 2 and with 3 audio files in host mode, against the real service (the page tests of `tests/e2e_app`).

@@ -86,7 +86,8 @@ goes to every source of the row. What the code needs: every call that writes one
 sources. This is about 10 call sites in the page and no change in the service. Defaults agree already: the role guess reads
 the name of the sequence (`label`, `lib.rs:286`), the same for all sources of a row.
 
-Not owned by the row, per source on purpose: **Learn, the velocity cut and the hits themselves.** A Learn mark is a pattern found in
+Not owned by the row, per source on purpose: **Learn marks and the hits themselves.** The loudness values are per source too: a change
+on a row gives each source the value that the user changed (floor, ceiling or cut), and each keeps its other two (#904). A Learn mark is a pattern found in
 the audio of one source; the same pattern at the same time in another source means nothing. A Learn command works on the source of
 the selected hit, or of the clip under the pointer. The velocity gestures work in a clip, so on its source. The cost of a row-wide
 Learn (a new fan-out with a mapping of the marks, the histograms of two files) is high; it is left out.
@@ -189,7 +190,8 @@ Out: tempo and bars from the host, time stretch (warp markers), loop, row-wide L
   ONE undo step: the page has an undo entry `{type: "group", steps}` (`pushGroup`, `groupApplyOp` in `edit.js`) that holds the step of each source, undo
   takes them back in reverse order, redo does them again. With one source (a standalone project, or a row with one source) `pushGroup` pushes
   the plain step, so the standalone undo path is the one of today. Sensitivity and Loudness run the same service call for each other source after the first
-  (`rowRepick`, `rowLoud`), Shift runs `shiftApply` for each. The first source of the row is the one whose histograms the Inspector shows.
+  (`rowRepick`, `rowLoud`; Loudness sends only the changed value to the other sources, and refuses the change for the whole row when
+  a source would get a floor at or above its ceiling, #904), Shift runs `shiftApply` for each. The first source of the row is the one whose histograms the Inspector shows.
   An undo of the role of a row puts all sources back to the role of the first source.
 - **Learn is not fanned out.** A Learn mark is a pattern of one source's audio (`track_learn_mark` reads the features at the marked time of that
   file); the rule set (the examples with their fingerprints, the Match and Add lines) belongs to that source. Applying it to the other sources of
@@ -220,7 +222,7 @@ Out: tempo and bars from the host, time stretch (warp markers), loop, row-wide L
 - **Tab** does not snap a song time to the grid of one source (the compare finds the same hit again otherwise); same for the review queue.
 - **Role of a row:** each source keeps its own `previous` (its hits, its hand edits); the change is ONE group step of `role` steps; a source that refuses stops the row,
   the entry holds exactly the sources that changed, and one text names the refused source. An undo step applies its own source only.
-  A note has no undo step; a refusal of one source says which.
+  A MIDI note change of a row with several sources is one undo step, all sources or none (#904); with one source it has no undo step.
 - **Group undo is all or nothing:** a refused step takes the steps applied before it back. `hgRepickBusy()` stays true until every source of the row answered
   (`HG.rowBusy`), so no newer step lands before the group.
 - **Readers of the playhead and of a hit time:** Go to End is `HT.songEnd()`; the zoom toggle and the review queue use song time; the tempo map (Set Bar 1 at Playhead), the

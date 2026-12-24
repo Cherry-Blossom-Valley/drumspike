@@ -586,7 +586,7 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   if (HG.el && HG.name === name) hgShowLoudFields();
   try {
     await edIdle();   // P4-9 stage 2: a hit edit on its way is stored first
-    const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other files of the DAW track
+    const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the changed value also goes to the other files of the DAW track (#904)
     if (others.length) { if (!await rowLoud(name, others, base, lo, hi, cut)) { if (HG.name === name) hgDrawLoud(); return; } }
     else {
       const sent = S.events[name] || [];
@@ -624,10 +624,17 @@ function loudOp(name, base, sent, r, lo, hi, cut) {   // the undo step of one fi
   });
   return op;
 }
-/* #555: one undo step for the loudness range of all files of a DAW track. #899: all files or none: the page shows the new map after every
+/* #555: one undo step for the loudness range of all files of a DAW track (#904: only the changed value is shared). #899: all files or none: the page shows the new map after every
    file took it. homeBase: the home file before the drag. false: a file refused. */
 async function rowLoud(home, others, homeBase, lo, hi, cut) {
   const names = [home, ...others], got = [];
+  // #904: only the value the user changed goes to the other files: each keeps its own other two
+  const want = new Map([[home, { lo, hi, cut }]]);
+  for (const o of others) {
+    const b = hgLoudBase(o), v = { lo: lo !== homeBase.lo ? lo : b.lo, hi: hi !== homeBase.hi ? hi : b.hi, cut: cut !== homeBase.cut ? cut : b.cut };
+    if ((lo !== homeBase.lo || hi !== homeBase.hi) && v.lo >= v.hi) throw new Error(`nothing changed: the floor of ${lnFileText(o)} would reach its ceiling`);
+    want.set(o, v);
+  }
   HG.rowBusy++;
   try {
     const snap = await rowSnap(names);
@@ -636,14 +643,14 @@ async function rowLoud(home, others, homeBase, lo, hi, cut) {
     if (homeBase.cut === null) delete page.params.vel_cut_db; else page.params.vel_cut_db = homeBase.cut;
     for (const e of page.events) { const b = homeBase.v.get(e.id); if (b) { e.v = b[0]; if (b[1]) e.cut = true; else delete e.cut; } }
     for (const o of names) {
-      const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [];
-      try { got.push({ o, base, sent, r: await rowRetry(() => B.velocitySet(S.sid, o, lo, hi, cut, loudSent(sent)), S.sid) }); }
+      const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [], v = want.get(o);
+      try { got.push({ o, base, sent, v, r: await rowRetry(() => B.velocitySet(S.sid, o, v.lo, v.hi, v.cut, loudSent(sent)), S.sid) }); }
       catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
     }
     const steps = [];
-    for (const { o, base, sent, r } of got) {
+    for (const { o, base, sent, v, r } of got) {
       if (r.follows) { S.events[o] = normEvents(r.events); invalidateHits(o); refreshCounts(o); continue; }
-      const op = loudOp(o, base, sent, r, lo, hi, cut);
+      const op = loudOp(o, base, sent, r, v.lo, v.hi, v.cut);
       hgApplyLoudOp(op, false, true); steps.push(op);
       try { await pushEvents(o); }   // velocitySet stores the map only; one write at a time (the service refuses a second writer)
       catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
