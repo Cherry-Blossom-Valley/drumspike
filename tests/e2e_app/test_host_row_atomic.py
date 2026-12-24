@@ -1,0 +1,85 @@
+"""#899: an action on a DAW row with several audio files changes all files or none.
+
+The page makes one service call per audio file of the row. The tests plant a refusal of the calls for the second file (Kick Sub), as a
+service that refuses them does. Each file holds a hand velocity and a confirmed hit: a refused action leaves both."""
+import pytest
+
+from app_support import inspect_track, invoke, wait_until
+from test_host_learn_row import A, B, host, sid_of  # noqa: F401
+
+SAID = "Nothing changed: audio file 2 of 2 of Drums refused the change."
+
+PLANT = """([fn, rules]) => {
+  const real = B[fn], calls = {};
+  window.__refusals = 0;
+  window.__lift = () => { B[fn] = real; };
+  B[fn] = (sid, track, ...rest) => {
+    calls[track] = (calls[track] || 0) + 1;
+    if (track in rules && calls[track] >= rules[track] && !(fn === "repick" && !rest[1])) { window.__refusals++; return Promise.reject(new Error("409: planted refusal")); }
+    return real(sid, track, ...rest);
+  };
+}"""
+
+
+def plant(page, fn, rules=None):
+    page.evaluate(PLANT, [fn, rules or {B: 1}])
+
+
+def idle(page):
+    page.wait_for_function("() => !hgRepickBusy() && !SH.pending && !LN.pending")
+    page.evaluate("async () => { await flushEvents(); await Promise.all(Object.values(HG.queue || {})); await edIdle(); }")
+
+
+def edit_by_hand(page):
+    """A hand velocity and a confirmed hit on each file."""
+    for n in (A, B):
+        page.evaluate("n => edCall(n, () => ({ ops: [{ op: 'velocity', index: 0, v: 33, edited: true }, { op: 'review', index: 1, reviewed: true }] }))", n)
+    idle(page)
+
+
+def stored(page, sid):
+    tracks = invoke(page, "tracks_get", sid=sid)["tracks"]
+    return {n: {"events": invoke(page, "events_get", sid=sid, name=n)["events"], "params": tracks[n].get("params"),
+                "learn": tracks[n].get("learn")} for n in (A, B)}
+
+
+def shown(page):
+    return page.evaluate("""ns => ns.map(n => [S.events[n].map(e => [e.t, e.v, !!e.cut, !!e.filtered, !!e.edited, !!e.reviewed]),
+      ['sensitivity', 'thresholds', 'vel_lo_db', 'vel_hi_db', 'vel_cut_db', 'shift_samples', 'refine_lo_ms'].map(k => (S.tracks[n].params || {})[k] ?? null)])""", [A, B])
+
+
+def field(page, cls, value):
+    inspect_track(page, A)
+    page.evaluate("([c, v]) => { const f = document.querySelector('#insParams ' + c); f.value = v; f.dispatchEvent(new Event('change')); }", [cls, value])
+
+
+ACTIONS = {
+    "repick": ("repick", lambda p: field(p, ".pSens", "60")),
+}
+
+
+def refused_changes_nothing(page, sid, fn, act):
+    before, seen, undo0 = stored(page, sid), shown(page), page.evaluate("() => [S.undo.length, S.redo.length]")
+    plant(page, fn)
+    act(page)
+    page.wait_for_function("() => window.__refusals > 0")
+    idle(page)
+    assert stored(page, sid) == before                              # hits, hand edits, confirmations, parameters, Learn
+    assert shown(page) == seen
+    assert page.evaluate("() => [S.undo.length, S.redo.length]") == undo0
+    assert page.evaluate("() => document.getElementById('stMsg').textContent") == SAID
+    wait_until(lambda: page.evaluate("() => !hgRepickBusy()"), msg="not busy")
+    page.evaluate("() => window.__lift()")
+    return before, undo0
+
+
+@pytest.mark.parametrize("what", list(ACTIONS))
+def test_a_refused_file_leaves_every_file_of_the_row_as_it_was(host, what):
+    sid = sid_of(host)
+    fn, act = ACTIONS[what]
+    edit_by_hand(host)
+    before, undo0 = refused_changes_nothing(host, sid, fn, act)
+    act(host)                                                       # the same action without a refusal: both files, one step
+    idle(host)
+    wait_until(lambda: all(stored(host, sid)[n] != before[n] for n in (A, B)), msg="both files changed")
+    assert host.evaluate("() => S.undo.length") == undo0[0] + 1
