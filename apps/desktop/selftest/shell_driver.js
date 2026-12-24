@@ -117,6 +117,7 @@
       : i.id === "undo" ? i.ready && hasProj && S.undo.length > 0
       : i.id === "redo" ? i.ready && hasProj && S.redo.length > 0
       : i.id === "delete_hit" || i.id === "nudge_earlier" || i.id === "nudge_later" || i.id === "audition" || i.id === "toggle_hit_active" ? i.ready && hasProj && !!S.sel
+      : i.id === "confirm_hit" ? i.ready && hasProj && !!S.sel && trainingOn()   // #354: greyed while Training Mode is off
       : i.id === "reanalyze_selection" ? i.ready && hasProj && !!(LN.sel && LN.sel.t1 > LN.sel.t0)   // #265: the hits of the range only
       : i.ready && (hasProj ? i.id !== "export_again" || !!S.exportAgain : !i.needs_project);
 
