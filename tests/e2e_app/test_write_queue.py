@@ -2,6 +2,7 @@
 with "Discard changes" takes its waiting writes with it.
 
 The page emulates the service: one writer per project, and a write that takes its time."""
+from app_support import edits_done, invoke, open_project, wait_until
 from test_host_learn_row import host, sid_of  # noqa: F401
 from test_host_row_atomic import ACTIONS, A, B, idle, stored
 
@@ -36,3 +37,19 @@ def test_a_hit_edit_behind_a_waiting_undo_write_is_stored(host):
     assert now[A]["events"][0]["v"] == 33, "the edit is stored"
     for n in (A, B):
         assert [[e["t"], e["v"]] for e in now[n]["events"]] == host.evaluate(page_hits, n)
+
+
+def test_discard_changes_drops_the_waiting_writes_of_the_project(app, make_project):
+    sid = open_project(app, make_project(seconds=4.0))
+    app.evaluate(SLOW, ["setEvents"])
+    app.evaluate("() => { markDirty('Kick In'); markDirty('Snare Top'); }")
+    app.wait_for_timeout(600)                                        # one write is out, the other one waits
+    app.evaluate("() => { window.__closed = closeProject(S.sid, 'the project'); }")
+    app.locator("#confirmActions button", has_text="Discard changes").click()
+    app.evaluate("() => window.__closed")
+    app.wait_for_timeout(2500)
+    app.wait_for_function("() => !window.__busy")
+    assert app.evaluate("() => window.__sent.map(c => c[1])") == ["Kick In"], "the waiting write is not sent"
+    assert app.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden')"), "no refused-write banner"
+    assert app.evaluate("() => pendingWriteTracks()") == [], "nothing comes back for the closed project"
+    assert app.evaluate("() => document.getElementById('stMsg').textContent").startswith("Closed")

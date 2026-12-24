@@ -395,7 +395,7 @@ function hgApplyRepickOp(op, reverse) {   // applyOp: undo and redo of a stored 
     if (st.sensitivity === undefined) delete t.params.sensitivity; else t.params.sensitivity = st.sensitivity;
     // fix round: the service's params follow, so a Save writes the slider of the hits it shows; round 2: in order
     const sid = S.sid, params = JSON.parse(JSON.stringify(t.params));
-    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(sid, op.track, params), sid)));
+    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(sid, op.track, params), sid), { sid, track: op.track }));
   }
   if (S.sel && S.sel.track === op.track) S.sel = null;
   markDirty(op.track); invalidateHits(op.track); refreshCounts(op.track); updateStatus();
@@ -441,7 +441,7 @@ function hgApplyParamsOp(op, reverse) {   // applyOp: undo and redo of a stored 
   if (t) {
     t.params = JSON.parse(JSON.stringify(st.params));
     const params = JSON.parse(JSON.stringify(t.params));
-    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(op.sid, op.track, params), op.sid)));
+    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(op.sid, op.track, params), op.sid), { sid: op.sid, track: op.track }));
   }
   setDirtyState(true);
   if (INS.name === op.track) syncInspector(true);
@@ -658,7 +658,7 @@ function hgApplyLoudOp(op, reverse, initial) {   // applyOp of a "loud" step: th
     e.v = h[0];
     if (h[1]) e.cut = true; else delete e.cut;
   }
-  if (!initial && B.velocitySet) { const sid = S.sid; hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.velocitySet(sid, op.track, st.lo, st.hi, st.cut, []), sid))); }   // undo, redo: the stored map follows, in order
+  if (!initial && B.velocitySet) { const sid = S.sid; hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.velocitySet(sid, op.track, st.lo, st.hi, st.cut, []), sid), { sid, track: op.track })); }   // undo, redo: the stored map follows, in order
   markDirty(op.track); invalidateHits(op.track); refreshCounts(op.track); updateStatus();
   if (HG.name === op.track && HG.el) { hgShowLoudFields(); hgDrawLoud(); }
 }

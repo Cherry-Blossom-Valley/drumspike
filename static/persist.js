@@ -48,12 +48,19 @@ function eventsBody(track) {
 /* #899: the service has one writer per project: it refuses a write while another one runs. The delayed hit writes and the writes of an undo or a
    redo of a row action and the hit edits go out one after the other. A call in the queue must not wait for the queue. */
 let _writing = null;   // the end of the last write on its way
-function storeWrite(call) {
-  const run = _writing ? _writing.then(call) : call();
-  const done = run.then(() => {}, () => {}).then(() => { if (_writing === done) _writing = null; });
+const WRITE_DROPPED = Symbol("write dropped");   // #900: the answer of a write that its project no longer wants
+const _waiting = new Set();   // #900: the queued writes that a discard drops: {sid, track, dropped}
+function storeWrite(call, of) {   // of {sid, track}: a write of unsaved work, dropped with it
+  const w = of ? { ...of, dropped: false } : null;
+  if (w) _waiting.add(w);
+  const send = () => w && w.dropped ? Promise.resolve(WRITE_DROPPED) : call();
+  const run = _writing ? _writing.then(send) : send();
+  const done = run.then(() => {}, () => {}).then(() => { _waiting.delete(w); if (_writing === done) _writing = null; });
   _writing = done;
-  return run;
+  if (!w) return run;
+  return run.then(r => w.dropped ? WRITE_DROPPED : r, e => { if (w.dropped) return WRITE_DROPPED; throw e; });   // a write that was out when it was dropped fails on the closed project: no news
 }
+function dropWrites(match) { for (const w of _waiting) if (match(w)) w.dropped = true; }
 const ROW_TRIES = 5, ROW_BACKOFF_MS = 150;   // #623: 150, 300, 450, 600 ms: the other write of the project is a store of a few hundred ms
 async function rowRetry(call, sid) {   // the project store guard answers 409 "another write ... in progress" to the later of two stores: try again, then give up
   for (let i = 1; ; i++) {
@@ -69,8 +76,9 @@ function pushEvents(track) {   // the server holds the events in the open projec
   if (p) clearTimeout(p.timer);
   const sid = p ? p.sid : S.sid, body = p ? p.body : eventsBody(track);
   const sent = { ...body, events: (body.events || []).map(e => ({ ...e })) };   // #899: the hits of this moment: a write that waits in the queue holds no later drag preview
-  return storeWrite(() => rowRetry(() => B.setEvents(sid, track, sent), sid))
+  return storeWrite(() => rowRetry(() => B.setEvents(sid, track, sent), sid), { sid, track })
     .then(r => {   // #249 R02: the payload leaves the queue only when the service acknowledged the write
+      if (r === WRITE_DROPPED) return;
       if (saveTimers[track] === p) delete saveTimers[track];
       if (sid !== S.sid) return;
       return reloadFollowers(r && Array.isArray(r.followers) ? r.followers : followersOf(track))   // P3-18
@@ -103,6 +111,7 @@ async function flushEvents() {   /* before S.sid changes, a save, an export, an 
   await Promise.all(Object.keys(saveTimers).map(pushEvents));
 }
 function cancelEvents(sid) {   // a discarded project: its pending writes are dropped, nothing else is touched
+  dropWrites(w => !sid || w.sid === sid);   // #900: also the writes that wait in the queue
   for (const [t, p] of Object.entries(saveTimers)) if (!sid || p.sid === sid) { clearTimeout(p.timer); delete saveTimers[t]; }
 }
 
@@ -112,5 +121,5 @@ function cancelEvents(sid) {   // a discarded project: its pending writes are dr
 function hasPendingWrite(track) { return !!saveTimers[track]; }   // is a write of this track queued?
 function pendingWriteTracks() { return Object.keys(saveTimers); }   // the tracks with a queued or in-flight write
 function dropQueuedWrite(track) { delete saveTimers[track]; }   // a removed track's entry goes with it
-function cancelWrite(track) { if (saveTimers[track]) clearTimeout(saveTimers[track].timer); delete saveTimers[track]; }   // #899: the write of a refused action is not sent
+function cancelWrite(track) { dropWrites(w => w.sid === S.sid && w.track === track); if (saveTimers[track]) clearTimeout(saveTimers[track].timer); delete saveTimers[track]; }   // #899: the write of a refused action is not sent
 function editSeq() { return _editSeq; }   // the counter the save answers compare (#249 R03)
