@@ -313,13 +313,20 @@ async function lnGuardWithRefused(answers, refused, from, markId, label, at, top
   if (a === "all") {
     await lnQueue(async () => {
       const steps = [], got = [];
+      const snap = await rowSnap(refused.map(x => x.p)), was = { ...LN.refused };   // #900: all files or none
+      let file = null;
       try {
         for (const x of refused) {   // exactly the files that this action was refused on, with the marks of this action
+          file = x.p;
           const rr = await B.learnAdopt(S.sid, x.p, from, [markId], true);
           const b = lnApply(rr.track, rr.learn, rr);
           steps.push(lnStep(rr, b, label, at)); got.push(rr); delete LN.refused[`${x.p}|${from}`];
         }
-      } catch (e) { setMsg(`Apply anyway failed: ${errText(e)}`, "error"); }
+      } catch (e) {
+        LN.refused = was;
+        await rowBack("Apply Learn Marks", snap, file, steps);
+        return;
+      }
       if (steps.length) {
         const i = S.undo.length - 1;
         if (S.undo[i] === topEntry && S.redo.length === 0) {   // still the top of the stack and nothing was undone: the action stays ONE undo step
@@ -471,6 +478,8 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
       a = { hit: e.t };
     }
     const training = trainingOn();   // #343
+    const home = lnTarget(name), row = lnPeers(home);
+    const snap = row.length ? await rowSnap([home, ...row]) : null, was = { ...LN.refused };   // #900: all files or none
     const r = await B.learnMark(S.sid, name, kind, a.t0, a.t1, a.hit, training);
     if (training) trainingNote(r);
     if (!r.marked) { setMsg(r.reason === "already marked" ? `${trackLabel(name)}: ${hit === null ? "those hits are" : "that hit is"} already ${kind === "this" ? "learned" : "marked not"}` : `${trackLabel(name)}: no hit in the selection`); return; }
@@ -496,8 +505,12 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
           const b = lnApply(got.track, got.learn, got);
           steps.push(lnStep(got, b, label, at)); answers.push(got);
         }
-      } catch (e) { peerErr = `${lnFileText(cur)}: not applied: ${errText(e)}`; }
-      if (refusals.length) peerErr = [peerErr, ...refusals].filter(Boolean).join(". ");
+      } catch (e) {
+        LN.refused = was;
+        await rowBack(label, snap, cur, steps);
+        return;
+      }
+      if (refusals.length) peerErr = refusals.join(". ");
       pushGroup(label, steps);
       const topEntry = S.undo[S.undo.length - 1];
       if (refusals.length) updateStatus();   // #607: the hint of the refused file, with Apply anyway

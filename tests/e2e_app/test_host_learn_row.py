@@ -320,10 +320,10 @@ def test_a_refused_file_stays_in_the_message_of_the_action(host):
     host.route("**/invoke/track_learn_adopt", lambda route: route.fulfill(status=400, content_type="application/json", body='{"code":400,"message":"planted refusal"}'))
     mark(host, A, 1.0, "Shift+K")
     host.unroute("**/invoke/track_learn_adopt")
-    assert near(grey(host, A), 1.0) and not grey(host, B)
+    assert not grey(host, A) and not grey(host, B), "#900: no file of the row keeps the mark"
     assert not (learn_of(host, sid, B) or {}).get("row")
     text = host.locator("#stMsg").inner_text()
-    assert "audio file 2 of 2 of Drums: not applied" in text and "planted refusal" in text, text
+    assert text == "Nothing changed: audio file 2 of 2 of Drums refused the change.", text
     assert host.evaluate("() => _msgLevel") == "error", "the error style"
 
 
