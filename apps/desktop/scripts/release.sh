@@ -1,10 +1,14 @@
 #!/bin/sh
 # P3-8b, P3-10, P3-11 (arm64-mac, run by the OWNER): signed and notarized "Drum Spike" .dmg files, one per
-# architecture, and optionally the GitHub Release.
+# listed architecture, and optionally the GitHub Release.
 #   DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \
 #   DRUMSPIKE_NOTARY_PROFILE=drumspike-notary \
 #   apps/desktop/scripts/release.sh [--dry-run] [--arch arm64|x86_64|both] [--publish | --publish-only] [--draft] [--replace]
-# --arch: default both (arm64 = Apple silicon, x86_64 = Intel; build-dmg.sh --arch).
+#   apps/desktop/scripts/release.sh --print-archs
+# The architectures of a release are in one file, release-archs next to this script ("arm64", or
+# "arm64 x86_64"; arm64 = Apple silicon, x86_64 = Intel). DRUMSPIKE_RELEASE_ARCHS overrides the file (tests,
+# manual runs). --print-archs prints the checked list and does nothing else (release.yml reads it).
+# --arch: default both = every listed architecture (build-dmg.sh --arch); an unlisted one is refused.
 # Without both variables: builds the ad hoc .dmg files and prints "unsigned: B1/B2 missing".
 # With both: checks them (read-only queries), then per architecture builds and signs the .app with the
 # hardened runtime, notarizes and staples the .app, makes the .dmg of the stapled .app, notarizes and staples
@@ -29,7 +33,7 @@
 set -eu
 
 usage() {
-  echo "usage: release.sh [--dry-run] [--arch arm64|x86_64|both] [--publish | --publish-only] [--draft] [--replace]" >&2
+  echo "usage: release.sh [--dry-run] [--arch arm64|x86_64|both] [--publish | --publish-only] [--draft] [--replace] | --print-archs" >&2
   exit 64
 }
 
@@ -40,6 +44,7 @@ build=1
 replace=0
 draft=0
 exists=0
+print_archs=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
@@ -48,13 +53,38 @@ while [ $# -gt 0 ]; do
     --publish-only) publish=1; build=0 ;;
     --replace) replace=1 ;;
     --draft) draft=1 ;;
+    --print-archs) print_archs=1 ;;
     *) usage ;;
   esac
   shift
 done
+# The one switch. Unset variable: the file. A set but empty variable is an empty list, an error.
+if [ -n "${DRUMSPIKE_RELEASE_ARCHS+set}" ]; then
+  listed=$DRUMSPIKE_RELEASE_ARCHS
+else
+  listed=$(cat "$(dirname "$0")/release-archs")
+fi
+has_arm=0
+has_intel=0
+set -f
+for a in $listed; do
+  case "$a" in
+    arm64) has_arm=1 ;;
+    x86_64) has_intel=1 ;;
+    *) echo "release architectures: unknown value '$a' (arm64, x86_64)" >&2; exit 64 ;;
+  esac
+done
+set +f
+[ "$has_arm" = 1 ] || { echo "release architectures: arm64 must be listed (got '$listed')" >&2; exit 64; }
+listed=arm64
+[ "$has_intel" = 0 ] || listed="arm64 x86_64"
+if [ "$print_archs" = 1 ]; then echo "$listed"; exit 0; fi
 case "$arch" in
-  both) archs="arm64 x86_64" ;;
-  arm64|x86_64) archs=$arch ;;
+  both) archs=$listed ;;
+  arm64) archs=arm64 ;;
+  x86_64)
+    [ "$has_intel" = 1 ] || { echo "x86_64 is not a release architecture now (apps/desktop/scripts/release-archs); for a manual Intel run set DRUMSPIKE_RELEASE_ARCHS='arm64 x86_64'" >&2; exit 64; }
+    archs=x86_64 ;;
   *) usage ;;
 esac
 [ "$draft" = 0 ] || [ "$publish" = 1 ] || { echo "--draft needs --publish or --publish-only" >&2; exit 64; }
@@ -288,7 +318,11 @@ if [ "$publish" = 0 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN done. Nothing was built, signed or sent."
   else
-    echo "Next: check on a second Mac and the Intel app on x86-mac (docs/RELEASING.md), then --publish-only."
+    if [ "$has_intel" = 1 ]; then
+      echo "Next: check on a second Mac and the Intel app on x86-mac (docs/RELEASING.md), then --publish-only."
+    else
+      echo "Next: check on a second Mac (docs/RELEASING.md), then --publish-only."
+    fi
   fi
   exit 0
 fi

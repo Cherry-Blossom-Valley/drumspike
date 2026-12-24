@@ -1,10 +1,13 @@
 # P4-41 (owner decision 2026-10-16): release by tag. The controller pushes the tag vX.Y.Z after CI is
 # green on that commit. The jobs run in this order:
 #   check (arm64-mac)       tag = version in four files, release notes file, ci.yml green on the commit
-#   build (arm64-mac)       host lock, release.sh (sign + notarize, both architectures), artifacts
-#   intel-check (x86-mac)      the Intel .dmg under the hardened runtime (docs/RELEASING.md)
+#   build (arm64-mac)       host lock, release.sh (sign + notarize, the listed architectures), artifacts
+#   intel-check (x86-mac)      the Intel .dmg under the hardened runtime (docs/RELEASING.md); only with x86_64
 #   publish (arm64-mac)     release.sh --publish-only --draft: a DRAFT release; the owner publishes it in GitHub
 # workflow_dispatch with dry_run runs everything except publish.
+# The architectures come from apps/desktop/scripts/release-archs (job check, output archs). Without x86_64
+# (owner decision 2026-12-24: Apple silicon only for now) the Intel build, files and job intel-check are
+# skipped, and publish runs without them.
 # This workflow signs on purpose, so the signing guard of ci.yml is not used. The jobs read only two NAMES
 # (the identity name and the notary profile name, not secrets). The key and the notary password stay in
 # the owner's keychain on arm64-mac. No step prints the environment.
@@ -49,6 +52,7 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
       sha: ${{ steps.ver.outputs.sha }}
+      archs: ${{ steps.archs.outputs.archs }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,6 +108,15 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # release.sh is the one reader and checker of the switch file; a bad value stops the release here.
+      - name: Release architectures
+        id: archs
+        run: |
+          set -eu
+          archs=$(env -u DRUMSPIKE_RELEASE_ARCHS apps/desktop/scripts/release.sh --print-archs)
+          echo "release architectures: $archs"
+          echo "archs=$archs" >> "$GITHUB_OUTPUT"
 
       # ci.yml has paths-ignore (docs/**, AGENTS.md, CLAUDE.md, README.md): a commit that changes only
       # those has no run. Walk back along the first parent to the nearest commit that ci.yml should
@@ -208,7 +221,7 @@ jobs:
           rm -rf "$t"
           echo "the signing key works"
 
-      - name: release.sh (build, sign, notarize, both architectures)
+      - name: release.sh (build, sign, notarize, the listed architectures)
         env:
           DRUMSPIKE_RELEASE_NOTES: docs/release-notes/release-notes-${{ needs.check.outputs.version }}.md
         run: apps/desktop/scripts/release.sh
@@ -218,20 +231,21 @@ jobs:
         run: rm -r "$HOME/.cache/drumspike/heavy.lock.d"
 
       # release.sh writes target/release-X.Y.Z/SHA256SUMS only on publish (with the asset names); this list
-      # of the two .dmg files is for the run page and the Intel check.
+      # of the .dmg files is for the run page and the Intel check.
       - name: Check file names, write SHA256SUMS
         env:
           V: ${{ needs.check.outputs.version }}
+          ARCHS: ${{ needs.check.outputs.archs }}
         run: |
           set -eu
-          a="target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_aarch64.dmg"
-          x="target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg"
-          ls -l "$a" "$x"
+          set -- "target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_aarch64.dmg"
+          case " $ARCHS " in *" x86_64 "*) set -- "$@" "target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg" ;; esac
+          ls -l "$@"
           mkdir -p "target/release-$V"
-          shasum -a 256 "$a" "$x" | sed 's#  .*/#  #' > "target/release-$V/SHA256SUMS"
+          shasum -a 256 "$@" | sed 's#  .*/#  #' > "target/release-$V/SHA256SUMS"
           cat "target/release-$V/SHA256SUMS"
 
-      # three artifacts, one file each: the download path of each is then simply the folder
+      # one artifact per file: the download path of each is then simply the folder
       - name: Upload arm64 dmg
         uses: actions/upload-artifact@v7
         with:
@@ -241,6 +255,7 @@ jobs:
           retention-days: 7
 
       - name: Upload x86_64 dmg
+        if: contains(needs.check.outputs.archs, 'x86_64')
         uses: actions/upload-artifact@v7
         with:
           name: dmg-x86_64
@@ -261,6 +276,7 @@ jobs:
   # $HOME/release-check.
   intel-check:
     needs: [check, build]
+    if: contains(needs.check.outputs.archs, 'x86_64')
     runs-on: [self-hosted, x86-mac]
     timeout-minutes: 20
     env:
@@ -312,7 +328,12 @@ jobs:
   # No environment gate: this job makes a DRAFT release. The owner publishes it in GitHub.
   # release.sh publishes through the gh login of the owner on arm64-mac: this job sets no GH_TOKEN on purpose.
   publish:
-    if: ${{ !inputs.dry_run }}
+    # A skipped intel-check counts only when x86_64 is not listed; a failed or cancelled one never does.
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run &&
+      needs.check.result == 'success' && needs.build.result == 'success' &&
+      (needs.intel-check.result == 'success' ||
+      (needs.intel-check.result == 'skipped' && !contains(needs.check.outputs.archs, 'x86_64'))) }}
     needs: [check, build, intel-check]
     runs-on: [self-hosted, arm64-mac]
     timeout-minutes: 20
@@ -337,6 +358,7 @@ jobs:
           path: target/aarch64-apple-darwin/release/bundle/dmg
 
       - name: Download the notarized x86_64 dmg
+        if: contains(needs.check.outputs.archs, 'x86_64')
         uses: actions/download-artifact@v8
         with:
           name: dmg-x86_64
@@ -345,11 +367,13 @@ jobs:
       - name: Same files as the build and the Intel check
         env:
           V: ${{ needs.check.outputs.version }}
+          ARCHS: ${{ needs.check.outputs.archs }}
         run: |
           set -eu
           ls -l target/*-apple-darwin/release/bundle/dmg/
-          shasum -a 256 "target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_aarch64.dmg" \
-                        "target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg"
+          set -- "target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_aarch64.dmg"
+          case " $ARCHS " in *" x86_64 "*) set -- "$@" "target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg" ;; esac
+          shasum -a 256 "$@"
 
       - name: release.sh --publish-only --draft
         env:

@@ -1,7 +1,7 @@
 # Releasing Drum Spike
 
-A release is two `.dmg` files, one per architecture, both signed with a Developer ID and notarized
-by Apple, plus `SHA256SUMS` and release notes on the GitHub release page. Only maintainers with
+A release is one `.dmg` file per listed architecture (see "Architectures of a release"), each signed
+with a Developer ID and notarized by Apple, plus `SHA256SUMS` and release notes on the GitHub release page. Only maintainers with
 the signing Mac release; contributors and agents run `--dry-run` only.
 
 | Architecture | Macs | File |
@@ -12,6 +12,19 @@ the signing Mac release; contributors and agents run `--dry-run` only.
 The Apple Silicon Mac builds both (the Intel app is a cross build). The app bundles no dynamic
 libraries; `build-dmg.sh` checks that. The scripts handle two names only (the
 signing identity and the notary profile); they never read a password, a certificate or a key.
+
+## Architectures of a release
+
+`apps/desktop/scripts/release-archs` is one tracked line: `arm64` now, `arm64 x86_64` to bring
+Intel back. `arm64` is always listed. `DRUMSPIKE_RELEASE_ARCHS` overrides the file for a test or a
+manual run. `release.sh` stops on an unknown value, on a list without `arm64`, and on `--arch`
+with an unlisted architecture.
+
+While only `arm64` is listed, these are skipped: the Intel build, signing and notarization; the
+x86_64 `.dmg`, its line in `SHA256SUMS`, its upload and its asset in the release; the job
+`intel-check` and "Check the Intel app" below. The sections below that speak of both files apply
+when `x86_64` is listed. Before you add `x86_64` again, make sure the Intel runner (label `x86-mac`)
+is online. The plugin installer is not affected: it stays universal.
 
 ## Release by tag (the normal way)
 
@@ -40,9 +53,10 @@ Set the variable or fix its value, then run the workflow again.
    missing, or `ci` is not green on the commit (a docs-only commit has no `ci` run; the check then
    looks at its parents).
 4. Job `build` tests that the signing key works (a locked keychain fails here with a clear
-   message), runs `release.sh` for both architectures and uploads the two `.dmg` files and
+   message), runs `release.sh` for the listed architectures and uploads their `.dmg` files and
    `SHA256SUMS`.
-5. Job `intel-check` runs the Intel check (below) on the Intel runner (label `x86-mac`).
+5. Job `intel-check` runs the Intel check (below) on the Intel runner (label `x86-mac`), only when
+   `x86_64` is listed.
 6. Job `publish` makes a DRAFT release (`release.sh --publish-only --draft`). A maintainer reads
    the draft and presses "Publish release"; deleting the draft publishes nothing.
    `tools/release/cut.py status vX.Y.Z` prints the job times and checks the assets against
@@ -116,10 +130,10 @@ DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
 export DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"
 export DRUMSPIKE_NOTARY_PROFILE=<profile>
 apps/desktop/scripts/release.sh --dry-run            # prints every command, runs none
-apps/desktop/scripts/release.sh                      # both architectures: build, sign, notarize, staple
+apps/desktop/scripts/release.sh                      # the listed architectures: build, sign, notarize, staple
 ```
 
-Then run the Intel check and the checks below. Publish only when they pass:
+Then run the checks below, and the Intel check when `x86_64` is listed. Publish only when they pass:
 
 ```sh
 uv run --no-project python tools/release/cut.py check-midi   # the full MIDI timing corpus (#174; the pytest run keeps the quick corpus only)

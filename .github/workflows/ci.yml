@@ -1,5 +1,10 @@
-# CI on the self-hosted Intel Mac runner x86-mac (x86_64, macOS 15, labels self-hosted,
-# x86-mac, x86_64). uv and rustup (stable) are installed for the runner user. The first step puts
+# CI on the self-hosted Apple silicon runner (labels self-hosted, arm64-mac). Owner decision 2026-12-24:
+# Apple silicon only for now; Intel (x86_64) comes back later. The comments below that give times or
+# name x86-mac describe the two-runner setup before that. The shard and artifact name "x86" stays: it is
+# the name of the share of tests/e2e_shards.json that the job "test" runs, not of a CPU; js-coverage
+# needs both shares. The jobs "test", "e2e-arm64" and "desktop-app" share one runner and one workspace:
+# they run one after the other, each keeps target/ and cleans the rest.
+# uv and rustup (stable) are installed for the runner user. The first step puts
 # their folders on the job PATH itself, so the job does not depend on the login PATH of the
 # process that started the runner (the first run, 38046832787, failed with "cargo: command not
 # found" for that reason).
@@ -17,7 +22,7 @@
 # notary profile and no secret is used. Setup of that runner: docs/DEVELOPING.md, section 10.
 # The timeout of the job test is 50 minutes (was 40): G4 adds 3 to 4 minutes.
 # CI split (v3.22, owner decision 2026-10-15): the run is faster in four ways.
-#  - Jobs of one push: "test" (x86-mac, x86: all Rust steps, all pytest tests except e2e_app, and the e2e_app
+#  - Jobs of one push: "test" (arm64-mac, x86: all Rust steps, all pytest tests except e2e_app, and the e2e_app
 #    shard "x86"), "e2e-arm64" (arm64-mac: ds-bridge build, the e2e_app shard "rest" = all other files; it runs on push to
 #    main, by hand and on a PR with the label ci:e2e, not on crew/* pushes (#296), with
 #    the host lock ~/.cache/drumspike/heavy.lock.d, waits at most 20 minutes for it, then goes on), and
@@ -43,7 +48,7 @@
 # or, failing that, the repository variable CI_RUNNERS (push runs, no commit needed); unset or anything
 # else than "github" means self-hosted, as before. This runs on ubuntu-latest in no job, so an exhausted
 # or blocked GitHub-hosted minutes quota never stops a self-hosted run. On "github": test and js-coverage
-# run on macos-15-intel (Intel), e2e-arm64 on macos-15 (Apple silicon); desktop-app stays self-hosted only
+# and e2e-arm64 run on macos-15 (Apple silicon; js-coverage is always ubuntu-latest); desktop-app stays self-hosted only
 # (arm64-mac, by hand). The GitHub-hosted steps install their own Rust (dtolnay/rust-toolchain@stable,
 # the same channel as rust-toolchain.toml) and uv (astral-sh/setup-uv). The
 # heavy-lock step (e2e-arm64) runs only on arm64-mac.
@@ -52,7 +57,8 @@
 #    (test-results, stray files, node_modules) still goes, but target/ stays at its normal path (tests read
 #    target/release/parity and service_tool), so cargo builds incrementally. No test result or test output is cached:
 #    cargo always runs every test again.
-#  - A disk guard before the first build removes target/ when it is over 20 GB (x86-mac) or 30 GB (arm64-mac) and says so.
+#  - A disk guard before the first build removes target/ when it is over 30 GB and says so (one limit for
+#    every job: they share target/).
 #  - GitHub-hosted (CI-FB): setup-uv with enable-cache, and Swatinem/rust-cache@v2 that saves only on main.
 #  - js-coverage runs on ubuntu-latest: it only merges two artifacts (17 s) and must not queue behind a self-hosted job.
 #    It is the one job on GitHub-hosted minutes in a push run; with no minutes left only this job fails.
@@ -140,7 +146,7 @@ jobs:
     # #296: the pull_request trigger (label ci:e2e) exists for the e2e job only; #125: not for scope none
     needs: scope
     if: github.event_name != 'pull_request' && needs.scope.outputs.mode != 'none'
-    runs-on: ${{ fromJSON(((github.event_name == 'workflow_dispatch' && inputs.runners) || vars.CI_RUNNERS) == 'github' && '["macos-15-intel"]' || '["self-hosted","x86-mac"]') }}
+    runs-on: ${{ fromJSON(((github.event_name == 'workflow_dispatch' && inputs.runners) || vars.CI_RUNNERS) == 'github' && '["macos-15"]' || '["self-hosted","arm64-mac"]') }}
     timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: never
@@ -154,21 +160,26 @@ jobs:
       - name: Clean the workspace, keep target/
         run: git clean -ffdx -e target/
 
-      # #52: a kept target/ grows; over 20 GB (x86-mac) it goes, and the build starts from scratch
+      # #52: a kept target/ grows; over 30 GB it goes, and the build starts from scratch. Same limit as
+      # e2e-arm64: both jobs use one target/, so a lower limit here would remove its cache.
       - name: Disk guard for target/
         if: env.CI_RUNNER_MODE != 'github'
         run: |
           if [ -d target ]; then
             kb=$(du -sk target | cut -f1)
             echo "target/ is $((kb / 1024 / 1024)) GB"
-            if [ "$kb" -gt $((20 * 1024 * 1024)) ]; then echo "::warning::target/ is over 20 GB: removed, this run builds from scratch"; rm -rf target; fi
+            if [ "$kb" -gt $((30 * 1024 * 1024)) ]; then echo "::warning::target/ is over 30 GB: removed, this run builds from scratch"; rm -rf target; fi
           else
             echo "no target/: this run builds from scratch"
           fi
 
-      - name: Tool PATH (uv, cargo)
+      # a later line wins: the rustup proxies in ~/.cargo/bin stay ahead of the Homebrew folders
+      - name: Tool PATH (uv, cargo, Homebrew node)
         if: env.CI_RUNNER_MODE != 'github'
         run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/node@22/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/rustup/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -244,7 +255,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # CI split: the e2e_app shard "rest" on the owner's Apple Silicon Mac (about 2x faster than x86-mac).
+  # CI split: the e2e_app shard "rest" on the owner's Apple Silicon Mac.
   # #296: no arm64-mac e2e on crew/* pushes: the local gate is the gate and the coordinator's combined-main
   # gate after each merge covers the e2e. The job runs on push to main, by hand (workflow_dispatch), and
   # on a PR that carries the label ci:e2e (merge ref). Same signing guard as desktop-app (the job reads no secret).
@@ -390,7 +401,7 @@ jobs:
 
   # CI split: merge the raw JS coverage of both shards and fail under 85 % per file (tests/jscov.py merge).
   # #52: GitHub-hosted (ubuntu-latest) in every mode: the job needs only the two artifacts and uv, and a 17 s job must
-  # not wait 10+ minutes for the x86-mac runner behind a PR's test job (measured 2026-10-17, run 39033773547).
+  # not wait 10+ minutes for the self-hosted runner behind a PR's test job (measured 2026-10-17, run 39033773547).
   js-coverage:
     needs: [scope, test, e2e-arm64]
     if: needs.scope.outputs.e2e == 'true'
