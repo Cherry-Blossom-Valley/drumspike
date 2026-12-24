@@ -1,10 +1,25 @@
 //! Tests of the Learn filter's pure parts with planted faults (concept 3.3, 3.6).
 
 use super::{
-    EDITED_REACH, REACH, dropped_times, forced_this, forget_attack_gate, mark_out, note_dropped, refilter_merge,
-    role_hits, threshold_of, undrop_at,
+    EDITED_REACH, LearnStep, REACH, dropped_times, forced_this, forget_attack_gate, mark_out, note_dropped,
+    refilter_merge, role_hits, threshold_of, undrop_at,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+
+use crate::edit::{MERGE_WINDOW, is_kept};
+
+/// The step of a filtering rule that withdraws the forced hits `forced_gone`.
+fn step(forced_gone: &[f64]) -> LearnStep {
+    LearnStep {
+        forced_gone: forced_gone.to_vec(),
+        filtering: true,
+        ..LearnStep::default()
+    }
+}
+
+fn merged(current: &[Value], base: &[Value], forced: &[Value], dropped: &[f64], step: &LearnStep) -> Vec<Value> {
+    refilter_merge(current, base, forced, dropped, step).hits
+}
 
 fn frames(times: &[f64]) -> Vec<u32> {
     times.iter().map(|&t| (t * 100.0).round() as u32).collect()
@@ -179,7 +194,7 @@ fn the_refilter_keeps_deletions_velocities_and_edits_and_marks_the_rest() {
         json!({"t": 3.0, "v": 80}),
     ];
     let forced = vec![json!({"t": 4.0, "v": 70})];
-    let got = refilter_merge(&current, &base, &forced, &[]);
+    let got = merged(&current, &base, &forced, &[], &step(&[3.0]));
     assert_eq!(
         got,
         vec![
@@ -190,7 +205,7 @@ fn the_refilter_keeps_deletions_velocities_and_edits_and_marks_the_rest() {
         ]
     );
     // planted fault: a forced hit next to an existing one does not come in twice
-    let twice = refilter_merge(&got, &base, &[json!({"t": 1.01, "v": 70})], &[]);
+    let twice = merged(&got, &base, &[json!({"t": 1.01, "v": 70})], &[], &step(&[4.0]));
     assert_eq!(twice.len(), 3, "{twice:?}");
 }
 
@@ -206,7 +221,7 @@ fn the_refilter_takes_the_add_rule_hits_of_the_base_in() {
         json!({"t": 2.51, "v": 60, "learned": true}),
     ];
     let current = vec![json!({"t": 0.5, "v": 90}), json!({"t": 2.5, "v": 80, "added": true})];
-    let got = refilter_merge(&current, &base, &[], &[]);
+    let got = merged(&current, &base, &[], &[], &step(&[]));
     assert_eq!(
         got,
         vec![
@@ -225,7 +240,7 @@ fn a_dropped_learn_hit_stays_out_of_the_refilter() {
         json!({"t": 2.0, "v": 60, "learned": true}),
     ];
     let forced = vec![json!({"t": 3.0, "v": 70})];
-    let got = refilter_merge(&[], &base, &forced, &[1.005, 3.0]);
+    let got = merged(&[], &base, &forced, &[1.005, 3.0], &step(&[]));
     assert_eq!(got, vec![json!({"t": 2.0, "v": 60, "learned": true})]);
 }
 
@@ -287,7 +302,7 @@ fn a_learn_step_keeps_the_flam_hits_and_they_follow_their_first_stroke() {
         json!({"t": 3.2, "v": 50, "flam": true, "filtered": true}),
         json!({"t": 3.5, "v": 77, "flam": true, "added": true, "filtered": true}),
     ];
-    let got = refilter_merge(&current, &base, &[], &[]);
+    let got = merged(&current, &base, &[], &[], &step(&[]));
     assert_eq!(
         got,
         vec![
@@ -302,11 +317,12 @@ fn a_learn_step_keeps_the_flam_hits_and_they_follow_their_first_stroke() {
         "a flam hit is filtered with its first stroke and only then; an edited one is never filtered"
     );
     // planted fault: a flam hit whose first stroke is out of reach is not filtered by a filtered hit before it
-    let far = refilter_merge(
+    let far = merged(
         &[json!({"t": 1.0, "v": 90}), json!({"t": 1.2, "v": 60, "flam": true})],
         &[json!({"t": 1.0, "v": 90, "filtered": true})],
         &[],
         &[],
+        &step(&[]),
     );
     assert_eq!(far[1], json!({"t": 1.2, "v": 60, "flam": true}));
 }
@@ -382,4 +398,236 @@ fn add_times_is_empty_without_below_sens_candidates() {
     let cands = vec![json!([1.0, 2, 30, 90.0])];
     let got = super::add_times(&cands, &frames(&[1.0]), &[0.99], 100.0, 0.85, &[], &[]);
     assert!(got.is_empty()); // v 90 <= sens 100: the detection has it already
+}
+
+/// The times of `hits`, rounded to 0.1 ms.
+fn at(hits: &[Value]) -> Vec<f64> {
+    hits.iter()
+        .map(|e| (e["t"].as_f64().unwrap() * 1e4).round() / 1e4)
+        .collect()
+}
+
+#[test]
+fn a_moved_pick_keeps_every_hit_and_gives_each_stroke_its_own_mark() {
+    // #902: the refine window changed after the hits were stored. A flam (12 ms), a roll (15 ms steps) and a single
+    // hit: every hit stays with its time and fields and takes the mark of its own stroke
+    let current = vec![
+        json!({"t": 1.000, "v": 90}),
+        json!({"t": 1.012, "v": 40, "filtered": true}),
+        json!({"t": 2.000, "v": 71}),
+        json!({"t": 2.015, "v": 72}),
+        json!({"t": 2.030, "v": 73}),
+        json!({"t": 3.000, "v": 80, "reviewed": true}),
+    ];
+    let base = vec![
+        json!({"t": 1.004, "v": 1, "filtered": true}),
+        json!({"t": 1.016, "v": 1}),
+        json!({"t": 2.006, "v": 1}),
+        json!({"t": 2.021, "v": 1, "filtered": true}),
+        json!({"t": 2.036, "v": 1}),
+        json!({"t": 3.005, "v": 1}),
+    ];
+    let got = refilter_merge(&current, &base, &[], &[], &step(&[]));
+    assert!(got.unjudged.is_empty(), "{:?}", got.unjudged);
+    assert_eq!(
+        got.hits,
+        vec![
+            json!({"t": 1.000, "v": 90, "filtered": true}),
+            json!({"t": 1.012, "v": 40}),
+            json!({"t": 2.000, "v": 71}),
+            json!({"t": 2.015, "v": 72, "filtered": true}),
+            json!({"t": 2.030, "v": 73}),
+            json!({"t": 3.000, "v": 80, "reviewed": true}),
+        ]
+    );
+}
+
+#[test]
+fn a_moved_hit_and_the_forced_or_add_hit_of_its_stroke_are_one_hit() {
+    // the same stroke from the moved pick, the forced list and the Add rule comes in no second time
+    let current = vec![json!({"t": 1.0, "v": 90}), json!({"t": 2.0, "v": 60, "learned": true})];
+    let base = vec![json!({"t": 2.008, "v": 61, "learned": true})];
+    let forced = vec![json!({"t": 1.008, "v": 91})];
+    assert_eq!(merged(&current, &base, &forced, &[], &step(&[])), current);
+}
+
+#[test]
+fn a_step_removes_only_the_hits_it_withdraws() {
+    // #902: forced strokes go also when they were stored with another window; a neighbour of a withdrawn stroke
+    // keeps its own pick hit; an Add-rule stroke takes a hit of the Add rule only
+    let current = vec![
+        json!({"t": 1.000, "v": 90}),
+        json!({"t": 1.015, "v": 50}),
+        json!({"t": 2.004, "v": 50, "learned": true}),
+        json!({"t": 3.000, "v": 80}),
+        json!({"t": 4.000, "v": 80}),
+        json!({"t": 5.000, "v": 80, "added": true}),
+    ];
+    let base = vec![json!({"t": 1.001, "v": 1})];
+    let s = LearnStep {
+        forced_gone: vec![1.016, 5.0],
+        added_gone: vec![2.0, 3.0],
+        ..LearnStep::default()
+    };
+    let got = refilter_merge(&current, &base, &[], &[], &s);
+    // 1.015 is the withdrawn forced stroke, 2.004 the Add-rule one; 3.0 is no Add-rule hit, 4.0 no stroke of the
+    // step, 5.0 is the engineer's
+    assert_eq!(at(&got.hits), vec![1.0, 3.0, 4.0, 5.0]);
+    assert_eq!(got.unjudged, vec![3.0, 4.0]);
+    // planted fault: the step withdraws nothing, every hit stays
+    assert_eq!(merged(&current, &base, &[], &[], &step(&[])).len(), current.len());
+}
+
+#[test]
+fn a_hit_with_no_pick_hit_follows_the_examples() {
+    let current = vec![
+        json!({"t": 1.0, "v": 90, "filtered": true}),
+        json!({"t": 2.0, "v": 90, "filtered": true}),
+        json!({"t": 3.0, "v": 90}),
+        json!({"t": 4.0, "v": 90}),
+    ];
+    let s = LearnStep {
+        this: vec![2.01],
+        not: vec![3.01],
+        filtering: true,
+        ..LearnStep::default()
+    };
+    let got = merged(&current, &[], &[], &[], &s);
+    assert_eq!(
+        got,
+        vec![
+            json!({"t": 1.0, "v": 90, "filtered": true}),
+            json!({"t": 2.0, "v": 90}),
+            json!({"t": 3.0, "v": 90, "filtered": true}),
+            json!({"t": 4.0, "v": 90}),
+        ]
+    );
+    // the filter off: no hit stays grey
+    let off = merged(&current, &[], &[], &[], &LearnStep::default());
+    assert!(off.iter().all(|e| e.get("filtered").is_none()), "{off:?}");
+}
+
+/// The merge as it was before #902 (a current hit with no base hit within 1 microsecond goes), flam hits and all.
+fn merge_before_902(current: &[Value], base: &[Value], forced: &[Value], dropped: &[f64]) -> Vec<Value> {
+    let t = |e: &Value| e["t"].as_f64().unwrap();
+    let mut out: Vec<Value> = Vec::new();
+    for e in current {
+        let mut e = e.clone();
+        if is_kept(e.as_object().unwrap()) {
+            e.as_object_mut().unwrap().shift_remove("filtered");
+        } else if e.get("flam").is_none() {
+            let Some(b) = base.iter().find(|b| (t(b) - t(&e)).abs() < 1e-6) else {
+                continue;
+            };
+            if b.get("filtered").is_some() {
+                e["filtered"] = json!(true);
+            } else {
+                e.as_object_mut().unwrap().shift_remove("filtered");
+            }
+        }
+        out.push(e);
+    }
+    let learned = base
+        .iter()
+        .filter(|b| b.get("learned").is_some() && b.get("filtered").is_none());
+    for f in forced.iter().chain(learned) {
+        if !dropped.iter().any(|d| (d - t(f)).abs() <= MERGE_WINDOW + 1e-9)
+            && !out.iter().any(|e| (t(e) - t(f)).abs() < MERGE_WINDOW)
+        {
+            out.push(f.clone());
+        }
+    }
+    out.sort_by(|a, b| t(a).total_cmp(&t(b)));
+    super::follow_first_stroke(&mut out);
+    out
+}
+
+#[test]
+fn with_unchanged_pick_settings_the_merge_of_dense_tracks_is_as_before() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut rnd = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut hits, mut gone) = (0, 0);
+    for track in 0..300 {
+        // one pick run: strokes 2 to 60 ms apart, so flams and rolls are inside the merge window
+        let mut now = 0.0;
+        let (mut current, mut base, mut forced, mut dropped, mut forced_gone, mut added_gone) =
+            (vec![], vec![], vec![], vec![], vec![], vec![]);
+        let mut alone = false;
+        for _ in 0..200 {
+            let kind = rnd(10);
+            // the pick gives a forced hit no other hit within the merge window (no detection within REACH of it)
+            let lone = kind == 0;
+            now += f64::from(u32::try_from(2 + rnd(58) + if lone || alone { 30 } else { 0 }).unwrap()) / 1000.0;
+            alone = lone;
+            let mut hit = json!({"t": now, "v": 1 + rnd(127)});
+            if rnd(4) == 0 {
+                hit["filtered"] = json!(true);
+            }
+            let stored = json!({"t": now, "v": hit["v"].clone()});
+            match kind {
+                // a forced hit of an example that stays, stored or not yet
+                0 => {
+                    hit.as_object_mut().unwrap().shift_remove("filtered");
+                    forced.push(hit);
+                    if rnd(2) == 0 {
+                        current.push(stored);
+                    }
+                }
+                // a forced hit and an Add-rule hit of an earlier step that this one withdraws
+                1 => {
+                    forced_gone.push(now);
+                    current.push(stored);
+                }
+                2 => {
+                    added_gone.push(now);
+                    let mut stored = stored;
+                    stored["learned"] = json!(true);
+                    current.push(stored);
+                }
+                // an Add-rule hit of this step
+                3 => {
+                    hit["learned"] = json!(true);
+                    base.push(hit);
+                }
+                // deleted by hand
+                4 => {
+                    base.push(hit);
+                    if rnd(2) == 0 {
+                        dropped.push(now);
+                    }
+                }
+                // edited by hand
+                5 => {
+                    base.push(hit);
+                    let mut stored = stored;
+                    stored["added"] = json!(true);
+                    current.push(stored);
+                }
+                // a flam hit has no pick hit
+                6 => current.push(json!({"t": now, "v": 9, "flam": true})),
+                _ => {
+                    base.push(hit);
+                    current.push(stored);
+                }
+            }
+        }
+        let s = LearnStep {
+            forced_gone,
+            added_gone,
+            filtering: true,
+            ..LearnStep::default()
+        };
+        let got = refilter_merge(&current, &base, &forced, &dropped, &s);
+        let before = merge_before_902(&current, &base, &forced, &dropped);
+        assert!(got.unjudged.is_empty(), "track {track}: {:?}", got.unjudged);
+        assert_eq!(got.hits, before, "track {track}");
+        hits += before.len();
+        gone += s.forced_gone.len() + s.added_gone.len();
+    }
+    assert!(hits > 30_000 && gone > 5_000, "{hits} hits, {gone} withdrawn");
 }

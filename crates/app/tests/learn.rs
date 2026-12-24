@@ -1601,3 +1601,82 @@ fn learn_this_for_200_hits_estimates_the_baseline_of_the_track_once() {
     }
     assert_eq!(baseline_runs() - before, 1, "one estimate for 200 single-hit calls");
 }
+
+/// The DSP session of #902: a kick track whose third stroke is 30 dB under the others.
+fn soft_stroke_session(tag: &str) -> (Service, String) {
+    let root = tmp(tag);
+    let svc = service_dsp();
+    svc.set_home(root.join("home"));
+    let mut spec = kick_spec("k in", "kick", 36);
+    for v in &mut spec.x[57_600..81_600] {
+        *v *= 0.03;
+    }
+    let dir = project(&root, "Soft", &[spec]);
+    let sid = svc.project_open(&dir.display().to_string()).unwrap()["sid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    svc.analyze_start(&sid, None, None, None).unwrap();
+    wait_done(&svc, &sid);
+    (svc, sid)
+}
+
+/// #902: a Learn step after a changed pick setting with no new analysis keeps every stored hit; the hit Learn brought
+/// back for an example still goes with the example, at the time it was stored with.
+#[test]
+fn a_learn_step_after_a_changed_pick_setting_removes_only_what_it_withdraws() {
+    let cases = [
+        ("learn_902_before", json!({"refine_lo_ms": -5.0})),
+        ("learn_902_after", json!({"refine_hi_ms": 9.0})),
+        ("learn_902_off", json!({"refine": false})),
+        ("learn_902_gap", json!({"min_gap_ms": 700.0})),
+    ];
+    let near = |ev: &[Value], t: f64| ev.iter().any(|e| (e["t"].as_f64().unwrap() - t).abs() < 0.01);
+    // the soft stroke comes back through the Add rule, or, with the Add line out of reach, as the forced hit
+    let cases = cases.iter().flat_map(|(tag, change)| {
+        [
+            (format!("{tag}_add"), change, 0.85),
+            (format!("{tag}_forced"), change, 1.0),
+        ]
+    });
+    for (tag, change, add) in cases {
+        let tag = tag.as_str();
+        let (svc, sid) = soft_stroke_session(tag);
+        let plain = events(&svc, &sid);
+        assert!(near(&plain, ONSETS[2]), "{plain:?}");
+        let soft = plain[2]["t"].as_f64().unwrap();
+        svc.track_learn_mark(&sid, "k in", "this", None, Some(soft)).unwrap();
+        let mut learn = learn_of(&svc, &sid, "k in");
+        learn["add"] = json!(add);
+        svc.track_learn_set(&sid, "k in", &learn).unwrap();
+        // a re-pick at the lowest Sensitivity loses the soft stroke; its example brings it back
+        let off = json!({"sensitivity": 0, "thresholds": [0.35, 0.38, 0.51, 0.35, 0.48]});
+        svc.track_repick(&sid, "k in", off.as_object(), false).unwrap();
+        svc.track_params_set(&sid, "k in", off.as_object().unwrap(), false)
+            .unwrap();
+        svc.track_repick(&sid, "k in", None, true).unwrap();
+        let stored = events(&svc, &sid);
+        assert!(near(&stored, soft), "{tag}: {stored:?}");
+        let by_add = stored.iter().any(|e| e["learned"] == true);
+        assert_eq!(by_add, add < 1.0, "{tag}: {stored:?}");
+        svc.track_params_set(&sid, "k in", change.as_object().unwrap(), false)
+            .unwrap();
+        // K on another stroke takes no support away: every hit stays with its time and velocity
+        let r = svc
+            .track_learn_mark(&sid, "k in", "this", None, Some(plain[4]["t"].as_f64().unwrap()))
+            .unwrap();
+        assert!(r.get("filter_error").is_none(), "{tag}: {r}");
+        let after = events(&svc, &sid);
+        for e in &stored {
+            assert!(
+                after.iter().any(|a| a["t"] == e["t"] && a["v"] == e["v"]),
+                "{tag}: {e} {after:?}"
+            );
+        }
+        // Forget All: the soft stroke goes with its example, the detected ones stay
+        svc.track_learn_forget(&sid, "k in").unwrap();
+        let left = events(&svc, &sid);
+        assert!(!near(&left, soft), "{tag}: {left:?}");
+        assert_eq!(left.len(), stored.len() - 1, "{tag}: {stored:?} {left:?}");
+    }
+}

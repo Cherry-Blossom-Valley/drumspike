@@ -151,12 +151,8 @@ def check(page, names, tmp_path, what):
     return bad, before, after
 
 
-# the files of the row have their own refine window and were not analysed with it: see test_row_hunt_more.py
-WHY = "found by the row hunt: Learn This and Forget This remove hits when the refine window changed since the last analysis"
-RED = {"learn-this": WHY, "forget-this": WHY}
-
-
-@pytest.mark.parametrize("what", [pytest.param(w, marks=pytest.mark.xfail(strict=True, reason=RED[w])) if w in RED else w for w in ACTIONS])
+# Learn This and Forget This: the files of the row have their own refine window and were not analysed with it (#902)
+@pytest.mark.parametrize("what", list(ACTIONS))
 def test_the_action_changes_the_files_it_names_and_nothing_else(row, tmp_path, what):
     page, names = row
     bad, before, after = check(page, names, tmp_path, what)

@@ -22,7 +22,8 @@ track, so a rule made on one clip must act on every audio file of the row.
 - What Learn does to hits the user placed or edited today (on one file): an edited hit (added or moved, `edit::is_kept`) is never taken
   out by the score (`EDITED_REACH`). The one exception is the hit nearest to a "not" example, which goes even when edited, because
   the user marked exactly that hit. A hit the user deleted stays deleted (`dropped`). A filtered hit stays in the document, grey
-  (`"filtered": true`), and comes back when the rule goes. Learn never removes a hit from the document.
+  (`"filtered": true`), and comes back when the rule goes. Learn never removes a hit from the document. The one exception (#902):
+  a Learn step removes the hit that an earlier step added for an example, when the step takes that support away.
 - The page calls `track_learn_mark` on the file of the hit or range, adopts the answer (`lnApply`), pushes one undo step of type
   `learn` (`lnPush`: `learn` before and after, plus the hits before and after) and runs the guard (`lnGuard`: the answer carries
   `learn_out_before/after`, `hits`, `hits_before`; a step that takes out many more hits asks for a decision). Undo calls

@@ -259,7 +259,7 @@ are named where the proof does not hold, and the status line of #607 stays for t
 
 Only the range changes. The whole-file pick is NOT stored, for this measure: with the analysis at sensitivity 120 and the
 current params at 20, a whole-file merge (`refilter_merge`) would drop 352 hits OUTSIDE the six ranges (they have no pick hit
-at the current params). `refilter_merge` also drops a stored hit that has no pick hit ("it goes"). Both break the rule that
+at the current params). `refilter_merge` then also dropped a stored hit that had no pick hit (changed by #902). Both broke the rule that
 hits outside stay byte equal and that no hit is lost silently.
 
 The rule (phase 2):
@@ -268,7 +268,8 @@ The rule (phase 2):
 2. If the file holds copies and `pick_runs(learn)` (the filter is on, or the Add line is on): compute the plan of the normal
    pick over the list `outside + picked` (`learn_refilter_plan` takes the list as an argument; about 15 lines moved, no change
    of arithmetic). The plan is not stored.
-3. For each hit of `picked` that is not edited: find the pick hit at the same time (1 microsecond). Take its `filtered` flag
+3. For each hit of `picked` that is not edited: find the pick hit of the same stroke (#902: the same time, else the
+   nearest free one within 20 ms). Take its `filtered` flag
    (set or cleared). The `learned` flag is taken only for a hit that rule 5 marks (own times), as today.
 4. A hit with no pick hit keeps the flags of rule 5 and is counted in `unjudged`.
 5. Hits outside the range, edited hits and hits the user placed are copied as they are (the same code as today). The Learn

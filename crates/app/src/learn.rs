@@ -982,7 +982,7 @@ impl Service {
                 return none("no hit in the selection");
             }
         };
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         // P4-38b: K on a range or the playhead where the detection has no hit adds one at the
         // resolved time (the strongest candidate, the candidate near the playhead, or the refined
         // onset), flagged learned; Shift+K keeps today's answers. The re-pick's Add rule keeps it
@@ -1062,7 +1062,7 @@ impl Service {
             );
         }
         if r.id.is_some() {
-            self.learn_refilter(sid, &target, was_on, &mut out);
+            self.learn_refilter(sid, &target, prev.as_ref(), &mut out);
             // P4-38b: the page needs the new hit even when no re-pick ran (it adopts `filter.events`)
             if added_hit.is_some() && out.get("filter").is_none() {
                 out["filter"] = json!({"events": self.events_of(sid, &target)?});
@@ -1074,27 +1074,25 @@ impl Service {
         Ok(out)
     }
 
-    /// P4-6c: true when the Learn pick of `target` runs now (`on` and at least one example; P4-38d:
+    /// P4-6c: the `learn` of `target` when its Learn pick runs now (`on` and at least one example; P4-38d:
     /// or a Learn This example with the filter off, [`crate::jobs::pick_runs`]).
-    fn learn_pick_runs(&self, sid: &str, target: &str) -> bool {
-        self.inner
-            .registry
-            .get(sid)
-            .is_ok_and(|op| learn_of_track(&op, target).is_some())
+    fn learn_rule_of(&self, sid: &str, target: &str) -> Option<Map<String, Value>> {
+        let op = self.inner.registry.get(sid).ok()?;
+        learn_of_track(&op, target)
     }
 
-    /// P4-6c: after a change of the `learn` of `target`: when the Learn pick ran before (`was_on`) or
+    /// P4-6c: after a change of the `learn` of `target`: when the Learn pick ran before (`prev`, its rule) or
     /// runs now, the track's hits marked again (`Service::learn_refilter_track`: no new pick is
     /// stored, hand deletions and velocity edits stay). The answer gets `filter` (`{events,
     /// followers?}`) or `filter_error` (no kept activations, an analysis running).
-    fn learn_refilter(&self, sid: &str, target: &str, was_on: bool, out: &mut Value) {
+    fn learn_refilter(&self, sid: &str, target: &str, prev: Option<&Map<String, Value>>, out: &mut Value) {
         // P4-35: the hits the filter takes out before and after the step (the answer's guard counts)
         let before = self.events_of(sid, target).map_or((0, 0), |e| out_counts(&e));
-        if !was_on && !self.learn_pick_runs(sid, target) {
+        if prev.is_none() && self.learn_rule_of(sid, target).is_none() {
             add_out_counts(out, before, before);
             return;
         }
-        match self.learn_refilter_track(sid, target) {
+        match self.learn_refilter_track(sid, target, prev) {
             Ok(r) => {
                 let after = r["events"].as_array().map_or(before, |e| out_counts(e));
                 add_out_counts(out, before, after);
@@ -1247,10 +1245,10 @@ impl Service {
     /// follower whose source is gone; an error for an unknown or read-only session or track.
     pub fn track_learn_remove(&self, sid: &str, name: &str, id: &str, at: Option<f64>) -> Result<Value, AppError> {
         let (target, routed) = self.learn_target(sid, name)?;
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         let (n, learn) = self.learn_edit(sid, &target, |l| remove_mark(l, id, at))?;
         let mut out = json!({"removed": n, "learn": learn, "track": target, "routed": routed});
-        self.learn_refilter(sid, &target, was_on, &mut out);
+        self.learn_refilter(sid, &target, prev.as_ref(), &mut out);
         Ok(out)
     }
 
@@ -1289,10 +1287,10 @@ impl Service {
                 return Ok(json!({"removed": 0, "learn": now, "track": target, "routed": routed}));
             }
         }
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         let (n, learn) = self.learn_edit(sid, &target, |l| Ok(forget_at(l, t0, t1, is_hit)))?;
         let mut out = json!({"removed": n, "learn": learn, "track": target, "routed": routed});
-        self.learn_refilter(sid, &target, was_on, &mut out);
+        self.learn_refilter(sid, &target, prev.as_ref(), &mut out);
         // P4-38b: the learned hits the removed examples supported go with them
         let swept = self.sweep_unsupported_learned(sid, &target)?;
         out["swept"] = json!(swept);
@@ -1348,10 +1346,10 @@ impl Service {
     /// [`flip_mark`]); a 409 for a follower whose source is gone; an error for an unknown or read-only session or track.
     pub fn track_learn_flip(&self, sid: &str, name: &str, id: &str) -> Result<Value, AppError> {
         let (target, routed) = self.learn_target(sid, name)?;
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         let (kind, learn) = self.learn_edit(sid, &target, |l| flip_mark(l, id))?;
         let mut out = json!({"kind": kind, "flipped": true, "learn": learn, "track": target, "routed": routed});
-        self.learn_refilter(sid, &target, was_on, &mut out);
+        self.learn_refilter(sid, &target, prev.as_ref(), &mut out);
         Ok(out)
     }
 
@@ -1364,7 +1362,7 @@ impl Service {
     /// when sweeping the learned hits that lost their support fails.
     pub fn track_learn_forget(&self, sid: &str, name: &str) -> Result<Value, AppError> {
         let (target, routed) = self.learn_target(sid, name)?;
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         let ((marks, examples), learn) = self.learn_edit(sid, &target, |l| {
             if l.is_empty() {
                 return Ok((0, 0));
@@ -1378,7 +1376,7 @@ impl Service {
         })?;
         let mut out =
             json!({"forgotten": marks, "examples": examples, "learn": learn, "track": target, "routed": routed});
-        self.learn_refilter(sid, &target, was_on, &mut out);
+        self.learn_refilter(sid, &target, prev.as_ref(), &mut out);
         if marks > 0 {
             // P4-38b: Forget All takes the learned hits the examples supported with them
             let swept = self.sweep_unsupported_learned(sid, &target)?;
@@ -1471,7 +1469,7 @@ impl Service {
                 (ids.is_none_or(|l| l.iter().any(|x| x == id)) || drifted) && !have(m)
             })
             .collect();
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         let method = mine
             .get("method")
             .and_then(Value::as_str)
@@ -1567,7 +1565,8 @@ impl Service {
         let mut peek = mine.clone();
         build(&mut peek)?;
         let before = self.events_of(sid, &target).map_or((0, 0), |e| out_counts(&e));
-        let plan = (was_on || pick_runs(&peek)).then(|| self.learn_refilter_plan(sid, &target, Some(&peek), true));
+        let plan = (prev.is_some() || pick_runs(&peek))
+            .then(|| self.learn_refilter_plan(sid, &target, Some(&peek), true, prev.as_ref()));
         let mut forced = false;
         // a refusal stores nothing: the answer carries the learn and the counts of the file as it is (an old page prints them)
         let refusal = |extra: Value| -> Result<Value, AppError> {
@@ -1707,7 +1706,7 @@ impl Service {
             _ => return Err(AppError::bad("`learn` must be an object or null")),
         };
         let (target, routed) = self.learn_target(sid, name)?;
-        let was_on = self.learn_pick_runs(sid, &target);
+        let prev = self.learn_rule_of(sid, &target);
         let before = self.events_of(sid, &target).map_or((0, 0), |e| out_counts(&e));
         let ((), learn) = self.learn_edit(sid, &target, |l| {
             *l = new;
@@ -1723,7 +1722,7 @@ impl Service {
                     out["filter"]["followers"] = f.clone();
                 }
             }
-            None => self.learn_refilter(sid, &target, was_on, &mut out),
+            None => self.learn_refilter(sid, &target, prev.as_ref(), &mut out),
         }
         Ok(out)
     }

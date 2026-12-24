@@ -208,7 +208,9 @@ impl Service {
                         t(x).total_cmp(&t(y))
                     });
                     // the store guard of this call is held: the plan must not wait for it
-                    let plan = self.learn_refilter_plan_on(sid, name, None, false, Some(&all)).ok();
+                    let plan = self
+                        .learn_refilter_plan_on(sid, name, None, false, Some(&all), None)
+                        .ok();
                     let (mut judged, mut out, mut unjudged) = (0usize, 0usize, 0usize);
                     for e in picked.iter_mut().filter_map(Value::as_object_mut) {
                         if crate::edit::is_kept(e) {
@@ -216,6 +218,9 @@ impl Service {
                         }
                         let t = e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
                         let hit = plan.as_ref().and_then(|p| {
+                            if p.unjudged.iter().any(|&x| (x - t).abs() < 1e-6) {
+                                return None;
+                            }
                             p.merged
                                 .iter()
                                 .find(|m| m.get("t").and_then(Value::as_f64).is_some_and(|x| (x - t).abs() < 1e-6))

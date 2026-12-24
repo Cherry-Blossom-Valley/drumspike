@@ -171,7 +171,6 @@ def learn_this_after(page, names, what, mark="K"):
     return before, times(page, names)
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "Learn This and Forget This remove hits when the refine window changed since the last analysis")
 @pytest.mark.parametrize("mark", MARK)
 @pytest.mark.parametrize("what", list(REFINE))
 def test_learn_this_keeps_every_hit_after_a_changed_refine_window(plain_row, what, mark):
@@ -180,7 +179,6 @@ def test_learn_this_keeps_every_hit_after_a_changed_refine_window(plain_row, wha
     assert after == before
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "Learn This and Forget This remove hits when the refine window changed since the last analysis")
 @pytest.mark.parametrize("mark", MARK)
 @pytest.mark.parametrize("what", list(REFINE))
 def test_standalone_learn_this_keeps_every_hit_after_a_changed_refine_window(app, make_project, tmp_path, what, mark):

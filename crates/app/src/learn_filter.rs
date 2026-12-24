@@ -13,7 +13,8 @@
 //!
 //! A Learn change (a mark, the threshold, the filter on or off) does not pick again: it marks the
 //! track's current hits ([`refilter_merge`]), so hand deletions, velocity edits and moved or added
-//! hits stay as the engineer left them.
+//! hits stay as the engineer left them. #902: the only hits it removes are the ones an earlier Learn
+//! change added and this one withdraws, also when the hits were stored with other pick settings.
 
 use std::path::Path;
 
@@ -492,14 +493,131 @@ pub fn forced_this(det: &[(f64, u8)], cands: &[Value], this: &[f64]) -> Vec<f64>
     out
 }
 
+/// #902: what a Learn step knows of the hits besides the new pick: the strokes it withdraws and the examples of
+/// the rule after it (audio times plus the Hitpoint shift, as the hits). The default knows nothing: no hit goes.
+#[derive(Debug, Default)]
+pub struct LearnStep {
+    /// The forced hits of the rule before the step that the new pick has not: their example is gone.
+    pub forced_gone: Vec<f64>,
+    /// The Add-rule hits of the rule before the step that the new pick has not.
+    pub added_gone: Vec<f64>,
+    /// The "this" examples of the rule after the step.
+    pub this: Vec<f64>,
+    /// The "not" examples of the rule after the step, empty while its filter is off.
+    pub not: Vec<f64>,
+    /// The filter of the rule after the step is on.
+    pub filtering: bool,
+}
+
+/// The result of [`refilter_merge`].
+#[derive(Debug)]
+pub struct Refilter {
+    /// The hits to store.
+    pub hits: Vec<Value>,
+    /// The times of the current hits that stay with no hit of the new pick at their stroke.
+    pub unjudged: Vec<f64>,
+}
+
+/// What a current hit is in the new pick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stroke {
+    /// The hit of the new pick, filtered or not.
+    Pick(bool),
+    /// A hit that the step withdraws.
+    Gone,
+    /// Neither: nothing is known of it.
+    Unknown,
+}
+
+fn time_of(e: &Value) -> f64 {
+    e.get("t").and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+/// Two times of the same pick run: the same stroke under the same settings.
+const SAME_TIME: f64 = 1e-6;
+
+/// Whether each `current` hit has a hit of the pick (`base`, `forced`) at its time. A current hit without one is
+/// the only kind a Learn step can withdraw, so the caller needs the pick of the old rule only then.
+pub(crate) fn all_at_pick_times(current: &[Value], base: &[Value], forced: &[Value]) -> bool {
+    let mut times: Vec<f64> = base.iter().chain(forced).map(time_of).collect();
+    times.sort_by(f64::total_cmp);
+    current
+        .iter()
+        .filter(|e| !is_marked(*e, Mark::Flam) && !e.as_object().is_some_and(is_kept))
+        .all(|e| {
+            let t = time_of(e);
+            let i = times.partition_point(|&x| x <= t - SAME_TIME);
+            times.get(i).is_some_and(|&x| (x - t).abs() < SAME_TIME)
+        })
+}
+
+/// #902: the stroke of each current hit. First every hit with a pick hit at its time takes that one (the first of
+/// `base`, then of `forced`): with unchanged settings this is every detected hit. The hits left over (the settings
+/// of the pick changed since they were stored) take the nearest pick hit or withdrawn stroke that no other hit
+/// has, closer than [`MERGE_WINDOW`], the closest pairs first: one stroke goes to one hit, so the strokes of a
+/// flam or a roll do not take each other's. A withdrawn Add-rule stroke takes only a hit of the Add rule
+/// (`"learned": true`).
+fn strokes(current: &[Value], base: &[Value], forced: &[Value], step: &LearnStep) -> Vec<Stroke> {
+    // (time, what, Add-rule stroke), sorted by time; the sort is stable, so `base` comes first on a tie
+    let mut pool: Vec<(f64, Stroke, bool)> = base
+        .iter()
+        .chain(forced)
+        .map(|b| (time_of(b), Stroke::Pick(is_marked(b, Mark::Filtered)), false))
+        .chain(step.forced_gone.iter().map(|&t| (t, Stroke::Gone, false)))
+        .chain(step.added_gone.iter().map(|&t| (t, Stroke::Gone, true)))
+        .collect();
+    pool.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // #616: by time, so the match of a current hit is a binary search and not a scan over every base hit
+    let from = |t: f64| pool.partition_point(|p| p.0 <= t);
+    let mut out = vec![Stroke::Unknown; current.len()];
+    let mut taken = vec![false; pool.len()];
+    let mut rest: Vec<usize> = Vec::new();
+    for (i, e) in current.iter().enumerate() {
+        if is_marked(e, Mark::Flam) {
+            continue;
+        }
+        let t = time_of(e);
+        let exact = (from(t - SAME_TIME)..pool.len())
+            .take_while(|&k| pool[k].0 < t + SAME_TIME)
+            .find(|&k| matches!(pool[k].1, Stroke::Pick(_)));
+        match exact {
+            Some(k) => {
+                out[i] = pool[k].1;
+                taken[k] = true;
+            }
+            None => rest.push(i),
+        }
+    }
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for &i in &rest {
+        let t = time_of(&current[i]);
+        let learned = is_marked(&current[i], Mark::Learned);
+        for k in (from(t - MERGE_WINDOW)..pool.len()).take_while(|&k| pool[k].0 < t + MERGE_WINDOW) {
+            if !taken[k] && (learned || !pool[k].2) {
+                pairs.push(((pool[k].0 - t).abs(), i, k));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    for (_, i, k) in pairs {
+        if out[i] == Stroke::Unknown && !taken[k] {
+            out[i] = pool[k].1;
+            taken[k] = true;
+        }
+    }
+    out
+}
+
 /// The hits after a Learn change: the track's `current` hits marked again from `base` (the normal
 /// pick with the filter's marks, as events) plus the `forced` "this" hits.
 ///
 /// * an edited hit (`edit::is_kept`) stays as it is and is never filtered;
-/// * a detected hit with a `base` hit at the same time (within 1 microsecond) keeps every field
-///   (its velocity, the cut and bleed marks) and takes the base hit's `filtered` mark;
-/// * a detected hit with no base hit is a forced hit of an earlier step (or a hit of another
-///   pick): it goes, and comes back from `forced` when its example is still there;
+/// * #902: a Learn step removes only a hit that an earlier step added and whose support the step takes away
+///   (`step.forced_gone`, `step.added_gone`). Every other hit stays with its time and every field;
+/// * a hit with a pick hit at its stroke ([`strokes`]) takes that hit's `filtered` mark;
+/// * a hit with no pick hit (another pick made it: a changed refine window or minimum gap) keeps its mark,
+///   except that it follows the examples: in while the filter is off or at a "this" example, out as the
+///   hit nearest to a "not" example;
 /// * a hit the engineer deleted stays deleted (a base hit with no current hit is not added);
 /// * a forced hit with no current hit within [`MERGE_WINDOW`] comes in;
 /// * P4-38d: so does a base hit of the Add rule (`"learned": true`, not filtered): K adds the look-alikes at
@@ -508,27 +626,29 @@ pub fn forced_this(det: &[(f64, u8)], cands: &[Value], this: &[f64]) -> Vec<f64>
 ///   [`note_dropped`], times after the Hitpoint shift) stays out: a deleted Learn hit stays deleted;
 /// * a flam hit (P4-13 stage B, `"flam": true`) stays with every field and is filtered when its first stroke is.
 #[must_use]
-pub fn refilter_merge(current: &[Value], base: &[Value], forced: &[Value], dropped: &[f64]) -> Vec<Value> {
-    let t = |e: &Value| e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+pub fn refilter_merge(
+    current: &[Value],
+    base: &[Value],
+    forced: &[Value],
+    dropped: &[f64],
+    step: &LearnStep,
+) -> Refilter {
+    let t = time_of;
     let filtered = |e: &Value| is_marked(e, Mark::Filtered);
-    // #616: the base hits by time, so the match of a current hit is a binary search and not a scan over every
-    // base hit (on a dense row millions of compares, about 400 ms of one pick). `find` takes the first base hit
-    // within the window, so the search takes the match with the smallest index; the pick dedups its hits by the
-    // min gap, so at most one base hit is within the microsecond window anyway.
-    let mut by_time: Vec<(f64, usize)> = base.iter().enumerate().map(|(i, b)| (t(b), i)).collect();
-    by_time.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let base_match = |te: f64| {
-        let i0 = by_time.partition_point(|&(bt, _)| bt < te - 1e-6);
-        by_time[i0..]
-            .iter()
-            .take_while(|&&(bt, _)| bt < te + 1e-6)
-            .filter(|&&(bt, _)| (bt - te).abs() < 1e-6)
-            .map(|&(_, i)| i)
-            .min()
-            .map(|i| &base[i])
-    };
+    let found = strokes(current, base, forced, step);
+    // the current hit nearest to each "not" example
+    let by_not: Vec<usize> = step
+        .not
+        .iter()
+        .filter_map(|&n| {
+            (0..current.len())
+                .filter(|&i| (t(&current[i]) - n).abs() <= REACH + 1e-9)
+                .min_by(|&a, &b| (t(&current[a]) - n).abs().total_cmp(&(t(&current[b]) - n).abs()))
+        })
+        .collect();
     let mut out: Vec<Value> = Vec::new();
-    for e in current {
+    let mut unjudged: Vec<f64> = Vec::new();
+    for (i, e) in current.iter().enumerate() {
         let Some(m) = e.as_object() else { continue };
         let mut e = e.clone();
         if is_kept(m) {
@@ -544,11 +664,20 @@ pub fn refilter_merge(current: &[Value], base: &[Value], forced: &[Value], dropp
             out.push(e);
             continue;
         }
-        let Some(b) = base_match(t(&e)) else {
-            continue;
+        let set = match found[i] {
+            Stroke::Gone => continue,
+            Stroke::Pick(f) => Some(f),
+            Stroke::Unknown => {
+                unjudged.push(t(&e));
+                if !step.filtering || within(t(&e), &step.this, REACH) {
+                    Some(false)
+                } else {
+                    by_not.contains(&i).then_some(true)
+                }
+            }
         };
-        if let Some(o) = e.as_object_mut() {
-            if filtered(b) {
+        if let (Some(f), Some(o)) = (set, e.as_object_mut()) {
+            if f {
                 mark(o, Mark::Filtered);
             } else {
                 clear(o, Mark::Filtered);
@@ -567,7 +696,7 @@ pub fn refilter_merge(current: &[Value], base: &[Value], forced: &[Value], dropp
     }
     out.sort_by(|a, b| t(a).total_cmp(&t(b)));
     follow_first_stroke(&mut out);
-    out
+    Refilter { hits: out, unjudged }
 }
 
 /// P4-38e: the key of the learn object with the times of the Learn hits the engineer deleted (seconds, before the

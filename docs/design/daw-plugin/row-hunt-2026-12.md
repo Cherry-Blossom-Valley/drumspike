@@ -26,8 +26,11 @@ The status line text and the case of a confirmed hit were seen with K.
 
 - Tests: `test_row_hunt_more.py::test_learn_this_keeps_every_hit_after_a_changed_refine_window` (K and Shift+K),
   `...::test_standalone_learn_this_keeps_every_hit_after_a_changed_refine_window`, `test_row_hunt.py` cells `learn-this` and `forget-this`.
-- Likely cause: the stored refilter that Learn runs (`crates/app/src/histogram.rs`, `learn_refilter_plan_on`, line 517,
-  `learn_filter::learn_pick` with the stored params). The exact step that drops the hits was not isolated.
+- Cause: `learn_filter::refilter_merge` dropped each stored hit with no hit of the new pick within 1 microsecond. The
+  new pick uses the new window, so its hits have other times.
+- Fixed (#902): a Learn step removes only a hit that the rule before the step added and the new pick has not. The service
+  finds it by a pick with the old rule under the same settings. Every other hit stays; it takes the `filtered` mark of the
+  pick hit of the same stroke (within 20 ms, one pick hit for one hit). The xfail marks are gone.
 
 ### 2. A second Sensitivity release during the first store reaches one file only. Standalone: yes (display).
 
@@ -110,8 +113,8 @@ refusal of a note is rare: this call takes no writer guard.
 
 23 actions, each with 2 and with 3 files (46 cells): Sensitivity, floor, ceiling, cut, cut off, loudness handle, refine
 before, refine after, shift, MIDI note, role, preset, Learn This, Forget This, Delete, nudge, add, toggle, range delete,
-range nudge, box delete, box nudge, Re-analyze Selection. 42 cells pass. The 4 `learn-this` and
-`forget-this` cells are red (finding 1).
+range nudge, box delete, box nudge, Re-analyze Selection. 42 cells passed in the hunt. The 4 `learn-this` and
+`forget-this` cells were red (finding 1, fixed in #902).
 
 ## Not covered
 
