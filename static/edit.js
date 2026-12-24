@@ -281,7 +281,9 @@ async function edNow(name, mk, before) {   // true when the service applied the 
     setDirtyState(true); invalidateHits(name); refreshCounts(name); updateStatus();
   }
   if (pl.ops && pl.ops.some(op => op.op === "add" || op.op === "delete" || op.op === "move")) suspendFollowForEdit();   // P4-wf10
-  if (pl.msg) setMsg(pl.msg);
+  const shared = !pl.confirm && pl.ops && pl.ops.length && typeof HST !== "undefined" ? HST.sharedTell(name) : "";   // #872: a clone shares the hits: the first edit says so
+  if (pl.msg) setMsg(shared ? `${pl.msg} (${shared})` : pl.msg);
+  else if (shared) setMsg(`${trackLabel(name)}: ${shared}`);
   reloadFollowers(Array.isArray(r && r.followers) ? r.followers : followersOf(name));
   return true;
 }

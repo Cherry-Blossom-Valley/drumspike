@@ -1261,6 +1261,68 @@ def stage_source_rate_change_fault() -> bool:
     )
 
 
+# #872: a cloned audio modification (a duplicated clip) shares the hits of its source: the second clip is 20 s later in the song.
+CLONE_AT = 20.0
+
+
+def modification_clone_run(label: str, extra: dict | None = None) -> tuple[int, list, list]:
+    """One `clone-mod` run: the hand edit of the plugin (a hit deleted, one moved, one added), then a clone with its own region.
+    Returns (rc, host rows, plugin report rows)."""
+    args = ["clone-mod", "--file", str(FIXTURES / FILES[0]), "--clone-at", str(CLONE_AT), "--wait", HOST_WAIT]
+    rc, _text, lines = host_run(label, CLAP, args, f"cache-{label}", extra={"DS_ARA_SCENARIO": "hand-edit", **(extra or {})})
+    return rc, lines, report_rows(label)
+
+
+def modification_clone_parts(rc: int, lines: list, rows: list) -> tuple[dict, str]:
+    """The clone against the pick (B of docs/design/daw-plugin/m869-clip-copy.md): the notes of the modification and of its clone are the
+    same hits (the hand edit is in both), the two regions differ by the song distance of the clips, and the state row of the track says
+    that two modifications share its source."""
+    got = {r.get("which"): r for r in lines if r.get("event") == "host_clone_notes"}
+    edit = next((r for r in rows if r.get("event") == "hand_edit"), {})
+    orig, clone = (got.get(k, {}).get("positions", []) for k in ("original", "clone"))
+    r0, r1 = (got.get(k, {}).get("positions", []) for k in ("region0", "region1"))
+    at = lambda lst, t: any(abs(x - t) < 0.002 for x in lst)  # noqa: E731
+    counts = [r for r in rows if r.get("event") == "modification_count"]
+    shared = [c for c in counts if any(x.get("mods") == 2 for x in c.get("rows", []))]
+    parts = {
+        "ran": rc == 0 and bool(edit.get("ok")) and len(got) == 4,
+        "same_notes": bool(orig) and orig == clone,
+        "edit_in_both": bool(edit.get("ok"))
+        and all(at(x, edit["moved_to"]) and at(x, edit["added"]) and not at(x, edit["deleted"]) and not at(x, edit["moved_from"]) for x in (orig, clone)),
+        "same_regions": bool(r0) and len(r0) == len(r1) and all(abs((b - a) - CLONE_AT) < 5e-5 for a, b in zip(r0, r1)),
+        "count_two": bool(shared) and bool(counts) and counts[0].get("mods") == 1 and shared[-1].get("mods") == 2,
+    }
+    evidence = (
+        f"the hand edit {'ok' if edit.get('ok') else edit or 'none'}; notes of the modification {len(orig)} and of its clone {len(clone)} "
+        f"{'equal' if orig == clone else 'DIFFERENT'}; region 0 {len(r0)} notes, region 1 {len(r1)} notes, shifted by {CLONE_AT} s: {parts['same_regions']}; "
+        f"state rows after each count: {[[x.get('mods') for x in c.get('rows', [])] for c in counts][:4]}; parts {parts}"
+    )
+    return parts, evidence
+
+
+def stage_modification_clone() -> bool:
+    """#872: a duplicated clip (cloneAudioModification) shares the hits, the hit edits and the Learn marks with its original; the plugin
+    counts the modifications of a source and the state row of the track gives N = 2 (the page shows it as an icon)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("modification-clone", False, "no host or no CLAP: run check.sh build first")
+    rc, lines, rows = modification_clone_run("modification-clone")
+    parts, evidence = modification_clone_parts(rc, lines, rows)
+    return pass_fail("modification-clone", all(parts.values()), evidence)
+
+
+def stage_modification_clone_fault() -> bool:
+    """#872, the fault run: `DS_ARA_CONTENT_FAULT=single-modification` keeps the count at 1 (the clone is not counted); the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("modification-clone-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, lines, rows = modification_clone_run("modification-clone-fault", {"DS_ARA_CONTENT_FAULT": "single-modification"})
+    parts, evidence = modification_clone_parts(rc, lines, rows)
+    return pass_fail(
+        "modification-clone-fault",
+        parts["count_two"] is False and parts["ran"] and parts["same_notes"],
+        f"the fault switch kept the count at 1 and the check refused it: {evidence}",
+    )
+
+
 def stage_content_tempo_fault() -> bool:
     """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
     if not HOST.exists() or not CLAP.exists():
@@ -13512,6 +13574,8 @@ STAGES = {
     "progress-fault": stage_progress_fault,
     "source-rate-change": stage_source_rate_change,
     "source-rate-change-fault": stage_source_rate_change_fault,
+    "modification-clone": stage_modification_clone,
+    "modification-clone-fault": stage_modification_clone_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13831,7 +13895,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
