@@ -167,7 +167,12 @@ function vlBind(row, name) {
     if (more.length) {   // #698: the box selection spans several tracks: one gesture, one group step
       const parts = [{ name, gen: d.gen, list }, ...more];
       if (parts.some(o => o.gen !== (EDGEN[o.name] || 0))) { for (const o of parts) { invalidateHits(o.name); edReload(S.sid, o.name); } setMsg("the hits changed during the drag: the velocities were dropped"); return; }
-      edMany(`Set Velocity (${countOf(parts.reduce((n, o) => n + o.list.length, 0), "hit")})`, parts.map(o => () => edNow(o.name, plan(o.name, o.list)))).then(ok => { for (const o of parts) { if (!ok) edReload(S.sid, o.name); invalidateHits(o.name); } updateStatus(); });
+      const label = `Set Velocity (${countOf(parts.reduce((n, o) => n + o.list.length, 0), "hit")})`;
+      const jobs = parts.map(o => setJob(o.name, () => edNow(o.name, plan(o.name, o.list))));
+      edMany(label, jobs, name => `No velocity changed: ${name} refused the edit.`).then(ok => {   // #895: all tracks or none (ok null)
+        for (const o of parts) { if (!ok) edReload(S.sid, o.name); invalidateHits(o.name); }
+        updateStatus();
+      });
       return;
     }
     edCall(name, plan(name, list)).then(ok => { if (!ok) return edReload(S.sid, name); invalidateHits(name); updateStatus(); });
@@ -200,6 +205,7 @@ function vlBind(row, name) {
     if (mode === "stalk") {
       const e = evs()[hi], grp = vlGroup(src, e);   // #208: a selected stalk moves the selection, scaled
       VL.drag.oth = vlOthers(src, e);   // #698: the hits of a box selection on the other tracks scale with it
+      for (const o of VL.drag.oth) if (hasPendingWrite(o.track)) pushEvents(o.track).catch(() => {});   // #899: as for the dragged track: before the preview
       VL.drag.anchor = e.id; VL.drag.v0 = e.v; VL.drag.base = grp.length > 1 || VL.drag.oth.length ? new Map(grp.map(g => [g.id, g.v])) : null;
       for (const g of grp) VL.drag.set.set(g.id, [g.v, g.v, hitWas(g)]);
       preview(e, vlVOf(ev.offsetY, H)); VL.drag.set.get(e.id)[1] = e.v;

@@ -324,6 +324,64 @@ async function edTakeBack(label, steps, redo, msg) {
   pushUndo(stuck.length === 1 ? stuck[0] : { type: "group", label, steps: stuck });
   setMsg(`Only a part changed: ${stuck.map(s => trackLabel(s.track)).join(", ")}. Use Undo to take it back.`, "error");
 }
+/* #899: the way back of a refused action on a DAW row whose calls are not the hit edits (re-pick, loudness range, refine window, shift, Learn
+   copies). The undo steps of these actions are no way back: most answer before the service did, and they hold the page's hits, not the stored ones.
+   So the page reads what the service and itself hold before the first call (rowSnap) and writes it again after a refusal (rowBack). */
+const rowCopy = x => x === undefined ? undefined : JSON.parse(JSON.stringify(x));
+const rowSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+async function rowRead(sid, name) {   // the stored hits, parameters and Learn marks of one audio file
+  const t = (await B.tracks(sid)).tracks[name], r = await B.events(sid, name);
+  return { events: Array.isArray(r) ? r : (r && r.events) || [], params: t.params || {}, learn: t.learn || null };
+}
+async function rowSnap(names) {   // the writes on their way go first
+  const sid = S.sid, files = [];
+  for (const name of names) {
+    await settleEvents(name);
+    const t = S.tracks[name];
+    files.push({ name, stored: await rowRead(sid, name),
+      page: { events: (S.events[name] || []).map(e => ({ ...e })), params: rowCopy(t.params), learn: rowCopy(t.learn) } });
+  }
+  return { sid, files };
+}
+async function rowRestoreFile(sid, name, old) {
+  const now = await rowRead(sid, name), t = S.tracks[name], p = old.params;
+  if (!t.follows && !rowSame(now.learn, old.learn)) await rowRetry(() => B.learnSet(sid, name, old.learn, old.events), sid);
+  else if (!t.follows && !rowSame(now.events, old.events)) await rowRetry(() => B.setEvents(sid, name, { events: old.events }), sid);
+  if (rowSame(now.params, p)) return;
+  if (t.follows && Number.isFinite(p.vel_lo_db)) await rowRetry(() => B.velocitySet(sid, name, p.vel_lo_db, p.vel_hi_db, p.vel_cut_db, null), sid);   // its hits are derived again
+  await rowRetry(() => B.paramsSet(sid, name, p), sid);
+}
+function rowShow(name, page) {   // the page's copy of one file; the params object stays the same one (the Inspector holds it)
+  const t = S.tracks[name];
+  if (page.params) { t.params = t.params || {}; for (const k of Object.keys(t.params)) delete t.params[k]; Object.assign(t.params, rowCopy(page.params)); }
+  else delete t.params;
+  if (page.learn) t.learn = rowCopy(page.learn); else delete t.learn;
+  S.events[name] = page.events.map(e => ({ ...e })); EDGEN[name] = (EDGEN[name] || 0) + 1;
+  delete HG.ghosts[name];
+  invalidateHits(name); refreshCounts(name); lnScoreDrop(name); lnRedraw(name);
+}
+/* After a refusal of `file`: every file as before, and a message that names it. A file that the service does not take back keeps its
+   change: the page shows the stored state, and its steps are one undo step. `steps` are the steps of the calls that the service applied. */
+async function rowBack(label, snap, file, steps) {
+  const { sid } = snap, stuck = [];
+  for (const f of snap.files) cancelWrite(f.name);   // rowSnap sent the older writes: what waits now is of the refused action
+  for (const f of snap.files) {
+    if (sid !== S.sid || !S.tracks[f.name]) return;
+    try { await rowRestoreFile(sid, f.name, f.stored); rowShow(f.name, f.page); }
+    catch (e) {
+      stuck.push(f.name);
+      try { const now = await rowRead(sid, f.name); rowShow(f.name, { ...now, events: adoptHits(now.events, f.page.events, [], []) }); } catch (e2) { /* the next load shows them */ }
+    }
+    await reloadFollowers(followersOf(f.name));
+  }
+  if (snap.files.some(f => f.name === INS.name)) syncInspector(true);
+  if (!pendingWriteTracks().length) evFailSet(false);
+  lnInspector(); updateStatus(); setDirtyState(true); cleanCheckSoon();
+  if (!stuck.length) { setMsg(`Nothing changed: ${lnFileText(file)} refused the change.`, "error"); return; }
+  const left = steps.filter(s => stuck.includes(s.track));
+  if (left.length) pushGroup(label, left);
+  setMsg(`Only a part changed: ${stuck.map(lnFileText).join(", ")}. ${left.length ? "Use Undo to take it back." : "Check the hits."}`, "error");
+}
 const edIndex = (evs, id) => evs.findIndex(e => e.id === id);
 function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or back (runs in the queue)
   if (op.type === "setv-many") {   // P4-40f: one velocity gesture over several hits

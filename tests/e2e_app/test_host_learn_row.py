@@ -919,6 +919,7 @@ def test_a_peer_store_that_meets_another_write_is_tried_again_and_the_action_is_
 
 def test_a_peer_store_that_stays_busy_names_the_audio_file_and_stores_nothing_half(host):
     n_before, undo_before = len(hits(host, B)), host.evaluate("() => S.undo.length")
+    assert len(hits(host, A)) == n_before
     stub_peer_store(host, 99)
     try:
         sens_to(host, 40)
@@ -927,12 +928,10 @@ def test_a_peer_store_that_stays_busy_names_the_audio_file_and_stores_nothing_ha
     finally:
         unstub_peer_store(host)
     assert 2 <= [c for c in calls if c == [B, True]].count([B, True]) <= 6, f"a bounded number of tries: {calls}"
-    assert "re-pick of audio file 2 of 2 of Drums" in msg and "another write of the project" in msg, msg
+    assert msg == "Nothing changed: audio file 2 of 2 of Drums refused the change.", msg
+    assert len(hits(host, A)) == n_before == stored_hits(host, A), "#899: the file that was stored goes back"
     assert len(hits(host, B)) == n_before == stored_hits(host, B), "B keeps its old hits, in the page and in the service"
-    assert host.evaluate("() => S.undo.length") == undo_before + 1 and host.evaluate("() => [S.undo[S.undo.length - 1].type, S.undo[S.undo.length - 1].track]") == ["repick", A], "the one undo step is the re-pick of the file that was stored"
-    host.evaluate("() => undo()")
-    idle(host)
-    assert len(hits(host, A)) == n_before == len(hits(host, B))
+    assert host.evaluate("() => S.undo.length") == undo_before, "#899: no undo step of a refused action"
 
 
 def test_the_standalone_twin_makes_no_new_call_and_never_retries(plain):

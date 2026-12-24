@@ -45,11 +45,31 @@ function eventsBody(track) {
   for (const e of S.events[track] || []) { if (isManual(e) || e.keep === true) delete e.cut; if (isKept(e)) { delete e.bleed; delete e.filtered; } }   // P4-3, P4-14, P4-6c: an edited hit is never cut, a kept one never bleed nor filtered; #242: a hit the user keeps is never cut
   return { sr: t.sr, duration: t.duration, n_samples: t.n_samples, events: S.events[track] };
 }
+/* #899: the service has one writer per project: it refuses a write while another one runs. The delayed hit writes and the writes of an undo or a
+   redo of a row action go out one after the other. A call in the queue must not wait for the queue. */
+let _writing = null;   // the end of the last write on its way
+function storeWrite(call) {
+  const run = _writing ? _writing.then(call) : call();
+  const done = run.then(() => {}, () => {}).then(() => { if (_writing === done) _writing = null; });
+  _writing = done;
+  return run;
+}
+const ROW_TRIES = 5, ROW_BACKOFF_MS = 150;   // #623: 150, 300, 450, 600 ms: the other write of the project is a store of a few hundred ms
+async function rowRetry(call, sid) {   // the project store guard answers 409 "another write ... in progress" to the later of two stores: try again, then give up
+  for (let i = 1; ; i++) {
+    try { return await call(); }
+    catch (e) {
+      if (!(e && e.status === 409 && /another write of the project/.test(e.message || "")) || i >= ROW_TRIES || sid !== S.sid) throw e;
+      await new Promise(r => setTimeout(r, ROW_BACKOFF_MS * i));
+    }
+  }
+}
 function pushEvents(track) {   // the server holds the events in the open project (dirty until Save)
   const p = saveTimers[track];
   if (p) clearTimeout(p.timer);
   const sid = p ? p.sid : S.sid, body = p ? p.body : eventsBody(track);
-  return B.setEvents(sid, track, body)
+  const sent = { ...body, events: (body.events || []).map(e => ({ ...e })) };   // #899: the hits of this moment: a write that waits in the queue holds no later drag preview
+  return storeWrite(() => rowRetry(() => B.setEvents(sid, track, sent), sid))
     .then(r => {   // #249 R02: the payload leaves the queue only when the service acknowledged the write
       if (saveTimers[track] === p) delete saveTimers[track];
       if (sid !== S.sid) return;
@@ -92,4 +112,5 @@ function cancelEvents(sid) {   // a discarded project: its pending writes are dr
 function hasPendingWrite(track) { return !!saveTimers[track]; }   // is a write of this track queued?
 function pendingWriteTracks() { return Object.keys(saveTimers); }   // the tracks with a queued or in-flight write
 function dropQueuedWrite(track) { delete saveTimers[track]; }   // a removed track's entry goes with it
+function cancelWrite(track) { if (saveTimers[track]) clearTimeout(saveTimers[track].timer); delete saveTimers[track]; }   // #899: the write of a refused action is not sent
 function editSeq() { return _editSeq; }   // the counter the save answers compare (#249 R03)

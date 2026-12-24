@@ -191,9 +191,13 @@ async function hgPump(name) {   // one re-pick at a time; the newest value wins,
   const w = s.want; s.want = null; s.busy = true;
   try {
     await edIdle(); await settleEvents(name);   // P4-9: the service merges the edited hits it holds
-    const r = await B.repick(S.sid, name, w.params, w.store);
-    if (HG.name === name && s.base) {
-      if (w.store) hgStored(name, r, w.params); else hgPreview(name, r);
+    const others = w.store && HG.name === name && s.base ? HT.srcsOf(name).filter(o => o !== name && S.tracks[o]) : [];
+    if (others.length) await rowRepick(name, others, w.params);
+    else {
+      const r = await B.repick(S.sid, name, w.params, w.store);
+      if (HG.name === name && s.base) {
+        if (w.store) hgStored(name, r, w.params); else hgPreview(name, r);
+      }
     }
   } catch (e) {
     if (e && e.status === 409) {   // no kept activations (or a missing detection, an analysis running): the slider applies on the next re-analyze
@@ -231,7 +235,7 @@ function hgPreview(name, r) {
   if (S.sel && S.sel.track === name) S.sel = null;
   invalidateHits(name); insCounts(); hgDrawSens(); hgDrawLoud();
 }
-function hgStored(name, r, params) {
+function hgStored(name, r, params, more) {   // more: the steps of the other audio files of a DAW track
   const s = HG.sens, base = s.base, p = HG.p, t = S.tracks[name];
   const after = adoptEvents(r.events, base.events);   // stored by the service, edited hits kept
   S.events[name] = after; delete HG.ghosts[name];
@@ -241,8 +245,7 @@ function hgStored(name, r, params) {
   const homeOp = { type: "repick", track: name,
     before: { events: base.events, thresholds: base.thresholds, sensitivity: base.sensitivity },
     after: { events: after.map(e => ({ ...e })), thresholds: (p.thresholds || []).slice(), sensitivity: p.sensitivity } };
-  const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the other sources of the DAW track get the same sensitivity, in the same undo step
-  if (others.length) rowRepick(homeOp, others, { thresholds: (p.thresholds || []).slice(), sensitivity: p.sensitivity });
+  if (more && more.length) pushGroup("Re-pick Hits", [homeOp, ...more]);
   else pushUndo(homeOp);
   s.base = null; s.n = null; s.weak = null;
   if (S.sel && S.sel.track === name) S.sel = null;
@@ -254,39 +257,50 @@ function hgStored(name, r, params) {
   if (t === S.tracks[name] && INS.name === name) { hgRememberParams(p); insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
   hgLoad();
 }
-const ROW_TRIES = 5, ROW_BACKOFF_MS = 150;   // #623: 150, 300, 450, 600 ms: the other write of the project is a store of a few hundred ms
-async function rowRetry(call, sid) {   // the project store guard answers 409 "another write ... in progress" to the later of two stores: try again, then give up
-  for (let i = 1; ; i++) {
-    try { return await call(); }
-    catch (e) {
-      if (!(e && e.status === 409 && /another write of the project/.test(e.message || "")) || i >= ROW_TRIES || sid !== S.sid) throw e;
-      await new Promise(r => setTimeout(r, ROW_BACKOFF_MS * i));
-    }
-  }
-}
-async function rowRepick(homeOp, others, params) {   // #555: the same stored re-pick for the other sources of a DAW track; one undo step for all
-  const steps = [homeOp], sid = S.sid;
+async function rowRepick(name, others, params) {   // #555: the stored re-pick of every audio file of a DAW track, one undo step; #899: all files or none
+  const sid = S.sid, base = HG.sens.base, got = [];
   HG.rowBusy++;
   try {
-  for (const o of others) {
-    try {
-      await edIdle(); await settleEvents(o);
-      const t = S.tracks[o]; if (!t) continue;
-      t.params = t.params || defaultParams(t.role);
-      const bev = (S.events[o] || []).map(e => ({ ...e })), bthr = (t.params.thresholds || []).slice(), bsens = t.params.sensitivity;
-      const r = await rowRetry(() => B.repick(sid, o, { ...params, thresholds: params.thresholds.slice() }, true), sid);   // #623: a store that meets another write of the project tries again
-      if (sid !== S.sid || !S.tracks[o]) continue;
-      const after = adoptEvents(r.events, bev);
-      S.events[o] = after; EDGEN[o] = (EDGEN[o] || 0) + 1;
-      t.params.thresholds = params.thresholds.slice(); t.params.sensitivity = params.sensitivity;
-      steps.push({ type: "repick", track: o, before: { events: bev, thresholds: bthr, sensitivity: bsens },
-        after: { events: after.map(e => ({ ...e })), thresholds: params.thresholds.slice(), sensitivity: params.sensitivity } });
-      markDirty(o); invalidateHits(o); refreshCounts(o);
-    } catch (e) { setMsg(`re-pick of ${HT.on() ? lnFileText(o) : trackLabel(o)}: ${errText(e)}`, "error"); }   // #623: held, so a later line does not hide that this file kept its hits
-  }
-  pushGroup("Re-pick Hits", steps);
+    const snap = await rowSnap(S.order.filter(n => S.tracks[n] && !S.tracks[n].follows));   // every track: a stored re-pick marks tom bleed on other tracks too
+    const home = snap.files.find(f => f.name === name).page;
+    home.events = base.events;   // the page shows the preview: its way back is the drag start
+    home.params = { ...home.params, thresholds: base.thresholds, sensitivity: base.sensitivity };
+    let pick = params;
+    for (const o of [name, ...others]) {
+      // #899: a stored re-pick stores the params it is sent: another file of the row gets its own ones, with the new slider values
+      const sent = o === name ? { ...pick } : { ...snap.files.find(f => f.name === o).stored.params, thresholds: pick.thresholds, sensitivity: pick.sensitivity };
+      try { got.push({ o, r: await rowRetry(() => B.repick(sid, o, { ...sent, thresholds: sent.thresholds.slice() }, true), sid) }); }   // #623: a store that meets another write of the project tries again
+      catch (e) {
+        if (o === name && /re-analyze it once/.test(e.message)) throw e;   // nothing is stored yet: the slider applies on the next re-analyze
+        await rowBack("Re-pick Hits", snap, o, []);
+        HG.sens.base = null; HG.sens.want = null;
+        return;
+      }
+      if (o === name) {   // the other files get the same sensitivity
+        const weak = got[0].r.weak_signal;
+        pick = weak && weak.to != null ? { thresholds: weak.thresholds, sensitivity: weak.to } : { thresholds: (params.thresholds || []).slice(), sensitivity: params.sensitivity };
+      }
+    }
+    if (sid !== S.sid || !S.tracks[name]) return;
+    const rest = got.slice(1).filter(g => S.tracks[g.o]).map(g => rowRepicked(g.o, g.r, pick));
+    if (HG.name === name && HG.sens.base) { hgStored(name, got[0].r, params, rest); return; }
+    S.events[name] = base.events; delete HG.ghosts[name]; HG.sens.base = null;   // the Inspector left the track: every file is stored, so every file shows it
+    const homeStep = rowRepicked(name, got[0].r, pick);
+    Object.assign(homeStep.before, { thresholds: base.thresholds, sensitivity: base.sensitivity });
+    pushGroup("Re-pick Hits", [homeStep, ...rest]);
+    setDirtyState(true); updateStatus();
   } finally { HG.rowBusy--; }
-  updateStatus();
+}
+function rowRepicked(o, r, params) {   // the page shows the stored re-pick of another file of the row; answers its undo step
+  const t = S.tracks[o];
+  t.params = t.params || defaultParams(t.role);
+  const bev = (S.events[o] || []).map(e => ({ ...e })), bthr = (t.params.thresholds || []).slice(), bsens = t.params.sensitivity;
+  const after = adoptEvents(r.events, bev);
+  S.events[o] = after; EDGEN[o] = (EDGEN[o] || 0) + 1;
+  t.params.thresholds = params.thresholds.slice(); t.params.sensitivity = params.sensitivity;
+  invalidateHits(o); refreshCounts(o);   // the service stored the hits
+  return { type: "repick", track: o, before: { events: bev, thresholds: bthr, sensitivity: bsens },
+    after: { events: after.map(e => ({ ...e })), thresholds: params.thresholds.slice(), sensitivity: params.sensitivity } };
 }
 function insSensRefresh(p) {   // the slider, its readout and the note after a stored re-pick (the same as buildParamsPanel sets at build)
   const div = $("#insParams"), sens = div.querySelector(".pSens"); if (!sens) return;
@@ -356,6 +370,17 @@ async function shiftApply(name, nv) {   // true when the service shifted the tra
     return true;
   } catch (e) { setMsg(`shift: ${errText(e)}`); return false; }
 }
+async function rowShift(names, nv) {   // #899: every file of the row to nv samples, one undo step; all files or none (false)
+  if (hgRepickBusy()) { setMsg("a re-pick is being stored: try the shift again"); return false; }
+  const snap = await rowSnap(names), steps = [];
+  for (const n of names) {
+    const from = shiftNow(n);
+    if (!await shiftApply(n, nv)) { await rowBack("Shift Hits", snap, n, steps); return false; }
+    steps.push({ type: "shift", track: n, from, to: nv });
+  }
+  pushGroup("Shift Hits", steps);
+  return true;
+}
 async function shiftApplyOp(op, reverse) {   // applyOp: undo and redo of a shift (runs in the queue)
   const to = reverse ? op.from : op.to;
   const ok = await hgSerial(op.track, () => shiftApply(op.track, to));
@@ -370,7 +395,7 @@ function hgApplyRepickOp(op, reverse) {   // applyOp: undo and redo of a stored 
     if (st.sensitivity === undefined) delete t.params.sensitivity; else t.params.sensitivity = st.sensitivity;
     // fix round: the service's params follow, so a Save writes the slider of the hits it shows; round 2: in order
     const sid = S.sid, params = JSON.parse(JSON.stringify(t.params));
-    hgSerial(op.track, () => B.paramsSet(sid, op.track, params));
+    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(sid, op.track, params), sid)));
   }
   if (S.sel && S.sel.track === op.track) S.sel = null;
   markDirty(op.track); invalidateHits(op.track); refreshCounts(op.track); updateStatus();
@@ -382,21 +407,7 @@ const PARAM_FIELD_DEFAULTS = { refine_lo_ms: -2, refine_hi_ms: 12 };   // the sh
 function paramsFieldCommit(name, key, value) {
   const t = S.tracks[name]; if (!t) return value;
   const srcs = HT.srcsOf(name);   // #587: the refine window is a setting of the DAW track: every audio file of the row takes it, as one undo step ([name] outside a DAW)
-  if (srcs.length > 1) {
-    const steps = [];
-    for (const n of srcs) {
-      const tn = S.tracks[n]; if (!tn) continue;
-      const before = JSON.parse(JSON.stringify(tn.params || {}));
-      if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];
-      tn.params = tn.params || defaultParams(tn.role);
-      tn.params[key] = value;
-      steps.push({ type: "params", label: "Detection setting", sid: S.sid, track: n, before: { params: before }, after: { params: JSON.parse(JSON.stringify(tn.params)) } });
-    }
-    pushGroup("Detection setting", steps);
-    const sid = S.sid;
-    for (const n of srcs) if (S.tracks[n]) hgSerial(n, () => B.paramsSet(sid, n, JSON.parse(JSON.stringify(S.tracks[n].params)))).then(() => setDirtyState(true));
-    return value;
-  }
+  if (srcs.length > 1) { rowParams(srcs.filter(n => S.tracks[n]), key, value); return value; }
   const before = JSON.parse(JSON.stringify(t.params || {}));
   if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];   // the shown default is the undo's before
   t.params = t.params || defaultParams(t.role);
@@ -408,12 +419,29 @@ function paramsFieldCommit(name, key, value) {
     .then(() => setDirtyState(true));
   return value;
 }
+function rowParams(names, key, value) {   // one setting for every audio file of a DAW row: one undo step; #899: all files or none
+  return shSerial(async () => {
+    const sid = S.sid, snap = await rowSnap(names), steps = [];
+    for (const n of names) {
+      const before = rowCopy(S.tracks[n].params || {});
+      if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];
+      const after = { ...rowCopy(S.tracks[n].params || defaultParams(S.tracks[n].role)), [key]: value };
+      try { await (HG.queue && HG.queue[n]); await rowRetry(() => B.paramsSet(sid, n, after), sid); }
+      catch (e) { await rowBack("Detection setting", snap, n, steps); return; }
+      steps.push({ type: "params", label: "Detection setting", sid, track: n, before: { params: before }, after: { params: after } });
+    }
+    for (const s of steps) S.tracks[s.track].params = Object.assign(S.tracks[s.track].params || {}, s.after.params);
+    pushGroup("Detection setting", steps);
+    setDirtyState(true);
+  });
+}
 function hgApplyParamsOp(op, reverse) {   // applyOp: undo and redo of a stored params change (the refine window)
   if (op.sid !== S.sid) { setMsg("that project is not the open one"); return; }
   const st = reverse ? op.before : op.after, t = S.tracks[op.track];
   if (t) {
     t.params = JSON.parse(JSON.stringify(st.params));
-    hgSerial(op.track, () => B.paramsSet(op.sid, op.track, JSON.parse(JSON.stringify(t.params))));
+    const params = JSON.parse(JSON.stringify(t.params));
+    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(op.sid, op.track, params), op.sid)));
   }
   setDirtyState(true);
   if (INS.name === op.track) syncInspector(true);
@@ -552,20 +580,16 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   if (HG.el && HG.name === name) hgShowLoudFields();
   try {
     await edIdle();   // P4-9 stage 2: a hit edit on its way is stored first
-    const sent = S.events[name] || [];
-    const r = await B.velocitySet(S.sid, name, lo, hi, cut, sent.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) })));
-    if (r.follows) { S.events[name] = normEvents(r.events); invalidateHits(name); refreshCounts(name); }
+    const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other files of the DAW track
+    if (others.length) { if (!await rowLoud(name, others, base, lo, hi, cut)) { if (HG.name === name) hgDrawLoud(); return; } }
     else {
-      const op = { type: "loud", track: name, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
-      r.events.forEach((e, i) => {
-        const o = sent[i];
-        if (!o || o.id !== e.id) return;
-        const b = base.v.get(o.id) || [o.v, !!o.cut];
-        op.before.hits[o.id] = b; op.after.hits[o.id] = [e.v, !!e.cut];
-      });
-      hgApplyLoudOp(op, false, true);
-      const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other sources of the DAW track, in the same undo step
-      if (others.length) await rowLoud(op, others, lo, hi, cut); else pushUndo(op);
+      const sent = S.events[name] || [];
+      const r = await B.velocitySet(S.sid, name, lo, hi, cut, loudSent(sent));
+      if (r.follows) { S.events[name] = normEvents(r.events); invalidateHits(name); refreshCounts(name); }
+      else {
+        const op = loudOp(name, base, sent, r, lo, hi, cut);
+        hgApplyLoudOp(op, false, true); pushUndo(op);
+      }
     }
     setMsg(`${trackLabel(name)}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
   } catch (e) {
@@ -583,30 +607,43 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   }
   if (HG.name === name) hgDrawLoud();
 }
-async function rowLoud(homeOp, others, lo, hi, cut) {   // #555: one undo step for the loudness range of all sources of a DAW track
-  const steps = [homeOp];
+const loudSent = hits => hits.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) }));
+function loudOp(name, base, sent, r, lo, hi, cut) {   // the undo step of one file from the service's answer
+  const op = { type: "loud", track: name, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
+  r.events.forEach((e, i) => {
+    const s0 = sent[i];
+    if (!s0 || s0.id !== e.id) return;
+    const b = base.v.get(s0.id) || [s0.v, !!s0.cut];
+    op.before.hits[s0.id] = b; op.after.hits[s0.id] = [e.v, !!e.cut];
+  });
+  return op;
+}
+/* #555: one undo step for the loudness range of all files of a DAW track. #899: all files or none: the page shows the new map after every
+   file took it. homeBase: the home file before the drag. false: a file refused. */
+async function rowLoud(home, others, homeBase, lo, hi, cut) {
+  const names = [home, ...others], got = [];
   HG.rowBusy++;
   try {
-  for (const o of others) {
-    try {
-      const t = S.tracks[o]; if (!t) continue;
-      t.params = t.params || defaultParams(t.role);
-      const base = hgLoudBase(o), sent = S.events[o] || [];
-      t.params.vel_lo_db = lo; t.params.vel_hi_db = hi;
-      if (cut === null) delete t.params.vel_cut_db; else t.params.vel_cut_db = cut;
-      const r = await B.velocitySet(S.sid, o, lo, hi, cut, sent.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) })));
+    const snap = await rowSnap(names);
+    const page = snap.files[0].page;   // the home file already shows the live values of the drag or the field
+    page.params = { ...page.params, vel_lo_db: homeBase.lo, vel_hi_db: homeBase.hi };
+    if (homeBase.cut === null) delete page.params.vel_cut_db; else page.params.vel_cut_db = homeBase.cut;
+    for (const e of page.events) { const b = homeBase.v.get(e.id); if (b) { e.v = b[0]; if (b[1]) e.cut = true; else delete e.cut; } }
+    for (const o of names) {
+      const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [];
+      try { got.push({ o, base, sent, r: await rowRetry(() => B.velocitySet(S.sid, o, lo, hi, cut, loudSent(sent)), S.sid) }); }
+      catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
+    }
+    const steps = [];
+    for (const { o, base, sent, r } of got) {
       if (r.follows) { S.events[o] = normEvents(r.events); invalidateHits(o); refreshCounts(o); continue; }
-      const op = { type: "loud", track: o, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
-      r.events.forEach((e, i) => {
-        const s0 = sent[i];
-        if (!s0 || s0.id !== e.id) return;
-        const b = base.v.get(s0.id) || [s0.v, !!s0.cut];
-        op.before.hits[s0.id] = b; op.after.hits[s0.id] = [e.v, !!e.cut];
-      });
+      const op = loudOp(o, base, sent, r, lo, hi, cut);
       hgApplyLoudOp(op, false, true); steps.push(op);
-    } catch (e) { setMsg(`velocities of ${trackLabel(o)}: ${errText(e)}`); }
-  }
-  pushGroup("Set Loudness Range", steps);
+      try { await pushEvents(o); }   // velocitySet stores the map only; one write at a time (the service refuses a second writer)
+      catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
+    }
+    pushGroup("Set Loudness Range", steps);
+    return true;
   } finally { HG.rowBusy--; }
 }
 function hgApplyLoudOp(op, reverse, initial) {   // applyOp of a "loud" step: the floor, ceiling and cut, the velocities and cut marks
@@ -621,7 +658,7 @@ function hgApplyLoudOp(op, reverse, initial) {   // applyOp of a "loud" step: th
     e.v = h[0];
     if (h[1]) e.cut = true; else delete e.cut;
   }
-  if (!initial && B.velocitySet) { const sid = S.sid; hgSerial(op.track, () => B.velocitySet(sid, op.track, st.lo, st.hi, st.cut, [])); }   // undo, redo: the stored map follows, in order
+  if (!initial && B.velocitySet) { const sid = S.sid; hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.velocitySet(sid, op.track, st.lo, st.hi, st.cut, []), sid))); }   // undo, redo: the stored map follows, in order
   markDirty(op.track); invalidateHits(op.track); refreshCounts(op.track); updateStatus();
   if (HG.name === op.track && HG.el) { hgShowLoudFields(); hgDrawLoud(); }
 }
