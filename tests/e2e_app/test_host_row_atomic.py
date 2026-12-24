@@ -8,6 +8,7 @@ from app_support import inspect_track, invoke, wait_until
 from test_host_learn_row import A, B, host, sid_of  # noqa: F401
 
 SAID = "Nothing changed: audio file 2 of 2 of Drums refused the change."
+PART = "Only a part changed: audio file 1 of 2 of Drums. Use Undo to take it back."
 
 PLANT = """([fn, rules]) => {
   const real = B[fn], calls = {};
@@ -56,6 +57,7 @@ def field(page, cls, value):
 ACTIONS = {
     "repick": ("repick", lambda p: field(p, ".pSens", "60")),
     "loudness": ("velocitySet", lambda p: field(p, ".pVLo", "-20")),
+    "refine": ("paramsSet", lambda p: field(p, ".pRefineLo", "-5")),
 }
 
 
@@ -98,3 +100,19 @@ def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
     edit_by_hand(host)
     refused_changes_nothing(host, sid, "setEvents", ACTIONS["loudness"][1])
     assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
+
+
+@pytest.mark.parametrize("what", ["refine"])
+def test_a_refused_way_back_shows_the_true_state_as_one_undo_step(host, what):
+    sid = sid_of(host)
+    fn, act = ACTIONS[what]
+    before, n0 = stored(host, sid), host.evaluate("() => S.undo.length")
+    plant(host, fn, {B: 1, A: 2})                                   # the first call for the first file runs, the way back is refused
+    if what == "shift":
+        plant(host, "setEvents", {A: 1})
+    act(host)
+    wait_until(lambda: host.evaluate("() => document.getElementById('stMsg').textContent") == PART, msg="the message names the file")
+    idle(host)
+    after = stored(host, sid)
+    assert after[B] == before[B] and after[A] != before[A]
+    assert host.evaluate("() => S.undo.length") == n0 + 1

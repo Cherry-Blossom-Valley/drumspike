@@ -398,21 +398,7 @@ const PARAM_FIELD_DEFAULTS = { refine_lo_ms: -2, refine_hi_ms: 12 };   // the sh
 function paramsFieldCommit(name, key, value) {
   const t = S.tracks[name]; if (!t) return value;
   const srcs = HT.srcsOf(name);   // #587: the refine window is a setting of the DAW track: every audio file of the row takes it, as one undo step ([name] outside a DAW)
-  if (srcs.length > 1) {
-    const steps = [];
-    for (const n of srcs) {
-      const tn = S.tracks[n]; if (!tn) continue;
-      const before = JSON.parse(JSON.stringify(tn.params || {}));
-      if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];
-      tn.params = tn.params || defaultParams(tn.role);
-      tn.params[key] = value;
-      steps.push({ type: "params", label: "Detection setting", sid: S.sid, track: n, before: { params: before }, after: { params: JSON.parse(JSON.stringify(tn.params)) } });
-    }
-    pushGroup("Detection setting", steps);
-    const sid = S.sid;
-    for (const n of srcs) if (S.tracks[n]) hgSerial(n, () => B.paramsSet(sid, n, JSON.parse(JSON.stringify(S.tracks[n].params)))).then(() => setDirtyState(true));
-    return value;
-  }
+  if (srcs.length > 1) { rowParams(srcs.filter(n => S.tracks[n]), key, value); return value; }
   const before = JSON.parse(JSON.stringify(t.params || {}));
   if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];   // the shown default is the undo's before
   t.params = t.params || defaultParams(t.role);
@@ -423,6 +409,22 @@ function paramsFieldCommit(name, key, value) {
   hgSerial(name, () => B.paramsSet(sid, name, JSON.parse(JSON.stringify(t.params))))
     .then(() => setDirtyState(true));
   return value;
+}
+function rowParams(names, key, value) {   // one setting for every audio file of a DAW row: one undo step; #899: all files or none
+  return shSerial(async () => {
+    const sid = S.sid, snap = await rowSnap(names), steps = [];
+    for (const n of names) {
+      const before = rowCopy(S.tracks[n].params || {});
+      if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];
+      const after = { ...rowCopy(S.tracks[n].params || defaultParams(S.tracks[n].role)), [key]: value };
+      try { await (HG.queue && HG.queue[n]); await rowRetry(() => B.paramsSet(sid, n, after), sid); }
+      catch (e) { await rowBack("Detection setting", snap, n, steps); return; }
+      steps.push({ type: "params", label: "Detection setting", sid, track: n, before: { params: before }, after: { params: after } });
+    }
+    for (const s of steps) S.tracks[s.track].params = Object.assign(S.tracks[s.track].params || {}, s.after.params);
+    pushGroup("Detection setting", steps);
+    setDirtyState(true);
+  });
 }
 function hgApplyParamsOp(op, reverse) {   // applyOp: undo and redo of a stored params change (the refine window)
   if (op.sid !== S.sid) { setMsg("that project is not the open one"); return; }
