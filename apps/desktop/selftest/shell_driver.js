@@ -405,17 +405,23 @@
       need(saved.track_height === "medium", `settings.json track_height ${saved.track_height}`);
       if (heightWas !== "medium") { await click(`height_${heightWas}`); await until(() => S.trackHeight === heightWas, "the height as before", 10000); }   // the owner's setting stays
       // P3-20a: Edit > Nudge Value (radio items): the mark, the toolbar list and the setting follow
-      const nudgeWas = S.nudgeValue, nudgeSel = $q("#nudgeSel");
+      // #688: the list left the transport; the page shows the value in the status line and the shortcuts panel ("now X")
+      const nudgeWas = S.nudgeValue, nudgeLabel = k => NUDGE_VALUES[k].label;
+      const nudgeShown = k => S.nudgeValue === k && $q("#stMsg").textContent === `Nudge value: ${nudgeLabel(k)}` && DSKeys.live.nudge_earlier() === `now ${nudgeLabel(k)}`;
+      const nudgeKey = code => document.dispatchEvent(new KeyboardEvent("keydown", { code, key: code === "NumpadAdd" ? "+" : "-", altKey: true, metaKey: true, bubbles: true }));
       for (const k of ["100smp", "1ms", "10ms", "10smp", "1smp"]) {
         await click(`nudge_val_${k}`);
-        await until(() => S.nudgeValue === k && nudgeSel.value === k, `Nudge Value > ${k}`, 10000);
+        await until(() => nudgeShown(k), `Nudge Value > ${k}`, 10000);
         await marks(st(), `the Nudge Value > ${k} mark`); menu.push(`nudge_val_${k}`);
       }
       const nudgeSaved = await until(async () => { const v = await T.invoke("app_settings_get", {}); return v.nudge_value === "1smp" ? v : null; }, "settings.json nudge_value 1smp", 10000);
       need(nudgeSaved.nudge_value === "1smp", `settings.json nudge_value ${nudgeSaved.nudge_value}`);
-      nudgeSel.value = "10ms"; nudgeSel.dispatchEvent(new Event("change"));      // toolbar -> menu: the list next to the main counter
-      await until(() => S.nudgeValue === "10ms", "the nudge list", 10000);
-      await marks(st(), "the Nudge Value marks after the list"); toolbar.push("nudge_list");
+      for (const [code, k] of [["NumpadAdd", "10smp"], ["NumpadAdd", "100smp"], ["NumpadSubtract", "10smp"]]) {   // page -> menu: Option+Cmd+numpad + and -
+        nudgeKey(code);
+        await until(() => nudgeShown(k), `the nudge value key ${code} to ${k}`, 10000);
+        await marks(st(), `the Nudge Value marks after the key to ${k}`);
+      }
+      toolbar.push("nudge_keys");
       await click(`nudge_val_${nudgeWas}`);
       await until(() => S.nudgeValue === nudgeWas, "the nudge value as before", 10000);   // the owner's setting stays
       // P4-8: View > Tempo Ruler, Meter Ruler, Bars|Beats Ruler, Show Bar and Beat Grid: the page, the mark and the app setting follow
@@ -568,7 +574,7 @@
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       // P4-31: after an export ran, the message keeps its result — "export cancelled" only
       // comes from a cancel before the first export; Escape must close the dialog either way.
-      await until(() => EX.open === false && !visible("#exportModal") && (/export cancelled/.test($q("#stMsg").textContent) || new RegExp(`exported ${n} MIDI and ${n} spike files?`).test($q("#stMsg").textContent)), `Escape (stMsg=${JSON.stringify($q("#stMsg").textContent)})`, 10000);
+      await until(() => EX.open === false && !visible("#exportModal") && (/Export cancelled/.test($q("#stMsg").textContent) || new RegExp(`exported ${n} MIDI and ${n} spike files?`).test($q("#stMsg").textContent)), `Escape (stMsg=${JSON.stringify($q("#stMsg").textContent)})`, 10000);
       return { files: have.count };
     });
 
@@ -585,7 +591,8 @@
       await click("shortcuts");
       await until(() => visible("#helpModal") && /Go to Project Start/.test($q("#helpModal").textContent), "the shortcuts panel", 5000);
       const rowsShown = [...document.querySelectorAll("#keymapTable tr[data-cmd]")].map(r => r.dataset.cmd);   // P3-13b: made from the table
-      need(rowsShown.join() === DSKeys.COMMANDS.map(c => c.id).join(), `the help panel lists ${rowsShown.length} of ${DSKeys.COMMANDS.length} commands`);
+      const rowsWant = DSKeys.COMMANDS.filter(c => !c.host_only).map(c => c.id);   // #724: a host-only row is absent in the standalone app
+      need(rowsShown.join() === rowsWant.join(), `the help panel lists ${rowsShown.length} of ${rowsWant.length} standalone commands`);
       report.metrics.help_rows = rowsShown.length;
       $q("#helpDone").click(); done.push("shortcuts");
       // #255: Help > Drum Spike Help: the manual opens with the first chapter and the chapter nav, Done closes it
@@ -745,15 +752,29 @@
       $q("#exCancel").click();
       await until(() => EX.open === false && !visible("#exportModal"), "the Export dialog closed after the spike export", 10000);
       done.push("mute_track", "solo_track", "reset_mix", "export_selected");
-      // Hits > Analyze Selected Track, Analyze All: the real analysis (the re-analyze question: discard the edits)
-      const analyzed = async (id, what) => {
+      // Hits > Analyze Selected Track, Analyze All: the real analysis. Each asks first: with an edited hit the Keep
+      // dialog (discard the edits), without one the plain confirm
+      const analyzed = async (id, what, confirm) => {
         await click(id);
-        await until(() => { if (visible("#reanalyzeModal")) $q("#raDiscard").click(); return analysisRunning; }, `${what} to start`, 30000);
+        await confirm();
+        await until(() => analysisRunning, `${what} to start`, 30000);
         await until(() => !analysisRunning, what, 180000);
         return $q("#progressText").textContent;
       };
-      const one = await analyzed("analyze_track", "Analyze Selected Track");
-      const all = await analyzed("analyze_all", "Analyze All");
+      S.selTrack = name; S.sel = null; S.playhead = 2.5;
+      await click("add_hit");
+      await until(() => SH.pending === 0 && S.events[name].some(e => e.added), "the edited hit before Analyze Selected Track", 15000);
+      const one = await analyzed("analyze_track", "Analyze Selected Track", async () => {
+        await until(() => visible("#reanalyzeModal"), "the Keep dialog of Analyze Selected Track", 15000);
+        const text = $q("#reanalyzeMsg").textContent;
+        need(/^Re-analyzing 1 track: .+ \(1 edited\)\.$/.test(text), `the Keep dialog: ${text}`);
+        $q("#raDiscard").click();
+      });
+      need(S.events[name].every(e => !isKept(e)), "Discard edits kept an edited hit");
+      const all = await analyzed("analyze_all", "Analyze All", async () => {
+        const q = await answer("go", "the Re-analyze confirm of Analyze All");
+        need(q.title === "Re-analyze" && /overwrites their hits \(a backup is kept\)/.test(q.text), `the confirm: ${q.title}: ${q.text}`);
+      });
       done.push("analyze_track", "analyze_all");
       S.selTrack = null;
       report.metrics.menu_new_items = { items: done.length, analyze_track: one, analyze_all: all };
@@ -949,7 +970,7 @@
       // exports of the earlier steps must not be rewritten): the message, no dialog, no files
       const realLast = B.exportLastGet;
       B.exportLastGet = async () => ({ export_last: null });
-      try { await click("export_again"); await msgIs(/nothing exported yet/); }
+      try { await click("export_again"); await msgIs(/Nothing exported yet/); }
       finally { B.exportLastGet = realLast; }
       done.push("export_again");
       // Hits > Next and Previous Doubtful Hit (the queue of a fresh analysis is empty: the message says so)
@@ -967,6 +988,21 @@
       auStop();
       await until(() => AU.on === false, "the audition to stop", 15000);
       done.push("audition");
+      // #354: Hits > Confirm Hit in Training Mode: one more record in the training log (in the temp app home), the hit stays
+      // on its sample; the mode goes off again
+      await click("training_mode");
+      // a refused or lost menu event shows in the status line, an open dialog or the event count of the shell
+      await until(() => trainingOn(), "Training Mode on for Confirm Hit", 10000).catch(e => { throw new Error(`${e.message} [status line: ${$q("#stMsg").textContent}; open dialogs: ${[...document.querySelectorAll(".modal:not(.hidden)")].map(m => m.id).join() || "none"}; menu events: ${JSON.stringify(DSShell.log)}]`); });
+      S.selTrack = name; S.sel = { track: name, index: 0 }; DSShell.sync();
+      await until(async () => (await items()).confirm_hit.enabled === true, "Confirm Hit enabled in Training Mode", 10000);
+      const logged = (await B.trainingStatus(sid)).records, times = JSON.stringify(S.events[name].map(e => e.t));
+      await click("confirm_hit");
+      await until(async () => (await B.trainingStatus(sid)).records === logged + 1, "the confirm record in the training log", 15000);
+      await msgIs(/^hit confirmed: logged as reviewed, right where it is$/);
+      need(SH.pending === 0 && JSON.stringify(S.events[name].map(e => e.t)) === times, "Confirm Hit moved a hit");
+      await click("training_mode");
+      await until(() => !trainingOn(), "Training Mode off again", 10000);
+      done.push("confirm_hit");
       // Hits > Remove Example without a selection: the message asks for one
       S.sel = null; lnSetSel(null); lnSetMark(null);
       await click("learn_forget_this");
@@ -1004,7 +1040,7 @@
       await click("save_as");
       // P3-4d: the app asks whether to copy the audio; this one keeps it referenced (Consolidate copies it next)
       const q = await answer("ref", "the Save As audio question");
-      need(q.labels.join() === "Copy audio into the project,Keep the audio where it is,Cancel", `Save As question: ${q.labels}`);
+      need(q.labels.join() === "Cancel,Copy audio into the project,Keep the audio where it is", `Save As question: ${q.labels}`);
       await until(() => S.name === "Copy Song", "File > Save As", 30000);
       need(window.__lastDialog.kind === "save", "Save As did not use the native save dialog");
       const p = await T.invoke("project_get", { sid: S.sid });
@@ -1135,7 +1171,7 @@
       const sid = S.sid;
       await click("close");
       const first = await answer("cancel", "the close prompt");
-      need(first.labels.join() === "Save and close,Discard changes,Cancel", `close prompt: ${first.labels}`);
+      need(first.labels.join() === "Cancel,Discard changes,Save and close", `close prompt: ${first.labels}`);
       need((await sessions()).some(s => s.sid === sid), "Cancel closed the project");
       await click("close");
       await answer("discard", "the close prompt");
