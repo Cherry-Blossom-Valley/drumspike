@@ -1444,14 +1444,14 @@ def region_alias_run(label: str, extra: dict | None = None) -> tuple[int, list, 
 
 
 def region_alias_parts(rc: int, steps: list, counts: list) -> tuple[dict, str]:
-    """The group size after every change is the wanted one; the state row says the same (a row sends `mods` only from 2 on, the report
-    row gives 1 for none); at the end of the split pair the row of the track is not shared."""
+    """The group size after every change is the wanted one; the state row says the same (the report row gives 1 for a track with a clip and 0 when the
+    state has no row); at the end of the split pair the row of the track is not shared."""
     got = [c.get("alias") for c in counts]
     row_mods = [max((x.get("mods", 1) for x in c.get("rows", [])), default=0) for c in counts]
     parts = {
         "ran": rc == 0 and [s.get("which") for s in steps] == ["same", "partial", "back", "none", "split"],
         "sizes": got == ALIAS_WANT,
-        "rows": row_mods == [max(n, 1) for n in ALIAS_WANT],
+        "rows": row_mods == ALIAS_WANT,
         "split_none": bool(got) and got[-1] == 1 and row_mods[-1] == 1,
     }
     return parts, f"group sizes {got} (want {ALIAS_WANT}), the mods of the state rows {row_mods}; parts that failed {[k for k, v in parts.items() if not v]}"
