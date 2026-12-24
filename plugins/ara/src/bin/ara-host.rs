@@ -97,6 +97,12 @@
 //! `--clone-at` (default 20 s), and prints the notes of both modifications and of both regions (`host_clone_notes`: `which` is
 //! `original`, `clone`, `region0`, `region1`; positions in seconds) once the plugin has answered.
 //!
+//! `split --file <wav>` (#876): the source is analysed; the host prints the notes of its one full-length playback region (`host_split_notes`,
+//! `which` `whole`), then makes two splits one after the other: the region is destroyed and two regions that meet at the split point
+//! take its place (`<split>-a`, `<split>-b`, the same modification, the song position of a part is its start in the source). The split
+//! `between` lies in the middle of the 2nd and the 3rd hit, the split `hit` exactly on the sample of the 4th hit. After each split the
+//! parts are destroyed and the whole region is made again (`whole-after-<split>`). `at` is the split point in seconds, `at_sample` in samples.
+//!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
 //!
@@ -2340,6 +2346,7 @@ fn main() {
         "note-ports" => run_note_ports(bundle),
         "grow" => run_grow(bundle, &files, &rest),
         "clone-mod" => run_clone_mod(bundle, &files, &rest),
+        "split" => run_split(bundle, &files),
         "close-busy" => run_close_busy(bundle, &files, &rest),
         "restore2" => run_restore2(bundle, &files, &rest),
         "restore-busy" => run_restore_busy(bundle, &files, &rest),
@@ -2981,6 +2988,105 @@ impl HostDoc {
 /// `grow`: the sources of one document arrive in batches (`--batch`, default all at once);
 /// every batch is analysed and waited for before the next one. `--destroy I` destroys the
 /// I-th source at the end.
+/// #876: the notes of a playback region as `host_split_notes` (positions in seconds, song time).
+unsafe fn print_split_notes(inst: Inst, which: &str, at: f64, at_sample: i64, region: ARAPlaybackRegionRef) {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    let reader = (dc.createPlaybackRegionContentReader
+        .expect("createPlaybackRegionContentReader"))(dc_ref, region, kARAContentTypeNotes as ARAContentType, std::ptr::null());
+    let positions = read_notes(dc, dc_ref, reader);
+    println!(
+        "{{\"event\":\"host_split_notes\",\"which\":{which:?},\"at\":{at:?},\"at_sample\":{at_sample},\"count\":{},\"positions\":{:?}}}",
+        positions.len(),
+        positions
+    );
+}
+
+/// #876: `split`, see the header.
+fn run_split(bundle: &str, files: &[String]) -> i32 {
+    if files.len() != 1 {
+        eprintln!("split: exactly one --file");
+        return 64;
+    }
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut doc = HostDoc::new(&loaded)?;
+            doc.add_and_analyse(files, "source")?;
+            pump_for(doc.inst, 300);
+            let (rate, _channels) = load_wav(&files[0])?;
+            let rate = f64::from(rate);
+            let (a, d, _) = full_regions(&*doc.state, 0)[0];
+            let (_, original) = *doc.pairs.first().ok_or("split: no source")?;
+            let dc = iface_of(doc.inst);
+            let dc_ref = dc_ref_of(doc.inst);
+            let whole = (*doc.state).regions.first().copied().filter(|r| !r.is_null()).ok_or("split: no region")?;
+            // the hits of the whole region
+            let dc_r = (dc.createPlaybackRegionContentReader
+                .expect("createPlaybackRegionContentReader"))(dc_ref, whole, kARAContentTypeNotes as ARAContentType, std::ptr::null());
+            let hits = read_notes(dc, dc_ref, dc_r);
+            if hits.len() < 4 {
+                return Err(format!("split: only {} hit(s), want at least 4", hits.len()));
+            }
+            print_split_notes(doc.inst, "whole", 0.0, 0, whole);
+            let sample_of = |t: f64| (t * rate).round() as i64;
+            let splits = [
+                ("between", (sample_of(hits[1]) + sample_of(hits[2])) / 2),
+                ("hit", sample_of(hits[3])),
+            ];
+            let mut current = 0usize;
+            for (name, at_sample) in splits {
+                let at = at_sample as f64 / rate;
+                // the whole region goes, two parts that meet at the split point take its place
+                let old = (*doc.state).regions[current];
+                if let Some(f) = dc.beginEditing {
+                    f(dc_ref);
+                }
+                (dc.destroyPlaybackRegion.expect("destroyPlaybackRegion"))(dc_ref, old);
+                let first = (*doc.state).regions.len();
+                add_regions(doc.inst, doc.state, 0, original, &[(a, at - a, a), (at, a + d - at, at)]);
+                if let Some(f) = dc.endEditing {
+                    f(dc_ref);
+                }
+                pump_for(doc.inst, 1500);
+                for (k, part) in ["a", "b"].iter().enumerate() {
+                    if let Some(r) = (*doc.state).regions.get(first + k).copied().filter(|r| !r.is_null()) {
+                        print_split_notes(doc.inst, &format!("{name}-{part}"), at, at_sample, r);
+                    }
+                }
+                // the parts go, the whole region comes back
+                if let Some(f) = dc.beginEditing {
+                    f(dc_ref);
+                }
+                for k in 0..2 {
+                    let r = (*doc.state).regions[first + k];
+                    if !r.is_null() {
+                        (dc.destroyPlaybackRegion.expect("destroyPlaybackRegion"))(dc_ref, r);
+                    }
+                }
+                current = (*doc.state).regions.len();
+                add_regions(doc.inst, doc.state, 0, original, &[(a, d, 0.0)]);
+                if let Some(f) = dc.endEditing {
+                    f(dc_ref);
+                }
+                pump_for(doc.inst, 1500);
+                if let Some(r) = (*doc.state).regions.get(current).copied().filter(|r| !r.is_null()) {
+                    print_split_notes(doc.inst, &format!("whole-after-{name}"), at, at_sample, r);
+                }
+            }
+            (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref);
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 /// #872: `clone-mod`, see the header. The notes of one reader of a modification or a playback region as `host_clone_notes`.
 unsafe fn print_clone_notes(
     inst: Inst,
