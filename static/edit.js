@@ -322,7 +322,7 @@ async function edTakeBack(label, steps, redo, msg) {
   }
   for (const s of stuck) await edReload(S.sid, s.track);
   pushUndo(stuck.length === 1 ? stuck[0] : { type: "group", label, steps: stuck });
-  setMsg(`Only a part changed: ${stuck.map(s => trackLabel(s.track)).join(", ")} could not go back. Press Undo to take it back.`, "error");
+  setMsg(`Only a part changed: ${stuck.map(s => trackLabel(s.track)).join(", ")}. Use Undo to take it back.`, "error");
 }
 const edIndex = (evs, id) => evs.findIndex(e => e.id === id);
 function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or back (runs in the queue)
