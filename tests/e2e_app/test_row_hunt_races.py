@@ -11,7 +11,6 @@ from test_row_hunt_faults import SLOW, done
 from test_subtracks import analyse
 
 FOUND = "found by the row hunt: "
-WHY = "a Sensitivity release while the last one is still stored reaches the first file only, and the page keeps the old hits"
 
 # the n-th call of B[fn] that `when` selects waits until window.__go() is called
 GATE = """([fn, track, store]) => {
@@ -94,8 +93,7 @@ def second_release(page, names, wait_first):
     return n0
 
 
-@pytest.mark.parametrize("wait_first", [True, pytest.param(False, marks=pytest.mark.xfail(strict=True, reason=FOUND + WHY))],
-                         ids=["one-after-the-other", "overlap"])
+@pytest.mark.parametrize("wait_first", [True, False], ids=["one-after-the-other", "overlap"])
 def test_a_second_sensitivity_release_reaches_every_file_of_the_row(row, wait_first):
     page, names = row
     n0 = second_release(page, names, wait_first)
@@ -105,8 +103,7 @@ def test_a_second_sensitivity_release_reaches_every_file_of_the_row(row, wait_fi
     assert page.evaluate("() => S.undo.length") == n0 + 2
 
 
-@pytest.mark.parametrize("wait_first", [True, pytest.param(False, marks=pytest.mark.xfail(strict=True, reason=FOUND + WHY))],
-                         ids=["one-after-the-other", "overlap"])
+@pytest.mark.parametrize("wait_first", [True, False], ids=["one-after-the-other", "overlap"])
 def test_standalone_a_second_sensitivity_release_shows_the_stored_hits(app, make_project, tmp_path, wait_first):
     names = [NAMES[0]]
     open_project(app, build(make_project, tmp_path, names))
@@ -117,6 +114,36 @@ def test_standalone_a_second_sensitivity_release_shows_the_stored_hits(app, make
     assert now[names[0]]["params"].get("sensitivity") == 90
     assert page_differs(app, names, now) == []
     assert app.evaluate("() => S.undo.length") == n0 + 2
+
+
+def undo_one(page):
+    page.evaluate("() => { undo(); }")
+    settle(page)
+
+
+def test_two_overlapping_sensitivity_releases_undo_one_step_each(row):
+    page, names = row
+    start = snapshot(page, names)
+    second_release(page, names, False)
+    for want in (60, start[names[0]]["params"].get("sensitivity")):
+        undo_one(page)
+        now = snapshot(page, names)
+        assert now[names[0]]["params"].get("sensitivity") == want
+        assert page_differs(page, names, now) == []
+    assert [n for n, w in diff(start, snapshot(page, names)).items() if {x for x in w if x.startswith("hits")}] == []
+
+
+def test_a_second_release_is_kept_when_the_inspector_is_built_again(row):
+    page, names = row
+    gate(page, "repick", names[0], store=True)
+    field(page, names, ".pSens", "60")
+    held(page)
+    field(page, names, ".pSens", "90")
+    page.evaluate("() => syncInspector(true)")
+    release(page)
+    now = snapshot(page, names)
+    assert {n: now[n]["params"].get("sensitivity") for n in names} == {n: 90 for n in names}
+    assert page_differs(page, names, now) == []
 
 
 def test_two_loudness_fields_in_a_row_undo_one_step_at_a_time(row):
@@ -174,8 +201,9 @@ def test_analyze_all_while_a_row_change_runs_keeps_the_change_on_every_file(row,
     field(page, names, cls, value)
     held(page)
     page.evaluate("() => { runAnalysis(S.order, true); }")
+    release(page)   # #903: the analysis waits for the writes of the row change (flushEvents)
     page.wait_for_function("() => !analysisRunning", timeout=90000)
-    release(page)
+    settle(page)
     now = snapshot(page, names)
     assert {n: now[n]["params"].get(k) for n in names} == {n: int(value) for n in names}
     assert page_differs(page, names, now) == []
