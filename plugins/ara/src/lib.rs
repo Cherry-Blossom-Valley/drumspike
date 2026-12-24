@@ -7067,6 +7067,16 @@ fn region_notes_of(src: &SourceState, id: u64, range: Option<(f64, f64)>) -> Vec
     region_notes(&hits, rate, &rec, play_len, range, source_time)
 }
 
+/// #878 (the check's fault runs, `DS_ARA_CONTENT_FAULT`): `resize-edge` leaves out the hit exactly on the start of a trimmed clip;
+/// `stretch-edge` takes the end of the clip in song time, so the end of a stretched clip is not the end of its audio.
+fn clip_edge_fault(rec: &service::RegionRec, k: f64) -> (bool, f64) {
+    match crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() {
+        Ok("resize-edge") => (true, rec.dur_mod),
+        Ok("stretch-edge") => (false, rec.dur_mod * k),
+        _ => (false, rec.dur_mod),
+    }
+}
+
 /// #852: the clip of a region of a source and the length that the host plays it (the clip's own length when it gave none).
 fn region_rec_of(src: &SourceState, id: u64) -> Option<(service::RegionRec, f64)> {
     let rec = src
@@ -7100,10 +7110,11 @@ fn region_notes(
         return Vec::new();
     }
     let k = if play_len > 0.0 { play_len / rec.dur_mod } else { 1.0 };
+    let (start_open, dur) = clip_edge_fault(rec, k);
     hits.iter()
         .filter_map(|[sample, volume]| {
             let t = sample / rate;
-            if t < rec.start_mod || t >= rec.start_mod + rec.dur_mod {
+            if t < rec.start_mod || (start_open && t <= rec.start_mod) || t >= rec.start_mod + dur {
                 return None;
             }
             let mut note = note_of(*sample, *volume, rate);

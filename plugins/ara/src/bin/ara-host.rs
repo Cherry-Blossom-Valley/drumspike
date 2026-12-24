@@ -97,6 +97,17 @@
 //! `--clone-at` (default 20 s), and prints the notes of both modifications and of both regions (`host_clone_notes`: `which` is
 //! `original`, `clone`, `region0`, `region1`; positions in seconds) once the plugin has answered.
 //!
+//! `resize --file <wav>` (#878): the source is analysed; the host reads the notes of its one full-length playback region (`host_resize_notes`,
+//! `which` `whole`), then trims the SAME region in place (`updatePlaybackRegionProperties`, no destroy, no create) and reads it again after each
+//! trim: `start-hit` (the start edge exactly on the sample of the 2nd hit), `end-hit` (and the end edge exactly on the sample of the
+//! next to last hit), `between` (both edges between two hits), `whole-again` (the full range again). What stays of the clip plays at the song
+//! time it had (the song position follows the start). `from`/`to` are the edges in seconds of the source, `from_sample`/`to_sample` in samples.
+//!
+//! `stretch --file <wav>` (#878): the source is analysed; the host updates the one region in place to a clip that plays `--ratio`-times
+//! as long as it is in the source (default the ratios 2 and 0.5 one after the other): `full-<k>` (the whole file, moved to 3 s in the song) and
+//! `edge-<k>` (the clip from the 2nd hit to the next to last hit, both edges exactly on a hit sample), then `whole-again`. Rows `host_stretch_notes`
+//! with the clip (`a`, `d`, `p`, `play` in seconds) and the notes (song time).
+//!
 //! `split --file <wav>` (#876): the source is analysed; the host prints the notes of its one full-length playback region (`host_split_notes`,
 //! `which` `whole`), then makes two splits one after the other: the region is destroyed and two regions that meet at the split point
 //! take its place (`<split>-a`, `<split>-b`, the same modification, the song position of a part is its start in the source). The split
@@ -2347,6 +2358,8 @@ fn main() {
         "grow" => run_grow(bundle, &files, &rest),
         "clone-mod" => run_clone_mod(bundle, &files, &rest),
         "split" => run_split(bundle, &files),
+        "resize" => run_resize(bundle, &files),
+        "stretch" => run_stretch(bundle, &files, &rest),
         "close-busy" => run_close_busy(bundle, &files, &rest),
         "restore2" => run_restore2(bundle, &files, &rest),
         "restore-busy" => run_restore_busy(bundle, &files, &rest),
@@ -3100,6 +3113,235 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
                 }
             }
             (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref);
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// #878: the notes of a playback region as `host_resize_notes` or `host_stretch_notes` (positions in seconds, song time).
+unsafe fn print_clip_notes(
+    inst: Inst,
+    event: &str,
+    which: &str,
+    clip: (f64, f64, f64, f64),
+    samples: (i64, i64),
+    region: ARAPlaybackRegionRef,
+) {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    let reader = (dc
+        .createPlaybackRegionContentReader
+        .expect("createPlaybackRegionContentReader"))(
+        dc_ref,
+        region,
+        kARAContentTypeNotes as ARAContentType,
+        std::ptr::null(),
+    );
+    let positions = read_notes(dc, dc_ref, reader);
+    println!(
+        "{{\"event\":{event:?},\"which\":{which:?},\"a\":{:?},\"d\":{:?},\"p\":{:?},\"play\":{:?},\"from_sample\":{},\"to_sample\":{},\"count\":{},\"positions\":{:?}}}",
+        clip.0,
+        clip.1,
+        clip.2,
+        clip.3,
+        samples.0,
+        samples.1,
+        positions.len(),
+        positions
+    );
+}
+
+/// #878: region 0 gets the clip `(a, d, p)` and the song length `play` in place (`updatePlaybackRegionProperties`, one edit cycle),
+/// then the host pumps so that the plugin can settle.
+unsafe fn update_clip(
+    inst: Inst,
+    state: *mut HostState,
+    a: f64,
+    d: f64,
+    p: f64,
+    play: f64,
+) -> Result<ARAPlaybackRegionRef, String> {
+    let st = &mut *state;
+    let region = st
+        .regions
+        .first()
+        .copied()
+        .filter(|r| !r.is_null())
+        .ok_or("no region")?;
+    if let Some(meta) = st.region_meta.get_mut(0) {
+        meta.times = (a, d, p);
+    }
+    {
+        let mut lens = PLAY_LENS.lock().unwrap();
+        lens.retain(|(i, _)| *i != 0);
+        lens.push((0, play));
+    }
+    let props = playback_props_for(&*state, 0, a, d, p);
+    let dc = iface_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref_of(inst));
+    }
+    (dc.updatePlaybackRegionProperties
+        .expect("updatePlaybackRegionProperties"))(dc_ref_of(inst), region, &props);
+    if let Some(f) = dc.endEditing {
+        f(dc_ref_of(inst));
+    }
+    pump_for(inst, 1500);
+    Ok(region)
+}
+
+/// #878: the source analysed, the hits of the whole region and its clip `(a, d)`: the common start of `resize` and `stretch`.
+unsafe fn clip_start(
+    bundle: &str,
+    files: &[String],
+    mode: &str,
+    event: &str,
+) -> Result<(HostDoc, f64, f64, f64, Vec<f64>), String> {
+    if files.len() != 1 {
+        return Err(format!("{mode}: exactly one --file"));
+    }
+    let loaded = load(bundle)?;
+    let mut doc = HostDoc::new(&loaded)?;
+    doc.add_and_analyse(files, "source")?;
+    pump_for(doc.inst, 300);
+    let (rate, _channels) = load_wav(&files[0])?;
+    let (a, d, _) = full_regions(&*doc.state, 0)[0];
+    let whole = (*doc.state)
+        .regions
+        .first()
+        .copied()
+        .filter(|r| !r.is_null())
+        .ok_or_else(|| format!("{mode}: no region"))?;
+    let dc = iface_of(doc.inst);
+    let dc_ref = dc_ref_of(doc.inst);
+    let reader = (dc
+        .createPlaybackRegionContentReader
+        .expect("createPlaybackRegionContentReader"))(
+        dc_ref,
+        whole,
+        kARAContentTypeNotes as ARAContentType,
+        std::ptr::null(),
+    );
+    let hits = read_notes(dc, dc_ref, reader);
+    if hits.len() < 5 {
+        return Err(format!("{mode}: only {} hit(s), want at least 5", hits.len()));
+    }
+    print_clip_notes(
+        doc.inst,
+        event,
+        "whole",
+        (a, d, a, d),
+        (0, (d * f64::from(rate)).round() as i64),
+        whole,
+    );
+    Ok((doc, f64::from(rate), a, d, hits))
+}
+
+/// #878: `resize`, see the header.
+fn run_resize(bundle: &str, files: &[String]) -> i32 {
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let (doc, rate, a, d, hits) = clip_start(bundle, files, "resize", "host_resize_notes")?;
+            let n = hits.len();
+            let sample_of = |t: f64| (t * rate).round() as i64;
+            let at = |s: i64| s as f64 / rate;
+            let end = a + d;
+            let end_sample = sample_of(end);
+            let between = |i: usize| (sample_of(hits[i]) + sample_of(hits[i + 1])) / 2;
+            // the song position follows the start, what stays plays where it played (the whole region sits at `a` in the song)
+            let steps: [(&str, i64, i64); 3] = [
+                ("start-hit", sample_of(hits[1]), end_sample),
+                ("end-hit", sample_of(hits[1]), sample_of(hits[n - 2])),
+                ("between", between(1), between(n - 3)),
+            ];
+            for (name, from, to) in steps {
+                let (f, t) = (at(from), at(to));
+                let region = update_clip(doc.inst, doc.state, f, t - f, f, t - f)?;
+                print_clip_notes(
+                    doc.inst,
+                    "host_resize_notes",
+                    name,
+                    (f, t - f, f, t - f),
+                    (from, to),
+                    region,
+                );
+            }
+            let region = update_clip(doc.inst, doc.state, a, d, a, d)?;
+            print_clip_notes(
+                doc.inst,
+                "host_resize_notes",
+                "whole-again",
+                (a, d, a, d),
+                (sample_of(a), end_sample),
+                region,
+            );
+            let dc = iface_of(doc.inst);
+            (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref_of(doc.inst));
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// #878: `stretch`, see the header.
+fn run_stretch(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    let ratios: Vec<f64> = match args_value(rest, "--ratio") {
+        Some(v) => v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+        None => vec![2.0, 0.5],
+    };
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let (doc, rate, a, d, hits) = clip_start(bundle, files, "stretch", "host_stretch_notes")?;
+            let n = hits.len();
+            let sample_of = |t: f64| (t * rate).round() as i64;
+            let at = |s: i64| s as f64 / rate;
+            let song = 3.0;
+            for k in ratios {
+                let region = update_clip(doc.inst, doc.state, a, d, song, d * k)?;
+                print_clip_notes(
+                    doc.inst,
+                    "host_stretch_notes",
+                    &format!("full-{k}"),
+                    (a, d, song, d * k),
+                    (0, sample_of(a + d)),
+                    region,
+                );
+                let (from, to) = (sample_of(hits[1]), sample_of(hits[n - 2]));
+                let (f, t) = (at(from), at(to));
+                let region = update_clip(doc.inst, doc.state, f, t - f, song, (t - f) * k)?;
+                print_clip_notes(
+                    doc.inst,
+                    "host_stretch_notes",
+                    &format!("edge-{k}"),
+                    (f, t - f, song, (t - f) * k),
+                    (from, to),
+                    region,
+                );
+            }
+            let region = update_clip(doc.inst, doc.state, a, d, a, d)?;
+            print_clip_notes(
+                doc.inst,
+                "host_stretch_notes",
+                "whole-again",
+                (a, d, a, d),
+                (0, sample_of(a + d)),
+                region,
+            );
+            let dc = iface_of(doc.inst);
+            (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref_of(doc.inst));
             Ok(())
         }
     })();

@@ -1378,6 +1378,121 @@ def stage_region_split_fault() -> bool:
     )
 
 
+# #878: a playback region trimmed in place (updatePlaybackRegionProperties, no destroy, no create): the notes are the hits inside the new
+# half-open range at the song times they had.
+def region_resize_run(label: str, extra: dict | None = None) -> tuple[int, list]:
+    """One `resize` run: the whole region, then the trims `start-hit`, `end-hit`, `between` and the full range again."""
+    rc, _text, lines = host_run(label, CLAP, ["resize", "--file", str(FIXTURES / FILES[0]), "--wait", HOST_WAIT], f"cache-{label}", extra=extra)
+    return rc, [r for r in lines if r.get("event") == "host_resize_notes"]
+
+
+def region_resize_parts(rc: int, rows: list) -> tuple[dict, str]:
+    """Per trim: the notes are the hits of the whole region with `from <= t < to` (the start edge in, the end edge out), at unchanged song
+    times; after the trim back to the full range the first set again. The rows say that one edge lies on a hit sample."""
+    by = {r["which"]: r for r in rows}
+    whole = by.get("whole", {}).get("positions", [])
+    parts = {"ran": rc == 0 and bool(whole) and len(by) == 5}
+    notes = []
+    for name in ("start-hit", "end-hit", "between"):
+        r = by.get(name, {})
+        rate = by.get("whole", {}).get("to_sample", 0) / by.get("whole", {}).get("d", 1.0) if by.get("whole") else 0.0
+        lo, hi = (r.get("from_sample", 0) / rate, r.get("to_sample", 0) / rate) if rate else (0.0, 0.0)
+        eps = SPLIT_EPS
+        want = [x for x in whole if lo - eps <= x < hi - eps]
+        got = r.get("positions", [])
+        same = bool(want) and len(got) == len(want) and all(abs(x - y) < eps for x, y in zip(got, want))
+        edge_on_hit = [a for a in (lo, hi) if any(abs(x - a) < eps for x in whole)]
+        parts[f"{name}_set"] = same
+        parts[f"{name}_edge"] = len(edge_on_hit) == (0 if name == "between" else (1 if name == "start-hit" else 2)) and 0 < len(want) < len(whole)
+        notes.append(f"trim {name} [{r.get('from_sample')}, {r.get('to_sample')}): {len(got)} note(s) for {len(want)} wanted of {len(whole)}, same set {same}, edges on a hit {len(edge_on_hit)}")
+    again = by.get("whole-again", {}).get("positions", [])
+    parts["whole_again"] = again == whole
+    return parts, f"{'; '.join(notes)}; the full range again gives the first set {parts['whole_again']}; parts that failed {[k for k, v in parts.items() if not v]}"
+
+
+def stage_region_resize() -> bool:
+    """#878: a playback region trimmed in place at its start and its end (one edge exactly on a hit sample): the hits inside the half-open range, at the same song times."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-resize", False, "no host or no CLAP: run check.sh build first")
+    rc, rows = region_resize_run("region-resize")
+    parts, evidence = region_resize_parts(rc, rows)
+    return pass_fail("region-resize", all(parts.values()), evidence)
+
+
+def stage_region_resize_fault() -> bool:
+    """#878, the fault run: `DS_ARA_CONTENT_FAULT=resize-edge` leaves out the hit on the start edge of a trimmed clip; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-resize-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, rows = region_resize_run("region-resize-fault", {"DS_ARA_CONTENT_FAULT": "resize-edge"})
+    parts, evidence = region_resize_parts(rc, rows)
+    return pass_fail(
+        "region-resize-fault",
+        parts["ran"] and parts["between_set"] and parts["start-hit_set"] is False,
+        f"the fault switch left out the hit on the start edge and the check refused it: {evidence}",
+    )
+
+
+# #878: a region whose playback length differs from its modification length, set in place (2:1 and 1:2). `content-region` already proves
+# a clip made twice as long (x2, created so), its full read and two ranged reads; the stage adds the compression (x0.5), the stretch set by an
+# update of a region that exists, and the half-open edge rule of a stretched clip with both edges exactly on a hit sample.
+STRETCH_RATIOS = (2.0, 0.5)
+STRETCH_SONG = 3.0  # song start of the stretched clips, seconds
+
+
+def region_stretch_run(label: str, extra: dict | None = None) -> tuple[int, list]:
+    """One `stretch` run: per ratio the whole file and the clip between two hits stretched in place, then the full range again."""
+    rc, _text, lines = host_run(label, CLAP, ["stretch", "--file", str(FIXTURES / FILES[0]), "--wait", HOST_WAIT], f"cache-{label}", extra=extra)
+    return rc, [r for r in lines if r.get("event") == "host_stretch_notes"]
+
+
+def region_stretch_parts(rc: int, rows: list) -> tuple[dict, str]:
+    """Per ratio k and clip: every note at `p + (t - a) * k` within 1 sample for the hits of the source with `a <= t < a + d` (the end hit is out
+    when the end edge lies on it, the start hit in); the full range again gives the first set."""
+    by = {r["which"]: r for r in rows}
+    whole_row = by.get("whole", {})
+    whole = whole_row.get("positions", [])
+    rate = whole_row.get("to_sample", 0) / whole_row["d"] if whole_row.get("d") else 0.0
+    tol = 1.0 / rate if rate else 0.0
+    parts = {"ran": rc == 0 and bool(whole) and len(by) == 2 * len(STRETCH_RATIOS) + 2}
+    notes = []
+    for k in STRETCH_RATIOS:
+        for kind in ("full", "edge"):
+            r = by.get(f"{kind}-{k:g}", {})
+            a, d, p, play = (r.get(x, 0.0) for x in ("a", "d", "p", "play"))
+            eps = 0.5 / rate if rate else 0.0
+            want = [p + (t - a) * (play / d) for t in whole if d > 0 and a - eps <= t < a + d - eps]
+            got = r.get("positions", [])
+            ok = bool(want) and len(got) == len(want) and all(abs(x - y) <= tol for x, y in zip(got, want))
+            if kind == "edge":
+                ok = ok and 0 < len(want) < len(whole)
+            parts[f"{kind}_{k:g}"] = ok
+            notes.append(f"x{k:g} {kind}: {len(got)} note(s) for {len(want)} wanted of {len(whole)}, scaled song time within 1 sample {ok}")
+    parts["whole_again"] = by.get("whole-again", {}).get("positions", []) == whole
+    return parts, f"{'; '.join(notes)}; the full range again gives the first set {parts['whole_again']}; parts that failed {[k for k, v in parts.items() if not v]}"
+
+
+def stage_region_stretch() -> bool:
+    """#878: a clip stretched 2:1 and compressed 1:2 in place: every hit at its scaled song time within 1 sample, the half-open edge rule holds."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-stretch", False, "no host or no CLAP: run check.sh build first")
+    rc, rows = region_stretch_run("region-stretch")
+    parts, evidence = region_stretch_parts(rc, rows)
+    return pass_fail("region-stretch", all(parts.values()), evidence)
+
+
+def stage_region_stretch_fault() -> bool:
+    """#878, the fault run: `DS_ARA_CONTENT_FAULT=stretch-edge` takes the end of the clip in song time; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-stretch-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, rows = region_stretch_run("region-stretch-fault", {"DS_ARA_CONTENT_FAULT": "stretch-edge"})
+    parts, evidence = region_stretch_parts(rc, rows)
+    return pass_fail(
+        "region-stretch-fault",
+        parts["ran"] and parts["full_2"] and parts["edge_2"] and parts["edge_0.5"] is False and parts["full_0.5"] is False,
+        f"the fault switch took the end of the clip in song time (a compressed clip lost its last hits) and the check refused it: {evidence}",
+    )
+
+
 def stage_content_tempo_fault() -> bool:
     """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
     if not HOST.exists() or not CLAP.exists():
@@ -13633,6 +13748,10 @@ STAGES = {
     "modification-clone-fault": stage_modification_clone_fault,
     "region-split": stage_region_split,
     "region-split-fault": stage_region_split_fault,
+    "region-resize": stage_region_resize,
+    "region-resize-fault": stage_region_resize_fault,
+    "region-stretch": stage_region_stretch,
+    "region-stretch-fault": stage_region_stretch_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13952,7 +14071,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "region-resize", "region-resize-fault", "region-stretch", "region-stretch-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
