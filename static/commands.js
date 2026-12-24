@@ -203,8 +203,17 @@ async function setDelete() {   // #698: the hits of the set, one undo step (a de
   }));
   const ok = await edMany(`Delete ${countOf(total, "Hit")}`, jobs, name => `Nothing was deleted: ${name} refused the edit.`);
   hsetClear();
-  if (ok !== null) setMsg(ok ? `deleted ${countOf(total, "hit")} of the selection` : "No hits deleted");
+  if (ok === null) setReselect(items, prim);
+  else setMsg(ok ? `deleted ${countOf(total, "hit")} of the selection` : "No hits deleted");
   return ok > 0;
+}
+/* #895: after a refused delete: the set and its first hit as before (the hits that are still there), unless the user selected another thing
+   meanwhile. */
+function setReselect(items, prim) {
+  const now = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
+  if (LN.sel || (now && prim && now.id !== prim.id)) return;
+  const here = ({ src, ids }) => [src, new Set((S.events[src] || []).filter(e => ids.has(e.id)).map(e => e.id))];
+  hsetApply(new Map(items.map(here).filter(([, ids]) => ids.size)), prim);
 }
 /* #892: a job of edMany for one source of the set. run(none) calls edNow; its plan returns none() when the source has nothing to change, so
    edMany can tell that from a refusal. */

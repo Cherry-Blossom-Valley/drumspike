@@ -167,7 +167,12 @@ function vlBind(row, name) {
     if (more.length) {   // #698: the box selection spans several tracks: one gesture, one group step
       const parts = [{ name, gen: d.gen, list }, ...more];
       if (parts.some(o => o.gen !== (EDGEN[o.name] || 0))) { for (const o of parts) { invalidateHits(o.name); edReload(S.sid, o.name); } setMsg("the hits changed during the drag: the velocities were dropped"); return; }
-      edMany(`Set Velocity (${countOf(parts.reduce((n, o) => n + o.list.length, 0), "hit")})`, parts.map(o => () => edNow(o.name, plan(o.name, o.list)))).then(ok => { for (const o of parts) { if (!ok) edReload(S.sid, o.name); invalidateHits(o.name); } updateStatus(); });
+      const label = `Set Velocity (${countOf(parts.reduce((n, o) => n + o.list.length, 0), "hit")})`;
+      const jobs = parts.map(o => setJob(o.name, () => edNow(o.name, plan(o.name, o.list))));
+      edMany(label, jobs, name => `No velocity changed: ${name} refused the edit.`).then(ok => {   // #895: all tracks or none (ok null)
+        for (const o of parts) { if (!ok) edReload(S.sid, o.name); invalidateHits(o.name); }
+        updateStatus();
+      });
       return;
     }
     edCall(name, plan(name, list)).then(ok => { if (!ok) return edReload(S.sid, name); invalidateHits(name); updateStatus(); });
