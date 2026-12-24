@@ -740,14 +740,35 @@ function lnAddCount(name, add) {   // P4-38b: how many below-Sens candidates the
   }
   return n;
 }
-function lnSetLearn(name, change, msg) {   // P4-6c: one change of the learn object (filter on/off, threshold, Auto): one undo step
-  const target = lnTarget(name), cur = S.tracks[target] && S.tracks[target].learn; if (!cur) return false;
-  const next = Object.assign({}, cur, change);
+function lnRowFiles(target) { return HT.srcsOf(HT.homeFor(target)).filter(n => S.tracks[n] && !S.tracks[n].follows && S.tracks[n].learn); }   // #904: the files of a DAW track that hold the setting ([target] outside a DAW)
+function lnRowHasRule(files) { return files.some(n => lnLearn(n) || lnRowCopies(n) > 0); }   // #904: own marks, or the copies of the other files
+function lnRowOn(files) { return files.some(n => S.tracks[n].learn.on === true); }
+function lnSetLearn(name, change, msg) {   // P4-6c: one change of the learn object (filter on/off, threshold, Auto): one undo step. #904: on every file of the DAW track that holds it, all files or none
+  const files = lnRowFiles(lnTarget(name)); if (!files.length) return false;
+  const label = "on" in change ? `Learn Filter ${change.on ? "On" : "Off"}` : "Learn Settings";
+  if (files.length === 1) {
+    const file = files[0], next = Object.assign({}, S.tracks[file].learn, change);
+    return lnQueue(async () => {
+      const r = await B.learnSet(S.sid, file, next);
+      const before = lnApply(r.track, r.learn, r);
+      lnPush(r, before, label); if ("on" in change) lnGuard(r);   // filter on or off asks; a threshold or Auto change is an explicit choice
+      lnSay(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`, lnMore(r));
+    });
+  }
   return lnQueue(async () => {
-    const r = await B.learnSet(S.sid, target, next);
-    const before = lnApply(r.track, r.learn, r);
-    lnPush(r, before, "on" in change ? `Learn Filter ${change.on ? "On" : "Off"}` : "Learn Settings"); if ("on" in change) lnGuard(r);   // filter on or off asks; a threshold or Auto change is an explicit choice
-    lnSay(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`, lnMore(r));
+    const sid = S.sid, snap = await rowSnap(files), steps = [], answers = [];
+    let file = null;
+    try {
+      for (file of files) {
+        const next = Object.assign({}, S.tracks[file].learn, change);
+        const r = await rowRetry(() => B.learnSet(sid, file, next), sid);
+        const before = lnApply(r.track, r.learn, r);
+        steps.push(lnStep(r, before, label)); answers.push(r);
+      }
+    } catch (e) { await rowBack(label, snap, file, steps); return; }
+    pushGroup(label, steps);
+    if ("on" in change) lnGuardAll(answers);
+    setMsg(`${trackLabel(files[0])}: ${msg}. ${lnRowText(answers)}`);
   });
 }
 function lnHistSetThreshold(name, th) {   // the release of a threshold drag: the threshold is the engineer's now (auto off)
@@ -776,9 +797,10 @@ function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn s
   if (wait || light) return p;
 }
 function learnFilter() {   // Hits > Learn Filter (a check item; the shell syncs it): the check box of the Learn row
-  const name = lnTrackFor(), learn = name && lnLearn(lnTarget(name));
-  if (!learn || !(learn.marks || []).length) { setMsg("No Learn examples yet"); return false; }
-  return lnSetLearn(name, { on: learn.on !== true }, `Learn filter ${learn.on !== true ? "on" : "off"}`);
+  const name = lnTrackFor(), files = name ? lnRowFiles(lnTarget(name)) : [];
+  if (!lnRowHasRule(files)) { setMsg("No Learn examples yet"); return false; }
+  const on = !lnRowOn(files);
+  return lnSetLearn(name, { on }, `Learn filter ${on ? "on" : "off"}`);
 }
 /* the context menus: right-click inside the selection (Learn This, Forget This, Clear Selection) or on a mark bar */
 function lnContext(ev, name, lane) {
@@ -802,7 +824,8 @@ function lnInspector() {
   const row = document.querySelector("#insParams .lnRow"); if (!row || !INS.name) return;
   const name = INS.name, tgt = lnTarget(name), learn = lnLearn(tgt), c = lnCounts(learn);
   const can = !!LN.sel || !!(S.sel && (S.events[S.sel.track] || [])[S.sel.index]);
-  const sig = JSON.stringify([name, tgt, learn, can, !!LN.sel, LN.mark, LN.pending]);
+  const files = lnRowFiles(tgt);
+  const sig = JSON.stringify([name, tgt, learn, can, !!LN.sel, LN.mark, LN.pending, lnRowHasRule(files), lnRowOn(files)]);
   if (sig === LN.sig) return;
   LN.sig = sig; insSumRefresh();
   const follows = tgt !== name;
@@ -817,7 +840,7 @@ function lnInspector() {
   row.querySelector(".lnForgetThis").disabled = !learn || !(can || LN.mark);
   row.querySelector(".lnForget").disabled = !learn;
   const box = row.querySelector(".lnFilterBox");   // P4-6c: the checkbox follows the stored state
-  if (box) { box.disabled = !learn || !Array.isArray(learn.marks) || !learn.marks.length; box.checked = !!(learn && learn.on === true); }
+  if (box) { box.disabled = !lnRowHasRule(files); box.checked = lnRowOn(files); }
   const hist = document.querySelector("#insParams .lnHist"), on = lnFilterOn(tgt);   // concept 2.4: filter off, the histogram is hidden; #699: it sits in the fold Advanced (the row Scores)
   if (hist) { hist.classList.toggle("hidden", !on); document.querySelector("#insParams .lnHistRow").classList.toggle("hidden", !on); document.querySelector("#insParams .lnScoreRow").classList.toggle("hidden", !on); }
   if (hist && on && !hist.dataset.dragging) lnHistDraw(name);
@@ -846,14 +869,14 @@ function lnBuildRow(div, name) {   // buildParamsPanel: the button handlers of t
   row.querySelector(".lnNot").onclick = () => learnMark("not");
   row.querySelector(".lnForgetThis").onclick = () => learnForgetThis();
   row.querySelector(".lnForget").onclick = () => learnForget();
-  const box = row.querySelector(".lnFilterBox"), learn = S.tracks[name] && S.tracks[name].learn;
-  box.disabled = !learn || !Array.isArray(learn.marks) || !learn.marks.length;
-  box.checked = !!(learn && learn.on === true);
+  const box = row.querySelector(".lnFilterBox"), files = S.tracks[name] ? lnRowFiles(lnTarget(name)) : [];
+  box.disabled = !lnRowHasRule(files);
+  box.checked = lnRowOn(files);
   box.onchange = () => lnSetLearn(name, { on: box.checked }, `Learn filter ${box.checked ? "on" : "off"}`);   // P4-6c: one undo step (the examples stay)
   const auto = div.querySelector(".lnAuto");   // #699: the Scores row is in the fold Advanced, not in the Learn row
   auto.onclick = ev => {   // the threshold follows the examples again (one undo step)
     ev.preventDefault();
-    if (!lnAutoOn(lnTarget(name))) lnSetLearn(name, { auto: true }, "similarity threshold: automatic");
+    if (lnRowFiles(lnTarget(name)).some(n => !lnAutoOn(n))) lnSetLearn(name, { auto: true }, "similarity threshold: automatic");
     return false;
   };
   const hist = div.querySelector(".lnHist");

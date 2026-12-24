@@ -127,7 +127,6 @@ def learned(page, names):
         assert any(e.get("filtered") for e in now[n]["events"]), f"{n}: the mark takes hits out of every file"
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "Learn Filter off on a DAW row leaves the other files filtered")
 def test_learn_filter_off_on_a_row_brings_back_the_hits_of_every_file(plain_row):
     page, names = plain_row
     learned(page, names)
