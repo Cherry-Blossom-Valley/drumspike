@@ -205,6 +205,7 @@ function vlBind(row, name) {
     if (mode === "stalk") {
       const e = evs()[hi], grp = vlGroup(src, e);   // #208: a selected stalk moves the selection, scaled
       VL.drag.oth = vlOthers(src, e);   // #698: the hits of a box selection on the other tracks scale with it
+      for (const o of VL.drag.oth) if (hasPendingWrite(o.track)) pushEvents(o.track).catch(() => {});   // #899: as for the dragged track: before the preview
       VL.drag.anchor = e.id; VL.drag.v0 = e.v; VL.drag.base = grp.length > 1 || VL.drag.oth.length ? new Map(grp.map(g => [g.id, g.v])) : null;
       for (const g of grp) VL.drag.set.set(g.id, [g.v, g.v, hitWas(g)]);
       preview(e, vlVOf(ev.offsetY, H)); VL.drag.set.get(e.id)[1] = e.v;

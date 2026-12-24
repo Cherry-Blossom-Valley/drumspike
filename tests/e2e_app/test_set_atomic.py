@@ -271,3 +271,33 @@ def test_in_a_daw_page_a_refused_track_changes_nothing(host_app, make_project, w
     act(app, sid, what)
     check_nothing_changed(app, sid, what, before)
     assert stacks(app) == undo0
+
+
+def waiting_write_fires_during_the_drag(app, sid):
+    """#899: a delayed write of the second track waits when the drag starts and fires before the release."""
+    with_lanes(app, sid)
+    before = velocities(app, sid)
+    x, y = vel_xy(app, "Kick In", 2.0, 0.5)
+    # the write waits (its timer is held, so the test fires it at a known moment)
+    app.evaluate("() => { markDirty('Snare Top'); clearTimeout(saveTimers['Snare Top'].timer); }")
+    app.mouse.move(x, y)
+    app.mouse.down()
+    app.mouse.move(x, y - 30, steps=4)
+    app.evaluate("async () => { if (hasPendingWrite('Snare Top')) await pushEvents('Snare Top'); }")
+    wait_until(lambda: not js(app, "() => hasPendingWrite('Snare Top')"), msg="the write is out")
+    assert velocities(app, sid) == before                         # the service holds no preview value
+    app.mouse.up()
+    edits_done(app)
+    wait_until(lambda: velocities(app, sid)["Snare Top"] != before["Snare Top"], msg="the drag is stored")
+    app.keyboard.press("Z")
+    edits_done(app)
+    wait_until(lambda: velocities(app, sid) == before, msg="Undo gives the true old velocities")
+
+
+def test_a_waiting_write_of_another_track_holds_no_preview_value_of_a_velocity_drag(project):
+    app, sid, _ = project
+    waiting_write_fires_during_the_drag(app, sid)
+
+
+def test_in_a_daw_page_a_waiting_write_of_another_track_holds_no_preview_value(host_app, make_project):
+    waiting_write_fires_during_the_drag(host_app, daw_set(host_app, make_project))
