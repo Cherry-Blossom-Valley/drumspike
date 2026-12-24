@@ -18,7 +18,8 @@ rules that coding agents follow in this repository, read `AGENTS.md`.
 ## 2. Prerequisites
 
 Drum Spike builds on macOS, on an Apple Silicon Mac. The desktop app builds for Apple Silicon
-(arm64) and, as a cross build on the same Mac, for Intel (x86_64).
+(arm64); releases and the gates use that Mac. An Intel (x86_64) app is an optional cross build on
+the same Mac.
 
 - Xcode command line tools: `xcode-select --install`. They give `codesign`, `hdiutil` and the linker.
 - Rust: install `rustup` only. The file `rust-toolchain.toml` pins the channel `stable`, and
@@ -138,7 +139,7 @@ The results:
 
 Nothing here is committed to git. Set `DRUMSPIKE_BUNDLE_DIR` to change the output folder.
 
-The Intel build needs one thing once:
+The optional Intel cross build needs one thing once:
 
 ```bash
 rustup target add x86_64-apple-darwin
@@ -217,10 +218,10 @@ background with a log file.
 
 | Gate | Host | Commands |
 |---|---|---|
-| G1 Rust | Apple silicon and Intel Mac | `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace` |
-| G2 pytest | Apple silicon and Intel Mac | build the tools (section 3), then `DRUMSPIKE_AUDIO=null DRUMSPIKE_REQUIRE_APP=1 DRUMSPIKE_REQUIRE_CORE=1 uv run pytest -q` |
+| G1 Rust | Apple silicon Mac | `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace` |
+| G2 pytest | Apple silicon Mac | build the tools (section 3), then `DRUMSPIKE_AUDIO=null DRUMSPIKE_REQUIRE_APP=1 DRUMSPIKE_REQUIRE_CORE=1 uv run pytest -q` |
 | G3 app build | Apple silicon Mac only | `(cd apps/desktop && npm ci && npx tauri build --debug --target aarch64-apple-darwin --bundles app)` |
-| G4 app e2e through the bridge | Apple silicon and Intel Mac | `cargo build -p drumspike-devtools --bin ds-bridge`, then `DRUMSPIKE_AUDIO=null DRUMSPIKE_REQUIRE_APP=1 uv run pytest -m e2e_app --no-cov` |
+| G4 app e2e through the bridge | Apple silicon Mac | `cargo build -p drumspike-devtools --bin ds-bridge`, then `DRUMSPIKE_AUDIO=null DRUMSPIKE_REQUIRE_APP=1 uv run pytest -m e2e_app --no-cov` |
 | G5 app self-test in the built app | Apple silicon Mac only | `apps/desktop/scripts/self-test.sh <scenario>` |
 
 A faster loop without the browser tests:

@@ -20,7 +20,7 @@ estimates that disagree.
    `doubtful hit 3 of 17`.
 2. Press `Shift+D` for **Hits > Previous Doubtful Hit** to step back. With no doubtful hit
    left, the status line says `no more doubtful hits`.
-3. Read the info line under the toolbar, above the lanes: the Doubt field says in plain words why the hit is
+3. Read the info line in the status bar at the bottom: the Doubt field says in plain words why the hit is
    doubtful, for example `18 dB softer than usual`. It shows the strongest reason first and at most two, for example
    `very soft hit, a ghost note` or `very close second stroke (flam)`. A hit that the level gate alone would have
    refused says what you hear: `very soft hit, a ghost note`, `quiet hit that sounds like a louder one` or
@@ -30,12 +30,14 @@ estimates that disagree.
    (chapter 4). A doubtful hit that is a real hit stays as it is; one that is not, you delete
    with Delete, or nudge with `Left` and `Right` (chapter 7). Edit the hit and its
    confidence no longer matters: your edit decides.
-5. When the queue is empty, the status line says `no doubtful hits`. Export as in chapter 5.
+5. Press `Y` to confirm and go to the next (**Confirm Doubtful Hit and Go to the Next**). The hit
+   counts as reviewed and stays as it is.
+6. When the queue is empty, the status line says `no doubtful hits`. Export as in chapter 5.
 
 ## With the mouse alone
 
-A DAW can keep `D` and `Y` for itself. The review works with the mouse in the plugin and in the
-standalone app:
+A DAW can keep `D` and `Y` for itself. The review works with the mouse in the standalone app and in
+the DAW plugin (the plugin is not in the download yet):
 
 - The counter in the status bar, for example `0 / 18`, is a button. A click does what `D` does:
   it selects the next doubtful hit. Shift+click does what `Shift+D` does. Hold the pointer over it for
@@ -43,7 +45,7 @@ standalone app:
 - While a doubtful hit that you did not confirm is selected, a small check button stands right of the
   counter. A click confirms the hit and goes to the next one, as `Y` does. One Undo takes the
   confirmation back. The check is hidden in every other state.
-- In the plugin the strip shows the reason after Velocity. If the whole text does not fit in the
+- In the DAW plugin (not in the download yet) the strip shows the reason after Velocity. If the whole text does not fit in the
   strip, the field is not shown, and the tooltip of the strip has the reason.
 
 After a click, `D`, `Y` and Space still work: the click does not take the key focus from the lanes.

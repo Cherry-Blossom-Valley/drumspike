@@ -81,8 +81,6 @@ nav.main a:hover { color: var(--ink); }
 .dlbtn .t b { font-size: 1.05rem; font-weight: 600; }
 .dlbtn.primary { background: var(--navy); color: var(--on-navy); }
 .dlbtn.primary:hover { background: var(--navy-2); }
-.dlbtn.secondary { background: var(--surface); color: var(--ink); }
-.dlbtn.secondary:hover { background: var(--soft); }
 .dlbtn .size { margin-left: auto; padding-left: 12px; font-size: 0.74rem; opacity: 0.7; white-space: nowrap; }
 .fine { text-align: center; font-size: 0.86rem; color: var(--dim); margin-top: 14px; }
 .fine a { color: var(--ink); }
@@ -220,7 +218,7 @@ footer .here { color: #fff; }
     <div class="badges">
       <span class="badge"><span class="dot"></span>Free and open source</span>
       <span class="badge">Apache-2.0 source code</span>
-      <span class="badge">macOS, Apple silicon and Intel</span>
+      <span class="badge">macOS, Apple silicon (M1 and later)</span>
     </div>
 
     <div class="dl" id="download">
@@ -229,14 +227,9 @@ footer .here { color: #fff; }
         <span class="t"><small>Download for Mac</small><b>Apple silicon</b></span>
         <span class="size">M1 and later</span>
       </a>
-      <a class="dlbtn secondary" href="https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-        <span class="t"><small>Download for Mac</small><b>Intel</b></span>
-        <span class="size">x86-64</span>
-      </a>
     </div>
     <p class="fine">Latest release &middot; signed and notarized by Apple &middot; <a href="https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest">release notes and checksums</a></p>
-    <p class="which">Which one? Apple menu &rsaquo; About This Mac: "Chip: Apple M&hellip;" is Apple silicon, "Processor: Intel" is Intel.</p>
+    <p class="which">Needs an Apple silicon Mac. On an Intel Mac, <a href="https://github.com/Cherry-Blossom-Valley/drumspike/releases/tag/v0.9.35">0.9.35</a> is the last version.</p>
 
     <figure class="figure" aria-label="A snare hit: a level threshold fires late, Drum Spike marks the first sample of the attack">
       <svg viewBox="0 0 520 250" role="img">
@@ -372,7 +365,7 @@ footer .here { color: #fff; }
     </ol>
     <p class="fine" style="margin-top:28px">Each step has a short guide. <a href="https://github.com/Cherry-Blossom-Valley/drumspike/blob/main/docs/guide/README.md">Read the guides</a></p>
     <figure class="slot-fig" style="margin-top:48px">
-      <img class="shot" src="assets/editor.jpg" width="1280" height="800" alt="The Drum Spike editor: the Inspector on the left, kick, snare and tom close mics with their detected hits as spikes above each waveform, and the tempo, meter and bar rulers on top.">
+      <img class="shot" src="assets/editor.jpg" width="1280" height="800" alt="The Drum Spike editor: the Inspector on the left, kick and snare close mics with their detected hits as spikes above each waveform, and the tempo, meter and bar rulers on top.">
       <figcaption class="vcap">The editor: one lane per close mic, every detected hit as a spike above the waveform, the Inspector for the selected track.</figcaption>
     </figure>
     <div class="vgrid">
@@ -460,7 +453,7 @@ footer .here { color: #fff; }
 git clone https://github.com/Cherry-Blossom-Valley/drumspike
 cd drumspike
 apps/desktop/scripts/build-dmg.sh
-<span class="c"># for Intel, add: --arch x86_64</span></pre>
+<span class="c"># optional Intel cross build: --arch x86_64</span></pre>
         </div>
       </div>
       <div>

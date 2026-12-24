@@ -27,7 +27,12 @@ delete a hit, or move a hit by samples. Every edit is undoable, and the exports 
    and the Sensitivity you change is the one of that track. The steps to a hit (`Tab`, `N`,
    `D`, `Y` and the buttons of the review) do the same, and the row scrolls into view. A
    click never scrolls the rows. A click on an empty place keeps the selected track.
-7. Undo with **Edit > Undo** (`Cmd+Z`), redo with `Shift+Cmd+Z`. **Edit > Undo History…**
+7. To work on several hits at once, hold `Shift` and drag a box over the spike lanes
+   (the strip with the hit marks at the top of each track), or
+   `Shift`+click single hits to add or remove them. The box can cover several tracks. Drag one
+   hit of the set to move all of them by the same distance; Delete and the nudge keys also act
+   on the whole set. Each of these is one undo step. A click without `Shift` ends the set.
+8. Undo with **Edit > Undo** (`Cmd+Z`), redo with `Shift+Cmd+Z`. **Edit > Undo History…**
    (`Option+Cmd+Z`) lists the steps; a click goes back to that step.
 
 Edits stay edits: Drum Spike never changes your audio. Export again after an edit and the DAW

@@ -60,7 +60,7 @@ Press D for Next Doubtful Hit. The queue holds the doubtful hits of all your tra
 
 > The first doubtful hit zoomed to 80 ms, its waveform, and the info line with the Doubt field as the app writes it.
 
-The info line says why a hit is doubtful. It gives the confidence, how far the hit sits under its track, and which rule rescued it. That tells you what to check.
+The info line says in plain words why a hit is doubtful, for example very soft hit, a ghost note. Hold the pointer over it for the confidence.
 
 ## s05-decide
 

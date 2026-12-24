@@ -12,12 +12,11 @@ source in the app, the guide or a release note.
 - Title line: Every drum hit, on the **first sample**.
 - Sub: Drum Spike finds every hit in your close-mic drum tracks, puts each one on the first
   sample of its attack, and exports MIDI and spike files that trigger on time.
-- Badges: Free and open source; Apache-2.0 source code; macOS, Apple silicon and Intel.
-- Buttons: "Download for Mac - Apple silicon" (M1 and later) and "Download for Mac - Intel"
-  (x86-64), both to the latest release.
+- Badges: Free and open source; Apache-2.0 source code; macOS, Apple silicon (M1 and later).
+- Button: "Download for Mac - Apple silicon" (M1 and later), to the latest release.
 - Fine print: Latest release, signed and notarized by Apple, release notes and checksums.
-- Which one: Apple menu > About This Mac: "Chip: Apple M..." is Apple silicon,
-  "Processor: Intel" is Intel.
+- Below: Needs an Apple silicon Mac. On an Intel Mac, 0.9.35 is the last version (link to the
+  v0.9.35 release).
 - Figure: a synthetic snare onset; a level threshold fires late, Drum Spike marks the first
   sample of the attack. (Owner 2026-10-23: the page states macOS only; the app enforces no
   minimum. There is no tour button; the product-tour video slot is a comment in the page,
@@ -86,7 +85,7 @@ fine-tune a song"; the tutorial, "An agent fine-tunes a song"; Explainer 16, "Tr
 - Repo card: Cherry-Blossom-Valley / drumspike, Apache-2.0. A Rust core for the detection and
   the sample-exact placement, a Tauri desktop app, a headless CLI and an MCP server. Buttons:
   View the code, Releases, Report an issue, Developer guide. Build block:
-  `apps/desktop/scripts/build-dmg.sh`, for Intel add `--arch x86_64`.
+  `apps/desktop/scripts/build-dmg.sh`, optional Intel cross build: `--arch x86_64`.
 - Points:
   - Check how it works. The detection and the placement are in the code, with tests. No black
     box between your tracks and your triggers.
