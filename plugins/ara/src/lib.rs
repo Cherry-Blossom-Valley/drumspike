@@ -250,6 +250,9 @@ struct SourceState {
     /// A new role from the DAW name already marked this source and no snapshot took it since: a rename
     /// storm marks it once, and the settle time of the worker makes one round of it.
     role_touch_pending: AtomicBool,
+    /// #872: the live audio modifications of this source (a clone of a clip is a second one). They share the hits, the hit edits and the
+    /// Learn marks of the track; the page shows the count (no data change).
+    mods: std::sync::atomic::AtomicUsize,
     /// M1d4 (#578): the facts the states of the first open need.
     life: Life,
 }
@@ -575,6 +578,41 @@ fn repair_plan(r: Repair, wait: &std::sync::atomic::AtomicU32, busy: &std::sync:
 /// to sources through their modifications).
 struct Modification {
     seq: usize,
+    /// #872: the source it belongs to (weak: the host destroys the modifications before the source, but a late call must not keep it alive).
+    src: std::sync::Weak<SourceState>,
+}
+
+/// #872: a modification came or went: the count of its source changes and the page gets the new state. The fault run
+/// (`DS_ARA_CONTENT_FAULT=single-modification`) counts the first modification only, so a clone stays invisible.
+fn count_modification(src: &std::sync::Weak<SourceState>, add: bool) {
+    let Some(s) = src.upgrade() else { return };
+    if add {
+        if crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("single-modification")
+            && s.mods.load(Ordering::SeqCst) >= 1
+        {
+            return;
+        }
+        s.mods.fetch_add(1, Ordering::SeqCst);
+    } else {
+        // the host's main thread makes every create, clone and destroy: no race between the test and the change
+        if s.mods.load(Ordering::SeqCst) > 0 {
+            s.mods.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    s.doc.states_changed();
+    // the report row of the check: the rows of the state path (what the page reads) with the count of their sources
+    let rows: Vec<Value> = s.doc.states_value().to_json(0, "")["rows"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .map(|x| json!({"id": x["id"], "mods": x.get("mods").and_then(Value::as_u64).unwrap_or(1)}))
+                .collect()
+        })
+        .unwrap_or_default();
+    session().log(
+        json!({"event": "modification_count", "seq": s.seq, "mods": s.mods.load(Ordering::SeqCst), "rows": rows})
+            .to_string(),
+    );
 }
 
 /// One playback region record of a source: its id (the handle the update and destroy
@@ -1949,6 +1987,7 @@ impl DocShared {
                     fail,
                     auto_retry: auto && fail == Some(firstopen::Fail::Round),
                     retry_ms: (retry_at != 0).then(|| since(retry_at)),
+                    mods: s.mods.load(Ordering::SeqCst),
                 },
                 s.clone(),
             );
@@ -6065,6 +6104,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 requested_at: Mutex::new(None),
                 label_role_seen: Mutex::new(None),
                 role_touch_pending: AtomicBool::new(false),
+                mods: std::sync::atomic::AtomicUsize::new(0),
                 life: Life::new(),
             });
             list.push(src.clone());
@@ -7132,8 +7172,11 @@ unsafe extern "C" fn dc_createAudioModification(
     _p: *const ARAAudioModificationProperties,
 ) -> ARAAudioModificationRef {
     guard("createAudioModification", std::ptr::null_mut(), move || {
-        let seq = state_of(audioSourceRef).map(|s| s.seq).unwrap_or(usize::MAX);
-        Box::into_raw(Box::new(Modification { seq })) as ARAAudioModificationRef
+        let st = state_of(audioSourceRef);
+        let seq = st.as_ref().map(|s| s.seq).unwrap_or(usize::MAX);
+        let src = st.as_ref().map(Arc::downgrade).unwrap_or_default();
+        count_modification(&src, true);
+        Box::into_raw(Box::new(Modification { seq, src })) as ARAAudioModificationRef
     })
 }
 
@@ -7144,14 +7187,18 @@ unsafe extern "C" fn dc_cloneAudioModification(
     _p: *const ARAAudioModificationProperties,
 ) -> ARAAudioModificationRef {
     guard("cloneAudioModification", std::ptr::null_mut(), move || {
-        let seq = (*(m as *mut Modification)).seq;
-        Box::into_raw(Box::new(Modification { seq })) as ARAAudioModificationRef
+        let from = &*(m as *mut Modification);
+        let (seq, src) = (from.seq, from.src.clone());
+        count_modification(&src, true);
+        Box::into_raw(Box::new(Modification { seq, src })) as ARAAudioModificationRef
     })
 }
 
 unsafe extern "C" fn dc_destroyAudioModification(_c: ARADocumentControllerRef, m: ARAAudioModificationRef) {
     guard("destroyAudioModification", (), move || {
-        drop(Box::from_raw(m as *mut Modification));
+        let gone = Box::from_raw(m as *mut Modification);
+        count_modification(&gone.src, false);
+        drop(gone);
     })
 }
 
@@ -10235,6 +10282,7 @@ mod tests {
             requested_at: Mutex::new(None),
             label_role_seen: Mutex::new(None),
             role_touch_pending: AtomicBool::new(false),
+            mods: std::sync::atomic::AtomicUsize::new(0),
             life: Life::new(),
         })
     }

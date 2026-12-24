@@ -191,6 +191,8 @@ pub struct SrcFact {
     pub auto_retry: bool,
     /// Time since a press of Retry that is not finished (`None`: none).
     pub retry_ms: Option<u64>,
+    /// #872: the live audio modifications of the source (a cloned clip is a second one: both share the hits of the track).
+    pub mods: usize,
 }
 
 /// The state of one source.
@@ -257,6 +259,8 @@ pub struct Row {
     pub order: (i32, usize),
     /// Every source of the row is in an earlier row too (its hits count there).
     pub dup: bool,
+    /// #872: the most audio modifications that one source of the row has. 2 or more: a clone shares the hits and the Learn marks.
+    pub mods: usize,
 }
 
 impl Row {
@@ -404,6 +408,7 @@ pub fn build(facts: &[SrcFact], lim: &Limits, fault: Fault) -> States {
             old_hits: hits > 0 && matches!(state, State::Failed | State::Offline),
             order: first.order,
             dup: list.iter().all(|f| f.dup),
+            mods: list.iter().map(|f| f.mods).max().unwrap_or(0),
         });
     }
     rows.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
@@ -482,10 +487,17 @@ impl States {
             "gen": gen,
             "doc_id": doc_id,
             "doc": {"state": d.state, "text": d.text, "n": d.n, "m": d.m, "hits": d.hits, "attention": d.attention},
-            "rows": self.rows.iter().map(|r| json!({
-                "id": r.id, "name": r.name, "srcs": r.srcs, "state": r.state.name(),
-                "text": row_text(r, f), "tip": row_tip(r, f), "hits": r.hits, "old_hits": r.old_hits, "retry": r.retry(),
-            })).collect::<Vec<_>>(),
+            "rows": self.rows.iter().map(|r| {
+                let mut row = json!({
+                    "id": r.id, "name": r.name, "srcs": r.srcs, "state": r.state.name(),
+                    "text": row_text(r, f), "tip": row_tip(r, f), "hits": r.hits, "old_hits": r.old_hits, "retry": r.retry(),
+                });
+                // #872: sent only for a source with a clone, so the rows of a document with none are as before
+                if r.mods >= 2 {
+                    row["mods"] = json!(r.mods);
+                }
+                row
+            }).collect::<Vec<_>>(),
         })
     }
 
@@ -520,6 +532,7 @@ mod tests {
             fail: None,
             auto_retry: false,
             retry_ms: None,
+            mods: 1,
         }
     }
 
@@ -681,6 +694,7 @@ mod tests {
             old_hits: true,
             order: (0, 0),
             dup: false,
+            mods: 0,
         };
         let mut cases: Vec<Row> = [
             Some(Fail::Read),
@@ -756,5 +770,18 @@ mod tests {
         let mut o = a;
         o.age_ms = 9_000_000;
         assert_eq!(source_state(&o, &lim, Fault::default()).0, State::Waiting);
+    }
+
+    /// #872: a source with a clone gives its row `mods`; a row with one modification or none sends no key.
+    #[test]
+    fn a_row_says_how_many_modifications_its_source_has_only_from_two() {
+        let mut one = fact("q1", "Kick");
+        let mut two = fact("q2", "Snare");
+        one.mods = 1;
+        two.mods = 2;
+        let st = build(&[one, two], &Limits::default(), Fault::default());
+        let j = st.to_json(0, "d");
+        assert!(j["rows"][0].get("mods").is_none());
+        assert_eq!(j["rows"][1]["mods"], 2);
     }
 }

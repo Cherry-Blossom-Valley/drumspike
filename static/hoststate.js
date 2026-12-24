@@ -225,9 +225,48 @@ HST.paintRows = function () {
   if (cards) { const order = HST.rows().map(r => r.id); [...cards.children].sort((a, b) => order.indexOf(a.dataset.row) - order.indexOf(b.dataset.row)).forEach(c => cards.appendChild(c)); }
 };
 
+/* #872: a cloned clip (a second audio modification of one source) shares the hits, the hit edits and the Learn marks of its original. The
+   plugin counts the live modifications per source (row.mods, sent from 2 on); the header of the track shows ONE small icon and the tooltip
+   says how many clips share. No text in the row, no control. The first hit edit or Forget This on such a track names the effect in the
+   status line ("applies to 2 clips"); it says so once per track until the sharing ends. Host mode only: with the mode off nothing runs. */
+const HST_SHARED_ICON = '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.8" y="1.8" width="7" height="7" rx="1.4"/><rect x="5.2" y="5.2" width="7" height="7" rx="1.4" fill="var(--panel)"/></svg>';
+HST.told = new Set();
+HST.sharedOf = function (name) {   // how many clips share the hits of the track `name`: 0 or 1 = none
+  if (!hostMode() || window.__hstSharedFault) return 0;
+  return HST.rows().reduce((m, r) => ((r.srcs || []).includes(name) && Number.isFinite(r.mods) ? Math.max(m, r.mods) : m), 0);
+};
+HST.sharedTip = n => `shared with ${n} clips`;
+HST.sharedTell = function (name) {   // the status-line clause for the first edit of a shared track; "" when none or told
+  const n = HST.sharedOf(name);
+  if (n < 2 || HST.told.has(name)) return "";
+  HST.told.add(name);
+  return `applies to ${n} clips`;
+};
+HST.paintShared = function () {
+  const want = new Map();
+  for (const r of HST.rows()) {
+    const row = HST.trackRow(r);
+    if (row && Number.isFinite(r.mods) && r.mods >= 2) want.set(row, Math.max(want.get(row) || 0, r.mods));
+  }
+  for (const row of document.querySelectorAll("#lanesScroll .track")) {
+    const tn = row.querySelector(".tname");
+    if (!tn) continue;
+    let el = tn.querySelector(".hostShared");
+    const n = window.__hstSharedFault ? 0 : want.get(row) || 0;
+    if (!n) { if (el) el.remove(); HST.told.delete(row.dataset.name); continue; }
+    if (!el) {
+      el = document.createElement("span"); el.className = "hostShared"; el.innerHTML = HST_SHARED_ICON;
+      el.setAttribute("role", "img");
+      tn.appendChild(el);
+    }
+    const tip = HST.sharedTip(n);
+    if (el.title !== tip) { el.title = tip; el.setAttribute("aria-label", tip); }
+  }
+};
+
 HST.paint = function () {
   if (!hostMode() || !HST.ready) return;
-  HST.paintLine(); HST.paintRows();
+  HST.paintLine(); HST.paintRows(); HST.paintShared();
   const e = document.querySelector("#lanesScroll .empty-state.hostEmpty");
   if (e) hostEmptyRefresh();
 };

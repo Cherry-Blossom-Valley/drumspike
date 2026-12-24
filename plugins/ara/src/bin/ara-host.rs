@@ -92,6 +92,11 @@
 //! change notice it gets under the phase `edit` (`host_content_changed`, `host_document_data_changed`). `--row <event>`
 //! (#711): the plugin row that ends the wait for the edit (default `settings_edit`; `mark_edit` for `DS_ARA_SCENARIO=mark-edit`).
 //!
+//! `clone-mod --file <wav> [--clone-at <song seconds>]` (#872): the source is analysed, the host waits for the hand edit of the plugin
+//! (`DS_ARA_SCENARIO=hand-edit`), clones the audio modification (`cloneAudioModification`), puts a full-length region on the clone at
+//! `--clone-at` (default 20 s), and prints the notes of both modifications and of both regions (`host_clone_notes`: `which` is
+//! `original`, `clone`, `region0`, `region1`; positions in seconds) once the plugin has answered.
+//!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
 //!
@@ -2334,6 +2339,7 @@ fn main() {
         "state" => run_state(bundle),
         "note-ports" => run_note_ports(bundle),
         "grow" => run_grow(bundle, &files, &rest),
+        "clone-mod" => run_clone_mod(bundle, &files, &rest),
         "close-busy" => run_close_busy(bundle, &files, &rest),
         "restore2" => run_restore2(bundle, &files, &rest),
         "restore-busy" => run_restore_busy(bundle, &files, &rest),
@@ -2975,6 +2981,106 @@ impl HostDoc {
 /// `grow`: the sources of one document arrive in batches (`--batch`, default all at once);
 /// every batch is analysed and waited for before the next one. `--destroy I` destroys the
 /// I-th source at the end.
+/// #872: `clone-mod`, see the header. The notes of one reader of a modification or a playback region as `host_clone_notes`.
+unsafe fn print_clone_notes(
+    inst: Inst,
+    which: &str,
+    modification: Option<ARAAudioModificationRef>,
+    region: Option<ARAPlaybackRegionRef>,
+) {
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    let notes_type = kARAContentTypeNotes as ARAContentType;
+    let reader = if let Some(m) = modification {
+        (dc.createAudioModificationContentReader
+            .expect("createAudioModificationContentReader"))(dc_ref, m, notes_type, std::ptr::null())
+    } else if let Some(r) = region {
+        (dc.createPlaybackRegionContentReader
+            .expect("createPlaybackRegionContentReader"))(dc_ref, r, notes_type, std::ptr::null())
+    } else {
+        std::ptr::null_mut()
+    };
+    let positions = read_notes(dc, dc_ref, reader);
+    println!(
+        "{{\"event\":\"host_clone_notes\",\"which\":{which:?},\"count\":{},\"positions\":{:?}}}",
+        positions.len(),
+        positions
+    );
+}
+
+fn run_clone_mod(bundle: &str, files: &[String], rest: &[String]) -> i32 {
+    if files.len() != 1 {
+        eprintln!("clone-mod: exactly one --file");
+        return 64;
+    }
+    let at = args_value(rest, "--clone-at")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(20.0);
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut doc = HostDoc::new(&loaded)?;
+            doc.add_and_analyse(files, "source")?;
+            // the plugin edits the first track as the page does (the first hit deleted, the second moved, a hit added)
+            let t0 = Instant::now();
+            while (!report_has_row("hand_edit") || !report_has_row("page_sync"))
+                && t0.elapsed() < Duration::from_secs(30)
+            {
+                pump_for(doc.inst, 50);
+            }
+            pump_for(doc.inst, 300);
+            let (src, original) = *doc.pairs.first().ok_or("clone-mod: no source")?;
+            let _ = src;
+            let dc = iface_of(doc.inst);
+            let dc_ref = dc_ref_of(doc.inst);
+            let name = CString::new("ara-host-clone").unwrap();
+            let pid = CString::new("ara-host-clone-0").unwrap();
+            let props = ARAAudioModificationProperties {
+                structSize: std::mem::size_of::<ARAAudioModificationProperties>(),
+                name: name.as_ptr(),
+                persistentID: pid.as_ptr(),
+            };
+            if let Some(f) = dc.beginEditing {
+                f(dc_ref);
+            }
+            let clone = (dc.cloneAudioModification.expect("cloneAudioModification"))(
+                dc_ref,
+                original,
+                1000 as ARAAudioModificationHostRef,
+                &props,
+            );
+            if clone.is_null() {
+                return Err("cloneAudioModification failed".into());
+            }
+            let (a, d, _) = full_regions(&*doc.state, 0)[0];
+            let before = (*doc.state).regions.len();
+            add_regions(doc.inst, doc.state, 0, clone, &[(a, d, at)]);
+            if let Some(f) = dc.endEditing {
+                f(dc_ref);
+            }
+            pump_for(doc.inst, 1500);
+            print_clone_notes(doc.inst, "original", Some(original), None);
+            print_clone_notes(doc.inst, "clone", Some(clone), None);
+            let regions = &(*doc.state).regions;
+            if let Some(r) = regions.first().copied().filter(|r| !r.is_null()) {
+                print_clone_notes(doc.inst, "region0", None, Some(r));
+            }
+            if let Some(r) = regions.get(before).copied().filter(|r| !r.is_null()) {
+                print_clone_notes(doc.inst, "region1", None, Some(r));
+            }
+            (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref);
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     if files.is_empty() {
         eprintln!("grow: no --files");

@@ -751,6 +751,9 @@ body.host .hostCard { display: flex; align-items: center; gap: 10px; flex-wrap: 
 body.host .hostCard[data-state="failed"], body.host .hostCard[data-state="offline"] { border-left-color: var(--danger); }
 body.host .hstRetry, body.host .hstRetryAll { flex: 0 0 auto; }
 /* #652 finding 3: the role line of a row header opens role and note (host mode only) */
+/* #872: the sign of a cloned clip, right after the name; the name gives way (ellipsis), the icon never shrinks */
+body.host .tname .hostShared { flex: none; display: inline-flex; align-items: center; width: 12px; height: 12px; color: var(--host); cursor: help; }
+body.host .tname .hostShared svg { display: block; width: 12px; height: 12px; }
 body.host .thead .tnote { cursor: pointer; }
 body.host .thead .tnote:hover { color: var(--text); text-decoration: underline; }
 /* #652 finding 6: the count of hits in the row header; the line "The track is ready: N hits" leaves the layout once the track is ready (it stays in the page for a screen reader and for the plugin check) */

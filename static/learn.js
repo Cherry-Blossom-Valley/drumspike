@@ -557,7 +557,8 @@ function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the e
     lnPush(r, before, "Remove Example", a.hit !== undefined ? a.hit : a.t0); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track && !(r.learn && r.learn.marks.some(m => m.id === LN.mark.id))) lnSetMark(null);
     if (a.hit === undefined) lnSetSel(null);
-    lnSay(`${trackLabel(r.track)}: forgot ${countOf(r.removed, "example")}${lnResult(r)}`, [r.removed === 1 ? "Undo brings it back" : "Undo brings them back", lnMore(r)]);
+    const shared = typeof HST !== "undefined" ? HST.sharedTell(r.track) : "";   // #872: a clone shares the Learn marks: the first Forget This says so
+    lnSay(`${trackLabel(r.track)}: forgot ${countOf(r.removed, "example")}${lnResult(r)}${shared ? ` (${shared})` : ""}`, [r.removed === 1 ? "Undo brings it back" : "Undo brings them back", lnMore(r)]);
   });
 }
 function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete with the bar selected
