@@ -18,10 +18,10 @@ supports (kick, snare, tom, hat, cymbal, other), the sample rates it accepts, th
 and the executable. A folder without a valid manifest or executable stays invisible.
 
 To see what is installed, open **Drum Spike > Settings…** and pick the category
-Detector plug-ins in the list on the left of the window. Each entry shows the id, the
+Detector plug-ins and agent in the list on the left of the window. Each entry shows the id, the
 version, the roles, the licence and a Licence button.
 
-![The Settings window with the category Detector plug-ins selected: the example plug-in with its id, version, roles and licence.](img/03b-plugin-settings.png)
+![The Settings window with the category Detector plug-ins and agent selected: the example plug-in with its id, version, roles and licence.](img/03b-plugin-settings.png)
 
 ## The licence dialog
 

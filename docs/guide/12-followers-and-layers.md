@@ -18,8 +18,8 @@ the kick in, sample-exact, with velocities from its own signal.
    of the source track instead. The follower takes the change at once, and the next analysis
    of the source refreshes it too. The velocity comes from the follower's own signal, so the
    softness of the sub mic stays.
-4. The track row shows `· follows <name>` and the Inspector shows the lead track in Hits from, so you always see which track
-   leads. A track follows one other track, a source cannot follow another track, and if the
+4. The Inspector shows the lead track in Hits from (fold Advanced), and the closed Detection
+   section says `follows <name>`, so you always see which track leads. A track follows one other track, a source cannot follow another track, and if the
    source is removed the follower detects on its own again.
 5. For a layer, select the track and open the Inspector and unfold Advanced. The Layer group takes one WAV or
    AIFF sample: drop it on the zone or press **Choose…**. Drum Spike plays the sample
@@ -41,6 +41,6 @@ the kick in, sample-exact, with velocities from its own signal.
 
 The layer and the sampler calibration also work from the agent API (chapter 14).
 
-![A kick track and its sub mic in the Inspector; the sub mic row shows follows k in and the Layer section holds a one-shot with its onset line.](img/12-followers-and-layers.png)
+![A kick track and its sub mic in the Inspector, fold Advanced: Hits from shows k in and the Layer group holds a one-shot with its onset line.](img/12-followers-and-layers.png)
 
 Next: [tempo, bars and beats](13-tempo.md).

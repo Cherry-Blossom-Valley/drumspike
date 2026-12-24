@@ -54,7 +54,7 @@ More in the Export dialog:
 - An export of one spike type also rewrites the older spike file of the other type in the
   same folder, from the same hits.
 
-In a DAW the plugin page makes the files in the background and has no Export dialog step for
+The DAW plugin is not in the download yet. In a DAW the plugin page makes the files in the background and has no Export dialog step for
 them. The top bar has one drag handle with the name of a kind: MIDI, Merged MIDI, Spikes or
 Audio spikes. Drag it into the DAW to deliver that kind for all DAW tracks. The arrow next to
 it opens the menu of the kinds; Merged MIDI shows with two or more DAW tracks, and the page

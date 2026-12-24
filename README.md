@@ -60,16 +60,17 @@ Drum Spike is free and open source (Apache-2.0).
 
 ## Download and install
 
-Download the `.dmg` for your Mac from the
+Download the `.dmg` from the
 [latest release](https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest):
 
 | Your Mac | File |
 |---|---|
 | Apple silicon (M1 and newer) | `Drum-Spike_<version>_aarch64.dmg` |
-| Intel | `Drum-Spike_<version>_x86_64.dmg` |
 
-Open the `.dmg`, drag Drum Spike to Applications, and start it. Both files are signed with a
+Open the `.dmg`, drag Drum Spike to Applications, and start it. The file is signed with a
 Developer ID and notarized by Apple. Check a download with `shasum -a 256 -c SHA256SUMS`.
+Drum Spike needs an Apple silicon Mac. On an Intel Mac,
+[0.9.35](https://github.com/Cherry-Blossom-Valley/drumspike/releases/tag/v0.9.35) is the last version.
 
 Then read the [user guide](docs/guide/README.md): it walks from adding tracks to Training Mode,
 and [Get the best results](docs/guide/best-results.md) collects the tips.

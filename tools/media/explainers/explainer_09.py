@@ -27,7 +27,6 @@ PLOT_W = 11.0
 TRACKS = ("s top", "s bot")   # the two snare tracks; both are rated by the level of the hit
 BASE = {"s top": 0.3, "s bot": -1.9}   # the baseline of each track's lane
 HEIGHT = 1.2   # a stalk of confidence 1
-DECIMALS = 2   # the page writes the confidence with two decimals (`toFixed(2)`)
 ZOOM_MS = 80.0
 LEAD_MS = 20.0
 
@@ -106,8 +105,8 @@ def queue_of(rated, order=TRACKS):
 
 
 def info_line(item):
-    """The text of the Doubt field, as `rqWhy` writes it: the confidence with two decimals, a colon, the reasons."""
-    return f"{item['c']:.{DECIMALS}f}: " + "; ".join(item["why"])
+    """The text of the Doubt field, as `rqWhy` writes it: the reasons in plain words. The confidence is in the tooltip."""
+    return "; ".join(item["why"])
 
 
 def x_of(t, dur):

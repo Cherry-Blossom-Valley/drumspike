@@ -269,6 +269,15 @@ def plant_guard_demo(page):
     return False
 
 
+def neutral_agent_row(page):
+    """The Agent fine-tune skill row of the Settings pane: wait for its state, then show the MCP command
+    in its home-relative form (the line names the running binary; no host path in a picture)."""
+    page.wait_for_function("() => !document.querySelector('#setSkillStatus').textContent.includes('Checking')",
+                           timeout=60000)
+    page.evaluate("""() => { const el = document.querySelector('#setSkillCmd');
+        el.textContent = 'claude mcp add --scope user drumspike -- "~/Applications/Drum Spike/drumspike-desktop" mcp'; }""")
+
+
 def app_pictures(page, work, out, wanted):
     """The app pictures of `wanted` (a set of names in docs/guide/), each taken at its step of one session.
     Returns the names written."""
@@ -325,6 +334,9 @@ def app_pictures(page, work, out, wanted):
     # 16.0938 is detected, the 0.168 hit at 18.5938 is missed; the first Forget This greys
     # 5 hits and turns the Learn filter on; the Add line draws with a Learn This example.
     rec = record_helpers()
+    # #699: the histogram sits in the fold Advanced. The fold is open before the gestures: a canvas
+    # that is drawn while its fold is closed gets width 0 and stays empty.
+    inspect_track(page, SNARE, sections=("track", "learn", "advanced"))
     x, y = rec.lane_point(page, SNARE, "spike", 16.0938)
     page.mouse.click(x, y)
     page.wait_for_function("() => S.sel && S.sel.track === 's top'", timeout=10000)
@@ -346,20 +358,20 @@ def app_pictures(page, work, out, wanted):
     page.wait_for_function("n => (S.events[n] || []).some(e => e.learned && Math.abs(e.t - 18.5938) <= 0.025)",
                            arg=SNARE, timeout=15000)
     page.locator(f'.track[data-name="{SNARE}"] .thead .tname').click()
-    page.evaluate("() => { if (!S.inspector) setInspector(true); }")
-    page.click('.insSec[data-sec="learn"] .insSecHead')
-    page.wait_for_function("""() => { const c = document.querySelector('#insParams .lnHist'); if (!c || c.classList.contains('hidden')) return false; const im = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < im.length; i += 4) if (im[i] > 0) return true; return false; }""",
+    # #699: the section Learn is open by default, so set the open sections and do not click its head
+    inspect_track(page, SNARE, sections=("track", "learn", "advanced"))
+    page.wait_for_function("""() => { const c = document.querySelector('#insParams .lnHist'); if (!c || c.classList.contains('hidden') || !c.width || !c.height) return false; const im = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < im.length; i += 4) if (im[i] > 0) return true; return false; }""",
                            timeout=30000)
     page.wait_for_function("""() => { const r = document.querySelector('#insParams .lnRow'); return !!r && (r.querySelector('.lnCount')||{textContent:''}).textContent.includes('✓'); }""",
                            timeout=15000)
     # the Learn section sits at the panel's bottom edge at 1600x1000: the paint lands in the
     # buffer either way, but the picture must show the canvas and its info row — scroll the
     # row into the panel's view.
-    page.locator("#insParams .lnHistRow").scroll_into_view_if_needed()
+    page.evaluate("() => document.querySelector('#insParams .insSec[data-sec=learn]').scrollIntoView({block: 'start'})")
     shoot("img/11-learn.png")
     # the 3b block below expects its own state: the Detection sections back on, the panel
     # scroll back at the Detection row, the range selection cleared (Escape, 11-learn.md step 1).
-    inspect_track(page, SNARE, sections=("track", "hits", "detection"))
+    inspect_track(page, SNARE, sections=("track", "detection", "advanced"))   # #699: Detection method is in Advanced
     page.locator("#insParams .pSens").scroll_into_view_if_needed()
     page.keyboard.press("Escape")
 
@@ -377,6 +389,7 @@ def app_pictures(page, work, out, wanted):
     page.click("#setCat-plugins")
     page.wait_for_selector("#setPluginsCat.active")
     page.wait_for_selector("#setPlugins .prow")
+    neutral_agent_row(page)   # #760: the agent skill row is in the same pane
     shoot("img/03b-plugin-settings.png", element=page.locator("#settingsModal .modal-box"))
     page.click("#settingsDone")
     page.wait_for_function("() => document.querySelector('#settingsModal').classList.contains('hidden')")
@@ -445,6 +458,7 @@ def guide_pictures(page, work, out, wanted):
     page.mouse.up()
     page.wait_for_timeout(1500)
     shoot("img/08-velocity.png")
+    page.evaluate("() => { if (VL.on) vlToggle(); }")   # the lane and its drag readout belong to chapter 8 alone
 
     # 09: the review queue at its first doubtful hit: the playhead on the hit, the Doubt field of the info line
     page.keyboard.press("d")
@@ -453,7 +467,8 @@ def guide_pictures(page, work, out, wanted):
     page.wait_for_function("() => !document.querySelector('#ilDoubtF').classList.contains('hidden')", timeout=10000)
     page.evaluate("() => { const e = S.events[S.sel.track][S.sel.index]; S.playhead = e.t; "
                   "setView(e.t - 0.5, e.t + 0.5); }")
-    page.wait_for_timeout(1500)
+    page.wait_for_function("() => !FR.raf && FR.flags === 0", timeout=30000)
+    page.wait_for_timeout(5000)   # the rows lost the velocity lane: a shot too soon shows waveforms at the old places
     print("doubt field:", page.locator("#ilDoubt").inner_text())
     shoot("img/09-doubtful-hits.png")
 
@@ -483,7 +498,8 @@ def guide_pictures(page, work, out, wanted):
     page.evaluate("async () => { await refreshTrackMeta(); }")
     page.wait_for_function("""() => { const el = document.querySelector('.track[data-name="k out"] .tfollow');
                                      return el && el.textContent.includes('follows k in'); }""", timeout=30000)
-    inspect_track(page, "k out", sections=("track", "layer"))
+    inspect_track(page, "k out", sections=("track", "advanced"))   # #699: Hits from and Layer are in Advanced
+    page.evaluate("() => document.querySelector('#insParams .insSec[data-sec=advanced]').scrollIntoView({block: 'start'})")
     page.wait_for_timeout(1500)
     shoot("img/12-followers-and-layers.png")
 
@@ -494,17 +510,12 @@ def guide_pictures(page, work, out, wanted):
     page.wait_for_timeout(1000)
     shoot("img/13-tempo.png")
 
-    # 15 (#468): the Settings window with the category Agent: the fine-tune skill row and the MCP line
+    # 15 (#468): the Settings window with the category Detector plug-ins and agent: the fine-tune skill row and the MCP line
     menu(page, "settings", wait=False)
     page.wait_for_selector("#settingsModal:not(.hidden)")
     page.click("#setCat-plugins")
-    page.wait_for_selector("#setAgentSkill.active")
-    page.wait_for_function("() => !document.querySelector('#setSkillStatus').textContent.includes('Checking')",
-                           timeout=60000)
-    # the command line names the running binary: the shot shows the home-relative form, as the
-    # export dialog shows its destination (no host path in a picture)
-    page.evaluate("""() => { const el = document.querySelector('#setSkillCmd');
-        el.textContent = 'claude mcp add --scope user drumspike -- "~/Applications/Drum Spike/drumspike-desktop" mcp'; }""")
+    page.wait_for_selector("#setPluginsCat.active #setAgentSkill")
+    neutral_agent_row(page)
     shoot("img/15-agent-finetune.png", element=page.locator("#settingsModal .modal-box"))
     page.click("#settingsDone")
     page.wait_for_function("() => document.querySelector('#settingsModal').classList.contains('hidden')")
