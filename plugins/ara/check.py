@@ -1480,6 +1480,63 @@ def stage_region_alias_fault() -> bool:
     )
 
 
+# #884: two clips of one source change in place: apart, onto the other, trimmed under half, trimmed back, away.
+# the group size after each region call of the host: the whole clip, its trim, the second clip, onto, under, back, away
+ALIAS_MOVE_WANT = [1, 1, 1, 2, 1, 2, 1]
+# the plugin logs the size only when it changes
+ALIAS_MOVE_LOGGED = [1, 2, 1, 2, 1]
+
+
+def region_alias_move_run(label: str, extra: dict | None = None) -> tuple[int, list, list]:
+    """One `alias-move` run. Returns (rc, host step rows, the plugin's region and `alias_count` rows in order)."""
+    rc, _text, lines = host_run(label, CLAP, ["alias-move", "--file", str(FIXTURES / FILES[0]), "--wait", HOST_WAIT], f"cache-{label}", extra=extra)
+    events = ("region_create", "region_update", "alias_count")
+    return rc, [r for r in lines if r.get("event") == "host_alias_move_step"], [r for r in report_rows(label) if r.get("event") in events]
+
+
+def region_alias_move_parts(rc: int, steps: list, rows: list) -> tuple[dict, str]:
+    """The logged group sizes are exactly the wanted ones, each one comes from its region call, and the state rows say the same."""
+    counts = [r for r in rows if r.get("event") == "alias_count"]
+    logged = [c.get("alias") for c in counts]
+    row_mods = [max((x.get("mods", 1) for x in c.get("rows", [])), default=0) for c in counts]
+    calls, size = [], 0
+    for r in rows:
+        if r.get("event") == "alias_count":
+            size = r.get("alias")
+            calls[-1:] = [size] if calls else []
+        else:
+            calls.append(size)
+    parts = {
+        "ran": rc == 0 and [s.get("which") for s in steps] == ["apart", "onto", "under", "back", "away"] and len(calls) == len(ALIAS_MOVE_WANT),
+        "logged": logged == ALIAS_MOVE_LOGGED,
+        "calls": calls == ALIAS_MOVE_WANT,
+        "rows": row_mods == ALIAS_MOVE_LOGGED,
+    }
+    return parts, f"logged group sizes {logged} (want {ALIAS_MOVE_LOGGED}), after each region call {calls} (want {ALIAS_MOVE_WANT}), the mods of the state rows {row_mods}; parts that failed {[k for k, v in parts.items() if not v]}"
+
+
+def stage_region_alias_move() -> bool:
+    """#884: two clips apart count 1; one moved onto the other 2, trimmed under half 1, trimmed back 2, moved away 1 (updates in place)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-alias-move", False, "no host or no CLAP: run check.sh build first")
+    rc, steps, rows = region_alias_move_run("region-alias-move")
+    parts, evidence = region_alias_move_parts(rc, steps, rows)
+    return pass_fail("region-alias-move", all(parts.values()), evidence)
+
+
+def stage_region_alias_move_fault() -> bool:
+    """#884, the fault run: `DS_ARA_CONTENT_FAULT=alias-stale` does not count again after an update of a clip; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-alias-move-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, steps, rows = region_alias_move_run("region-alias-move-fault", {"DS_ARA_CONTENT_FAULT": "alias-stale"})
+    parts, evidence = region_alias_move_parts(rc, steps, rows)
+    return pass_fail(
+        "region-alias-move-fault",
+        parts["ran"] and not parts["logged"] and not parts["calls"],
+        f"the fault switch kept the count over the updates of the clips and the check refused it: {evidence}",
+    )
+
+
 # #878: a region whose playback length differs from its modification length, set in place (2:1 and 1:2). `content-region` already proves
 # a clip made twice as long (x2, created so), its full read and two ranged reads; the stage adds the compression (x0.5), the stretch set by an
 # update of a region that exists, and the half-open edge rule of a stretched clip with both edges exactly on a hit sample.
@@ -13800,6 +13857,8 @@ STAGES = {
     "region-resize-fault": stage_region_resize_fault,
     "region-alias": stage_region_alias,
     "region-alias-fault": stage_region_alias_fault,
+    "region-alias-move": stage_region_alias_move,
+    "region-alias-move-fault": stage_region_alias_move_fault,
     "region-stretch": stage_region_stretch,
     "region-stretch-fault": stage_region_stretch_fault,
     "archive": stage_archive,
@@ -14121,7 +14180,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "region-resize", "region-resize-fault", "region-alias", "region-alias-fault", "region-stretch", "region-stretch-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "region-resize", "region-resize-fault", "region-alias", "region-alias-fault", "region-alias-move", "region-alias-move-fault", "region-stretch", "region-stretch-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
