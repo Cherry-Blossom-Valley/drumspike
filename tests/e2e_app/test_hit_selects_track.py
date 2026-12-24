@@ -111,7 +111,12 @@ def test_next_hit_on_all_tracks_selects_the_track_and_steps_the_same_hits_as_bef
 
 def test_a_step_scrolls_the_row_into_view_and_a_click_does_not(project):
     app = project
+    # #889: the rows of a DAW page fill the panel and are short in a low window, so Tom 1 was in view there once the layout had settled;
+    # a taller Snare Top row (the user's drag of a row) holds it out of view in both modes
+    app.evaluate("() => setRowHeights({ 'Snare Top': 3 })")
     app.set_viewport_size({"width": 1280, "height": 300})
+    # the layout of the low window is settled when the observer measured the lanes at their size (false until then)
+    app.wait_for_function("() => innerHeight === 300 && GEO.scH === document.getElementById('lanesScroll').clientHeight && GEO.scH < 300")
     app.evaluate("() => { document.getElementById('lanesScroll').scrollTop = 0; }")
     app.wait_for_function(IDLE)
     # the row is in view when its top is inside the lanes area (a row taller than the area shows its top, as for the DAW selection)
