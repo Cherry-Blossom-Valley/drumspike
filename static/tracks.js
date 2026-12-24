@@ -546,7 +546,7 @@ function setDragGesture(ev, hr, row) {
     if (!hsetLive() || [...gen].some(([s, g]) => g !== (EDGEN[s] || 0))) { updateStatus(); setMsg("the hits changed during the drag: the move was dropped"); return; }
     const count = hsetCount(), smp = Math.round(d * sr0);
     if (!smp) { updateStatus(); return; }
-    setMoveWith(`Move ${countOf(count, "Hit")}`, (src, e) => e.t + d / kOf(src, e.t)).then(ok => { updateStatus(); setMsg(ok ? `Moved ${countOf(count, "hit")} by ${smp > 0 ? "+" : ""}${smp} smp` : "The hits did not move"); });
+    setMoveWith(`Move ${countOf(count, "Hit")}`, (src, e) => e.t + d / kOf(src, e.t)).then(ok => { updateStatus(); if (ok !== null) setMsg(ok ? `Moved ${countOf(count, "hit")} by ${smp > 0 ? "+" : ""}${smp} smp` : "The hits did not move"); });
   };
   window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
 }

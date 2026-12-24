@@ -290,16 +290,39 @@ async function edNow(name, mk, before) {   // true when the service applied the 
 function edCall(name, mk, before) { return shSerial(() => edNow(name, mk, before)); }
 /* #698: one gesture over the hits of several tracks (a box selection) is ONE undo step. The jobs run one after the other in one queue
    entry; each job is an edNow call that pushes its own step; the steps of the jobs are then one group step (undo takes them back in the reverse
-   order, all or nothing: groupApplyOp). One job: its step stays as it is. Answers the number of jobs the service applied. */
-function edMany(label, jobs) {
+   order, all or nothing: groupApplyOp). One job: its step stays as it is. Answers the number of jobs the service applied.
+   #892: with `nothing` the gesture itself is all or nothing: the jobs answer true (applied), false (refused) or null (nothing to do there)
+   and carry `track`. After a refusal the calls before it are taken back and the answer is null. `nothing` is the message then, a function of
+   the name of the refusing track. The service has one call per track, and the plugin checks each call by its track name, so the page does this. */
+function edMany(label, jobs, nothing) {
   return shSerial(async () => {
-    const n0 = S.undo.length; let ok = 0;
-    for (const job of jobs) if (await job()) ok++;
-    const added = S.undo.splice(n0);
+    const mark = S.undo[S.undo.length - 1], redo = S.redo.slice(); let ok = 0, refused = null;
+    for (const job of jobs) {
+      const r = await job();
+      if (r) ok++;
+      else if (nothing && r === false) { refused = job.track; break; }
+    }
+    const added = S.undo.splice(S.undo.lastIndexOf(mark) + 1);   // by the last old step, not by the length: a full stack drops its oldest step on a push
+    if (refused !== null) { await edTakeBack(label, added, redo, nothing(trackLabel(refused))); return null; }
     if (added.length === 1) { S.undo.push(added[0]); undoShell(); }
     else if (added.length > 1) pushUndo({ type: "group", label, steps: added });
     return ok;
   });
+}
+/* #892: the way back of a refused gesture, in the queue. `steps` are the steps of the calls the service applied; `redo` is the redo stack of
+   before them (a gesture that changed nothing keeps it). The service can refuse the way back too: those changes stay, the page shows them and
+   they stay one undo step, so Undo takes them back later. */
+async function edTakeBack(label, steps, redo, msg) {
+  const stuck = [];
+  for (const s of steps.slice().reverse()) if (!(await edApplyOp(s, true))) stuck.unshift(s);
+  if (!stuck.length) {
+    S.redo = redo; undoShell(); cleanCheckSoon();
+    setMsg(msg, "error");
+    return;
+  }
+  for (const s of stuck) await edReload(S.sid, s.track);
+  pushUndo(stuck.length === 1 ? stuck[0] : { type: "group", label, steps: stuck });
+  setMsg(`Only a part changed: ${stuck.map(s => trackLabel(s.track)).join(", ")} could not go back. Press Undo to take it back.`, "error");
 }
 const edIndex = (evs, id) => evs.findIndex(e => e.id === id);
 function edApplyOp(op, reverse) {   // applyOp: the ops of a step, forward or back (runs in the queue)

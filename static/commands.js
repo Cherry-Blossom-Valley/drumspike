@@ -186,7 +186,7 @@ async function setRead(src) {   // the service's hits of one source, as rangeDel
 async function setDelete() {   // #698: the hits of the set, one undo step (a del-many step per track, one group for several tracks)
   const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids })), prim = HSET.prim, total = hsetCount();
   if (items.some(it => followerLocked(it.src))) return;
-  const jobs = items.map(({ src, ids }) => async () => {
+  const jobs = items.map(({ src, ids }) => setJob(src, async none => {
     const stored = await setRead(src);
     return edNow(src, evs => {
       const pool = stored.slice(), list = [];
@@ -196,15 +196,26 @@ async function setDelete() {   // #698: the hits of the set, one undo step (a de
         if (raw) pool.splice(pool.indexOf(raw), 1);
         list.push({ id: e.id, t: e.t, v: e.v, added: !!e.added, ...(e.orig !== undefined ? { orig: e.orig } : {}), keep: delKeep(raw) });
       }
-      if (!list.length) return null;
+      if (!list.length) return none();
       return { ops: list.map(x => ({ op: "delete", index: edIndex(evs, x.id) })), drop: list.map(x => x.id), ...(prim && prim.track === src ? { sel: null } : {}),
         step: { type: "del-many", track: src, list } };
     });
-  });
-  const ok = await edMany(`Delete ${countOf(total, "Hit")}`, jobs);
+  }));
+  const ok = await edMany(`Delete ${countOf(total, "Hit")}`, jobs, name => `Nothing was deleted: ${name} refused the edit.`);
   hsetClear();
-  setMsg(ok ? `deleted ${countOf(total, "hit")} of the selection` : "No hits deleted");
+  if (ok !== null) setMsg(ok ? `deleted ${countOf(total, "hit")} of the selection` : "No hits deleted");
   return ok > 0;
+}
+/* #892: a job of edMany for one source of the set. run(none) calls edNow; its plan returns none() when the source has nothing to change, so
+   edMany can tell that from a refusal. */
+function setJob(src, run) {
+  const job = async () => {
+    let empty = false;
+    const ok = await run(() => { empty = true; return null; });
+    return ok || (empty ? null : false);
+  };
+  job.track = src;
+  return job;
 }
 /* #889: how far a hit of the set may go (a time of the source): not before 0, not past the last sample of its audio (the service refuses that), in a
    DAW not out of its clip. */
@@ -224,13 +235,13 @@ function setShare(items, toOf) {
   }
   return share;
 }
-function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src, hit) (a time of the source), one call per track, one undo step (move-many)
+function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src, hit) (a time of the source), one call per track, one undo step (move-many); #892: all tracks or none (null: refused, the message is set)
   const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids }));
   if (items.some(it => followerLocked(it.src))) return Promise.resolve(0);
   let share = null;   // read when the first call runs (two quick nudges add up), before a hit of the set moved
-  const jobs = items.map(({ src, ids }) => () => {
+  const jobs = items.map(({ src, ids }) => setJob(src, none => {
     const sr = S.tracks[src] && S.tracks[src].sr;
-    if (!sr) return false;
+    if (!sr) return none();
     return edNow(src, evs => {
       if (share === null) share = setShare(items, toOf);
       const list = [];
@@ -239,17 +250,17 @@ function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src,
         const to = Math.round((e.t + share * (Math.round(toOf(src, e) * sr) / sr - e.t)) * sr) / sr;
         if (to !== e.t) list.push({ id: e.id, from: e.t, to, was: hitWas(e) });
       }
-      if (!list.length) return null;
+      if (!list.length) return none();
       return { ops: list.map(x => ({ op: "move", index: edIndex(evs, x.id), t: x.to })), drop: list.map(x => x.id), make: list.map(x => [x.to, x.id]),
         step: { type: "move-many", track: src, list } };
     });
-  });
-  return edMany(label, jobs);
+  }));
+  return edMany(label, jobs, name => `Nothing moved: ${name} refused the edit.`);
 }
 function setNudge(units) {   // #698: every hit of the set by units x the nudge value, one undo step
   const count = hsetCount();
   return setMoveWith(`Nudge ${countOf(count, "Hit")}`, (src, e) => e.t + units * nudgeSamples(S.tracks[src].sr) / S.tracks[src].sr)
-    .then(ok => { if (ok) setMsg(`Nudged ${countOf(count, "hit")} by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
+    .then(ok => { if (ok === null) return false; if (ok) setMsg(`Nudged ${countOf(count, "hit")} by ${NUDGE_VALUES[S.nudgeValue].label}`); else setMsg("The hits did not move"); return ok > 0; });
 }
 /* P3-20a (A1 p. 28 "Change Nudge value"): the nudge value of the arrow, comma and period keys. 1, 10, 100 samples, 1 ms, 10 ms
    (ms at the rate of the hit's track, rounded to a sample, at least one). A view setting (app setting "nudge_value"). */
