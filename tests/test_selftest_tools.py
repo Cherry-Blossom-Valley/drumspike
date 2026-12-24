@@ -198,6 +198,35 @@ def test_main_exit_status_follows_pass_and_the_midi_check(tmp_path, capsys):
     assert cr.main([str(rp), "--project", str(tmp_path)]) == 1
 
 
+def test_the_midi_check_expects_the_tick_of_the_sample_anchored_note(tmp_path, capsys):
+    """#896: at 96 kHz and 24,000 PPQ the odd sample 1468821 falls between the ticks 734410 and 734411. The app anchors
+    the note at its sample (#441) and writes 734410; the reference writer alone says 734411."""
+    import io
+
+    import mido
+    cr = load("check_report")
+    events = [[1468821 / 96000, 100]]
+    plain = cr.midi_reference("unit", "k", [{"t": events[0][0], "v": 100}], 36)[0]
+    mid = mido.MidiFile(file=io.BytesIO(plain))
+    on, off = [m for m in mid.tracks[1] if m.type == "note_on"]
+    assert on.time == 734411
+    on.time -= 1            # the tick the app wrote; the note-off keeps its place
+    off.time += 1
+    app = io.BytesIO()
+    mid.save(file=app)
+    (tmp_path / "Exports").mkdir()
+    (tmp_path / "P.drumspike").write_text(json.dumps({"tracks": {"k": {"sr": 96000}}}))
+    rep = report(True)
+    rep["tracks"] = {"k": {"events": events, "note": 36, "midi": {"path": "Exports/k_spike.mid"}}}
+    rp = tmp_path / "r.json"
+    rp.write_text(json.dumps(rep))
+    (tmp_path / "Exports" / "k_spike.mid").write_bytes(app.getvalue())
+    assert cr.main([str(rp), "--project", str(tmp_path)]) == 0
+    assert "1 / 1" in capsys.readouterr().out
+    (tmp_path / "Exports" / "k_spike.mid").write_bytes(plain)      # one tick late: must be caught
+    assert cr.main([str(rp), "--project", str(tmp_path)]) == 1
+
+
 def test_synthetic_session_becomes_a_project_with_events(tmp_path):
     """P3-5b: the 30-track session of make_session.py (here 3 short tracks) is built into a project with the known hits."""
     mp = load("make_project")
