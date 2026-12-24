@@ -3073,7 +3073,8 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
                 }
                 pump_for(doc.inst, 1500);
                 for (k, part) in ["a", "b"].iter().enumerate() {
-                    if let Some(r) = (&(*doc.state).regions).get(first + k).copied().filter(|r| !r.is_null()) {
+                    let regions = &(*doc.state).regions;
+                    if let Some(r) = regions.get(first + k).copied().filter(|r| !r.is_null()) {
                         print_split_notes(doc.inst, &format!("{name}-{part}"), at, at_sample, r);
                     }
                 }
@@ -3093,7 +3094,8 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
                     f(dc_ref);
                 }
                 pump_for(doc.inst, 1500);
-                if let Some(r) = (&(*doc.state).regions).get(current).copied().filter(|r| !r.is_null()) {
+                let regions = &(*doc.state).regions;
+                if let Some(r) = regions.get(current).copied().filter(|r| !r.is_null()) {
                     print_split_notes(doc.inst, &format!("whole-after-{name}"), at, at_sample, r);
                 }
             }
