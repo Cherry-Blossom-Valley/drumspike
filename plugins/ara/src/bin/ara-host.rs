@@ -2992,8 +2992,14 @@ impl HostDoc {
 unsafe fn print_split_notes(inst: Inst, which: &str, at: f64, at_sample: i64, region: ARAPlaybackRegionRef) {
     let dc = iface_of(inst);
     let dc_ref = dc_ref_of(inst);
-    let reader = (dc.createPlaybackRegionContentReader
-        .expect("createPlaybackRegionContentReader"))(dc_ref, region, kARAContentTypeNotes as ARAContentType, std::ptr::null());
+    let reader = (dc
+        .createPlaybackRegionContentReader
+        .expect("createPlaybackRegionContentReader"))(
+        dc_ref,
+        region,
+        kARAContentTypeNotes as ARAContentType,
+        std::ptr::null(),
+    );
     let positions = read_notes(dc, dc_ref, reader);
     println!(
         "{{\"event\":\"host_split_notes\",\"which\":{which:?},\"at\":{at:?},\"at_sample\":{at_sample},\"count\":{},\"positions\":{:?}}}",
@@ -3020,10 +3026,21 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
             let (_, original) = *doc.pairs.first().ok_or("split: no source")?;
             let dc = iface_of(doc.inst);
             let dc_ref = dc_ref_of(doc.inst);
-            let whole = (*doc.state).regions.first().copied().filter(|r| !r.is_null()).ok_or("split: no region")?;
+            let whole = (*doc.state)
+                .regions
+                .first()
+                .copied()
+                .filter(|r| !r.is_null())
+                .ok_or("split: no region")?;
             // the hits of the whole region
-            let dc_r = (dc.createPlaybackRegionContentReader
-                .expect("createPlaybackRegionContentReader"))(dc_ref, whole, kARAContentTypeNotes as ARAContentType, std::ptr::null());
+            let dc_r = (dc
+                .createPlaybackRegionContentReader
+                .expect("createPlaybackRegionContentReader"))(
+                dc_ref,
+                whole,
+                kARAContentTypeNotes as ARAContentType,
+                std::ptr::null(),
+            );
             let hits = read_notes(dc, dc_ref, dc_r);
             if hits.len() < 4 {
                 return Err(format!("split: only {} hit(s), want at least 4", hits.len()));
@@ -3038,19 +3055,25 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
             for (name, at_sample) in splits {
                 let at = at_sample as f64 / rate;
                 // the whole region goes, two parts that meet at the split point take its place
-                let old = (*doc.state).regions[current];
+                let old = (&(*doc.state).regions)[current];
                 if let Some(f) = dc.beginEditing {
                     f(dc_ref);
                 }
                 (dc.destroyPlaybackRegion.expect("destroyPlaybackRegion"))(dc_ref, old);
                 let first = (*doc.state).regions.len();
-                add_regions(doc.inst, doc.state, 0, original, &[(a, at - a, a), (at, a + d - at, at)]);
+                add_regions(
+                    doc.inst,
+                    doc.state,
+                    0,
+                    original,
+                    &[(a, at - a, a), (at, a + d - at, at)],
+                );
                 if let Some(f) = dc.endEditing {
                     f(dc_ref);
                 }
                 pump_for(doc.inst, 1500);
                 for (k, part) in ["a", "b"].iter().enumerate() {
-                    if let Some(r) = (*doc.state).regions.get(first + k).copied().filter(|r| !r.is_null()) {
+                    if let Some(r) = (&(*doc.state).regions).get(first + k).copied().filter(|r| !r.is_null()) {
                         print_split_notes(doc.inst, &format!("{name}-{part}"), at, at_sample, r);
                     }
                 }
@@ -3059,7 +3082,7 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
                     f(dc_ref);
                 }
                 for k in 0..2 {
-                    let r = (*doc.state).regions[first + k];
+                    let r = (&(*doc.state).regions)[first + k];
                     if !r.is_null() {
                         (dc.destroyPlaybackRegion.expect("destroyPlaybackRegion"))(dc_ref, r);
                     }
@@ -3070,7 +3093,7 @@ fn run_split(bundle: &str, files: &[String]) -> i32 {
                     f(dc_ref);
                 }
                 pump_for(doc.inst, 1500);
-                if let Some(r) = (*doc.state).regions.get(current).copied().filter(|r| !r.is_null()) {
+                if let Some(r) = (&(*doc.state).regions).get(current).copied().filter(|r| !r.is_null()) {
                     print_split_notes(doc.inst, &format!("whole-after-{name}"), at, at_sample, r);
                 }
             }
