@@ -183,7 +183,9 @@ Print the plan without a build, a signature, a keychain call or a `gh` command:
 apps/desktop/scripts/release.sh --dry-run
 ```
 
-Build, sign, notarize and staple both architectures (`--arch arm64` or `--arch x86_64` for one).
+Build, sign, notarize and staple the architectures in `apps/desktop/scripts/release-archs`
+(`docs/RELEASING.md`, "Architectures of a release"; `--arch` takes one of them). The Intel check and
+the second file below apply only when `x86_64` is listed.
 For each architecture the script notarizes and staples the `.app` first, then makes the `.dmg` of
 the stapled `.app`, then notarizes and staples the `.dmg`:
 
@@ -316,7 +318,7 @@ list of the push trigger). Changes to the workflow files need a maintainer.
 | Job | Runner | What it does |
 |---|---|---|
 | `scope` | `ubuntu-latest` | decides the mode with `tools/ci/scope.py` (the diff against the nearest first-parent ancestor with a green run): `none` (docs, root text files, version-only edits) skips every other job and stays green, `py` runs pytest without `tests/e2e_app`, no Rust step, no e2e job, no JS coverage; `full` runs everything. By-hand runs and pull requests are always full. |
-| `test` | self-hosted Intel Mac (the runner labels are in `ci.yml`) | format, clippy, `cargo test --workspace`, the release tools, `ds-bridge`, then pytest (all tests except the arm64 share of `e2e_app`) |
+| `test` | self-hosted Apple Silicon Mac (the runner labels are in `ci.yml`) | format, clippy, `cargo test --workspace`, the release tools, `ds-bridge`, then pytest (all tests except the arm64 share of `e2e_app`) |
 | `e2e-arm64` | self-hosted Apple Silicon Mac (the runner labels are in `ci.yml`) | the other share of the `e2e_app` tests (`tests/e2e_shards.json`); on `main` pushes, by hand, and on a pull request of this repository with the label `ci:e2e` |
 | `js-coverage` | `ubuntu-latest` | merges the JS coverage of both shares and gates the per-file floor (`tests/jscov.py`) |
 | `desktop-app` | self-hosted Apple Silicon Mac | by hand only (`run_desktop`): debug app (G3), self-test scenarios (G5), ad hoc `.dmg` |
@@ -331,13 +333,13 @@ gh workflow run ci.yml -f run_desktop=true --ref <branch>
 
 `.github/workflows/release.yml` runs on a tag `v*`: it checks that the tag equals the version in
 the four version files, that the release notes file exists and that `ci.yml` is green on the
-commit; then it builds, signs and notarizes both architectures on the Apple Silicon runner, checks
-the Intel app on the Intel runner and makes a draft release.
+commit; then it builds, signs and notarizes the listed architectures on the Apple Silicon runner,
+checks the Intel app on the Intel runner (only when `x86_64` is listed) and makes a draft release.
 
 ## 10. Self-hosted runners
 
-The macOS jobs run on two self-hosted runners: an Apple Silicon Mac (also the
-signing Mac of the release) and an Intel Mac. Each runner needs Rust through
+The macOS jobs run on a self-hosted Apple Silicon runner (also the signing Mac
+of the release). An Intel runner is needed again only when a release lists `x86_64`. Each runner needs Rust through
 `rustup`, `uv`, Node 22 and the Xcode command line tools; the jobs put `~/.cargo/bin`,
 `~/.local/bin` and `/usr/local/bin` on their `PATH` themselves. Heavy jobs on a runner that is also
 a development machine wait for a host lock, when the machine has one, so a test run and a local
