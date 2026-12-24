@@ -163,9 +163,9 @@ function hdPlan(preset) {
     seen[role]++;
     const to = e.notes && e.notes.length ? e.notes[Math.min(i, e.notes.length - 1)] : null;
     const item = { home: h, srcs: HT.srcsOf(h).filter(s => S.tracks[s]), role, note: null, params: null };
-    if (to !== null && t.note !== to) item.note = { from: t.note, to };
+    if (to !== null && item.srcs.some(s => S.tracks[s].note !== to)) item.note = { from: t.note, to };
     if (e.params) {
-      const keys = Object.keys(e.params).filter(k => JSON.stringify((t.params || {})[k]) !== JSON.stringify(e.params[k]));
+      const keys = Object.keys(e.params).filter(k => item.srcs.some(s => hdDiffers(S.tracks[s], k, e.params[k])));   // #904: every audio file of the row
       if (keys.length) item.params = { keys, set: e.params };
     }
     if (item.note || item.params) items.push(item);
@@ -173,6 +173,7 @@ function hdPlan(preset) {
   return items;
 }
 
+function hdDiffers(t, key, value) { return JSON.stringify((t.params || {})[key]) !== JSON.stringify(value); }
 function hdPlural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
 async function hdLoadPreset(preset) {
@@ -194,12 +195,12 @@ async function hdLoadPreset(preset) {
     for (const src of it.srcs) {
       const t = S.tracks[src];
       try {
-        if (it.note) {
+        if (it.note && t.note !== it.note.to) {
           await B.setNote(sid, src, it.note.to);
           steps.push({ type: "note", sid, track: src, before: t.note, after: it.note.to });
           t.note = it.note.to;
         }
-        if (it.params) {
+        if (it.params && it.params.keys.some(k => hdDiffers(t, k, it.params.set[k]))) {
           const before = JSON.parse(JSON.stringify(t.params || {})), after = Object.assign({}, before, JSON.parse(JSON.stringify(it.params.set)));
           await B.paramsSet(sid, src, after);
           steps.push({ type: "params", label: "Detection setting", sid, track: src, before: { params: before }, after: { params: after } });

@@ -146,7 +146,6 @@ def test_learn_filter_off_brings_back_the_hits_of_the_first_file(plain_row):
     assert not any(e.get("filtered") for e in snapshot(page, names)[names[0]]["events"])
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "a preset compares the first file of a DAW row only, the other files keep their values")
 def test_a_preset_reaches_the_files_that_differ_when_the_first_one_matches(row):
     page, names = row
     page.evaluate("""async n => { S.tracks[n].params.min_gap_ms = 50; await B.paramsSet(S.sid, n, S.tracks[n].params);
