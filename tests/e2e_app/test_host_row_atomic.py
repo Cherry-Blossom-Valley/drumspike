@@ -7,6 +7,7 @@ import pytest
 from app_support import inspect_track, invoke, wait_until
 from test_host_learn_row import A, B, analyse, build, host, host_open, mark, rows, sens150, sid_of, take  # noqa: F401
 
+PARAM_DEFAULTS = {"refine_lo_ms": -2}   # the shown default: an undo writes it
 SAID = "Nothing changed: audio file 2 of 2 of Drums refused the change."
 PART = "Only a part changed: audio file 1 of 2 of Drums. Use Undo to take it back."
 
@@ -150,6 +151,47 @@ def test_a_row_re_pick_keeps_the_own_settings_of_every_file(host):
         step(host, fn)
         wait_until(lambda: [stored(host, sid)[n]["params"].get("sensitivity") for n in (A, B)][1] == sens, msg=fn)
         assert settings(host, sid) == want, fn
+
+
+SLOW = """() => {
+  window.__busy = false; window.__collided = [];
+  for (const fn of ['setEvents', 'paramsSet', 'velocitySet']) {
+    const real = B[fn];
+    B[fn] = async (...a) => {   // one writer at a time, as the service, and a write that takes its time
+      if (window.__busy) { window.__collided.push(fn); throw new Error('409: another write of the project is in progress: try again'); }
+      window.__busy = true;
+      try { await new Promise(r => setTimeout(r, 700)); return await real(...a); } finally { window.__busy = false; }
+    };
+  }
+}"""
+
+
+def written(page):
+    page.wait_for_timeout(600)   # the delayed hit writes have started
+    page.evaluate("async () => { await edIdle(); await Promise.all(Object.values(HG.queue || {})); await flushEvents(); }")
+    page.wait_for_function("() => !window.__busy && !pendingWriteTracks().length", timeout=20000)
+
+
+@pytest.mark.parametrize("what", list(ACTIONS))
+def test_undo_and_redo_of_a_row_action_write_one_after_the_other(host, what):
+    sid = sid_of(host)
+    start, n0 = stored(host, sid), host.evaluate("() => S.undo.length")
+    ACTIONS[what][1](host)
+    host.wait_for_function("n => S.undo.length === n + 1", arg=n0)
+    idle(host)
+    done = stored(host, sid)
+    host.evaluate(SLOW)
+    for fn, want in (("undo", start), ("redo", done), ("undo", start)):
+        host.evaluate("f => { window[f](); }", fn)
+        written(host)
+        assert host.evaluate("() => window.__collided") == [], f"{fn}: two writes at the same moment"
+        assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden')"), fn
+        now = stored(host, sid)
+        for n in (A, B):
+            assert [(e["t"], e["v"]) for e in now[n]["events"]] == [tuple(x) for x in host.evaluate("n => S.events[n].map(e => [e.t, e.v])", n)], (fn, n)
+            for k in ("sensitivity", "vel_lo_db", "refine_lo_ms", "shift_samples"):
+                d = PARAM_DEFAULTS.get(k, 0)
+                assert (now[n]["params"].get(k) or d) == (want[n]["params"].get(k) or d), (fn, n, k)
 
 
 @pytest.fixture

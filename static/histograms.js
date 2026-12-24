@@ -257,16 +257,6 @@ function hgStored(name, r, params, more) {   // more: the steps of the other aud
   if (t === S.tracks[name] && INS.name === name) { hgRememberParams(p); insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
   hgLoad();
 }
-const ROW_TRIES = 5, ROW_BACKOFF_MS = 150;   // #623: 150, 300, 450, 600 ms: the other write of the project is a store of a few hundred ms
-async function rowRetry(call, sid) {   // the project store guard answers 409 "another write ... in progress" to the later of two stores: try again, then give up
-  for (let i = 1; ; i++) {
-    try { return await call(); }
-    catch (e) {
-      if (!(e && e.status === 409 && /another write of the project/.test(e.message || "")) || i >= ROW_TRIES || sid !== S.sid) throw e;
-      await new Promise(r => setTimeout(r, ROW_BACKOFF_MS * i));
-    }
-  }
-}
 async function rowRepick(name, others, params) {   // #555: the stored re-pick of every audio file of a DAW track, one undo step; #899: all files or none
   const sid = S.sid, base = HG.sens.base, got = [];
   HG.rowBusy++;
@@ -405,7 +395,7 @@ function hgApplyRepickOp(op, reverse) {   // applyOp: undo and redo of a stored 
     if (st.sensitivity === undefined) delete t.params.sensitivity; else t.params.sensitivity = st.sensitivity;
     // fix round: the service's params follow, so a Save writes the slider of the hits it shows; round 2: in order
     const sid = S.sid, params = JSON.parse(JSON.stringify(t.params));
-    hgSerial(op.track, () => B.paramsSet(sid, op.track, params));
+    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(sid, op.track, params), sid)));
   }
   if (S.sel && S.sel.track === op.track) S.sel = null;
   markDirty(op.track); invalidateHits(op.track); refreshCounts(op.track); updateStatus();
@@ -450,7 +440,8 @@ function hgApplyParamsOp(op, reverse) {   // applyOp: undo and redo of a stored 
   const st = reverse ? op.before : op.after, t = S.tracks[op.track];
   if (t) {
     t.params = JSON.parse(JSON.stringify(st.params));
-    hgSerial(op.track, () => B.paramsSet(op.sid, op.track, JSON.parse(JSON.stringify(t.params))));
+    const params = JSON.parse(JSON.stringify(t.params));
+    hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.paramsSet(op.sid, op.track, params), op.sid)));
   }
   setDirtyState(true);
   if (INS.name === op.track) syncInspector(true);
@@ -667,7 +658,7 @@ function hgApplyLoudOp(op, reverse, initial) {   // applyOp of a "loud" step: th
     e.v = h[0];
     if (h[1]) e.cut = true; else delete e.cut;
   }
-  if (!initial && B.velocitySet) { const sid = S.sid; hgSerial(op.track, () => B.velocitySet(sid, op.track, st.lo, st.hi, st.cut, [])); }   // undo, redo: the stored map follows, in order
+  if (!initial && B.velocitySet) { const sid = S.sid; hgSerial(op.track, () => storeWrite(() => rowRetry(() => B.velocitySet(sid, op.track, st.lo, st.hi, st.cut, []), sid))); }   // undo, redo: the stored map follows, in order
   markDirty(op.track); invalidateHits(op.track); refreshCounts(op.track); updateStatus();
   if (HG.name === op.track && HG.el) { hgShowLoudFields(); hgDrawLoud(); }
 }
