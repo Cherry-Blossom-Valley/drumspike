@@ -7540,7 +7540,11 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
             .lock()
             .ok()
             .and_then(|l| l.iter().find(|s| s.seq == region.seq).cloned());
-        if let Some(s) = &src_arc {
+        // #884: `DS_ARA_CONTENT_FAULT=alias-stale` leaves the count as it was before the update (the check's fault run)
+        if let Some(s) = src_arc
+            .as_ref()
+            .filter(|_| crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() != Ok("alias-stale"))
+        {
             count_alias(s);
         }
         ctl.doc.rebuild_renderers(); // #640: the clip plays at its new times

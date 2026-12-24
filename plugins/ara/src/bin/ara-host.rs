@@ -119,6 +119,11 @@
 //! first (`none`) and makes a split pair that meets at an edge (`split`), then
 //! replaces the split pair by two clips that overlap by 5 ms, a crossfade (`crossfade`). The plugin's rows say the count of each step (`alias_count`).
 //!
+//! `alias-move --file <wav>` (#884): the source is analysed; the one region is trimmed to the first 0.4 of the file and a second one of the
+//! same length is added that starts at 0.5 (`host_alias_move_step`, `which` `apart`). The second region is then updated in place: its range
+//! moved onto the first (`onto`), its start trimmed so that the overlap is under half of it (`under`), trimmed back (`back`) and moved away
+//! (`away`). The song position follows the source position.
+//!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
 //!
@@ -2364,6 +2369,7 @@ fn main() {
         "clone-mod" => run_clone_mod(bundle, &files, &rest),
         "split" => run_split(bundle, &files),
         "alias" => run_alias(bundle, &files),
+        "alias-move" => run_alias_move(bundle, &files),
         "resize" => run_resize(bundle, &files),
         "stretch" => run_stretch(bundle, &files, &rest),
         "close-busy" => run_close_busy(bundle, &files, &rest),
@@ -3125,6 +3131,60 @@ fn run_alias(bundle: &str, files: &[String]) -> i32 {
     }
 }
 
+/// #884: `alias-move`, see the header.
+fn run_alias_move(bundle: &str, files: &[String]) -> i32 {
+    if files.len() != 1 {
+        eprintln!("alias-move: exactly one --file");
+        return 64;
+    }
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut doc = HostDoc::new(&loaded)?;
+            doc.add_and_analyse(files, "source")?;
+            pump_for(doc.inst, 300);
+            let (a, d, _) = full_regions(&*doc.state, 0)[0];
+            let (_, original) = *doc.pairs.first().ok_or("alias-move: no source")?;
+            let dc = iface_of(doc.inst);
+            let dc_ref = dc_ref_of(doc.inst);
+            let step = |which: &str| println!("{{\"event\":\"host_alias_move_step\",\"which\":{which:?}}}");
+            let len = d * 0.4;
+            // two clips apart: the whole region becomes the first one, the second is new
+            update_clip(doc.inst, doc.state, a, len, a, len)?;
+            let second = (*doc.state).regions.len();
+            if let Some(b) = dc.beginEditing {
+                b(dc_ref);
+            }
+            add_regions(doc.inst, doc.state, 0, original, &[(a + d * 0.5, len, a + d * 0.5)]);
+            if let Some(e) = dc.endEditing {
+                e(dc_ref);
+            }
+            pump_for(doc.inst, 500);
+            step("apart");
+            // (name, start and length of the second clip as parts of the file)
+            for (name, from, part) in [
+                ("onto", 0.1, 0.4),
+                ("under", 0.35, 0.15),
+                ("back", 0.1, 0.4),
+                ("away", 0.5, 0.4),
+            ] {
+                let (s, l) = (a + d * from, d * part);
+                update_region(doc.inst, doc.state, second, s, l, s, l)?;
+                step(name);
+            }
+            (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref);
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
 /// #876: `split`, see the header.
 fn run_split(bundle: &str, files: &[String]) -> i32 {
     if files.len() != 1 {
@@ -3262,8 +3322,7 @@ unsafe fn print_clip_notes(
     );
 }
 
-/// #878: region 0 gets the clip `(a, d, p)` and the song length `play` in place (`updatePlaybackRegionProperties`, one edit cycle),
-/// then the host pumps so that the plugin can settle.
+/// #878: region 0 gets the clip `(a, d, p)` and the song length `play` in place, see `update_region`.
 unsafe fn update_clip(
     inst: Inst,
     state: *mut HostState,
@@ -3272,22 +3331,31 @@ unsafe fn update_clip(
     p: f64,
     play: f64,
 ) -> Result<ARAPlaybackRegionRef, String> {
+    update_region(inst, state, 0, a, d, p, play)
+}
+
+/// Region `i` gets the clip `(a, d, p)` and the song length `play` in place (`updatePlaybackRegionProperties`, one edit cycle),
+/// then the host pumps so that the plugin can settle.
+unsafe fn update_region(
+    inst: Inst,
+    state: *mut HostState,
+    i: usize,
+    a: f64,
+    d: f64,
+    p: f64,
+    play: f64,
+) -> Result<ARAPlaybackRegionRef, String> {
     let st = &mut *state;
-    let region = st
-        .regions
-        .first()
-        .copied()
-        .filter(|r| !r.is_null())
-        .ok_or("no region")?;
-    if let Some(meta) = st.region_meta.get_mut(0) {
+    let region = st.regions.get(i).copied().filter(|r| !r.is_null()).ok_or("no region")?;
+    if let Some(meta) = st.region_meta.get_mut(i) {
         meta.times = (a, d, p);
     }
     {
         let mut lens = PLAY_LENS.lock().unwrap();
-        lens.retain(|(i, _)| *i != 0);
-        lens.push((0, play));
+        lens.retain(|(j, _)| *j != i);
+        lens.push((i, play));
     }
-    let props = playback_props_for(&*state, 0, a, d, p);
+    let props = playback_props_for(&*state, i, a, d, p);
     let dc = iface_of(inst);
     if let Some(f) = dc.beginEditing {
         f(dc_ref_of(inst));
