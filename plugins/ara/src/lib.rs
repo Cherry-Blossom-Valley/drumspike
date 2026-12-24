@@ -5579,30 +5579,43 @@ unsafe extern "C" fn dc_updateAudioSourceContent(
         {
             return;
         }
-        // The generation is raised FIRST, then the old read is stopped: the failure that the cancel
-        // makes carries the old generation and is ignored (T3), and a commit of the old read is
-        // refused under the same lock (see `read_source`).
-        let old = {
-            // under the lock the snapshots read (R2); a restored source has no path of this
-            // process: the file an earlier process left for it goes too (R4)
-            let mut w = src.wav.lock().unwrap_or_else(|e| e.into_inner());
-            let old_gen = src.audio_gen.fetch_add(1, Ordering::SeqCst);
-            w.take()
-                .unwrap_or_else(|| src.doc.wav_path(src.seq, &src.props().name, old_gen))
-        };
-        src.old_wavs.lock().unwrap_or_else(|e| e.into_inner()).push(old);
-        src.read_tries.store(0, Ordering::SeqCst);
-        *src.read_retry_at.lock().unwrap_or_else(|e| e.into_inner()) = None; // T2: an old retry time is void
-        src.analysis_failed.store(false, Ordering::SeqCst);
-        src.reanalyse.store(true, Ordering::SeqCst);
-        // no read of the old samples may run on: stop it (the reader is made and dropped on this thread)
-        stop_worker(&src);
-        src.failed.store(false, Ordering::SeqCst);
-        if src.access.load(Ordering::SeqCst) {
-            start_read(&src);
-        }
+        restart_audio(&src);
     })
 }
+
+/// The samples of a source are other than the ones its analysis saw (new content, or new rate, length or channels): the
+/// old audio file goes, the old read stops and a new read starts (when the samples access is on; else the enable starts it).
+/// A round for the new audio follows the read. #868: `updateAudioSourceProperties` calls it when the rate, the length or the
+/// channel count changed.
+/// `DS_ARA_ROUND_FAULT=ignore-update` makes it do nothing (the check's fault run: new samples are never read).
+unsafe fn restart_audio(src: &Arc<SourceState>) {
+    if crate::test_switch("DS_ARA_ROUND_FAULT").as_deref() == Ok("ignore-update") {
+        return;
+    }
+    // The generation is raised FIRST, then the old read is stopped: the failure that the cancel
+    // makes carries the old generation and is ignored (T3), and a commit of the old read is
+    // refused under the same lock (see `read_source`).
+    let old = {
+        // under the lock the snapshots read (R2); a restored source has no path of this
+        // process: the file an earlier process left for it goes too (R4)
+        let mut w = src.wav.lock().unwrap_or_else(|e| e.into_inner());
+        let old_gen = src.audio_gen.fetch_add(1, Ordering::SeqCst);
+        w.take()
+            .unwrap_or_else(|| src.doc.wav_path(src.seq, &src.props().name, old_gen))
+    };
+    src.old_wavs.lock().unwrap_or_else(|e| e.into_inner()).push(old);
+    src.read_tries.store(0, Ordering::SeqCst);
+    *src.read_retry_at.lock().unwrap_or_else(|e| e.into_inner()) = None; // T2: an old retry time is void
+    src.analysis_failed.store(false, Ordering::SeqCst);
+    src.reanalyse.store(true, Ordering::SeqCst);
+    // no read of the old samples may run on: stop it (the reader is made and dropped on this thread)
+    stop_worker(src);
+    src.failed.store(false, Ordering::SeqCst);
+    if src.access.load(Ordering::SeqCst) {
+        start_read(src);
+    }
+}
+
 unsafe extern "C" fn dc_deactivateAudioSourceForUndoHistory(
     _c: ARADocumentControllerRef,
     _s: ARAAudioSourceRef,
@@ -6071,13 +6084,24 @@ unsafe extern "C" fn dc_updateAudioSourceProperties(
 ) {
     guard("updateAudioSourceProperties", (), move || {
         let Some(src) = state_of(audioSourceRef) else { return };
+        // #868: a new rate, length or channel count means other samples than the ones that were analysed: the hit times
+        // are samples of the analysed audio, so the old cache file and the old events must not be served at the new rate.
+        let mut audio_changed = false;
         if let Ok(mut p) = src.props.lock() {
+            audio_changed = p.sample_count != (*properties).sampleCount
+                || p.sample_rate != (*properties).sampleRate
+                || p.channels != (*properties).channelCount;
             p.name = text((*properties).name);
             p.persistent_id = text((*properties).persistentID);
             p.sample_count = (*properties).sampleCount;
             p.sample_rate = (*properties).sampleRate;
             p.channels = (*properties).channelCount;
         };
+        if audio_changed && !src.removed.load(Ordering::SeqCst) {
+            // the new read ends in a round of its own (as after a content update): no round on the old samples now
+            restart_audio(&src);
+            return;
+        }
         touch(&src);
     })
 }

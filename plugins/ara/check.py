@@ -1176,6 +1176,90 @@ def stage_progress_fault() -> bool:
     return pass_fail("progress-fault", not ok and "got progress" not in evidence and "source " in evidence,
                      f"the fault switch DS_ARA_CONTENT_FAULT=no-completed and the check refused it: {evidence}")
 
+# ---- #868: the host changes the rate of a source after its analysis
+
+RATE_NEW = 44100
+
+
+def rate_hat() -> Path:
+    """The hat of the fixture at 44100 Hz: the same hits and bleed in seconds, a scaled sample count (the new audio of a project rate change)."""
+    ALT.mkdir(parents=True, exist_ok=True)
+    path = ALT / f"rate{RATE_NEW}-{HAT}"
+    name, _rate, ch, secs, hits, bleed = SPEC[3]
+    make_wav(path, RATE_NEW, ch, secs, hits, bleed)
+    return path
+
+
+def wav_rate(path: Path) -> int:
+    """The sample rate of a canonical WAV header (the bytes 24..28)."""
+    return struct.unpack("<I", path.read_bytes()[24:28])[0]
+
+
+def rate_change_run(label: str, env: dict | None = None, wait: str | None = None) -> tuple[int, list]:
+    rc, _text, lines = host_run(
+        label,
+        CLAP,
+        ["grow", "--files", *fixture_args(FILES), "--batch", str(len(FILES)), "--no-request", "--update-props", f"3:{rate_hat()}", "--wait", wait or HOST_WAIT],
+        f"cache-{label}",
+        extra=env,
+    )
+    return rc, lines
+
+
+def rate_change_parts(label: str, rc: int, lines: list) -> tuple[dict, str]:
+    """The notes of every source in seconds before (phase final, old rate) and after (after-props, new rate)."""
+    hat = Path(HAT).stem
+    rates = {Path(r["name"]).stem: r["rate"] for r in lines if r.get("event") == "host_notes"}
+    old_rate = next((r["rate"] for r in lines if r.get("event") == "host_notes" and r.get("phase") == "final" and Path(r["name"]).stem == hat), 0)
+    new_rate = next((r["rate"] for r in lines if r.get("event") == "host_notes" and r.get("phase") == "after-props" and Path(r["name"]).stem == hat), 0)
+    before = {Path(n).stem: v for n, v in host_notes_of(lines, "final").items()}
+    after = {Path(n).stem: v for n, v in host_notes_of(lines, "after-props").items()}
+    b = [x / old_rate for x in before.get(hat, [])] if old_rate else []
+    a = [x / new_rate for x in after.get(hat, [])] if new_rate else []
+    worst = max((abs(x - y) for x, y in zip(a, b)), default=-1.0) * new_rate if new_rate else -1.0
+    jobs = job_rows(label)
+    wavs = sorted((OUT / f"cache-{label}").rglob("*.wav"))
+    hat_wavs = [w for w in wavs if hat in w.name]
+    cache_rates = sorted({wav_rate(w) for w in hat_wavs})
+    parts = {
+        "rc": rc == 0,
+        "rates": old_rate == 48000 and new_rate == RATE_NEW,
+        "count_equal": bool(b) and len(a) == len(b),
+        "within_one_sample": bool(b) and len(a) == len(b) and worst <= 1.0 + 1e-6,
+        "new_round": len(jobs) == 2 and services_row(label).get("rounds") == 2,
+        "new_read_at_new_rate": cache_rates == [RATE_NEW],
+        "others_unchanged": all(before.get(n) == after.get(n) for n in before if n != hat),
+    }
+    return parts, (
+        f"the host sent updateAudioSourceProperties for the hat ({old_rate} -> {new_rate} Hz): {len(b)} note(s) before, {len(a)} after, "
+        f"largest difference {worst:.2f} sample(s) at the new rate (want at most 1); {len(jobs)} job row(s) (want 2); "
+        f"rate of the hat's WAV files in the cache {cache_rates} (want [{RATE_NEW}]); the other tracks unchanged {parts['others_unchanged']}; "
+        f"parts that failed {[k for k, v in parts.items() if not v]}; notes before {before.get(hat)} after {after.get(hat)}"
+    )
+
+
+def stage_source_rate_change() -> bool:
+    """#868: the host changes the rate and the sample count of an analysed source (updateAudioSourceProperties alone): the plugin reads and
+    analyses the new audio at the new rate; the notes in seconds stay (1 sample of the new rate)."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("source-rate-change", False, "no host or no CLAP: run check.sh build first")
+    rc, lines = rate_change_run("source-rate-change")
+    parts, evidence = rate_change_parts("source-rate-change", rc, lines)
+    return pass_fail("source-rate-change", all(parts.values()), evidence)
+
+
+def stage_source_rate_change_fault() -> bool:
+    """#868, the fault run: `DS_ARA_ROUND_FAULT=ignore-update` (the new samples are never read) keeps the old analysis; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("source-rate-change-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, lines = rate_change_run("source-rate-change-fault", {"DS_ARA_ROUND_FAULT": "ignore-update"}, PANIC_WAIT)
+    parts, evidence = rate_change_parts("source-rate-change-fault", rc, lines)
+    return pass_fail(
+        "source-rate-change-fault",
+        not parts["new_round"] and not parts["new_read_at_new_rate"],
+        f"the fault switch never read the new samples and the check refused it: {evidence}",
+    )
+
 
 def stage_content_tempo_fault() -> bool:
     """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
@@ -13426,6 +13510,8 @@ STAGES = {
     "preserving-fault": stage_preserving_fault,
     "progress": stage_progress,
     "progress-fault": stage_progress_fault,
+    "source-rate-change": stage_source_rate_change,
+    "source-rate-change-fault": stage_source_rate_change_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13745,7 +13831,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",

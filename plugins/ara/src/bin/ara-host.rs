@@ -62,6 +62,7 @@
 //! pumping for n ms at the end;
 //! `restore ... --enable-access`: after the restore the host enables the samples access of
 //! every source (no request) and waits 3 s. `--fail-reads <k>:<n>` (#586): the first n reads of source k fail;
+//! `grow ... --update-props <k>:<wav>` (#868): after the analysis the host sends only `updateAudioSourceProperties` for source k (the rate and length of the WAV; the same audio resampled), access off, in an edit cycle.
 //! `--no-model-updates` (#805): the host never calls `notifyModelUpdates` (its pump runs the main run loop instead; Logic Pro
 //! makes no such call).
 //! `restore ... --read-first` (#805): the host turns the samples access of every source on BEFORE the restore (Logic Pro reads
@@ -3083,6 +3084,84 @@ fn run_grow(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 }
                 wait_for(doc.inst, &pairs)?;
                 doc.print_all_notes("after-update", None);
+            }
+            if let Some(v) = args_value(rest, "--update-props") {
+                // #868: the project rate changes. The host delivers the same audio resampled (a WAV at another rate or
+                // length) and sends only `updateAudioSourceProperties` (new rate and count), with the samples access off
+                // and inside an edit cycle, as the header demands. No content update follows: the plugin must see from
+                // the properties alone that its analysis is for other samples. It prints the notes of every source
+                // before (phase `final`) and after (phase `after-props`).
+                set_phase("props");
+                let (k, path) = v
+                    .split_once(':')
+                    .and_then(|(k, p)| Some((k.parse::<usize>().ok()?, p.to_string())))
+                    .ok_or_else(|| format!("--update-props {v}: want <k>:<wav>"))?;
+                let (rate, channels) = load_wav(&path)?;
+                let src = doc
+                    .pairs
+                    .get(k)
+                    .ok_or_else(|| format!("--update-props {k}: no such source"))?
+                    .0;
+                let (name, count) = {
+                    let st = &mut *doc.state;
+                    let hs = st
+                        .sources
+                        .get_mut(k)
+                        .ok_or_else(|| format!("--update-props {k}: no source"))?;
+                    hs.rate = rate;
+                    hs.channels = channels;
+                    (
+                        hs.name.clone(),
+                        hs.channels.first().map_or(0, |c| c.len() as ARASampleCount),
+                    )
+                };
+                let pid = if NO_PERSISTENT_ID.load(Ordering::SeqCst) {
+                    CString::default()
+                } else if let Some(g) = PIDS.lock().unwrap().get(k).cloned() {
+                    CString::new(g).unwrap()
+                } else {
+                    CString::new(format!("ara-host-source-{k}")).unwrap()
+                };
+                let channel_count = (&(*doc.state).sources)[k].channels.len() as ARAChannelCount;
+                let props = ARAAudioSourceProperties {
+                    structSize: std::mem::size_of::<ARAAudioSourceProperties>(),
+                    name: name.as_ptr(),
+                    persistentID: pid.as_ptr(),
+                    sampleCount: count,
+                    sampleRate: f64::from(rate),
+                    channelCount: channel_count,
+                    merits64BitSamples: 0,
+                    channelArrangementDataType: kARAChannelArrangementUndefined as i32,
+                    channelArrangement: std::ptr::null(),
+                };
+                let dc = iface_of(doc.inst);
+                let enable = dc
+                    .enableAudioSourceSamplesAccess
+                    .expect("enableAudioSourceSamplesAccess");
+                let rounds_before = report_row_count("job");
+                enable(dc_ref_of(doc.inst), src, 0);
+                if let Some(f) = dc.beginEditing {
+                    f(dc_ref_of(doc.inst));
+                }
+                (dc.updateAudioSourceProperties.expect("updateAudioSourceProperties"))(
+                    dc_ref_of(doc.inst),
+                    src,
+                    &props,
+                );
+                if let Some(f) = dc.endEditing {
+                    f(dc_ref_of(doc.inst));
+                }
+                enable(dc_ref_of(doc.inst), src, 1);
+                println!("{{\"event\":\"host_props_updated\",\"source\":{k},\"rate\":{rate},\"count\":{count}}}");
+                // the host waits for the row of a new round (bounded by `--wait`); no row in time is no error here
+                let deadline = Instant::now() + Duration::from_secs(WAIT_SECS.load(Ordering::SeqCst));
+                while report_row_count("job") <= rounds_before && Instant::now() < deadline {
+                    pump(doc.inst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let pairs = doc.pairs.clone();
+                wait_for(doc.inst, &pairs)?;
+                doc.print_all_notes("after-props", None);
             }
             if let Some(ms) = args_value(rest, "--linger-ms").and_then(|v| v.parse::<u64>().ok()) {
                 // the host keeps running and pumping (the plugin's own retries happen now)
