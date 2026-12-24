@@ -189,7 +189,7 @@ canvas.lane.vel.onStalk { cursor: pointer; }
    tooltip), not canvas text: hint text over the stalks read like data. Same font and colour as
    the lane's scale text. */
 .velWrap { position: relative; }
-.velLabel { position: absolute; left: 4px; top: 5px; font: 10px sans-serif; color: rgba(138,147,163,0.9); pointer-events: auto; }
+.velLabel { position: absolute; left: 2px; top: 4px; padding: 1px 3px; border-radius: 2px; background: var(--bg); font: 10px sans-serif; color: rgba(138,147,163,0.9); pointer-events: auto; }   /* #887: opaque, so a stalk near the left edge does not cross the name */
 /* #723: the name tag of a clip in the wave lane of a DAW row. A DOM span (like the velocity label), not canvas text: a
    long name is cut with an ellipsis and the full name is its title. The layer never takes a click (pointer-events: none);
    only the tags do, so the lane keeps its gestures. */

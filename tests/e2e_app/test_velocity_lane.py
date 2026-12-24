@@ -3,6 +3,8 @@ hit (height = velocity 1 to 127), grey stalks for hits that leave the output, th
 lines of the loudness settings. Drag a stalk (one setv step), Option-drag draws a straight line over a
 range, Cmd-drag freehand; one gesture is one undo step (one events_edit call) and a hand velocity
 survives Recompute Velocities. Each test has a planted-fault check (the stash test of the card)."""
+import base64
+
 from app_support import invoke, menu, open_project, wait_until
 from test_menus import with_hits
 from test_tempo_map import js  # noqa: F401
@@ -235,3 +237,29 @@ def test_dragging_a_selected_stalk_scales_the_selected_hits_by_one_ratio_and_und
     assert abs(vs[1] - round(90 * ratio)) <= 1 and abs(vs[2] - round(120 * ratio)) <= 1, (vs, ratio, "the three hits keep their ratio")
     menu(app, "undo")   # one undo takes the whole scale back
     wait_until(lambda: service_tv(app, sid) == [60, 90, 120], msg="undo restores all three hits")
+
+
+# the pixels of a screenshot that have a saturated colour (a stalk; the label text and the lane are grey)
+SATURATED = """async b64 => { const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + b64)).blob());
+  const c = new OffscreenCanvas(img.width, img.height), x = c.getContext('2d'); x.drawImage(img, 0, 0);
+  const d = x.getImageData(0, 0, c.width, c.height).data; let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i+1], d[i+2]) - Math.min(d[i], d[i+1], d[i+2]) > 80) n++;
+  return n; }"""
+
+
+def test_a_stalk_near_the_left_edge_does_not_cross_the_lane_name(app, make_project):
+    """#887: the name "Velocity" stays readable when a stalk stands where the name is."""
+    sid = setup(app, make_project)
+    set_velocities(app, sid, [127, 127, 127])
+    app.evaluate("() => setView(S.events['Kick In'][0].t - 20 * 4 / GEO.laneW, S.events['Kick In'][0].t - 20 * 4 / GEO.laneW + 4)")
+    app.wait_for_function(IDLE)
+    label = app.locator('.track[data-name="Kick In"] .velLabel').bounding_box()
+    x = app.evaluate("() => GEO.laneX + tToX(S.events['Kick In'][0].t, GEO.laneW)")
+    assert label["x"] + 3 < x < label["x"] + label["width"] - 3, (x, label)   # the stalk is at the name
+
+    def saturated(y, h):
+        shot = app.screenshot(clip={"x": x - 5, "y": y, "width": 10, "height": h})
+        return app.evaluate(SATURATED, base64.b64encode(shot).decode())
+
+    assert saturated(label["y"] + label["height"] + 4, 20) > 0   # the stalk is drawn under the name
+    assert saturated(label["y"], label["height"]) == 0

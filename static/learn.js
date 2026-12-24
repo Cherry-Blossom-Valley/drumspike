@@ -17,7 +17,7 @@ const LN_CSS = getComputedStyle(document.documentElement);   // the theme tokens
 const LN_NOT_TINT = "#b8706c";   // P4-6c: a "not" example that is still in the output (not the filtered grey)
 const LN_THIS = LN_CSS.getPropertyValue("--learn-this").trim() || "#4cc38a", LN_NOT = LN_CSS.getPropertyValue("--learn-not").trim() || "#e5534b", LN_SAME = 0.002, LN_BAR = 3, LN_PULSE_MS = 450;
 const LN_ACCENT = LN_CSS.getPropertyValue("--accent").trim() || "#4da3ff", LN_ONFILL = LN_CSS.getPropertyValue("--on-fill").trim() || "#fff";   /* #717: the canvas colours that have a token */
-const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {}, gone: false };
+const LN = { sel: null, mark: null, pending: 0, busy: 0, chain: Promise.resolve(), cache: {}, sig: "", refused: {}, gone: false, ro: null };
 function lnReset() { LN.sel = null; LN.mark = null; LN.sig = ""; LN.refused = {}; }   // #607: a refusal belongs to the project it was made in
 function lnLearn(name) { const t = S.tracks[name]; return t && t.learn && Array.isArray(t.learn.marks) && t.learn.marks.length ? t.learn : null; }
 function lnTarget(name) { const t = S.tracks[name]; return t && t.follows && S.tracks[t.follows] ? t.follows : name; }   // a follower marks its source
@@ -837,6 +837,9 @@ function lnBuildRow(div, name) {   // buildParamsPanel: the button handlers of t
     return false;
   };
   const hist = div.querySelector(".lnHist");
+  if (LN.ro) LN.ro.disconnect();
+  LN.ro = new ResizeObserver(() => { if (INS.name) lnHistDraw(INS.name); });   // #887: a canvas in a closed fold or a hidden Inspector has width 0: draw when it gets one
+  LN.ro.observe(hist);
   hist.onmousemove = ev => {   // P4-40b: the resize cursor within 6 px of the Match line or the Add line
     const e = LN_SC[lnTarget(name)], r = hist.getBoundingClientRect(), x = ev.clientX - r.left;
     const ready = !!(e && e.data && e.data.state === "ok");
