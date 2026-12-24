@@ -334,9 +334,7 @@ def app_pictures(page, work, out, wanted):
     # 16.0938 is detected, the 0.168 hit at 18.5938 is missed; the first Forget This greys
     # 5 hits and turns the Learn filter on; the Add line draws with a Learn This example.
     rec = record_helpers()
-    # #699: the histogram sits in the fold Advanced. The fold is open before the gestures: a canvas
-    # that is drawn while its fold is closed gets width 0 and stays empty.
-    inspect_track(page, SNARE, sections=("track", "learn", "advanced"))
+    inspect_track(page, SNARE, sections=("track", "learn"))
     x, y = rec.lane_point(page, SNARE, "spike", 16.0938)
     page.mouse.click(x, y)
     page.wait_for_function("() => S.sel && S.sel.track === 's top'", timeout=10000)
