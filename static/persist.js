@@ -46,7 +46,7 @@ function eventsBody(track) {
   return { sr: t.sr, duration: t.duration, n_samples: t.n_samples, events: S.events[track] };
 }
 /* #899: the service has one writer per project: it refuses a write while another one runs. The delayed hit writes and the writes of an undo or a
-   redo of a row action go out one after the other. A call in the queue must not wait for the queue. */
+   redo of a row action and the hit edits go out one after the other. A call in the queue must not wait for the queue. */
 let _writing = null;   // the end of the last write on its way
 function storeWrite(call) {
   const run = _writing ? _writing.then(call) : call();

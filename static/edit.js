@@ -260,7 +260,7 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   const training = trainingOn() && (!!pl.step && pl.step.type !== "review" || !!pl.confirm);   // #343: a plan with an undo step is the owner's correction (a confirm too, #354); an undo or redo (no step) is not; #713: a doubtful-hit confirmation logs through its own `confirm` call
   const view = training ? trainingView(name) : null;   // #353: the view rides with the training flag
   const by = training ? editBy() : null;   // #389: person or agent, read when the call runs
-  try { r = await B.eventsEdit(sid, name, pl.ops, training, view, by); }
+  try { r = await storeWrite(() => rowRetry(() => B.eventsEdit(sid, name, pl.ops, training, view, by), sid)); }   // #900: behind the writes on their way
   catch (e) { setMsg(`Edit: ${errText(e)}`); await edReload(sid, name); return false; }
   if (training) trainingNote(r);
   if (sid !== S.sid || !S.tracks[name]) return false;
