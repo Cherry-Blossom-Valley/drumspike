@@ -325,7 +325,9 @@ function syncInspector(force) {   // after a change of the selected track (updat
   if (!name) { insAdvHome(); $("#insParams").textContent = ""; return; }
   const t = S.tracks[name];
   const nm = $("#insName"), shown = t.display_name || name;   // #558: a host shows the name of its track; the key stays the name
-  nm.value = shown; nm.dataset.name = name; nm.dataset.shown = shown;
+  const typed = document.activeElement === nm && nm.dataset.name === name && nm.value !== nm.dataset.shown;   // #889: the user is typing a name: a refresh of the same track (the end of an analysis) keeps the text
+  if (!typed) nm.value = shown;
+  nm.dataset.name = name; nm.dataset.shown = shown;
   if (hostMode()) { nm.readOnly = true; nm.title = "Track name: the host names the tracks"; const tip = trackLabelTip(name); if (tip !== trackLabel(name)) nm.title += `\n${tip.split("\n")[1]}`; }   // #539; #772: the DAW track when the name is a clip name
   $("#insColor").style.background = t.color || "#888";
   insCounts(); insSource(); insRoleControls();
