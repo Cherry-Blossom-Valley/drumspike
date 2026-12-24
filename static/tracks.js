@@ -515,7 +515,7 @@ function setDragGesture(ev, hr, row) {
   const touch = () => { for (const s of ids.keys()) invalidateHits(s); };
   const preview = () => {
     let d = Math.round((xToT(lastX - GEO.laneX, laneWidth()) - startT) * sr0) / sr0;
-    for (const m of mem) { const a = (HT.clampTo(m.src, m.t, Math.max(0, m.t + d / m.k)) - m.t) * m.k; if (Math.abs(a) < Math.abs(d)) d = a; }   // no member leaves its clip or goes before 0: the set stops together
+    for (const m of mem) { const a = (setLimit(m.src, m.t, m.t + d / m.k) - m.t) * m.k; if (Math.abs(a) < Math.abs(d)) d = a; }   // no member leaves its clip or its audio: the set stops together
     dt = d; setDrag = { dt: d, ids };
     touch();
     const shift = Math.round(d * sr0);
