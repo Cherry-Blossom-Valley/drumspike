@@ -206,17 +206,37 @@ async function setDelete() {   // #698: the hits of the set, one undo step (a de
   setMsg(ok ? `deleted ${countOf(total, "hit")} of the selection` : "No hits deleted");
   return ok > 0;
 }
+/* #889: how far a hit of the set may go (a time of the source): not before 0, not past the last sample of its audio (the service refuses that), in a
+   DAW not out of its clip. */
+function setLimit(src, from, to) {
+  const t = S.tracks[src], last = t && t.sr && t.duration ? (Math.floor(t.duration * t.sr + 1e-6) - 1) / t.sr : Infinity;
+  return HT.clampTo(src, from, Math.max(0, Math.min(to, Math.max(from, last))));
+}
+/* The share of the move that the whole set can make: the set stops together, its hits keep their distance to each other (#889). */
+function setShare(items, toOf) {
+  let share = 1;
+  for (const { src, ids } of items) {
+    const sr = S.tracks[src] && S.tracks[src].sr;
+    for (const e of sr ? S.events[src] || [] : []) {
+      const want = ids.has(e.id) ? Math.round(toOf(src, e) * sr) / sr - e.t : 0;
+      if (want) share = Math.max(0, Math.min(share, (setLimit(src, e.t, e.t + want) - e.t) / want));
+    }
+  }
+  return share;
+}
 function setMoveWith(label, toOf) {   // #716: every hit of the set to toOf(src, hit) (a time of the source), one call per track, one undo step (move-many)
   const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids }));
   if (items.some(it => followerLocked(it.src))) return Promise.resolve(0);
+  let share = null;   // read when the first call runs (two quick nudges add up), before a hit of the set moved
   const jobs = items.map(({ src, ids }) => () => {
     const sr = S.tracks[src] && S.tracks[src].sr;
     if (!sr) return false;
     return edNow(src, evs => {
+      if (share === null) share = setShare(items, toOf);
       const list = [];
       for (const e of evs) {
         if (!ids.has(e.id)) continue;
-        const to = HT.clampTo(src, e.t, Math.max(0, Math.round(toOf(src, e) * sr) / sr));
+        const to = Math.round((e.t + share * (Math.round(toOf(src, e) * sr) / sr - e.t)) * sr) / sr;
         if (to !== e.t) list.push({ id: e.id, from: e.t, to, was: hitWas(e) });
       }
       if (!list.length) return null;

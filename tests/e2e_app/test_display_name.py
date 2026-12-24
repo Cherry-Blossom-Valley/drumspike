@@ -41,13 +41,17 @@ def test_a_display_name_is_shown_and_every_command_keeps_the_key(app, make_proje
     app.wait_for_timeout(300)
     assert app.evaluate("() => S.order") == ["Kick In", "Snare Top"]
     # analyse: the request names the key
+    app.evaluate("() => { window.__refreshed = 0; const f = refreshTrackMeta; refreshTrackMeta = async () => { await f(); window.__refreshed++; }; }")
     with app.expect_request(lambda r: "/invoke/analyze_start" in r.url) as req:
         ins.locator(".bReanalyze").first.click()
     body = json.loads(req.value.post_data or "{}")
     assert "Kick In" in json.dumps(body) and "DAW" not in json.dumps(body), body
-    wait_until(lambda: not app.evaluate("() => analysisRunning"), timeout=60, msg="the analysis ends")
+    # #889: analysisRunning is false before the page has applied the result; the refresh at its end is the last step
+    wait_until(lambda: app.evaluate("() => window.__refreshed") == 1, timeout=60, msg="the page applied the analysis")
     # rename: the typed name is the new key, the header shows the display name of the new key
     app.locator("#insName").fill("Kick Inside")
+    app.evaluate("() => refreshTrackMeta()")   # #889: a refresh while the user types (the end of an analysis) keeps the typed name
+    expect(app.locator("#insName")).to_have_value("Kick Inside")
     app.locator("#insName").blur()
     wait_until(lambda: app.evaluate("() => S.order") == ["Kick Inside", "Snare Top"], msg="the rename")
     expect(app.locator('.track[data-name="Kick Inside"] .tnm')).to_have_text("DAW Kick Inside")
