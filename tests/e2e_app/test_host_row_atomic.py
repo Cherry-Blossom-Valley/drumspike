@@ -5,7 +5,7 @@ service that refuses them does. Each file holds a hand velocity and a confirmed 
 import pytest
 
 from app_support import inspect_track, invoke, wait_until
-from test_host_learn_row import A, B, host, sid_of  # noqa: F401
+from test_host_learn_row import A, B, analyse, build, host, host_open, mark, rows, sens150, sid_of, take  # noqa: F401
 
 SAID = "Nothing changed: audio file 2 of 2 of Drums refused the change."
 PART = "Only a part changed: audio file 1 of 2 of Drums. Use Undo to take it back."
@@ -96,11 +96,31 @@ def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
     assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
 
 
-def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
-    sid = sid_of(host)
-    edit_by_hand(host)
-    refused_changes_nothing(host, sid, "setEvents", ACTIONS["loudness"][1])
-    assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
+@pytest.fixture
+def joined(host_app, make_project, tmp_path):
+    """Two DAW tracks with a Forget This each, then one DAW track: each file lacks the copy of the other's mark."""
+    host_open(host_app, build(make_project, tmp_path, "Two"))
+    take(host_app, rows(both=False))
+    analyse(host_app)
+    sens150(host_app)
+    for n in (A, B):
+        mark(host_app, n, 1.0, "Shift+K")
+    take(host_app, rows(both=True, gen=2))
+    host_app.wait_for_function("() => document.getElementById('hostLearnNote')")
+    yield host_app
+    host_app.evaluate("() => { HT.rows = []; HT.gen = 0; HT.fault = ''; HT.rebuild(); HT.paint(); }")
+
+
+def test_apply_learn_marks_refused_on_one_file_changes_no_file(joined):
+    sid = sid_of(joined)
+    edit_by_hand(joined)
+    apply = lambda p: p.locator("#hostLearnNote a.hostLearnApply").click()
+    before, undo0 = refused_changes_nothing(joined, sid, "learnAdopt", apply)
+    joined.wait_for_function("() => document.querySelector('#hostLearnNote a.hostLearnApply')")   # still offered
+    apply(joined)
+    idle(joined)
+    assert all(stored(joined, sid)[n]["learn"] != before[n]["learn"] for n in (A, B))
+    assert joined.evaluate("() => S.undo.length") == undo0[0] + 1
 
 
 @pytest.mark.parametrize("what", ["refine", "shift"])

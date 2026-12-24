@@ -405,8 +405,11 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
   if (!gaps.length) return false;
   return lnQueue(async () => {
     const steps = [], answers = [], refusals = [];
+    const snap = await rowSnap([...new Set(gaps.map(g => g.to))]), refused = { ...LN.refused };   // #899: all files or none
+    let file = null;
     try {
       for (const g of gaps) {
+        file = g.to;
         const ids = force && g.ref ? g.ref.ids : g.ids;   // Apply anyway sends the marks the line showed, no others
         const rr = await B.learnAdopt(S.sid, g.to, g.from, ids, force);
         let got = rr;
@@ -419,7 +422,11 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
         steps.push(lnStep(got, b, "Apply Learn Marks")); answers.push(got);
         delete LN.refused[`${g.to}|${g.from}`];
       }
-    } catch (e) { setMsg(`Apply Learn marks failed: ${errText(e)}`, "error"); }
+    } catch (e) {
+      LN.refused = refused;
+      await rowBack("Apply Learn Marks", snap, file, steps);
+      return;
+    }
     if (!steps.length && !refusals.length) return;
     if (steps.length) pushGroup("Apply Learn Marks", steps);
     const done = steps.length ? `Learn marks applied to ${steps.length === 1 ? "one audio file" : `${steps.length} audio files`}. ${lnRowText([...new Map(answers.map(a => [a.track, a])).values()])}` : "";
