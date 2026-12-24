@@ -372,6 +372,17 @@ async function shiftApply(name, nv) {   // true when the service shifted the tra
     return true;
   } catch (e) { setMsg(`shift: ${errText(e)}`); return false; }
 }
+async function rowShift(names, nv) {   // #899: every file of the row to nv samples, one undo step; all files or none (false)
+  if (hgRepickBusy()) { setMsg("a re-pick is being stored: try the shift again"); return false; }
+  const snap = await rowSnap(names), steps = [];
+  for (const n of names) {
+    const from = shiftNow(n);
+    if (!await shiftApply(n, nv)) { await rowBack("Shift Hits", snap, n, steps); return false; }
+    steps.push({ type: "shift", track: n, from, to: nv });
+  }
+  pushGroup("Shift Hits", steps);
+  return true;
+}
 async function shiftApplyOp(op, reverse) {   // applyOp: undo and redo of a shift (runs in the queue)
   const to = reverse ? op.from : op.to;
   const ok = await hgSerial(op.track, () => shiftApply(op.track, to));

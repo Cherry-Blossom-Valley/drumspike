@@ -58,6 +58,7 @@ ACTIONS = {
     "repick": ("repick", lambda p: field(p, ".pSens", "60")),
     "loudness": ("velocitySet", lambda p: field(p, ".pVLo", "-20")),
     "refine": ("paramsSet", lambda p: field(p, ".pRefineLo", "-5")),
+    "shift": ("shiftSet", lambda p: field(p, ".pShift", "10")),
 }
 
 
@@ -102,7 +103,7 @@ def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
     assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
 
 
-@pytest.mark.parametrize("what", ["refine"])
+@pytest.mark.parametrize("what", ["refine", "shift"])
 def test_a_refused_way_back_shows_the_true_state_as_one_undo_step(host, what):
     sid = sid_of(host)
     fn, act = ACTIONS[what]
