@@ -92,4 +92,5 @@ function cancelEvents(sid) {   // a discarded project: its pending writes are dr
 function hasPendingWrite(track) { return !!saveTimers[track]; }   // is a write of this track queued?
 function pendingWriteTracks() { return Object.keys(saveTimers); }   // the tracks with a queued or in-flight write
 function dropQueuedWrite(track) { delete saveTimers[track]; }   // a removed track's entry goes with it
+function cancelWrite(track) { if (saveTimers[track]) clearTimeout(saveTimers[track].timer); delete saveTimers[track]; }   // #899: the write of a refused action is not sent
 function editSeq() { return _editSeq; }   // the counter the save answers compare (#249 R03)

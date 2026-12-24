@@ -300,7 +300,7 @@ function rowRepicked(o, r, params) {   // the page shows the stored re-pick of a
   const after = adoptEvents(r.events, bev);
   S.events[o] = after; EDGEN[o] = (EDGEN[o] || 0) + 1;
   t.params.thresholds = params.thresholds.slice(); t.params.sensitivity = params.sensitivity;
-  markDirty(o); invalidateHits(o); refreshCounts(o);
+  invalidateHits(o); refreshCounts(o);   // the service stored the hits
   return { type: "repick", track: o, before: { events: bev, thresholds: bthr, sensitivity: bsens },
     after: { events: after.map(e => ({ ...e })), thresholds: params.thresholds.slice(), sensitivity: params.sensitivity } };
 }
@@ -568,20 +568,16 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   if (HG.el && HG.name === name) hgShowLoudFields();
   try {
     await edIdle();   // P4-9 stage 2: a hit edit on its way is stored first
-    const sent = S.events[name] || [];
-    const r = await B.velocitySet(S.sid, name, lo, hi, cut, sent.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) })));
-    if (r.follows) { S.events[name] = normEvents(r.events); invalidateHits(name); refreshCounts(name); }
+    const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other files of the DAW track
+    if (others.length) { if (!await rowLoud(name, others, base, lo, hi, cut)) { if (HG.name === name) hgDrawLoud(); return; } }
     else {
-      const op = { type: "loud", track: name, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
-      r.events.forEach((e, i) => {
-        const o = sent[i];
-        if (!o || o.id !== e.id) return;
-        const b = base.v.get(o.id) || [o.v, !!o.cut];
-        op.before.hits[o.id] = b; op.after.hits[o.id] = [e.v, !!e.cut];
-      });
-      hgApplyLoudOp(op, false, true);
-      const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other sources of the DAW track, in the same undo step
-      if (others.length) await rowLoud(op, others, lo, hi, cut); else pushUndo(op);
+      const sent = S.events[name] || [];
+      const r = await B.velocitySet(S.sid, name, lo, hi, cut, loudSent(sent));
+      if (r.follows) { S.events[name] = normEvents(r.events); invalidateHits(name); refreshCounts(name); }
+      else {
+        const op = loudOp(name, base, sent, r, lo, hi, cut);
+        hgApplyLoudOp(op, false, true); pushUndo(op);
+      }
     }
     setMsg(`${trackLabel(name)}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
   } catch (e) {
@@ -599,30 +595,43 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   }
   if (HG.name === name) hgDrawLoud();
 }
-async function rowLoud(homeOp, others, lo, hi, cut) {   // #555: one undo step for the loudness range of all sources of a DAW track
-  const steps = [homeOp];
+const loudSent = hits => hits.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) }));
+function loudOp(name, base, sent, r, lo, hi, cut) {   // the undo step of one file from the service's answer
+  const op = { type: "loud", track: name, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
+  r.events.forEach((e, i) => {
+    const s0 = sent[i];
+    if (!s0 || s0.id !== e.id) return;
+    const b = base.v.get(s0.id) || [s0.v, !!s0.cut];
+    op.before.hits[s0.id] = b; op.after.hits[s0.id] = [e.v, !!e.cut];
+  });
+  return op;
+}
+/* #555: one undo step for the loudness range of all files of a DAW track. #899: all files or none: the page shows the new map after every
+   file took it. homeBase: the home file before the drag. false: a file refused. */
+async function rowLoud(home, others, homeBase, lo, hi, cut) {
+  const names = [home, ...others], got = [];
   HG.rowBusy++;
   try {
-  for (const o of others) {
-    try {
-      const t = S.tracks[o]; if (!t) continue;
-      t.params = t.params || defaultParams(t.role);
-      const base = hgLoudBase(o), sent = S.events[o] || [];
-      t.params.vel_lo_db = lo; t.params.vel_hi_db = hi;
-      if (cut === null) delete t.params.vel_cut_db; else t.params.vel_cut_db = cut;
-      const r = await B.velocitySet(S.sid, o, lo, hi, cut, sent.map(e => ({ t: e.t, id: e.id, ...(e.added ? { added: true } : {}), ...(e.orig !== undefined ? { orig: e.orig } : {}) })));
+    const snap = await rowSnap(names);
+    const page = snap.files[0].page;   // the home file already shows the live values of the drag or the field
+    page.params = { ...page.params, vel_lo_db: homeBase.lo, vel_hi_db: homeBase.hi };
+    if (homeBase.cut === null) delete page.params.vel_cut_db; else page.params.vel_cut_db = homeBase.cut;
+    for (const e of page.events) { const b = homeBase.v.get(e.id); if (b) { e.v = b[0]; if (b[1]) e.cut = true; else delete e.cut; } }
+    for (const o of names) {
+      const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [];
+      try { got.push({ o, base, sent, r: await rowRetry(() => B.velocitySet(S.sid, o, lo, hi, cut, loudSent(sent)), S.sid) }); }
+      catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
+    }
+    const steps = [];
+    for (const { o, base, sent, r } of got) {
       if (r.follows) { S.events[o] = normEvents(r.events); invalidateHits(o); refreshCounts(o); continue; }
-      const op = { type: "loud", track: o, before: { lo: base.lo, hi: base.hi, cut: base.cut, hits: {} }, after: { lo, hi, cut, hits: {} } };
-      r.events.forEach((e, i) => {
-        const s0 = sent[i];
-        if (!s0 || s0.id !== e.id) return;
-        const b = base.v.get(s0.id) || [s0.v, !!s0.cut];
-        op.before.hits[s0.id] = b; op.after.hits[s0.id] = [e.v, !!e.cut];
-      });
+      const op = loudOp(o, base, sent, r, lo, hi, cut);
       hgApplyLoudOp(op, false, true); steps.push(op);
-    } catch (e) { setMsg(`velocities of ${trackLabel(o)}: ${errText(e)}`); }
-  }
-  pushGroup("Set Loudness Range", steps);
+      try { await pushEvents(o); }   // velocitySet stores the map only; one write at a time (the service refuses a second writer)
+      catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
+    }
+    pushGroup("Set Loudness Range", steps);
+    return true;
   } finally { HG.rowBusy--; }
 }
 function hgApplyLoudOp(op, reverse, initial) {   // applyOp of a "loud" step: the floor, ceiling and cut, the velocities and cut marks

@@ -364,6 +364,7 @@ function rowShow(name, page) {   // the page's copy of one file; the params obje
    change: the page shows the stored state, and its steps are one undo step. `steps` are the steps of the calls that the service applied. */
 async function rowBack(label, snap, file, steps) {
   const { sid } = snap, stuck = [];
+  for (const f of snap.files) cancelWrite(f.name);   // rowSnap sent the older writes: what waits now is of the refused action
   for (const f of snap.files) {
     if (sid !== S.sid || !S.tracks[f.name]) return;
     try { await rowRestoreFile(sid, f.name, f.stored); rowShow(f.name, f.page); }
@@ -374,6 +375,7 @@ async function rowBack(label, snap, file, steps) {
     await reloadFollowers(followersOf(f.name));
   }
   if (snap.files.some(f => f.name === INS.name)) syncInspector(true);
+  if (!pendingWriteTracks().length) evFailSet(false);
   lnInspector(); updateStatus(); setDirtyState(true); cleanCheckSoon();
   if (!stuck.length) { setMsg(`Nothing changed: ${lnFileText(file)} refused the change.`, "error"); return; }
   const left = steps.filter(s => stuck.includes(s.track));

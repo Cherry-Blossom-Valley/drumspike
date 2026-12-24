@@ -55,6 +55,7 @@ def field(page, cls, value):
 
 ACTIONS = {
     "repick": ("repick", lambda p: field(p, ".pSens", "60")),
+    "loudness": ("velocitySet", lambda p: field(p, ".pVLo", "-20")),
 }
 
 
@@ -83,3 +84,17 @@ def test_a_refused_file_leaves_every_file_of_the_row_as_it_was(host, what):
     idle(host)
     wait_until(lambda: all(stored(host, sid)[n] != before[n] for n in (A, B)), msg="both files changed")
     assert host.evaluate("() => S.undo.length") == undo0[0] + 1
+
+
+def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
+    sid = sid_of(host)
+    edit_by_hand(host)
+    refused_changes_nothing(host, sid, "setEvents", ACTIONS["loudness"][1])
+    assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
+
+
+def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
+    sid = sid_of(host)
+    edit_by_hand(host)
+    refused_changes_nothing(host, sid, "setEvents", ACTIONS["loudness"][1])
+    assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
