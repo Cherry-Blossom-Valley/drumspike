@@ -4,9 +4,10 @@
 
 Fails (exit 1) when the report did not pass, or when a MIDI file in `PROJECT_FOLDER/Exports/` differs from the
 reference file for the events the page held: the retired server's file (pretty_midi), frozen in
-tests/golden/frozen/midi.json, else the core's MIDI writer (P3-12). Only the run on the machine
+tests/golden/frozen/midi.json, else the core's MIDI writer (P3-12), with the note ticks of the sample anchoring (#441). Only the run on the machine
 that has the project can do the second check, so it lives here and not in the app."""
 import argparse
+import io
 import json
 import subprocess
 import sys
@@ -40,18 +41,48 @@ def midi_reference(scenario, name, events, note):
         return out.read_bytes(), "core"
 
 
+def at_sample_anchors(ref, events, note, rate):
+    """`ref` (a file of the reference writer) with the note ticks of the app's writer (#441): the note-on is anchored at
+    the hit's sample, round(t * rate) / rate, and a tick is round(time * ppq * 1e6 / 500000) (120 BPM), ties to even.
+    The reference writer divides the plain time by the tick length: on a hit that falls between two ticks (an odd
+    sample at 96 kHz and 24,000 PPQ) the two can take different ticks. Every other byte is the reference's."""
+    import mido
+    mid = mido.MidiFile(file=io.BytesIO(ref))
+
+    def tick(t):
+        return 0 if t <= 0 else round(t * (mid.ticks_per_beat * 1e6) / 500000.0)
+
+    notes = sorted([(tick(max(0, round(e["t"] * rate)) / rate), note, e["v"]) for e in events]
+                   + [(tick(e["t"] + 0.05), note, 0) for e in events])
+    track = mido.MidiTrack(m for m in mid.tracks[1] if m.type not in ("note_on", "end_of_track"))
+    at = 0
+    for when, key, velocity in notes:
+        track.append(mido.Message("note_on", channel=9, note=key, velocity=velocity, time=when - at))
+        at = when
+    track.append(mido.MetaMessage("end_of_track", time=1))
+    mid.tracks[1] = track
+    out = io.BytesIO()
+    mid.save(file=out)
+    return out.getvalue()
+
+
 SOURCES = {}   # reference source ("frozen" or "core") -> number of tracks, for the summary line
 
 
 def midi_mismatches(report, project):
     """[(track, why)] for every track whose exported file differs from the reference file."""
     bad = []
+    docs = sorted(Path(project).glob("*.drumspike"))
+    rates = {k: v.get("sr") for k, v in json.loads(docs[0].read_text())["tracks"].items()} if docs else {}
     for name, t in report.get("tracks", {}).items():
         if "events" not in t or "midi" not in t:
             bad.append((name, "no events or no midi record in the report"))
             continue
         out = Path(project) / t["midi"]["path"]
-        ref, src = midi_reference(report.get("scenario"), name, [{"t": a, "v": b} for a, b in t["events"]], t["note"])
+        events = [{"t": a, "v": b} for a, b in t["events"]]
+        ref, src = midi_reference(report.get("scenario"), name, events, t["note"])
+        if rates.get(name):
+            ref = at_sample_anchors(ref, events, t["note"], rates[name])
         SOURCES[src] = SOURCES.get(src, 0) + 1
         if not out.is_file():
             bad.append((name, f"{out} missing"))

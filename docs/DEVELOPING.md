@@ -294,6 +294,9 @@ DRUMSPIKE_SELFTEST_WAVS=<make_session.py folder> DRUMSPIKE_SELFTEST_TRACKS=30 ap
 
 The app plays silent during a self-test (`DRUMSPIKE_MASTER_GAIN=0`) unless you set
 `DRUMSPIKE_SELFTEST_AUDIBLE=1`. The self-test opens a real window. The screen must stay awake.
+`DRUMSPIKE_HOME` does not isolate the page's own settings (for example Training Mode): they are in the
+WebView storage of `com.cbv.drumspike`, which the debug app shares with the installed app. A scenario
+reads the state it finds and puts it back.
 
 `apps/desktop/scripts/finder-open.sh` tests the Finder path (`open -a`, cold and warm start) of the
 debug app.

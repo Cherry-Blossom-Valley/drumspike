@@ -238,10 +238,10 @@ footer .here { color: #fff; }
         <line x1="20" y1="110" x2="500" y2="110" style="stroke:var(--line)" stroke-width="1"/>
         <g clip-path="url(#plot)"><path id="wave" fill="none" style="stroke:var(--wave)" stroke-width="1.4"/></g>
         <line x1="20" x2="500" y1="84" y2="84" style="stroke:var(--thr)" stroke-width="1" stroke-dasharray="4 4"/>
-        <text x="496" y="78" text-anchor="end" font-size="11" style="fill:var(--dim)" font-family="system-ui, sans-serif">level threshold</text>
+        <text x="24" y="78" font-size="11" style="fill:var(--dim)" font-family="system-ui, sans-serif">level threshold</text>
         <line id="thrx" y1="14" y2="206" style="stroke:var(--thr)" stroke-width="1.5"/>
         <line id="first" y1="14" y2="206" style="stroke:var(--rose)" stroke-width="3"/>
-        <text id="firstl" y="26" font-size="12" style="fill:var(--rose)" font-weight="600" font-family="system-ui, sans-serif">first sample</text>
+        <text id="firstl" y="26" text-anchor="end" font-size="12" style="fill:var(--rose)" font-weight="600" font-family="system-ui, sans-serif">first sample</text>
         <g font-family="ui-monospace, Menlo, monospace" font-size="10.5" style="fill:var(--dim)">
           <line x1="20" x2="500" y1="226" y2="226" style="stroke:var(--line)"/>
           <g id="ticks"></g>
@@ -531,7 +531,7 @@ apps/desktop/scripts/build-dmg.sh
   const thrY = 84; let cross = ys.findIndex((y, i) => i > start && y <= thrY);   // a level threshold fires here
   const set = (id, x) => { const e = document.getElementById(id); e.setAttribute("x1", x); e.setAttribute("x2", x); };
   set("thrx", xs[cross]); set("first", xs[start]);
-  document.getElementById("firstl").setAttribute("x", xs[start] + 6);
+  document.getElementById("firstl").setAttribute("x", xs[start] - 6);
   const ticks = document.getElementById("ticks");
   for (let m = 0; m <= 4; m++) {
     const x = X0 + W * (m * FS / 1000) / (N - 1);

@@ -22,6 +22,8 @@
    A valid selection (a hit) is seeded before every key: the items that are disabled without
    state (redo, nudge, audition) must dispatch; "not dispatched" counts as failed.
 
+   A "host_only" row (#724) exists in a DAW only: here its key must run nothing.
+
    The track height keys (height_taller, height_shorter) additionally assert the px value: the
    wave lane of every track changes to the next height (TRACK_HEIGHTS in app.js).
 
@@ -306,6 +308,14 @@
                 await drainSettled();              // no page dialog may block the menu event, even one that opens late
                 via = row.path;
                 const mark = ran.length;
+                if (c.host_only) {   // #724: the command exists in a DAW only; in the standalone app its key runs nothing
+                  need(row.path === "page", `${c.id}: a host-only row has a menu key`);
+                  window.dispatchEvent(synthEvent(k));
+                  await sleep(300);
+                  need(!ran.slice(mark).some(e => e.cmd === c.id), `${c.id} (${k}) ran in the standalone app`);
+                  row.pass = true; stat.passed++;
+                  continue;
+                }
                 const dispatchKey = async () => {  // the perform, once: the menu path or the page path
                   if (row.path === "menu") {
                     const r = await T.invoke("selftest_menu_key", { key: k });
