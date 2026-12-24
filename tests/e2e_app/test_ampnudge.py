@@ -199,6 +199,10 @@ def test_the_nudge_value_sets_the_step_of_the_nudge_keys(make_project, app):
     # the help panel names the value
     menu(app, "shortcuts")
     expect(app.locator("#keymapTable tr[data-cmd='nudge_later']")).to_contain_text("now 100 smp")
+    # #896: the panel names no control that #688 removed (the Nudge value next to the main counter)
+    value_row = app.locator("#keymapTable tr[data-cmd='nudge_val_1smp']")
+    expect(value_row).to_contain_text("Option+Cmd+numpad + and - step through the values")
+    expect(value_row).not_to_contain_text("main counter")
     app.click("#helpDone")
     # no hit selected: the keys pan the view, whatever the value is
     app.keyboard.press("Escape")
