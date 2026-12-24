@@ -1432,6 +1432,53 @@ def stage_region_resize_fault() -> bool:
     )
 
 
+# #880: two playback regions that play an overlapping range of one source (an alias or a loop) share its hits: the count of the state row
+# is the largest group of overlapping clips (half-open ranges, so the two parts of a split do not count).
+ALIAS_WANT = [1, 2, 3, 2, 1, 0, 1]  # the group size after each change: one clip, the same range, a third in part, back, none, a split pair
+
+
+def region_alias_run(label: str, extra: dict | None = None) -> tuple[int, list, list]:
+    """One `alias` run. Returns (rc, host step rows, plugin `alias_count` rows)."""
+    rc, _text, lines = host_run(label, CLAP, ["alias", "--file", str(FIXTURES / FILES[0]), "--wait", HOST_WAIT], f"cache-{label}", extra=extra)
+    return rc, [r for r in lines if r.get("event") == "host_alias_step"], [r for r in report_rows(label) if r.get("event") == "alias_count"]
+
+
+def region_alias_parts(rc: int, steps: list, counts: list) -> tuple[dict, str]:
+    """The group size after every change is the wanted one; the state row says the same (a row sends `mods` only from 2 on, the report
+    row gives 1 for none); at the end of the split pair the row of the track is not shared."""
+    got = [c.get("alias") for c in counts]
+    row_mods = [max((x.get("mods", 1) for x in c.get("rows", [])), default=0) for c in counts]
+    parts = {
+        "ran": rc == 0 and [s.get("which") for s in steps] == ["same", "partial", "back", "none", "split"],
+        "sizes": got == ALIAS_WANT,
+        "rows": row_mods == [max(n, 1) for n in ALIAS_WANT],
+        "split_none": bool(got) and got[-1] == 1 and row_mods[-1] == 1,
+    }
+    return parts, f"group sizes {got} (want {ALIAS_WANT}), the mods of the state rows {row_mods}; parts that failed {[k for k, v in parts.items() if not v]}"
+
+
+def stage_region_alias() -> bool:
+    """#880: two clips of the same range count 2, a third in part 3, back to 1 and none after the destroys; the two parts of a split count 1."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-alias", False, "no host or no CLAP: run check.sh build first")
+    rc, steps, counts = region_alias_run("region-alias")
+    parts, evidence = region_alias_parts(rc, steps, counts)
+    return pass_fail("region-alias", all(parts.values()), evidence)
+
+
+def stage_region_alias_fault() -> bool:
+    """#880, the fault run: `DS_ARA_CONTENT_FAULT=alias-edge` takes the ranges as closed, so the two parts of a split count 2; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-alias-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, steps, counts = region_alias_run("region-alias-fault", {"DS_ARA_CONTENT_FAULT": "alias-edge"})
+    parts, evidence = region_alias_parts(rc, steps, counts)
+    return pass_fail(
+        "region-alias-fault",
+        parts["ran"] and parts["split_none"] is False and parts["sizes"] is False,
+        f"the fault switch counted the two parts of a split as shared and the check refused it: {evidence}",
+    )
+
+
 # #878: a region whose playback length differs from its modification length, set in place (2:1 and 1:2). `content-region` already proves
 # a clip made twice as long (x2, created so), its full read and two ranged reads; the stage adds the compression (x0.5), the stretch set by an
 # update of a region that exists, and the half-open edge rule of a stretched clip with both edges exactly on a hit sample.
@@ -13750,6 +13797,8 @@ STAGES = {
     "region-split-fault": stage_region_split_fault,
     "region-resize": stage_region_resize,
     "region-resize-fault": stage_region_resize_fault,
+    "region-alias": stage_region_alias,
+    "region-alias-fault": stage_region_alias_fault,
     "region-stretch": stage_region_stretch,
     "region-stretch-fault": stage_region_stretch_fault,
     "archive": stage_archive,
@@ -14071,7 +14120,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "region-resize", "region-resize-fault", "region-stretch", "region-stretch-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "region-resize", "region-resize-fault", "region-alias", "region-alias-fault", "region-stretch", "region-stretch-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",

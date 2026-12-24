@@ -253,6 +253,9 @@ struct SourceState {
     /// #872: the live audio modifications of this source (a clone of a clip is a second one). They share the hits, the hit edits and the
     /// Learn marks of the track; the page shows the count (no data change).
     mods: std::sync::atomic::AtomicUsize,
+    /// #880: the size of the largest group of live playback regions of this source that play an overlapping range (an alias or a loop:
+    /// the same hits twice). 0 with no region. The count of the track is the larger of this and `mods`.
+    alias: std::sync::atomic::AtomicUsize,
     /// M1d4 (#578): the facts the states of the first open need.
     life: Life,
 }
@@ -600,19 +603,68 @@ fn count_modification(src: &std::sync::Weak<SourceState>, add: bool) {
         }
     }
     s.doc.states_changed();
-    // the report row of the check: the rows of the state path (what the page reads) with the count of their sources
-    let rows: Vec<Value> = s.doc.states_value().to_json(0, "")["rows"]
+    session().log(
+        json!({"event": "modification_count", "seq": s.seq, "mods": s.mods.load(Ordering::SeqCst), "rows": count_rows(&s)})
+            .to_string(),
+    );
+}
+
+/// The report rows of the check: the rows of the state path (what the page reads) with the count of their sources.
+fn count_rows(s: &SourceState) -> Vec<Value> {
+    s.doc.states_value().to_json(0, "")["rows"]
         .as_array()
         .map(|r| {
             r.iter()
                 .map(|x| json!({"id": x["id"], "mods": x.get("mods").and_then(Value::as_u64).unwrap_or(1)}))
                 .collect()
         })
-        .unwrap_or_default();
-    session().log(
-        json!({"event": "modification_count", "seq": s.seq, "mods": s.mods.load(Ordering::SeqCst), "rows": rows})
-            .to_string(),
-    );
+        .unwrap_or_default()
+}
+
+/// #880: the size of the largest group of clips that play an overlapping range of the source. The clips of a group are connected pairwise or
+/// through others; the ranges are half-open `[start_mod, start_mod + dur_mod)`, so two clips that only meet at an edge (a split) do not
+/// overlap. A clip with no length is no clip. `DS_ARA_CONTENT_FAULT=alias-edge` takes the ranges as closed (the check's fault run).
+fn alias_group(recs: &[service::RegionRec], closed: bool) -> usize {
+    // a nanosecond is far below a sample at any rate: a float error of a split point is no overlap
+    const EPS: f64 = 1e-9;
+    let mut spans: Vec<(f64, f64)> = recs
+        .iter()
+        .filter(|r| r.dur_mod > EPS)
+        .map(|r| (r.start_mod, r.start_mod + r.dur_mod))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut best, mut size, mut end) = (0usize, 0usize, f64::NEG_INFINITY);
+    for (a, b) in spans {
+        let joins = if closed { a <= end + EPS } else { a < end - EPS };
+        if joins {
+            size += 1;
+            end = end.max(b);
+        } else {
+            size = 1;
+            end = b;
+        }
+        best = best.max(size);
+    }
+    best
+}
+
+/// #880: the live regions of a source came, went or changed: the group size of the overlapping clips is new, and when it differs the page
+/// gets the new state (the same path as a new modification). Called with no lock of the controller held.
+fn count_alias(s: &Arc<SourceState>) {
+    let recs: Vec<service::RegionRec> = s
+        .regions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|slot| slot.rec)
+        .collect();
+    let closed = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("alias-edge");
+    let n = alias_group(&recs, closed);
+    if s.alias.swap(n, Ordering::SeqCst) == n {
+        return;
+    }
+    s.doc.states_changed();
+    session().log(json!({"event": "alias_count", "seq": s.seq, "alias": n, "rows": count_rows(s)}).to_string());
 }
 
 /// One playback region record of a source: its id (the handle the update and destroy
@@ -1987,7 +2039,7 @@ impl DocShared {
                     fail,
                     auto_retry: auto && fail == Some(firstopen::Fail::Round),
                     retry_ms: (retry_at != 0).then(|| since(retry_at)),
-                    mods: s.mods.load(Ordering::SeqCst),
+                    mods: s.mods.load(Ordering::SeqCst).max(s.alias.load(Ordering::SeqCst)),
                 },
                 s.clone(),
             );
@@ -6105,6 +6157,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 label_role_seen: Mutex::new(None),
                 role_touch_pending: AtomicBool::new(false),
                 mods: std::sync::atomic::AtomicUsize::new(0),
+                alias: std::sync::atomic::AtomicUsize::new(0),
                 life: Life::new(),
             });
             list.push(src.clone());
@@ -7344,6 +7397,9 @@ unsafe extern "C" fn dc_createPlaybackRegion(
             .and_then(|l| l.iter().find(|s| s.seq == seq).cloned());
         session().log(region_row(p, id, false));
         ctl.doc.names_touched();
+        if let Some(s) = &src_arc {
+            count_alias(s);
+        }
         let made = Box::into_raw(Box::new(PlaybackRegion { seq, id, src: src_arc })) as ARAPlaybackRegionRef;
         ctl.doc
             .live_regions
@@ -7451,6 +7507,14 @@ unsafe extern "C" fn dc_updatePlaybackRegionProperties(
                 }
             }
         }
+        let src_arc = ctl
+            .sources
+            .lock()
+            .ok()
+            .and_then(|l| l.iter().find(|s| s.seq == region.seq).cloned());
+        if let Some(s) = &src_arc {
+            count_alias(s);
+        }
         ctl.doc.rebuild_renderers(); // #640: the clip plays at its new times
         ctl.doc.names_touched();
     })
@@ -7506,6 +7570,14 @@ unsafe extern "C" fn dc_destroyPlaybackRegion(c: ARADocumentControllerRef, r: AR
                 }
                 touch(src);
             }
+        }
+        let src_arc = ctl
+            .sources
+            .lock()
+            .ok()
+            .and_then(|l| l.iter().find(|s| s.seq == region.seq).cloned());
+        if let Some(s) = &src_arc {
+            count_alias(s);
         }
         ctl.doc.names_touched();
         drop(region);
@@ -9640,6 +9712,47 @@ fn source_state_of(f: &firstopen::SrcFact, lim: &firstopen::Limits) -> firstopen
 
 #[cfg(test)]
 mod tests {
+    /// #880: the largest group of clips with an overlapping range: the same range twice, a third that overlaps one of them, a chain
+    /// (a overlaps b, b overlaps c, a not c), clips that only meet at an edge (a split) and a clip with no length.
+    #[test]
+    fn alias_group_is_the_largest_connected_overlap() {
+        let rec = |a: f64, d: f64| service::RegionRec {
+            start_mod: a,
+            dur_mod: d,
+            start_play: 0.0,
+        };
+        assert_eq!(alias_group(&[], false), 0);
+        assert_eq!(alias_group(&[rec(0.0, 10.0)], false), 1);
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 10.0)], false), 2);
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 10.0), rec(8.0, 10.0)], false), 3);
+        // a chain: 0-4, 3-7, 6-10: connected, three
+        assert_eq!(alias_group(&[rec(6.0, 4.0), rec(0.0, 4.0), rec(3.0, 4.0)], false), 3);
+        // the largest group wins over a smaller one that lies elsewhere
+        assert_eq!(
+            alias_group(
+                &[
+                    rec(0.0, 2.0),
+                    rec(1.0, 2.0),
+                    rec(20.0, 1.0),
+                    rec(20.0, 1.0),
+                    rec(20.5, 1.0)
+                ],
+                false
+            ),
+            3
+        );
+        // a split: the parts meet at the edge, also with a float error of the split point
+        assert_eq!(alias_group(&[rec(0.0, 3.5), rec(3.5, 6.5)], false), 1);
+        assert_eq!(
+            alias_group(&[rec(0.0, 0.1 + 0.2), rec(0.1 + 0.2 - 1e-12, 5.0)], false),
+            1
+        );
+        // the fault run takes the ranges as closed: the split pair counts as two
+        assert_eq!(alias_group(&[rec(0.0, 3.5), rec(3.5, 6.5)], true), 2);
+        // a clip with no length is none
+        assert_eq!(alias_group(&[rec(0.0, 0.0), rec(0.0, 5.0)], false), 1);
+    }
+
     /// #867: Started first, Updated values that never fall, Completed (1) last; one Started and one Completed per analysis.
     #[test]
     fn progress_is_balanced_and_never_falls() {
@@ -10299,6 +10412,7 @@ mod tests {
             label_role_seen: Mutex::new(None),
             role_touch_pending: AtomicBool::new(false),
             mods: std::sync::atomic::AtomicUsize::new(0),
+            alias: std::sync::atomic::AtomicUsize::new(0),
             life: Life::new(),
         })
     }
