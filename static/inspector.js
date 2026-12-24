@@ -174,12 +174,12 @@ function buildParamsPanel(div, name, p) {
   else {
     detSel.onchange = async () => {
       const id = detSel.value;
-      if (!id) { p.detector = "builtin"; setDetectorNote(name, ""); return; }
+      if (!id) { rowDetection(name, "detector", "builtin"); setDetectorNote(name, ""); return; }
       const list = await pluginsInstalled();
       const pl = pluginFor(list, id);
       if (!pl) { detSel.value = trackDetectorParam(name) === id ? id : ""; return; }
       if (pl.accepted !== true) { plAskLicence(name, id, detSel); return; }   // the licence dialog before the first use
-      p.detector = id;
+      rowDetection(name, "detector", id);
       setDetectorNote(name, id);
     };
     setDetectorFill(name);   // async: the installed plugins that support role and rate
@@ -190,8 +190,8 @@ function buildParamsPanel(div, name, p) {
   }
   // #674: the page keeps no state "a detection change waits for a re-analyze", so the sentence is the tooltip of the Detection group, not a line that always shows
   div.querySelector('.insSec[data-sec="detection"] .insSecHead').title = t.follows ? "Re-analyze derives the hits from the followed track again" : "Sensitivity applies at once; the settings in Advanced apply on the next re-analyze";
-  div.querySelector(".pGap").onchange = ev => p.min_gap_ms = +ev.target.value;
-  div.querySelector(".pRefine").onchange = ev => p.refine = ev.target.checked;
+  div.querySelector(".pGap").onchange = ev => rowDetection(name, "min_gap_ms", +ev.target.value);
+  div.querySelector(".pRefine").onchange = ev => rowDetection(name, "refine", ev.target.checked);
   // #232: the refine window is stored at once (track_params_set, one undo step), so an agent and
   // the app see the same number (tracks_get), and Undo brings the old window back
   // the fields exist only while Refine to attack is on (a missing field threw here and cut the panel's setup short)
@@ -199,7 +199,7 @@ function buildParamsPanel(div, name, p) {
   if (refLo) refLo.onchange = ev => paramsFieldCommit(name, "refine_lo_ms", Math.round(+ev.target.value || 0));
   if (refHi) refHi.onchange = ev => paramsFieldCommit(name, "refine_hi_ms", Math.round(+ev.target.value || 0));
   const flam = div.querySelector(".pFlam");   // P4-13 stage B: snare tracks only; the track param flam_split (absent = on)
-  if (flam) { flam.title = "Applies on the next re-analyze"; flam.onchange = ev => p.flam_split = ev.target.checked; }
+  if (flam) { flam.title = "Applies on the next re-analyze"; flam.onchange = ev => rowDetection(name, "flam_split", ev.target.checked); }
   div.querySelector(".pShift").onchange = ev => {   // P4-9: the service shifts the hits (track_shift_set); the page shows the result
     const nv = Math.max(-100000, Math.min(100000, Math.round(+ev.target.value||0)));
     ev.target.value = nv;
@@ -237,13 +237,19 @@ function buildParamsPanel(div, name, p) {
     if (!ev.target.closest(".pSens, .pGap, .pRefine, .pRefineLo, .pRefineHi, .pFlam, .pDetector")) return;
     reBtn.classList.add("stale"); reBtn.title = `${reTip} A setting changed: it applies on the next run.`;
   });
-  reBtn.onclick = () => { reBtn.classList.remove("stale"); reBtn.title = reTip; startAnalysis([name]); };
+  reBtn.onclick = () => { reBtn.classList.remove("stale"); reBtn.title = reTip; startAnalysis(HT.srcsOf(name).filter(o => S.tracks[o])); };   // #904: every audio file of the DAW track
   insSteppers(div);   // P4-25
   hgAttach(div, name, p);   // P4-3
   lnBuildRow(div, name);   // P4-6a
   lyAttach(div, name);   // P4-7a
 }
 
+function rowDetection(name, key, value) {   // #904: a setting that applies at the next analysis, in the page only, for every audio file of the DAW track
+  for (const o of HT.srcsOf(name)) {
+    const t = S.tracks[o];
+    if (t && !t.follows) (t.params || (t.params = defaultParams(t.role)))[key] = value;
+  }
+}
 async function saveMetaNote(name) {
   try {
     await B.setNote(S.sid, name, S.tracks[name].note);

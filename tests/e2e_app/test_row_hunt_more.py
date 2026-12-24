@@ -30,7 +30,6 @@ def analyse_all(page):
 ADVANCED = {"min-gap": (".pGap", "50", "min_gap_ms", 50), "snap-off": (".pRefine", False, "refine", False)}
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "Minimum gap and Snap to attack reach only the first file of a DAW row")
 @pytest.mark.parametrize("what", list(ADVANCED))
 def test_an_advanced_setting_reaches_every_file_of_the_row(row, what):
     page, names = row
@@ -58,7 +57,6 @@ def count_analyses(page):
       B.analyze = (...a) => { window.__analysed.push(JSON.stringify(a)); return real(...a); }; }""")
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "the Re-analyze button of a DAW row analyses only the first file")
 def test_the_re_analyze_button_analyses_every_file_of_the_row(row):
     page, names = row
     inspect_track(page, names[0])
