@@ -51,7 +51,7 @@ def shown(page):
 
 def field(page, cls, value):
     inspect_track(page, A)
-    page.evaluate("([c, v]) => { const f = document.querySelector('#insParams ' + c); f.value = v; f.dispatchEvent(new Event('change')); }", [cls, value])
+    page.evaluate("([c, v]) => { const f = document.querySelector('#insParams ' + c); f.value = v; f.dispatchEvent(new Event('input')); f.dispatchEvent(new Event('change')); }", [cls, value])
 
 
 ACTIONS = {
@@ -94,6 +94,21 @@ def test_a_refused_hit_write_of_a_loudness_range_takes_the_row_back(host):
     edit_by_hand(host)
     refused_changes_nothing(host, sid, "setEvents", ACTIONS["loudness"][1])
     assert host.evaluate("() => document.getElementById('stEvFail').classList.contains('hidden') && !pendingWriteTracks().length")
+
+
+def test_a_row_re_pick_shows_every_file_when_the_inspector_leaves_the_track_meanwhile(host):
+    sid = sid_of(host)
+    before, n0 = stored(host, sid), host.evaluate("() => S.undo.length")
+    host.evaluate("""b => { const real = B.repick;
+      B.repick = async (sid, track, p, store) => { const r = await real(sid, track, p, store); if (store && track === b) { HG.name = null; B.repick = real; } return r; }; }""", B)
+    ACTIONS["repick"][1](host)
+    host.wait_for_function("n => S.undo.length === n + 1", arg=n0)
+    idle(host)
+    after = stored(host, sid)
+    for n in (A, B):
+        assert after[n] != before[n]
+        assert host.evaluate("n => S.events[n].map(e => e.t)", n) == [e["t"] for e in after[n]["events"]]
+    assert host.evaluate("() => S.undo.at(-1).steps.map(s => [s.type, s.track])") == [["repick", A], ["repick", B]]
 
 
 @pytest.fixture

@@ -289,8 +289,14 @@ async function rowRepick(name, others, params) {   // #555: the stored re-pick o
         pick = weak && weak.to != null ? { thresholds: weak.thresholds, sensitivity: weak.to } : { thresholds: (params.thresholds || []).slice(), sensitivity: params.sensitivity };
       }
     }
-    if (sid !== S.sid || HG.name !== name || !HG.sens.base) return;
-    hgStored(name, got[0].r, params, got.slice(1).filter(g => S.tracks[g.o]).map(g => rowRepicked(g.o, g.r, pick)));
+    if (sid !== S.sid || !S.tracks[name]) return;
+    const rest = got.slice(1).filter(g => S.tracks[g.o]).map(g => rowRepicked(g.o, g.r, pick));
+    if (HG.name === name && HG.sens.base) { hgStored(name, got[0].r, params, rest); return; }
+    S.events[name] = base.events; delete HG.ghosts[name]; HG.sens.base = null;   // the Inspector left the track: every file is stored, so every file shows it
+    const homeStep = rowRepicked(name, got[0].r, pick);
+    Object.assign(homeStep.before, { thresholds: base.thresholds, sensitivity: base.sensitivity });
+    pushGroup("Re-pick Hits", [homeStep, ...rest]);
+    setDirtyState(true); updateStatus();
   } finally { HG.rowBusy--; }
 }
 function rowRepicked(o, r, params) {   // the page shows the stored re-pick of another file of the row; answers its undo step
