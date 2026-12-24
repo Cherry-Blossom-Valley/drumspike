@@ -78,7 +78,6 @@ def stored_sensitivity(page, names):
     return [now[n]["params"].get("sensitivity") for n in names]
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "the hits go out to an export while a row re-pick is half stored")
 def test_the_wait_before_an_export_covers_a_running_row_re_pick(row):
     """openExport and the export run call flushEvents before they hand the hits out (static/export.js)."""
     page, names = row
@@ -92,6 +91,22 @@ def test_the_wait_before_an_export_covers_a_running_row_re_pick(row):
     settle(page)
     assert stored_sensitivity(page, names) == [60] * len(names), "after the queue: every file"
     assert not early, f"flushEvents answered while the files held {seen}"
+
+
+def test_standalone_the_wait_before_an_export_covers_a_running_re_pick(app, make_project, tmp_path):
+    names = [NAMES[0]]
+    open_project(app, build(make_project, tmp_path, names))
+    analyse(app)
+    inspect_track(app, names[0])
+    gate(app, "repick", names[0], store=True)
+    field(app, names, ".pSens", "60")
+    held(app)
+    app.evaluate("() => { window.__flushed = false; flushEvents().then(() => { window.__flushed = true; }); }")
+    app.wait_for_timeout(1500)
+    assert not app.evaluate("window.__flushed"), "flushEvents answered before the store"
+    app.evaluate("() => window.__go()")
+    app.wait_for_function("() => window.__flushed", timeout=20000)
+    assert stored_sensitivity(app, names) == [60]
 
 
 @pytest.fixture(params=[2, 3], ids=["2files", "3files"])

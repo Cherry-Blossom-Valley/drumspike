@@ -14,6 +14,7 @@
    reads the DOM or the backend at load time. */
 const PERSIST_HOOKS = {};
 function persistInit(deps) { if (deps) Object.assign(PERSIST_HOOKS, deps); }
+function repickIdleHook() { return typeof PERSIST_HOOKS.repickIdle === "function" ? PERSIST_HOOKS.repickIdle() : Promise.resolve(); }
 function edIdleHook() { return typeof PERSIST_HOOKS.edIdle === "function" ? PERSIST_HOOKS.edIdle() : Promise.resolve(); }
 
 /* ---------------- the clean check ---------------- */
@@ -107,6 +108,8 @@ function markDirty(track) {
   saveTimers[track] = { sid: S.sid, body: eventsBody(track), timer: setTimeout(() => pushEvents(track).catch(() => {}), 400) };   // #249 R02: a refusal shows on the status line, it is not an unhandled rejection
 }
 async function flushEvents() {   /* before S.sid changes, a save, an export, an analysis: the hit edits on their way first, then the page's own writes. #249 R02: rejects while a write is refused — the caller must not run its step */
+  await edIdleHook();
+  await repickIdleHook();   // #903: a stored re-pick that runs or waits ends first
   await edIdleHook();
   await Promise.all(Object.keys(saveTimers).map(pushEvents));
 }

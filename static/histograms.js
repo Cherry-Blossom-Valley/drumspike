@@ -16,7 +16,7 @@
    ceiling handles of the velocity map and the 20 to 127 ramp over it; the velocities follow live (velOfDb, the core's
    velocity_of_db) and are stored when the handle is let go (one undo step, as Recompute Velocities). A follower shows
    its loudness histogram only. Both canvases draw only on a change: new data, a control, a resize; nothing per frame. */
-const HG = { rowBusy: 0, name: null, p: null, el: null, d: null, lv: new Map(), gen: 0, ghosts: {}, refresh: 0, ro: null, kept: null, draws: 0,
+const HG = { rowBusy: 0, storing: 0, name: null, p: null, el: null, d: null, lv: new Map(), gen: 0, ghosts: {}, refresh: 0, ro: null, kept: null, draws: 0,
   sens: { base: null, want: null, busy: false, n: null, weak: null },   // base: the events and params at the drag start
   vel: { base: null, drag: null } };
 const HG_THUMB = 12;   // px: the slider thumb (style.css .hgRange); the bars sit on the thumb's travel
@@ -178,6 +178,7 @@ function hgSensInput(name, p) {
 function hgSensCommit(name, p) {
   if (name !== HG.name || !hgCanRepick()) { hgRememberParams(p); return; }
   if (!HG.sens.base) HG.sens.base = hgBase(name);
+  if (!(HG.sens.want && HG.sens.want.store)) HG.storing++;   // #903: one count per store that is running or waiting (flushEvents waits for it)
   HG.sens.want = { params: { ...p }, store: true };
   hgPump(name);
 }
@@ -185,6 +186,14 @@ function hgBase(name) {   // the hits and the slider of the drag start (the undo
   return { events: (S.events[name] || []).map(e => ({ ...e })), thresholds: HG.baseParams.thresholds, sensitivity: HG.baseParams.sensitivity };
 }
 function hgRememberParams(p) { HG.baseParams = { thresholds: (p.thresholds || SENS.BASE).slice(), sensitivity: p.sensitivity }; }
+function hgDropWant(s) {
+  if (s.want && s.want.store) HG.storing--;
+  s.want = null;
+}
+async function hgRepickIdle() {   // #903: flushEvents waits here for the stored re-picks. Never call it from a re-pick: it would wait for itself
+  while (HG.storing > 0 || HG.rowBusy > 0) await new Promise(r => setTimeout(r, 30));
+  await Promise.all(Object.values(HG.queue || {}));
+}
 async function hgPump(name, s = HG.sens) {   // one re-pick at a time; the newest value wins, a store is never dropped (#903: also when the Inspector leaves the track)
   if (s.busy || !s.want) return;
   const w = s.want; s.want = null; s.busy = true;
@@ -200,10 +209,11 @@ async function hgPump(name, s = HG.sens) {   // one re-pick at a time; the newes
   } catch (e) {
     if (e && e.status === 409) {   // no kept activations (or a missing detection, an analysis running): the slider applies on the next re-analyze
       if (/re-analyze it once/.test(e.message)) HG.kept = false; else setMsg(`re-pick: ${errText(e)}`);
-      hgRestore(name, true, s); s.want = null;
+      hgRestore(name, true, s); hgDropWant(s);
     } else { setMsg(`re-pick: ${errText(e)}`); hgRestore(name, false, s); }
   } finally {
     s.busy = false;
+    if (w.store) HG.storing--;
     if (s.want) hgPump(name, s);
   }
 }
@@ -274,7 +284,7 @@ async function rowRepick(name, others, params, s) {   // #555: the stored re-pic
       catch (e) {
         if (o === name && /re-analyze it once/.test(e.message)) throw e;   // nothing is stored yet: the slider applies on the next re-analyze
         await rowBack("Re-pick Hits", snap, o, []);
-        s.base = null; s.want = null;
+        s.base = null; hgDropWant(s);
         return;
       }
       if (o === name) {   // the other files get the same sensitivity
