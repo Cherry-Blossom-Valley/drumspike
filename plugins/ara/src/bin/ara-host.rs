@@ -114,6 +114,11 @@
 //! `between` lies in the middle of the 2nd and the 3rd hit, the split `hit` exactly on the sample of the 4th hit. After each split the
 //! parts are destroyed and the whole region is made again (`whole-after-<split>`). `at` is the split point in seconds, `at_sample` in samples.
 //!
+//! `alias --file <wav>` (#880): the source is analysed (one full-length region); the host adds a second region of the same range, a third
+//! that overlaps them in part (`host_alias_step`, `which` `same`, `partial`), destroys the third and the second again (`back`), destroys the
+//! first (`none`) and makes a split pair that meets at an edge (`split`), then
+//! replaces the split pair by two clips that overlap by 5 ms, a crossfade (`crossfade`). The plugin's rows say the count of each step (`alias_count`).
+//!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
 //!
@@ -2358,6 +2363,7 @@ fn main() {
         "grow" => run_grow(bundle, &files, &rest),
         "clone-mod" => run_clone_mod(bundle, &files, &rest),
         "split" => run_split(bundle, &files),
+        "alias" => run_alias(bundle, &files),
         "resize" => run_resize(bundle, &files),
         "stretch" => run_stretch(bundle, &files, &rest),
         "close-busy" => run_close_busy(bundle, &files, &rest),
@@ -3019,6 +3025,104 @@ unsafe fn print_split_notes(inst: Inst, which: &str, at: f64, at_sample: i64, re
         positions.len(),
         positions
     );
+}
+
+/// #880: `alias`, see the header. One edit cycle per step; the plugin counts in the calls themselves.
+fn run_alias(bundle: &str, files: &[String]) -> i32 {
+    if files.len() != 1 {
+        eprintln!("alias: exactly one --file");
+        return 64;
+    }
+    let result = (|| -> Result<(), String> {
+        unsafe {
+            let loaded = load(bundle)?;
+            let mut doc = HostDoc::new(&loaded)?;
+            doc.add_and_analyse(files, "source")?;
+            pump_for(doc.inst, 300);
+            let (a, d, _) = full_regions(&*doc.state, 0)[0];
+            let (_, original) = *doc.pairs.first().ok_or("alias: no source")?;
+            let dc = iface_of(doc.inst);
+            let dc_ref = dc_ref_of(doc.inst);
+            let step = |which: &str| {
+                pump_for(doc.inst, 500);
+                println!("{{\"event\":\"host_alias_step\",\"which\":{which:?}}}");
+            };
+            let first = (*doc.state).regions.len().checked_sub(1).ok_or("alias: no region")?;
+            // two clips of the same range, then a third that overlaps both in part
+            let edit = |f: &dyn Fn()| {
+                if let Some(b) = dc.beginEditing {
+                    b(dc_ref);
+                }
+                f();
+                if let Some(e) = dc.endEditing {
+                    e(dc_ref);
+                }
+            };
+            let second = (*doc.state).regions.len();
+            edit(&|| add_regions(doc.inst, doc.state, 0, original, &[(a, d, a + d + 1.0)]));
+            step("same");
+            let third = (*doc.state).regions.len();
+            edit(&|| {
+                add_regions(
+                    doc.inst,
+                    doc.state,
+                    0,
+                    original,
+                    &[(a + d * 0.5, d * 0.5, a + 2.0 * d + 2.0)],
+                )
+            });
+            step("partial");
+            let destroy = |i: usize| {
+                let r = (&(*doc.state).regions)[i];
+                if !r.is_null() {
+                    (dc.destroyPlaybackRegion.expect("destroyPlaybackRegion"))(dc_ref, r);
+                }
+            };
+            edit(&|| destroy(third));
+            edit(&|| destroy(second));
+            step("back");
+            edit(&|| destroy(first));
+            step("none");
+            // a split pair: the two parts meet at an edge, no overlap
+            let at = a + d * 0.4;
+            edit(&|| {
+                add_regions(
+                    doc.inst,
+                    doc.state,
+                    0,
+                    original,
+                    &[(a, at - a, a), (at, a + d - at, at)],
+                )
+            });
+            step("split");
+            // the split pair goes; two clips with a crossfade of 5 ms take its place: no sharing
+            let n = (*doc.state).regions.len();
+            edit(&|| {
+                destroy(n - 2);
+                destroy(n - 1);
+            });
+            let half = d * 0.5;
+            edit(&|| {
+                add_regions(
+                    doc.inst,
+                    doc.state,
+                    0,
+                    original,
+                    &[(a, half, a), (a + half - 0.005, half + 0.005, a + half - 0.005)],
+                )
+            });
+            step("crossfade");
+            (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref);
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
 }
 
 /// #876: `split`, see the header.
