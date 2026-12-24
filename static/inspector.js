@@ -229,7 +229,7 @@ function buildParamsPanel(div, name, p) {
     hgVelCommit(name, p, p.vel_lo_db, p.vel_hi_db, txt === "" ? null : Math.min(0, +txt));
   };
   const noteNum = div.querySelector(".pNoteNum");   // #758: one note input, the number; the name is its tooltip
-  noteNum.onchange = () => { const n = Math.max(0, Math.min(127, +noteNum.value)); t.note = n; noteNum.value = n; noteNum.title = nameFromNote(n); saveMetaNote(name); refreshHeadNote(name); };
+  noteNum.onchange = () => { const n = Math.max(0, Math.min(127, +noteNum.value)), was = t.note; t.note = n; noteNum.value = n; noteNum.title = nameFromNote(n); saveMetaNote(name, was); refreshHeadNote(name); };
   const reBtn = div.querySelector(".bReanalyze");
   const reTip = reBtn.title;
   // #688: a detection setting that changed since the last run puts a dot on Re-analyze (the sentence about it is the tooltip; the panel keeps no longer-lived state)
@@ -250,17 +250,36 @@ function rowDetection(name, key, value) {   // #904: a setting that applies at t
     if (t && !t.follows) (t.params || (t.params = defaultParams(t.role)))[key] = value;
   }
 }
-async function saveMetaNote(name) {
+async function saveMetaNote(name, was) {
+  const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);
+  if (others.length) return rowNote([name, ...others], S.tracks[name].note, was);
   try {
     await B.setNote(S.sid, name, S.tracks[name].note);
-    for (const o of HT.srcsOf(name)) {   // #555: the row owns the note (a note has no undo step: nothing to restore); a refusal of one source says which
-      if (o === name || !S.tracks[o]) continue;
-      try { await B.setNote(S.sid, o, S.tracks[name].note); S.tracks[o].note = S.tracks[name].note; }
-      catch (e) { setMsg(`note of ${trackLabel(o)} failed: ${errText(e)}`, "error"); }
-    }
     setDirtyState(true);
   }
   catch(e) { setMsg(`note failed: ${e.message}`, "error"); }
+}
+function rowNote(names, note, was) {   // #904: the note of every audio file of a DAW row (names[0]: the shown one, `was` its note before): all files or none, one undo step
+  return shSerial(async () => {
+    const sid = S.sid, steps = [];
+    for (const n of names) {
+      const before = n === names[0] ? was : S.tracks[n].note;
+      try { await rowRetry(() => B.setNote(sid, n, note), sid); }
+      catch (e) {
+        const stuck = [];
+        for (const s of steps.slice().reverse()) if (!await noteApplyOp(s, true)) stuck.unshift(s);
+        if (!stuck.some(s => s.track === names[0])) { S.tracks[names[0]].note = was; refreshHeadNote(names[0]); }
+        if (INS.name === names[0]) syncInspector(true);
+        if (stuck.length) pushGroup("Set MIDI Note", stuck);
+        setMsg(stuck.length ? `Only a part changed: ${stuck.map(s => lnFileText(s.track)).join(", ")}. Use Undo to take it back.` : `Nothing changed: ${lnFileText(n)} refused the change.`, "error");
+        return;
+      }
+      steps.push({ type: "note", sid, track: n, before, after: note });
+      S.tracks[n].note = note; refreshHeadNote(n);
+    }
+    pushGroup("Set MIDI Note", steps);
+    setDirtyState(true);
+  });
 }
 function refreshHeadNote(name) { refreshHeadRole(name); }   // P3-14a; P3-18: the follow text is on the same line
 

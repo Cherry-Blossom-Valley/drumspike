@@ -110,8 +110,6 @@ ACTIONS = {
     "box-nudge": (lambda p, ns: (box(p, ns, 4), p.keyboard.press(".")), "last2", {"hits", "hits.edited"}, {"hits"}),
     "reanalyze-range": (a_reanalyze_range, ONE, HITS, set()),
 }
-NO_UNDO = {"note"}   # a note has no undo step, also in the standalone app
-
 
 @pytest.fixture(params=[2, 3], ids=["2files", "3files"])
 def row(host_app, make_project, tmp_path, request):
@@ -141,13 +139,12 @@ def check(page, names, tmp_path, what):
             bad.append(f"{n}: not in the action, changed {sorted(changed[n])}")
     bad += ["page: " + x for x in page_differs(page, names, after)]
     bad += ["export: " + x for x in export_differs(page, names, tmp_path, after)]
-    if what not in NO_UNDO:
-        for fn, want in (("undo", before), ("redo", after), ("undo", before)):
-            page.evaluate("f => { window[f](); }", fn)
-            settle(page)
-            now = snapshot(page, names)
-            bad += [f"{fn}: {n}: {sorted(w)} differ from the state {'before' if fn == 'undo' else 'after'} the action" for n, w in diff(want, now).items() if w]
-            bad += [f"{fn}: page: " + x for x in page_differs(page, names, now)]
+    for fn, want in (("undo", before), ("redo", after), ("undo", before)):
+        page.evaluate("f => { window[f](); }", fn)
+        settle(page)
+        now = snapshot(page, names)
+        bad += [f"{fn}: {n}: {sorted(w)} differ from the state {'before' if fn == 'undo' else 'after'} the action" for n, w in diff(want, now).items() if w]
+        bad += [f"{fn}: page: " + x for x in page_differs(page, names, now)]
     return bad, before, after
 
 
