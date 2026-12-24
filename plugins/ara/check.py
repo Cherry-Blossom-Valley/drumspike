@@ -1323,6 +1323,61 @@ def stage_modification_clone_fault() -> bool:
     )
 
 
+# #876: a playback region split in two (the DAW cuts a clip): the notes of both parts together are the notes of the whole.
+SPLIT_EPS = 1e-7  # seconds; a sample at 48 kHz is 2.1e-5
+
+
+def split_run(label: str, extra: dict | None = None) -> tuple[int, list]:
+    """One `split` run: the whole region, then a split between two hits and a split exactly on a hit."""
+    rc, _text, lines = host_run(label, CLAP, ["split", "--file", str(FIXTURES / FILES[0]), "--wait", HOST_WAIT], f"cache-{label}", extra=extra)
+    return rc, [r for r in lines if r.get("event") == "host_split_notes"]
+
+
+def split_parts(rc: int, rows: list) -> tuple[dict, str]:
+    """Per split: the notes of part a and part b together are the whole set at the same times (no hit lost, none twice); a hit is in
+    the part that starts at it; the whole region again after the split gives the same notes as before."""
+    by = {r["which"]: r for r in rows}
+    whole = by.get("whole", {}).get("positions", [])
+    parts = {"ran": rc == 0 and bool(whole) and len(by) == 7}
+    notes = []
+    for name in ("between", "hit"):
+        a, b = (by.get(f"{name}-{k}", {}) for k in ("a", "b"))
+        pa, pb = a.get("positions", []), b.get("positions", [])
+        at = a.get("at", 0.0)
+        joined = sorted(pa + pb)
+        same = len(joined) == len(whole) and all(abs(x - y) < SPLIT_EPS for x, y in zip(joined, whole))
+        on_hit = any(abs(x - at) < SPLIT_EPS for x in whole)
+        edge = all(x < at - SPLIT_EPS / 2 for x in pa) and all(x > at - SPLIT_EPS / 2 for x in pb)
+        again = by.get(f"whole-after-{name}", {}).get("positions", [])
+        parts[f"{name}_set"] = bool(pa or pb) and same
+        parts[f"{name}_edge"] = bool(pa) and bool(pb) and edge and on_hit == (name == "hit")
+        parts[f"{name}_whole_again"] = again == whole
+        notes.append(f"split {name} at sample {a.get('at_sample')}: {len(pa)} + {len(pb)} note(s) for {len(whole)}, same set {same}, hit on the split {on_hit}")
+    return parts, f"{'; '.join(notes)}; parts that failed {[k for k, v in parts.items() if not v]}"
+
+
+def stage_region_split() -> bool:
+    """#876: a playback region cut in two at a point between hits and at a point exactly on a hit: no hit lost, none twice at the edge."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-split", False, "no host or no CLAP: run check.sh build first")
+    rc, rows = split_run("region-split")
+    parts, evidence = split_parts(rc, rows)
+    return pass_fail("region-split", all(parts.values()), evidence)
+
+
+def stage_region_split_fault() -> bool:
+    """#876, the fault run: `DS_ARA_CONTENT_FAULT=split-edge` (the end of a clip is inclusive) gives the hit on the split point twice; the check must refuse it."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("region-split-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, rows = split_run("region-split-fault", {"DS_ARA_CONTENT_FAULT": "split-edge"})
+    parts, evidence = split_parts(rc, rows)
+    return pass_fail(
+        "region-split-fault",
+        parts["ran"] and parts["between_set"] and parts["hit_set"] is False,
+        f"the fault switch gave the hit on the split point twice and the check refused it: {evidence}",
+    )
+
+
 def stage_content_tempo_fault() -> bool:
     """#854, the fault run: the tempo entries of a region in source time; the check must refuse them."""
     if not HOST.exists() or not CLAP.exists():
@@ -13576,6 +13631,8 @@ STAGES = {
     "source-rate-change-fault": stage_source_rate_change_fault,
     "modification-clone": stage_modification_clone,
     "modification-clone-fault": stage_modification_clone_fault,
+    "region-split": stage_region_split,
+    "region-split-fault": stage_region_split_fault,
     "archive": stage_archive,
     "archive-paths-fault": stage_archive_paths_fault,
     "archive-restore-pathname": stage_archive_restore_pathname,
@@ -13895,7 +13952,7 @@ STAGES = {
     "editor-keys-twin-fault": stage_editor_keys_twin_fault,
 }
 ORDER = [
-    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "archive",
+    "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",

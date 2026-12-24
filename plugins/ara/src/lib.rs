@@ -7059,6 +7059,11 @@ fn region_notes_of(src: &SourceState, id: u64, range: Option<(f64, f64)>) -> Vec
     let rate = src.props().sample_rate;
     let source_time = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("source-time");
     let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
+    // #876 (the check's fault run): the end of the clip is inclusive by a nanosecond, so a hit on the split point is in both parts
+    let mut rec = rec;
+    if crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("split-edge") {
+        rec.dur_mod += 1e-9;
+    }
     region_notes(&hits, rate, &rec, play_len, range, source_time)
 }
 
