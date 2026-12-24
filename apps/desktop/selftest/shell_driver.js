@@ -989,10 +989,11 @@
       await until(() => AU.on === false, "the audition to stop", 15000);
       done.push("audition");
       // #354: Hits > Confirm Hit in Training Mode: one more record in the training log (in the temp app home), the hit stays
-      // on its sample; the mode goes off again
-      await click("training_mode");
-      // a refused or lost menu event shows in the status line, an open dialog or the event count of the shell
-      await until(() => trainingOn(), "Training Mode on for Confirm Hit", 10000).catch(e => { throw new Error(`${e.message} [status line: ${$q("#stMsg").textContent}; open dialogs: ${[...document.querySelectorAll(".modal:not(.hidden)")].map(m => m.id).join() || "none"}; menu events: ${JSON.stringify(DSShell.log)}]`); });
+      // on its sample; the mode is as it was afterwards. The mode lives in the page's localStorage, which DRUMSPIKE_HOME does
+      // not isolate: a run can start with it on
+      const trainingWas = trainingOn();
+      if (!trainingWas) await click("training_mode");
+      await until(() => trainingOn(), "Training Mode on for Confirm Hit", 10000);
       S.selTrack = name; S.sel = { track: name, index: 0 }; DSShell.sync();
       await until(async () => (await items()).confirm_hit.enabled === true, "Confirm Hit enabled in Training Mode", 10000);
       const logged = (await B.trainingStatus(sid)).records, times = JSON.stringify(S.events[name].map(e => e.t));
@@ -1000,8 +1001,8 @@
       await until(async () => (await B.trainingStatus(sid)).records === logged + 1, "the confirm record in the training log", 15000);
       await msgIs(/^hit confirmed: logged as reviewed, right where it is$/);
       need(SH.pending === 0 && JSON.stringify(S.events[name].map(e => e.t)) === times, "Confirm Hit moved a hit");
-      await click("training_mode");
-      await until(() => !trainingOn(), "Training Mode off again", 10000);
+      if (!trainingWas) await click("training_mode");
+      await until(() => trainingOn() === trainingWas, "Training Mode as before", 10000);
       done.push("confirm_hit");
       // Hits > Remove Example without a selection: the message asks for one
       S.sel = null; lnSetSel(null); lnSetMark(null);
