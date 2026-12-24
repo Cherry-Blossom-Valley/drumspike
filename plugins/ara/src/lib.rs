@@ -621,9 +621,11 @@ fn count_rows(s: &SourceState) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// #880: the size of the largest group of clips that play an overlapping range of the source. The clips of a group are connected pairwise or
-/// through others; the ranges are half-open `[start_mod, start_mod + dur_mod)`, so two clips that only meet at an edge (a split) do not
-/// overlap. A clip with no length is no clip. `DS_ARA_CONTENT_FAULT=alias-edge` takes the ranges as closed (the check's fault run).
+/// #880: the size of the largest group of clips that play the same part of the source. Two clips share when their ranges
+/// `[start_mod, start_mod + dur_mod)` overlap by MORE than half of the shorter clip (the few milliseconds of a crossfade between two edited
+/// clips are no sharing); a group is a set of clips connected by that pair rule. Clips that only meet at an edge (a split) do not overlap.
+/// A clip with no length is no clip. `DS_ARA_CONTENT_FAULT=alias-edge` takes the ranges as closed and drops the half rule (the check's
+/// fault run: the two parts of a split count as two).
 fn alias_group(recs: &[service::RegionRec], closed: bool) -> usize {
     // a nanosecond is far below a sample at any rate: a float error of a split point is no overlap
     const EPS: f64 = 1e-9;
@@ -633,19 +635,45 @@ fn alias_group(recs: &[service::RegionRec], closed: bool) -> usize {
         .map(|r| (r.start_mod, r.start_mod + r.dur_mod))
         .collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut best, mut size, mut end) = (0usize, 0usize, f64::NEG_INFINITY);
-    for (a, b) in spans {
-        let joins = if closed { a <= end + EPS } else { a < end - EPS };
-        if joins {
-            size += 1;
-            end = end.max(b);
-        } else {
-            size = 1;
-            end = b;
+    // union-find over the clips; each clip is compared with the clips still open (those that end after its start) only
+    let mut parent: Vec<usize> = (0..spans.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
         }
-        best = best.max(size);
+        i
     }
-    best
+    let mut open: Vec<usize> = Vec::new();
+    for (k, &(a, b)) in spans.iter().enumerate() {
+        open.retain(|&o| {
+            if closed {
+                spans[o].1 >= a - EPS
+            } else {
+                spans[o].1 > a + EPS
+            }
+        });
+        for &o in &open {
+            let (oa, ob) = spans[o];
+            let overlap = ob.min(b) - oa.max(a);
+            let shares = if closed {
+                overlap >= -EPS
+            } else {
+                overlap > EPS && overlap > 0.5 * (ob - oa).min(b - a)
+            };
+            if shares {
+                let (x, y) = (root(&mut parent, o), root(&mut parent, k));
+                parent[x] = y;
+            }
+        }
+        open.push(k);
+    }
+    let mut size = vec![0usize; spans.len()];
+    for k in 0..spans.len() {
+        let r = root(&mut parent, k);
+        size[r] += 1;
+    }
+    size.into_iter().max().unwrap_or(0)
 }
 
 /// #880: the live regions of a source came, went or changed: the group size of the overlapping clips is new, and when it differs the page
@@ -9712,8 +9740,8 @@ fn source_state_of(f: &firstopen::SrcFact, lim: &firstopen::Limits) -> firstopen
 
 #[cfg(test)]
 mod tests {
-    /// #880: the largest group of clips with an overlapping range: the same range twice, a third that overlaps one of them, a chain
-    /// (a overlaps b, b overlaps c, a not c), clips that only meet at an edge (a split) and a clip with no length.
+    /// #880: the largest group of clips that overlap by more than half of the shorter clip: the same range twice, a loop part inside a clip,
+    /// a crossfade (a few milliseconds) that is no sharing, a chain, a split edge and a clip with no length.
     #[test]
     fn alias_group_is_the_largest_connected_overlap() {
         let rec = |a: f64, d: f64| service::RegionRec {
@@ -9724,18 +9752,28 @@ mod tests {
         assert_eq!(alias_group(&[], false), 0);
         assert_eq!(alias_group(&[rec(0.0, 10.0)], false), 1);
         assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 10.0)], false), 2);
-        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 10.0), rec(8.0, 10.0)], false), 3);
-        // a chain: 0-4, 3-7, 6-10: connected, three
-        assert_eq!(alias_group(&[rec(6.0, 4.0), rec(0.0, 4.0), rec(3.0, 4.0)], false), 3);
+        // a loop part inside a clip (the part is all overlap)
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 4.0)], false), 2);
+        // a crossfade of 20 ms between two edited clips
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(9.98, 10.02)], false), 1);
+        // a third clip over the second half of two clips of the same range
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 10.0), rec(5.0, 10.0)], false), 2);
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(0.0, 10.0), rec(4.0, 10.0)], false), 3);
+        // exactly half is not more than half
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(5.0, 10.0)], false), 1);
+        // a chain: 0-10, 3-13, 6-16: each pair of neighbours overlaps by 7 of 10, the ends not at all: connected, three
+        assert_eq!(alias_group(&[rec(6.0, 10.0), rec(0.0, 10.0), rec(3.0, 10.0)], false), 3);
+        // the chain breaks where the overlap is no more than half: 0-10, 6-16 share (4 of 10: no), so none
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(6.0, 10.0)], false), 1);
         // the largest group wins over a smaller one that lies elsewhere
         assert_eq!(
             alias_group(
                 &[
                     rec(0.0, 2.0),
-                    rec(1.0, 2.0),
+                    rec(0.0, 2.0),
                     rec(20.0, 1.0),
                     rec(20.0, 1.0),
-                    rec(20.5, 1.0)
+                    rec(20.0, 1.0)
                 ],
                 false
             ),
@@ -9747,10 +9785,14 @@ mod tests {
             alias_group(&[rec(0.0, 0.1 + 0.2), rec(0.1 + 0.2 - 1e-12, 5.0)], false),
             1
         );
-        // the fault run takes the ranges as closed: the split pair counts as two
+        // the fault run takes the ranges as closed: the split pair and the crossfade pair count as two
         assert_eq!(alias_group(&[rec(0.0, 3.5), rec(3.5, 6.5)], true), 2);
+        assert_eq!(alias_group(&[rec(0.0, 10.0), rec(9.98, 10.02)], true), 2);
         // a clip with no length is none
         assert_eq!(alias_group(&[rec(0.0, 0.0), rec(0.0, 5.0)], false), 1);
+        // hundreds of clips in a row that only meet at edges stay single
+        let row: Vec<_> = (0..500).map(|k| rec(f64::from(k), 1.0)).collect();
+        assert_eq!(alias_group(&row, false), 1);
     }
 
     /// #867: Started first, Updated values that never fall, Completed (1) last; one Started and one Completed per analysis.

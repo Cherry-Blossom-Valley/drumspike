@@ -116,7 +116,8 @@
 //!
 //! `alias --file <wav>` (#880): the source is analysed (one full-length region); the host adds a second region of the same range, a third
 //! that overlaps them in part (`host_alias_step`, `which` `same`, `partial`), destroys the third and the second again (`back`), destroys the
-//! first (`none`) and makes a split pair that meets at an edge (`split`). The plugin's rows say the count of each step (`alias_count`).
+//! first (`none`) and makes a split pair that meets at an edge (`split`), then
+//! replaces the split pair by two clips that overlap by 5 ms, a crossfade (`crossfade`). The plugin's rows say the count of each step (`alias_count`).
 //!
 //! A file `synth:<secs>` is a source the host makes itself (a kick-like figure, 48 kHz mono):
 //! long sources for the modes that need an analysis that takes seconds.
@@ -3094,6 +3095,23 @@ fn run_alias(bundle: &str, files: &[String]) -> i32 {
                 )
             });
             step("split");
+            // the split pair goes; two clips with a crossfade of 5 ms take its place: no sharing
+            let n = (*doc.state).regions.len();
+            edit(&|| {
+                destroy(n - 2);
+                destroy(n - 1);
+            });
+            let half = d * 0.5;
+            edit(&|| {
+                add_regions(
+                    doc.inst,
+                    doc.state,
+                    0,
+                    original,
+                    &[(a, half, a), (a + half - 0.005, half + 0.005, a + half - 0.005)],
+                )
+            });
+            step("crossfade");
             (dc.destroyDocumentController.expect("destroyDocumentController"))(dc_ref);
             Ok(())
         }
