@@ -94,8 +94,11 @@ async function openProjectPath(path) {
     await useProject(r); if (!hostMode()) setMsg(`Opened ${r.name}`); return true;   // #689: in a DAW the host opened it: no text in the strip
   } catch(e) { setMsg(`Open failed: ${e.message}`, "error"); return false; }
 }
+function closeCall(sid, force) {   // #921: the answer of a close ends the load of the closed project, before the page moves S.sid
+  return projectChange(B.closeProject(sid, force).then(r => { if (sid === S.sid) _gen++; return r; }));
+}
 async function closeProject(sid, name) {
-  const post = body => B.closeProject(sid, !!body.force);
+  const post = body => closeCall(sid, !!body.force);
   let dirty = sid === S.sid ? S.dirty : false;
   if (!dirty && sid !== S.sid) { try { dirty = (await B.projectGet(sid)).dirty; } catch(e) {} }
   const askClose = async () => {
@@ -147,7 +150,9 @@ async function loadProject() {
     S.loaded = gen; refreshRelinkBar();
     return true;
   }
-  const r = await B.tracks(S.sid);
+  let r;
+  try { r = await B.tracks(S.sid); }
+  catch (e) { if (gen !== _gen) return; throw e; }   // #921
   if (gen !== _gen) return;
   S.exportAgain = false;
   if (SESSION_HOOKS.exTempoReset) SESSION_HOOKS.exTempoReset();   // #151: the default-tempo answer is per project, not per page session
@@ -174,9 +179,16 @@ async function loadProject() {
   const eng = B.peaksRaw ? glEngine() : null;   // P3-6b: in the app the tile bytes go to the engine, the page keeps no arrays
   for (let i = 0; i < S.order.length; i += 8) {   // 8 tracks at a time (P3-6b: 30 tracks one after the other took 2 s)
     await Promise.all(S.order.slice(i, i + 8).map(async n => {
-      S.events[n] = normEvents(await B.events(S.sid, n));
-      if (gen !== _gen) return;   // C5
-      try { S.peaks[n] = await loadPeaks(n, eng); S.peakErr[n] = null; } catch(e) { S.peaks[n] = null; S.peakErr[n] = e.message.replace(/^\d+: /, ""); markLaneDetail(n, e.detail); }
+      let ev;
+      try { ev = await B.events(S.sid, n); }
+      catch (e) { if (gen !== _gen) return; throw e; }
+      if (gen !== _gen) return;   // C5; #921: before the write, not after it
+      S.events[n] = normEvents(ev);
+      let peaks = null, err = null;
+      try { peaks = await loadPeaks(n, eng); } catch(e) { err = e; }
+      if (gen !== _gen) return;
+      S.peaks[n] = peaks; S.peakErr[n] = null;
+      if (err) { S.peakErr[n] = err.message.replace(/^\d+: /, ""); markLaneDetail(n, err.detail); }
       S.peakAmp[n] = peakAmpOf(S.peaks[n]);
     }));
     if (gen !== _gen) return;   // C5

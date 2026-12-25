@@ -17,6 +17,21 @@ function persistInit(deps) { if (deps) Object.assign(PERSIST_HOOKS, deps); }
 function repickIdleHook() { return typeof PERSIST_HOOKS.repickIdle === "function" ? PERSIST_HOOKS.repickIdle() : Promise.resolve(); }
 function edIdleHook() { return typeof PERSIST_HOOKS.edIdle === "function" ? PERSIST_HOOKS.edIdle() : Promise.resolve(); }
 
+/* ---------------- #921: an answer belongs to the load that asked ----------------
+   A call is made for the open project and its tracks. Take `const gone = answerGone()` before the call and ask `if (await gone()) return;`
+   after every await, also in the catch: the answer of another project, or of a load that another one replaced (a removed or renamed track
+   is one), is dropped: no state write, no undo step, no dirty flag, no error. A call that changes which projects or tracks there are
+   (rename, remove, close) goes through projectChange: the service knows the change before the page does, so the check waits for it. */
+let _change = null;
+function projectChange(call) { _change = call; return call; }
+function answerGone() {
+  const gen = () => typeof loadGen === "function" ? loadGen() : 0, sid = S.sid, asked = gen();
+  return async () => {
+    if (_change) await _change.catch(() => {});
+    return sid !== S.sid || asked !== gen();
+  };
+}
+
 /* ---------------- the clean check ---------------- */
 /* P4-40a point 2: a dirty project whose document is the saved one again is clean again. The service compares the documents
    (project_clean_check), so a step the stacks do not know about cannot fool it. It runs after the writes on their way. */

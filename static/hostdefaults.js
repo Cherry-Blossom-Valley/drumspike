@@ -187,12 +187,13 @@ async function hdLoadPreset(preset) {
       buttons: [{ label: "Cancel", act: "cancel" }, { label: "Load", act: "load", cls: "primary" }] });
     if (act !== "load") return;
   }
-  const sid = S.sid, steps = [];
+  const sid = S.sid, gone = answerGone(), steps = [];
   const undoDone = async () => {   // all or nothing: a refused step takes the steps before it back
     for (const s of steps.reverse()) { try { await applyOp(s, true); } catch (e) { /* the message below says that the load stopped */ } }
   };
   for (const it of items) {
     for (const src of it.srcs) {
+      if (sid !== S.sid) return;   // #921
       const t = S.tracks[src];
       try {
         if (it.note && t.note !== it.note.to) {
@@ -207,12 +208,14 @@ async function hdLoadPreset(preset) {
           t.params = after;
         }
       } catch (e) {
+        if (sid !== S.sid) return;
         await undoDone();
         setMsg(`error: the preset was not loaded (${errText(e)}); the tracks are as they were`, "error");
         return;
       }
     }
   }
+  if (await gone()) return;
   if (HD.fault === "two-steps") for (const s of steps) pushUndo(s); else pushGroup(`Load Preset (${preset.name})`, steps);
   for (const it of items) for (const src of it.srcs) refreshHeadNote(src);
   if (INS.name) syncInspector(true);

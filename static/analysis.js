@@ -8,15 +8,13 @@
 /* ---------------- events reload (the analysis wrote new events into the open project) ---------------- */
 async function loadEventsOnly() {
   S.undo.length = 0; S.redo.length = 0;   // B2: stacks reference pre-analysis state
-  const gen = loadGen();
-  /* #893: a rename (or another project load) during this load: loadProject reads every track under its new name, this load stops.
-     A rename on its way is waited for: the service may know the new name before the page does. */
-  const moved = async () => { await renameCall?.catch(() => {}); return gen !== loadGen(); };
+  /* #893, #921: a rename, a removal or another project load during this load: loadProject reads every track again, this load stops. */
+  const gone = answerGone();
   for (const n of S.order) {
     let r;
-    try { if (await moved()) return; r = await B.events(S.sid, n); }
-    catch (e) { if (await moved()) return; throw e; }
-    if (gen !== loadGen()) return;
+    try { if (await gone()) return; r = await B.events(S.sid, n); }
+    catch (e) { if (await gone()) return; throw e; }
+    if (await gone()) return;
     S.events[n] = normEvents(r);
   }
   S.sel = null; setDirtyState(true);   // the analysis wrote new events into the open project
@@ -90,15 +88,18 @@ function reanalyzeSelected() {
   if (!s) { setMsg("No range selected"); return; }
   if (analysisRunning) { setMsg("Analysis is already running"); return; }
   if (followerLocked(s.track)) return;
+  const gone = answerGone();
   shSerial(async () => {
     if (hasPendingWrite(s.track)) await settleEvents(s.track);
+    if (await gone()) return;
     let inside = 0, kept = 0;
     try {
       const r = await B.events(S.sid, s.track);
       const stored = Array.isArray(r) ? r : (r && r.events) || [];
       inside = stored.filter(e => e.t >= s.t0 - 1e-9 && e.t <= s.t1 + 1e-9).length;
       kept = stored.filter(e => e.t >= s.t0 - 1e-9 && e.t <= s.t1 + 1e-9 && isKept(e)).length;
-    } catch (e) { setMsg(`Re-analyze: ${errText(e)}`, "error"); return; }
+    } catch (e) { if (!await gone()) setMsg(`Re-analyze: ${errText(e)}`, "error"); return; }
+    if (await gone()) return;
     if (!inside) { setMsg(`No hits in the range (${fmt(s.t0, 3)} to ${fmt(s.t1, 3)} s)`); return; }
     if (kept) {   // rule 4: the Keep dialog opens only when edited hits are in the range, and names the range
       $("#reanalyzeMsg").innerHTML = "";
@@ -115,11 +116,12 @@ function reanalyzeSelected() {
 }
 async function runReanalyzeSelection(s, keep) {
   $("#reanalyzeModal").classList.add("hidden");
-  const name = s.track;
+  const name = s.track, gone = answerGone();
   try {
     const before = (S.events[name] || []).map(e => ({ ...e }));   // the page's copy with ids: the undo step's before
     setMsg("Re-analyzing the range…");
     const r = await B.reanalyzeSelection(S.sid, name, s.t0, s.t1, !!keep);
+    if (await gone()) return;
     const old = S.events[name] || [];
     S.events[name] = adoptHits(r.events, old, [], []);
     EDGEN[name] = (EDGEN[name] || 0) + 1;
@@ -132,7 +134,7 @@ async function runReanalyzeSelection(s, keep) {
     setMsg(r.info + late);   // rule 7: the track, the range and "N hits replaced by M"
     reloadFollowers(Array.isArray(r.followers) ? r.followers : followersOf(name));
     if (INS.name === name) syncInspector(true);
-  } catch (e) { setMsg(`Re-analyze failed: ${errText(e)}`, "error"); }
+  } catch (e) { if (!await gone()) setMsg(`Re-analyze failed: ${errText(e)}`, "error"); }
 }
 function raApplyOp(op, reverse) {   // applyOp: the undo and redo of a Re-analyze Selection (before/after, like a re-pick)
   const st = reverse ? op.before : op.after;
@@ -213,7 +215,9 @@ function clearQueuedMsg() { if ($("#stMsg").textContent === ANALYSIS_QUEUED) set
 const ANALYSIS_QUEUED = "Analysis queued…";
 function pollJob() {
   clearTimeout(pollTimer);
-  B.job(S.sid).then(st => {
+  const sid = S.sid;
+  B.job(sid).then(st => {
+    if (sid !== S.sid) { pollTimer = setTimeout(pollJob, 0); return; }   // #921: the job of another project: ask again for the open one
     if (st.state === "running" || st.state === "queued") {
       const names = Object.keys(st.tracks || {});
       const done = names.filter(n => (st.tracks[n].state||"") === "done").length;
@@ -237,7 +241,8 @@ function pollJob() {
       if (bad.length) showProgress(100, `analysis done: ${bad.length} of ${total} failed`);   // a failure keeps its words
       else showProgressDone("analysis done");
       setTimeout(hideProgress, bad.length ? 8000 : 1500);
-      loadEventsOnly().then(() => refreshTrackMeta()).then(() => {   // P3-18: the params the retry changed, the follows
+      loadEventsOnly().then(() => { if (sid === S.sid) return refreshTrackMeta(); }).then(() => {   // P3-18: the params the retry changed, the follows
+        if (sid !== S.sid) return;   // #921
         if (kept) setMsgBg("Analysis done — edited hits kept");
         markTrackErrors(st.tracks);
         const weak = weakSignals(st.tracks);   // P3-18: "weak signal: sensitivity raised to ..." or "no hits found"

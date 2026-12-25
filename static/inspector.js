@@ -254,19 +254,23 @@ function rowDetection(name, key, value) {   // #904: a setting that applies at t
 async function saveMetaNote(name, was) {
   const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);
   if (others.length) return rowNote([name, ...others], S.tracks[name].note, was);
+  const gone = answerGone();
   try {
     await B.setNote(S.sid, name, S.tracks[name].note);
+    if (await gone()) return;
     setDirtyState(true);
   }
-  catch(e) { setMsg(`note failed: ${e.message}`, "error"); }
+  catch(e) { if (!await gone()) setMsg(`note failed: ${e.message}`, "error"); }
 }
 function rowNote(names, note, was) {   // #904: the note of every audio file of a DAW row (names[0]: the shown one, `was` its note before): all files or none, one undo step
   return shSerial(async () => {
-    const sid = S.sid, steps = [];
+    const sid = S.sid, gone = answerGone(), steps = [];
     for (const n of names) {
+      if (sid !== S.sid) return;   // #921
       const before = n === names[0] ? was : S.tracks[n].note;
       try { await rowRetry(() => B.setNote(sid, n, note), sid); }
       catch (e) {
+        if (sid !== S.sid) return;
         const stuck = [];
         for (const s of steps.slice().reverse()) if (!await noteApplyOp(s, true)) stuck.unshift(s);
         if (!stuck.some(s => s.track === names[0])) { S.tracks[names[0]].note = was; refreshHeadNote(names[0]); }
@@ -275,6 +279,7 @@ function rowNote(names, note, was) {   // #904: the note of every audio file of 
         setMsg(stuck.length ? `Only a part changed: ${stuck.map(s => lnFileText(s.track)).join(", ")}. Use Undo to take it back.` : `Nothing changed: ${lnFileText(n)} refused the change.`, "error");
         return;
       }
+      if (await gone()) return;
       steps.push({ type: "note", sid, track: n, before, after: note });
       S.tracks[n].note = note; refreshHeadNote(n);
     }

@@ -120,9 +120,10 @@ function lyAlignText(name) {
 }
 async function lySet(name, o) {   // one track_layer_set; the answer's layer goes into the track
   if (!S.sid) return null;
-  const seq = ++LY.seq;
+  const seq = ++LY.seq, gone = answerGone();
   try {
     const r = await B.layerSet(S.sid, name, o);
+    if (await gone()) return null;
     const t = S.tracks[name];
     if (t) { if (r.layer) { t.layer = r.layer; t.layer_status = r.status; } else { delete t.layer; delete t.layer_status; } refreshRelinkBar(); }
     if ("path" in o || "polarity" in o || "onset" in o) delete LY.align[name];
@@ -130,7 +131,7 @@ async function lySet(name, o) {   // one track_layer_set; the answer's layer goe
     insSumRefresh(); drawInfo();
     if (r.transport_error) setMsg(`layer of ${trackLabel(name)}: saved, but the playing transport did not take it: ${r.transport_error}`);
     return r;
-  } catch (e) { setMsg(`layer of ${trackLabel(name)}: ${e.message}`); lyShow(name); return null; }
+  } catch (e) { if (!await gone()) { setMsg(`layer of ${trackLabel(name)}: ${e.message}`); lyShow(name); } return null; }
 }
 async function lySetFile(name, path) {
   const r = await lySet(name, { path });
@@ -153,8 +154,8 @@ async function exportFolder() {   // the folder a save starts in: the one kept b
 }
 const joinFile = (folder, file) => folder ? `${folder}/${file}` : file;
 async function lyChoose(name) {
-  const p = await B.pickOneShot(await dialogFolder("layer_one_shot_dir"));
-  if (!p) return;
+  const gone = answerGone(), p = await B.pickOneShot(await dialogFolder("layer_one_shot_dir"));
+  if (!p || await gone()) return;
   await rememberDialogFolder("layer_one_shot_dir", p);
   await lySetFile(name, p);
 }
@@ -344,11 +345,13 @@ function lyDrop(paths, pos) {
 }
 async function lyMeasure(name) {
   if (!S.sid || !lyLayer(name)) return null;
+  const gone = answerGone();
   try {
     const a = await B.layerAlign(S.sid, name);
+    if (await gone()) return null;
     LY.align[name] = a; lyAlignText(name); drawInfo();
     return a;
-  } catch (e) { setMsg(`alignment of ${trackLabel(name)}: ${e.message}`); return null; }
+  } catch (e) { if (!await gone()) setMsg(`alignment of ${trackLabel(name)}: ${e.message}`); return null; }
 }
 async function lyRender(name) {
   if (hostAbsent("files")) return null;   // #539: the host owns the files; no WAV export
@@ -393,10 +396,13 @@ function smShow(name) {
 async function smCalibrate(name) {
   if (hostAbsent("files")) return null;   // #539: the calibration MIDI is a file in the export folder
   if (!S.sid) return null;
+  const gone = answerGone();
   const path = await B.pickSaveFile("Write the calibration MIDI", joinFile(await exportFolder(), `${name} calibration.mid`), "mid", "MIDI file");
   if (!path) { setMsg(`${trackLabel(name)}: calibration MIDI cancelled`); return null; }
+  if (await gone()) return null;
   try {
     const r = await B.samplerCalibrationMidi(S.sid, name, null, path);
+    if (await gone()) return null;
     SM.last[name] = r; smShow(name);
     setMsg(`${trackLabel(name)}: calibration MIDI written to ${r.path}. ${r.text}`);
     return r;
@@ -409,19 +415,20 @@ function smAdopt(name, r) {   // an answer of track_sampler_set or track_sampler
 }
 async function smLoad(name, path, oneShot) {
   if (!S.sid) return null;
-  const seq = ++SM.seq;
+  const seq = ++SM.seq, gone = answerGone();
   try {
     const r = await B.samplerSet(S.sid, name, { path, one_shot: !!oneShot });
+    if (await gone()) return null;
     smAdopt(name, r);
     if (seq === SM.seq) { delete SM.last[name]; smShow(name); if (r.layer) lyShow(name, r.layer); }
     insSumRefresh(); setDirtyState(true);
     setMsg(`${trackLabel(name)}: ${r.sampler ? smText(r.sampler) : "sampler calibration removed"}${r.layer ? "; the bounce is the layer one-shot" : ""}`);
     return r;
-  } catch (e) { setMsg(`sampler bounce of ${trackLabel(name)}: ${errText(e)}`); smShow(name); return null; }
+  } catch (e) { if (!await gone()) { setMsg(`sampler bounce of ${trackLabel(name)}: ${errText(e)}`); smShow(name); } return null; }
 }
 async function smChoose(name) {
-  const p = await B.pickBounce(await dialogFolder("sampler_bounce_dir"));
-  if (!p) return;
+  const gone = answerGone(), p = await B.pickBounce(await dialogFolder("sampler_bounce_dir"));
+  if (!p || await gone()) return;
   await rememberDialogFolder("sampler_bounce_dir", p);
   await smLoad(name, p, false);
 }
