@@ -631,3 +631,41 @@ fn with_unchanged_pick_settings_the_merge_of_dense_tracks_is_as_before() {
     }
     assert!(hits > 30_000 && gone > 5_000, "{hits} hits, {gone} withdrawn");
 }
+
+#[test]
+fn the_forced_hit_of_a_removed_example_goes_when_the_add_rule_has_taken_its_stroke_over() {
+    // #902: stored as a forced hit (no mark); a later step made the Add rule add the same stroke; removing the
+    // example withdraws that Add-rule stroke. A hit with no example at it stays
+    let current = vec![json!({"t": 1.0, "v": 78}), json!({"t": 2.0, "v": 80})];
+    let s = LearnStep {
+        added_gone: vec![1.0, 2.0],
+        removed: vec![1.01],
+        ..LearnStep::default()
+    };
+    assert_eq!(merged(&current, &[], &[], &[], &s), vec![current[1].clone()]);
+}
+
+#[test]
+fn a_forced_hit_of_a_removed_example_that_the_add_rule_holds_goes_when_that_support_goes() {
+    // #902: stored with no mark. Its example goes while the Add rule gives the same stroke: it stays and says that the
+    // Add rule holds it; the step that ends that support removes it. A hit with no removed example keeps its fields
+    let current = vec![json!({"t": 1.0, "v": 78}), json!({"t": 2.0, "v": 80})];
+    let base = vec![
+        json!({"t": 1.0, "v": 1, "learned": true}),
+        json!({"t": 2.0, "v": 1, "learned": true}),
+    ];
+    let first = LearnStep {
+        removed: vec![1.01],
+        ..LearnStep::default()
+    };
+    let held = merged(&current, &base, &[], &[], &first);
+    assert_eq!(
+        held,
+        vec![json!({"t": 1.0, "v": 78, "learned": true}), current[1].clone()]
+    );
+    let second = LearnStep {
+        added_gone: vec![1.0],
+        ..LearnStep::default()
+    };
+    assert_eq!(merged(&held, &base[1..], &[], &[], &second), vec![current[1].clone()]);
+}

@@ -567,6 +567,15 @@ impl Service {
                 step.not = not.into_iter().map(|t| t + shift_s).collect();
             }
         }
+        if let Some(prev) = prev {
+            let this = |l: &Map<String, Value>| crate::learn_score::example_times(l).0;
+            let kept = rule.as_ref().map(this).unwrap_or_default();
+            step.removed = this(prev)
+                .into_iter()
+                .filter(|t| !kept.iter().any(|k| (k - t).abs() < 1e-6))
+                .map(|t| t + shift_s)
+                .collect();
+        }
         // #902: what the step withdraws: the hits the old rule adds under the same settings that the new pick has not.
         // Only a current hit off the new pick's times can be one, so the old rule picks only then.
         let changed = prev.filter(|p| rule.as_ref() != Some(*p));

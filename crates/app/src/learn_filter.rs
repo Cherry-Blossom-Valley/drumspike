@@ -501,6 +501,8 @@ pub struct LearnStep {
     pub forced_gone: Vec<f64>,
     /// The Add-rule hits of the rule before the step that the new pick has not.
     pub added_gone: Vec<f64>,
+    /// The "this" examples of the rule before the step that the rule after it has not.
+    pub removed: Vec<f64>,
     /// The "this" examples of the rule after the step.
     pub this: Vec<f64>,
     /// The "not" examples of the rule after the step, empty while its filter is off.
@@ -521,8 +523,8 @@ pub struct Refilter {
 /// What a current hit is in the new pick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stroke {
-    /// The hit of the new pick, filtered or not.
-    Pick(bool),
+    /// The hit of the new pick: filtered or not, of the Add rule or not.
+    Pick(bool, bool),
     /// A hit that the step withdraws.
     Gone,
     /// Neither: nothing is known of it.
@@ -556,13 +558,17 @@ pub(crate) fn all_at_pick_times(current: &[Value], base: &[Value], forced: &[Val
 /// of the pick changed since they were stored) take the nearest pick hit or withdrawn stroke that no other hit
 /// has, closer than [`MERGE_WINDOW`], the closest pairs first: one stroke goes to one hit, so the strokes of a
 /// flam or a roll do not take each other's. A withdrawn Add-rule stroke takes only a hit of the Add rule
-/// (`"learned": true`).
+/// (`"learned": true`) or the hit of an example the step removes: that one may be stored as a forced hit, with no
+/// mark, from a time when the Add rule did not add it.
 fn strokes(current: &[Value], base: &[Value], forced: &[Value], step: &LearnStep) -> Vec<Stroke> {
     // (time, what, Add-rule stroke), sorted by time; the sort is stable, so `base` comes first on a tie
     let mut pool: Vec<(f64, Stroke, bool)> = base
         .iter()
         .chain(forced)
-        .map(|b| (time_of(b), Stroke::Pick(is_marked(b, Mark::Filtered)), false))
+        .map(|b| {
+            let pick = Stroke::Pick(is_marked(b, Mark::Filtered), is_marked(b, Mark::Learned));
+            (time_of(b), pick, false)
+        })
         .chain(step.forced_gone.iter().map(|&t| (t, Stroke::Gone, false)))
         .chain(step.added_gone.iter().map(|&t| (t, Stroke::Gone, true)))
         .collect();
@@ -579,7 +585,7 @@ fn strokes(current: &[Value], base: &[Value], forced: &[Value], step: &LearnStep
         let t = time_of(e);
         let exact = (from(t - SAME_TIME)..pool.len())
             .take_while(|&k| pool[k].0 < t + SAME_TIME)
-            .find(|&k| matches!(pool[k].1, Stroke::Pick(_)));
+            .find(|&k| matches!(pool[k].1, Stroke::Pick(..)));
         match exact {
             Some(k) => {
                 out[i] = pool[k].1;
@@ -593,7 +599,7 @@ fn strokes(current: &[Value], base: &[Value], forced: &[Value], step: &LearnStep
         let t = time_of(&current[i]);
         let learned = is_marked(&current[i], Mark::Learned);
         for k in (from(t - MERGE_WINDOW)..pool.len()).take_while(|&k| pool[k].0 < t + MERGE_WINDOW) {
-            if !taken[k] && (learned || !pool[k].2) {
+            if !taken[k] && (learned || !pool[k].2 || within(t, &step.removed, REACH)) {
                 pairs.push(((pool[k].0 - t).abs(), i, k));
             }
         }
@@ -618,6 +624,7 @@ fn strokes(current: &[Value], base: &[Value], forced: &[Value], step: &LearnStep
 /// * a hit with no pick hit (another pick made it: a changed refine window or minimum gap) keeps its mark,
 ///   except that it follows the examples: in while the filter is off or at a "this" example, out as the
 ///   hit nearest to a "not" example;
+/// * a hit at a removed example that the Add rule of the new pick holds gets `"learned": true`;
 /// * a hit the engineer deleted stays deleted (a base hit with no current hit is not added);
 /// * a forced hit with no current hit within [`MERGE_WINDOW`] comes in;
 /// * P4-38d: so does a base hit of the Add rule (`"learned": true`, not filtered): K adds the look-alikes at
@@ -666,7 +673,14 @@ pub fn refilter_merge(
         }
         let set = match found[i] {
             Stroke::Gone => continue,
-            Stroke::Pick(f) => Some(f),
+            Stroke::Pick(f, added) => {
+                // #902: the example of the hit is gone and the Add rule holds it now: it says so, so that the step
+                // that takes this support away can remove it
+                if added && within(t(&e), &step.removed, REACH) {
+                    mark(&mut e, Mark::Learned);
+                }
+                Some(f)
+            }
             Stroke::Unknown => {
                 unjudged.push(t(&e));
                 if !step.filtering || within(t(&e), &step.this, REACH) {
