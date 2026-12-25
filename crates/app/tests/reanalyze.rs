@@ -165,3 +165,41 @@ fn a_refused_range_and_a_refused_follower_and_the_registry_row() {
     let names: Vec<&str> = row.args.iter().map(|a| a.name).collect();
     assert_eq!(names, ["sid", "name", "t0", "t1", "keep_edited"]);
 }
+
+/// #913: a re-pick and a Re-analyze with Keep edited give the confirmation (Y) of a hit to the hit they detect
+/// there; a confirmation does not hold a hit that the run does not detect, and no other hit changes.
+#[test]
+fn a_confirmation_stays_with_the_detected_hit_through_a_repick_and_a_reanalyze() {
+    let (svc, sid, _dir, before) = analyzed("reanalyze_reviewed");
+    type Run<'a> = &'a dyn Fn(&drumspike_app::Service);
+    let repick: Run = &|s| {
+        s.track_repick_keep(&sid, "k in", None, true, true).unwrap();
+    };
+    let range: Run = &|s| {
+        s.reanalyze_selection(&sid, "k in", 0.0, 10.0, true).unwrap();
+    };
+    let whole: Run = &|s| {
+        s.analyze_start_keep(&sid, None, None, None, None, true, false).unwrap();
+        wait_done(s, &sid);
+    };
+    for (name, run) in [("re-pick", repick), ("range", range), ("track", whole)] {
+        svc.events_set(&sid, "k in", &Value::Array(before.clone())).unwrap();
+        run(&svc);
+        let plain = events_of(&svc, &sid).unwrap();
+        assert!(plain.len() > 1, "{name}");
+
+        // the confirmed hit is 5 ms off the pick; a second confirmed hit has no attack in the audio
+        let mut stored = plain.clone();
+        let at = plain[1]["t"].as_f64().unwrap();
+        stored[1]["t"] = Value::from(at + 0.005);
+        stored[1]["reviewed"] = Value::Bool(true);
+        stored.push(serde_json::json!({"t": at + 0.2, "v": 80, "reviewed": true}));
+        assert!(times(&plain).iter().all(|t| (t - at - 0.2).abs() >= 0.02));
+        svc.events_set(&sid, "k in", &Value::Array(stored)).unwrap();
+        run(&svc);
+
+        let mut want = plain.clone();
+        want[1]["reviewed"] = Value::Bool(true);
+        assert_eq!(events_of(&svc, &sid).unwrap(), want, "{name}");
+    }
+}
