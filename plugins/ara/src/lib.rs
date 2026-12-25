@@ -5622,9 +5622,7 @@ unsafe extern "C" fn dc_notifyModelUpdates(c: ARADocumentControllerRef) {
                 kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags,
             );
             // #908: the modifications and the regions give the same hits (#852), so they changed too
-            if s.hits_changed.swap(false, Ordering::SeqCst)
-                && crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() != Ok("no-object-notice")
-            {
+            if s.hits_changed.swap(false, Ordering::SeqCst) {
                 let (mods, regions) = objects_of(&ctl.doc, s.seq);
                 tell_objects(iface, host_ref, &mods, &regions);
             }
