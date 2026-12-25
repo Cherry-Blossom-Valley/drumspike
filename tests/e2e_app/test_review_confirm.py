@@ -53,7 +53,7 @@ def test_a_doubtful_hit_looks_different_and_y_works_through_the_queue(app, make_
 import hashlib
 import json
 
-from app_support import edits_done, ex_run, export_dialog, invoke
+from app_support import edits_done, ex_run, export_dialog, inspect_track, invoke
 from test_export_dialog import clear_exports
 from test_host_page import host_open
 
@@ -207,3 +207,46 @@ def test_a_confirmation_changes_no_export_byte(app, make_project, tmp_path):
     edits_done(app)
     export_with_audio_spikes(app)
     assert export_hashes(folder) != before
+
+
+# ---------- #913: the confirmation stays through a settings change ----------
+def analyze(page):
+    page.wait_for_function("() => !analysisRunning")
+
+
+def confirmed(page, sid):
+    """The times of the stored confirmed hits of the kick; the page shows the same ones."""
+    want = [e["t"] for e in stored(page, sid) if e.get("reviewed")]
+    assert js(page, "() => S.events['Kick In'].filter(e => e.reviewed).map(e => e.t)") == want
+    return want
+
+
+def test_a_confirmation_stays_through_a_sensitivity_change_and_a_reanalyze(app, make_project, tmp_path):
+    sid = open_project(app, build(make_project, tmp_path))
+    wait_counter(app, "0 / 10")
+    js(app, "() => runAnalysis(S.order, false)")   # the run keeps the candidates that a re-pick needs
+    analyze(app)
+    times = [e["t"] for e in stored(app, sid)]
+    for i in (3, 5):
+        assert invoke(app, "events_edit", sid=sid, name="Kick In", ops=[{"op": "review", "index": i, "reviewed": True}])["toggled"] == 1
+    invoke(app, "events_edit", sid=sid, name="Kick In", ops=[{"op": "move", "index": 8, "t": times[8] + 0.003}])
+    js(app, "async () => { S.events['Kick In'] = normEvents(await B.events(S.sid, 'Kick In')); S.events['Kick In'].forEach(e => e.id = newId()); }")
+    assert confirmed(app, sid) == [times[3], times[5]]
+
+    inspect_track(app, "Kick In")
+    app.locator("#insParams .pSens").fill("60")   # fill sends input and ONE change: one stored re-pick
+    app.locator("#insParams .pSens").dispatch_event("change")
+    app.wait_for_function("() => !hgRepickBusy()")
+    assert stored_sensitivity(app, sid) == 60
+    assert confirmed(app, sid) == [times[3], times[5]]
+
+    js(app, "() => startAnalysisGo(['Kick In'])")
+    app.click("#raKeep")   # the moved hit is edited, so the Keep dialog opens
+    analyze(app)
+    edits_done(app)
+    app.wait_for_function("() => S.events['Kick In'].some(e => e.reviewed)")
+    assert confirmed(app, sid) == [times[3], times[5]]
+
+
+def stored_sensitivity(page, sid):
+    return invoke(page, "tracks_get", sid=sid)["tracks"]["Kick In"]["params"].get("sensitivity")

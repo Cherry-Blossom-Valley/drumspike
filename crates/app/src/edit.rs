@@ -353,7 +353,8 @@ pub const MERGE_WINDOW: f64 = 0.020;
 /// re-pick and `mergeKept` after a Re-analyze): a picked hit within [`MERGE_WINDOW`] of an edited
 /// hit is dropped, the edited hits stay as they are, the list is sorted by time (the picks first
 /// on a tie). An edited hit is one added by hand, moved away from its detected time, or (P4-14) restored from the
-/// tom bleed mark ([`is_kept`]).
+/// tom bleed mark ([`is_kept`]). The confirmation of a doubtful hit (`reviewed`, #706) keeps no hit: the picked hit
+/// nearest to a confirmed one, within the window, takes the mark (#913).
 #[must_use]
 pub fn merge_edited(picked: Vec<Value>, current: &[Value]) -> Vec<Value> {
     let t = |e: &Value| e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
@@ -362,6 +363,21 @@ pub fn merge_edited(picked: Vec<Value>, current: &[Value]) -> Vec<Value> {
         .into_iter()
         .filter(|p| !edited.iter().any(|m| (t(m) - t(p)).abs() < MERGE_WINDOW))
         .collect();
+    for c in current {
+        if !c
+            .as_object()
+            .is_some_and(|o| !is_kept(o) && is_marked(o, Mark::Reviewed))
+        {
+            continue;
+        }
+        let near = out
+            .iter_mut()
+            .filter(|p| (t(c) - t(p)).abs() < MERGE_WINDOW)
+            .min_by(|a, b| (t(c) - t(a)).abs().total_cmp(&(t(c) - t(b)).abs()));
+        if let Some(p) = near.and_then(Value::as_object_mut) {
+            mark(p, Mark::Reviewed);
+        }
+    }
     out.extend(edited.into_iter().cloned());
     out.sort_by(|a, b| t(a).total_cmp(&t(b)));
     out

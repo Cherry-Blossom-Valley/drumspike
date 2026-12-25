@@ -12,7 +12,8 @@
 //!    outside the range; a hit outside is never moved.
 //! 4. Edited and manual hits inside the range follow the Keep dialog as today (the page counts
 //!    only the hits of the range); with `keep_edited` they stay and win within 20 ms over a
-//!    picked one ([`crate::edit::merge_edited`]), without it they are replaced.
+//!    picked one ([`crate::edit::merge_edited`], which also gives a confirmation `reviewed` to the new
+//!    hit at its time), without it they are replaced.
 //! 5. The Learn marks of the track stay and are applied to the new hits inside the range
 //!    (geometrically: a hit at a This example is `learned`, a hit at a Forget example is
 //!    `filtered` when the filter is on; the score-based filter of a whole-track run is a
@@ -84,11 +85,6 @@ impl Service {
         let current = self.track_events(sid, name)?;
         let (inside_old, outside): (Vec<Value>, Vec<Value>) =
             current.iter().cloned().partition(|e| in_range(e, t0, t1));
-        let edited_inside: Vec<Value> = inside_old
-            .iter()
-            .filter(|e| e.as_object().is_some_and(crate::edit::is_kept))
-            .cloned()
-            .collect();
 
         // the detection on the padded slice of the track's audio (the project lock is free for
         // the decode, as in the snap of an edit)
@@ -178,9 +174,9 @@ impl Service {
             !out_times.iter().any(|&o| (o - t).abs() < min_gap - 1e-9)
         });
 
-        // rule 4: the edited hits of the range stay when the Keep dialog said so
-        if keep_edited && !edited_inside.is_empty() {
-            picked = crate::edit::merge_edited(std::mem::take(&mut picked), &edited_inside);
+        // rule 4: the edited hits of the range stay when the Keep dialog said so; a confirmation goes to the new hit (#913)
+        if keep_edited {
+            picked = crate::edit::merge_edited(std::mem::take(&mut picked), &inside_old);
         }
         let n_old = inside_old.len();
         let n_new = picked.len();
