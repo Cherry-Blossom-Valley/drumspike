@@ -849,13 +849,14 @@ async function roleApplyOp(op, reverse) {   // the undo and the redo of a role c
 /* The name field: the service renames the record, its place in the order and the Analysis/ folder (track_rename). Every
    key of the page (events, peaks, meters, the engine's tiles) carries the name, so the project is loaded again; the view,
    the playhead and the selection stay. */
+let renameCall = null;   // #893: the last track_rename call; a load of hits waits for it (loadEventsOnly)
 async function renameTrack(name, to) {
   if (hostAbsent("tracks")) return false;   // #539: the host names the tracks
   to = String(to || "").trim();
   if (!to || to === name || !S.tracks[name]) return false;
   if (S.tracks[to]) { setMsg(`a track named "${to}" exists`); return false; }
   if (analysisRunning) { setMsg("analysis running: rename the track after it"); return false; }
-  try { await flushEvents(); await B.renameTrack(S.sid, name, to); }
+  try { await flushEvents(); await (renameCall = B.renameTrack(S.sid, name, to)); }
   catch (e) { setMsg(`rename failed: ${errText(e)}`, "error"); return false; }
   if (S.playing) pause();   // P4-1b fix round: loadProject pauses; the playhead to keep is the one of the pause, not one read before it
   const view = { ...S.view }, ph = S.playhead;
