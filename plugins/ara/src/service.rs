@@ -467,6 +467,33 @@ pub const SETTINGS: [&str; 14] = [
     "sampler",
 ];
 
+/// #922: EVERY reference to a track name inside the stored settings of a track, listed and mapped in this ONE place:
+/// `follows` (the leader) and `learn.row[].from` (the audio file that a Learn copy came from). A setting of
+/// [`SETTINGS`] that gets a track name is added here. `names` maps a name of the archive to the name of the project;
+/// each reference is mapped once (a new name that is also an old name does not chain).
+pub fn map_track_names(settings: &mut Map<String, Value>, names: &HashMap<String, String>) {
+    let map = |v: &mut Value| {
+        if let Some(new) = v.as_str().and_then(|old| names.get(old)) {
+            *v = Value::from(new.as_str());
+        }
+    };
+    if let Some(leader) = settings.get_mut("follows") {
+        map(leader);
+    }
+    let row = settings.get_mut("learn").and_then(|l| l.get_mut("row"));
+    for copy in row.and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(from) = copy.get_mut("from") {
+            map(from);
+        }
+    }
+}
+
+/// The table of [`map_track_names`] for the tracks a restore of the service renamed ([`RestoreResult::renamed`]).
+#[must_use]
+pub fn renamed_names(renamed: &[(usize, String, String)]) -> HashMap<String, String> {
+    renamed.iter().map(|(_, old, new)| (old.clone(), new.clone())).collect()
+}
+
 /// The settings of the tracks `names` as the service holds them now (N10), by track name: the answer of
 /// `tracks_get_full` (#610: the archive outlives the service, so the Learn copies come with their vectors; the answer of
 /// `tracks_get` shows them light, and a new service could not read a light entry) without the computed keys. The events,
@@ -2196,6 +2223,11 @@ impl DocService {
                 }
                 taken.push(t.track.clone());
                 out.push(t);
+            }
+            // #922: what the restored settings name takes the new names too
+            let names = renamed_names(&renamed);
+            for t in &mut out {
+                map_track_names(&mut t.settings, &names);
             }
             renamed_tracks = out;
             &renamed_tracks[..]
@@ -5642,6 +5674,32 @@ pub(crate) mod tests {
             "the restored hits"
         );
         assert_eq!(doc.track_of(5).as_deref(), Some("kick_2"));
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #922: the restore of the service gives a track another name: the follow and the Learn copies follow it.
+    #[test]
+    fn a_renamed_restore_renames_the_follow_and_the_learn_copies() {
+        let (cache, id, mut doc, _kick, _edited, _) = edited_kick("restore-rename-refs");
+        let settings = json!({"role": "kick", "follows": "kick",
+            "learn": {"row": [{"id": "m1", "from": "kick", "kind": "not", "fps": [[0.5]], "atk": [1.0]}]}});
+        let restored = |seq: usize, track: &str, settings: &Value| RestoredTrack {
+            snapshot: stored_source(&cache, &id, seq, &format!("{track}_other.wav")),
+            track: track.into(),
+            events: json!([{"t": 0.3, "v": 90}]),
+            settings: settings.as_object().cloned().unwrap_or_default(),
+        };
+        let tracks = [
+            restored(5, "kick", &json!({"role": "kick"})),
+            restored(6, "sub", &settings),
+        ];
+        let result = doc.restore_merge(&tracks).unwrap();
+        assert_eq!(result.renamed, [(5, "kick".to_string(), "kick_2".to_string())]);
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let got = svc.tracks_get_full(&sid).unwrap()["tracks"]["sub"].clone();
+        assert_eq!(got["follows"], "kick_2");
+        assert_eq!(got["learn"]["row"][0]["from"], "kick_2");
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }

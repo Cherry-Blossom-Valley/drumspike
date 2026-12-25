@@ -4,7 +4,7 @@
 #
 #   ./check.sh deps    fetch the third-party parts into .deps (the ARA SDK 2.3.0 API
 #                      headers for bindgen, the ARA examples with their companion SDKs
-#                      for the independent test host, clap-wrapper 0.18.0 (pinned commit; no patch)
+#                      for the independent test host, clap-wrapper 0.18.0 (pinned commit; the #923 patch)
 #                      and the ARA examples patch of patches/, pluginval 1.0.4 with a pinned SHA-256,
 #                      clap-validator 0.4.1) and both macOS Rust targets. DS_ARA_DEPS
 #                      overrides the folder.
@@ -126,6 +126,13 @@ deps() {
     git clone --depth 1 --branch v0.18.0 https://github.com/free-audio/clap-wrapper $DEPS/clap-wrapper || return 1
   fi
   [[ $(git -C $DEPS/clap-wrapper rev-parse HEAD) == $CLAP_WRAPPER_COMMIT ]] || { echo "clap-wrapper: HEAD is not $CLAP_WRAPPER_COMMIT (0.18.0)"; return 1; }
+  # #923: the AAX transport flags "playing" and "loop active" follow the returned values on every
+  # block, and GetViewSize has a null check. AAX files only: the VST3 and AU builds do not compile
+  # them. Applied once; the grep is the check.
+  if git -C $DEPS/clap-wrapper apply --check $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch 2>/dev/null; then
+    git -C $DEPS/clap-wrapper apply $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch || return 1
+  fi
+  grep -q 'clear the state flags on every block' $DEPS/clap-wrapper/src/detail/aax/process.cpp || { echo "clap-wrapper: the AAX patch is neither applicable nor applied"; return 1; }
   # Apple's AudioUnitSDK 1.1.0 (Apache-2.0) for the AUv2 wrapper, pinned by the commit of the tag
   if [[ ! -d $DEPS/AudioUnitSDK ]]; then
     git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK $DEPS/AudioUnitSDK || return 1

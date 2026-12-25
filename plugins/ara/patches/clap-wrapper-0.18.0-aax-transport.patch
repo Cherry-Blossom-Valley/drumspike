@@ -1,0 +1,48 @@
+diff --git a/src/detail/aax/plugview.cpp b/src/detail/aax/plugview.cpp
+index 98c5798..9233f96 100644
+--- a/src/detail/aax/plugview.cpp
++++ b/src/detail/aax/plugview.cpp
+@@ -102,7 +102,8 @@ void Wrapped_AAX_GUI::DeleteViewContainer()
+ AAX_Result Wrapped_AAX_GUI::GetViewSize(AAX_Point *oEffectViewSize) const
+ {
+   uint32_t w, h;
+-  if (_gui->get_size(_plugin, &w, &h))
++  // no _gui without a wrapper instance, or after DeleteViewContainer
++  if (_gui && _gui->get_size(_plugin, &w, &h))
+   {
+     // AAX wants the size in float, which is really awkward
+     oEffectViewSize->horz = (float)w;
+diff --git a/src/detail/aax/process.cpp b/src/detail/aax/process.cpp
+index 9e41d45..72c327a 100644
+--- a/src/detail/aax/process.cpp
++++ b/src/detail/aax/process.cpp
+@@ -245,14 +245,18 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+   this->_events.clear();
+   this->_eventindices.clear();
+ 
++  // _transport is zeroed in setupProcessing only: clear the state flags on every block, so that
++  // they are set below only if the host reports the state for this block
++  _transport.flags &= ~(CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_IS_LOOP_ACTIVE);
++
+   // check transport
+   if (aax_transport)
+   {
+-    bool tmp;
++    bool playing = false;
+ 
+     if (aax_transport->GetCurrentTempo(&_transport.tempo) == AAX_SUCCESS)
+       _transport.flags |= CLAP_TRANSPORT_HAS_TEMPO;
+-    if (aax_transport->IsTransportPlaying(&tmp) == AAX_SUCCESS)
++    if (aax_transport->IsTransportPlaying(&playing) == AAX_SUCCESS && playing)
+       _transport.flags |= CLAP_TRANSPORT_IS_PLAYING;
+ 
+     {
+@@ -280,7 +284,7 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+           _transport.flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+         }
+         // loop position
+-        bool loops;
++        bool loops = false;
+         int64_t loopstart, loopend;
+         if (aax_transport->GetCurrentLoopPosition(&loops, &loopstart, &loopend) == AAX_SUCCESS)
+         {
