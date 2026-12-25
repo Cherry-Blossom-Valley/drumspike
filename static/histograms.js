@@ -16,7 +16,7 @@
    ceiling handles of the velocity map and the 20 to 127 ramp over it; the velocities follow live (velOfDb, the core's
    velocity_of_db) and are stored when the handle is let go (one undo step, as Recompute Velocities). A follower shows
    its loudness histogram only. Both canvases draw only on a change: new data, a control, a resize; nothing per frame. */
-const HG = { rowBusy: 0, name: null, p: null, el: null, d: null, lv: new Map(), gen: 0, ghosts: {}, refresh: 0, ro: null, kept: null, draws: 0,
+const HG = { rowBusy: 0, storing: 0, name: null, p: null, el: null, d: null, lv: new Map(), gen: 0, ghosts: {}, refresh: 0, ro: null, kept: null, draws: 0,
   sens: { base: null, want: null, busy: false, n: null, weak: null },   // base: the events and params at the drag start
   vel: { base: null, drag: null } };
 const HG_THUMB = 12;   // px: the slider thumb (style.css .hgRange); the bars sit on the thumb's travel
@@ -178,6 +178,7 @@ function hgSensInput(name, p) {
 function hgSensCommit(name, p) {
   if (name !== HG.name || !hgCanRepick()) { hgRememberParams(p); return; }
   if (!HG.sens.base) HG.sens.base = hgBase(name);
+  if (!(HG.sens.want && HG.sens.want.store)) HG.storing++;   // #903: one count per store that is running or waiting (flushEvents waits for it)
   HG.sens.want = { params: { ...p }, store: true };
   hgPump(name);
 }
@@ -185,28 +186,35 @@ function hgBase(name) {   // the hits and the slider of the drag start (the undo
   return { events: (S.events[name] || []).map(e => ({ ...e })), thresholds: HG.baseParams.thresholds, sensitivity: HG.baseParams.sensitivity };
 }
 function hgRememberParams(p) { HG.baseParams = { thresholds: (p.thresholds || SENS.BASE).slice(), sensitivity: p.sensitivity }; }
-async function hgPump(name) {   // one re-pick at a time; the newest value wins, a store is never dropped
-  const s = HG.sens;
+function hgDropWant(s) {
+  if (s.want && s.want.store) HG.storing--;
+  s.want = null;
+}
+async function hgRepickIdle() {   // #903: flushEvents waits here for the stored re-picks. Never call it from a re-pick: it would wait for itself
+  while (HG.storing > 0 || HG.rowBusy > 0) await new Promise(r => setTimeout(r, 30));
+  await Promise.all(Object.values(HG.queue || {}));
+}
+async function hgPump(name, s = HG.sens) {   // one re-pick at a time; the newest value wins, a store is never dropped (#903: also when the Inspector leaves the track)
   if (s.busy || !s.want) return;
   const w = s.want; s.want = null; s.busy = true;
   try {
     await edIdle(); await settleEvents(name);   // P4-9: the service merges the edited hits it holds
-    const others = w.store && HG.name === name && s.base ? HT.srcsOf(name).filter(o => o !== name && S.tracks[o]) : [];
-    if (others.length) await rowRepick(name, others, w.params);
+    const others = w.store && s.base ? HT.srcsOf(name).filter(o => o !== name && S.tracks[o]) : [];
+    if (others.length) await rowRepick(name, others, w.params, s);
     else {
       const r = await B.repick(S.sid, name, w.params, w.store);
-      if (HG.name === name && s.base) {
-        if (w.store) hgStored(name, r, w.params); else hgPreview(name, r);
-      }
+      if (w.store) { if (s.base && S.tracks[name]) hgStored(name, r, w.params, s); }
+      else if (s === HG.sens && HG.name === name && s.base) hgPreview(name, r);
     }
   } catch (e) {
     if (e && e.status === 409) {   // no kept activations (or a missing detection, an analysis running): the slider applies on the next re-analyze
       if (/re-analyze it once/.test(e.message)) HG.kept = false; else setMsg(`re-pick: ${errText(e)}`);
-      hgRestore(name, true); s.want = null;
-    } else { setMsg(`re-pick: ${errText(e)}`); hgRestore(name, false); }
+      hgRestore(name, true, s); hgDropWant(s);
+    } else { setMsg(`re-pick: ${errText(e)}`); hgRestore(name, false, s); }
   } finally {
     s.busy = false;
-    if (s.want) hgPump(name);
+    if (w.store) HG.storing--;
+    if (s.want) hgPump(name, s);
   }
 }
 function hgTakeLevels(events, lv) {   // the levels of a re-pick for the loudness histogram (aligned with the events)
@@ -235,30 +243,33 @@ function hgPreview(name, r) {
   if (S.sel && S.sel.track === name) S.sel = null;
   invalidateHits(name); insCounts(); hgDrawSens(); hgDrawLoud();
 }
-function hgStored(name, r, params, more) {   // more: the steps of the other audio files of a DAW track
-  const s = HG.sens, base = s.base, p = HG.p, t = S.tracks[name];
+function hgStored(name, r, params, s, more) {   // more: the steps of the other audio files of a DAW track
+  const base = s.base, t = S.tracks[name], weak = r.weak_signal;
+  const p = t.params = t.params || defaultParams(t.role);
   const after = adoptEvents(r.events, base.events);   // stored by the service, edited hits kept
   S.events[name] = after; delete HG.ghosts[name];
-  if (r.weak_signal && r.weak_signal.to != null) {   // the retry of a 0-hit pick: the params the service stored
-    p.thresholds = r.weak_signal.thresholds; p.sensitivity = r.weak_signal.to; p.weak_signal = r.weak_signal;
-  } else if (r.weak_signal) p.weak_signal = r.weak_signal;
+  // the retry of a 0-hit pick stores its own params. #903: a newer release that waits keeps the slider, the step takes what was sent
+  const stored = weak && weak.to != null ? { thresholds: weak.thresholds, sensitivity: weak.to } : { thresholds: (params.thresholds || []).slice(), sensitivity: params.sensitivity };
+  if (!s.want) { p.thresholds = stored.thresholds.slice(); p.sensitivity = stored.sensitivity; if (weak) p.weak_signal = weak; }
   const homeOp = { type: "repick", track: name,
     before: { events: base.events, thresholds: base.thresholds, sensitivity: base.sensitivity },
-    after: { events: after.map(e => ({ ...e })), thresholds: (p.thresholds || []).slice(), sensitivity: p.sensitivity } };
+    after: { events: after.map(e => ({ ...e })), ...stored } };
   if (more && more.length) pushGroup("Re-pick Hits", [homeOp, ...more]);
   else pushUndo(homeOp);
-  s.base = null; s.n = null; s.weak = null;
+  s.base = s.want ? { events: after.map(e => ({ ...e })), ...stored } : null;   // #903: the next release starts from the stored state
+  s.n = null; s.weak = null;
   if (S.sel && S.sel.track === name) S.sel = null;
   setDirtyState(true);   // the service stored the merged hits
   invalidateHits(name); refreshCounts(name); updateStatus();
   const fol = r.entry && Array.isArray(r.entry.followers) ? r.entry.followers : [];
   if (fol.length) reloadFollowers(fol);
-  setMsg(`${trackLabel(name)}: ${r.n_events} ${r.n_events === 1 ? "hit" : "hits"} at sensitivity ${p.sensitivity}` + (r.weak_signal ? ` (${weakSignalText(r.weak_signal)})` : ""));   // #411: singular for one hit
-  if (t === S.tracks[name] && INS.name === name) { hgRememberParams(p); insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
+  setMsg(`${trackLabel(name)}: ${r.n_events} ${r.n_events === 1 ? "hit" : "hits"} at sensitivity ${stored.sensitivity}` + (weak ? ` (${weakSignalText(weak)})` : ""));   // #411: singular for one hit
+  if (HG.name === name) HG.baseParams = stored;
+  if (t === S.tracks[name] && INS.name === name) { insSensRefresh(p); insCounts(); insSumRefresh(); hgDrawSens(); }   // P4-25: in place, no rebuild of the panel (it flickered)
   hgLoad();
 }
-async function rowRepick(name, others, params) {   // #555: the stored re-pick of every audio file of a DAW track, one undo step; #899: all files or none
-  const sid = S.sid, base = HG.sens.base, got = [];
+async function rowRepick(name, others, params, s) {   // #555: the stored re-pick of every audio file of a DAW track, one undo step; #899: all files or none
+  const sid = S.sid, base = s.base, got = [];
   HG.rowBusy++;
   try {
     const snap = await rowSnap(S.order.filter(n => S.tracks[n] && !S.tracks[n].follows));   // every track: a stored re-pick marks tom bleed on other tracks too
@@ -273,7 +284,7 @@ async function rowRepick(name, others, params) {   // #555: the stored re-pick o
       catch (e) {
         if (o === name && /re-analyze it once/.test(e.message)) throw e;   // nothing is stored yet: the slider applies on the next re-analyze
         await rowBack("Re-pick Hits", snap, o, []);
-        HG.sens.base = null; HG.sens.want = null;
+        s.base = null; hgDropWant(s);
         return;
       }
       if (o === name) {   // the other files get the same sensitivity
@@ -283,12 +294,7 @@ async function rowRepick(name, others, params) {   // #555: the stored re-pick o
     }
     if (sid !== S.sid || !S.tracks[name]) return;
     const rest = got.slice(1).filter(g => S.tracks[g.o]).map(g => rowRepicked(g.o, g.r, pick));
-    if (HG.name === name && HG.sens.base) { hgStored(name, got[0].r, params, rest); return; }
-    S.events[name] = base.events; delete HG.ghosts[name]; HG.sens.base = null;   // the Inspector left the track: every file is stored, so every file shows it
-    const homeStep = rowRepicked(name, got[0].r, pick);
-    Object.assign(homeStep.before, { thresholds: base.thresholds, sensitivity: base.sensitivity });
-    pushGroup("Re-pick Hits", [homeStep, ...rest]);
-    setDirtyState(true); updateStatus();
+    hgStored(name, got[0].r, params, s, rest);   // #903: also when the Inspector left the track: every file is stored, so every file shows it
   } finally { HG.rowBusy--; }
 }
 function rowRepicked(o, r, params) {   // the page shows the stored re-pick of another file of the row; answers its undo step
@@ -310,13 +316,13 @@ function insSensRefresh(p) {   // the slider, its readout and the note after a s
   const txt = weakSignalText(p.weak_signal), note = div.querySelector(".pSensNote");
   note.textContent = txt; div.querySelector(".pSensNoteRow").classList.toggle("hidden", !txt);
 }
-function hgRestore(name, keepParams) {   // a failed re-pick: back to the hits (and unless kept, the slider) of the drag start
-  const s = HG.sens, base = s.base; if (!base) return;
+function hgRestore(name, keepParams, s) {   // a failed re-pick: back to the hits (and unless kept, the slider) of the drag start
+  const base = s.base, t = S.tracks[name]; if (!base) return;
   S.events[name] = base.events; delete HG.ghosts[name];
   s.base = null; s.n = null; s.weak = null;
   invalidateHits(name);
-  if (keepParams) { hgRememberParams(HG.p); hgDrawSens(); return; }
-  HG.p.thresholds = base.thresholds; HG.p.sensitivity = base.sensitivity;
+  if (keepParams) { if (s === HG.sens) hgRememberParams(HG.p); hgDrawSens(); return; }
+  if (t && t.params) { t.params.thresholds = base.thresholds; t.params.sensitivity = base.sensitivity; }
   if (INS.name === name) syncInspector(true);
 }
 function hgSetInGap() {
@@ -580,7 +586,7 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   if (HG.el && HG.name === name) hgShowLoudFields();
   try {
     await edIdle();   // P4-9 stage 2: a hit edit on its way is stored first
-    const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the same floor, ceiling and cut for the other files of the DAW track
+    const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the changed value also goes to the other files of the DAW track (#904)
     if (others.length) { if (!await rowLoud(name, others, base, lo, hi, cut)) { if (HG.name === name) hgDrawLoud(); return; } }
     else {
       const sent = S.events[name] || [];
@@ -618,10 +624,17 @@ function loudOp(name, base, sent, r, lo, hi, cut) {   // the undo step of one fi
   });
   return op;
 }
-/* #555: one undo step for the loudness range of all files of a DAW track. #899: all files or none: the page shows the new map after every
+/* #555: one undo step for the loudness range of all files of a DAW track (#904: only the changed value is shared). #899: all files or none: the page shows the new map after every
    file took it. homeBase: the home file before the drag. false: a file refused. */
 async function rowLoud(home, others, homeBase, lo, hi, cut) {
   const names = [home, ...others], got = [];
+  // #904: only the value the user changed goes to the other files: each keeps its own other two
+  const want = new Map([[home, { lo, hi, cut }]]);
+  for (const o of others) {
+    const b = hgLoudBase(o), v = { lo: lo !== homeBase.lo ? lo : b.lo, hi: hi !== homeBase.hi ? hi : b.hi, cut: cut !== homeBase.cut ? cut : b.cut };
+    if ((lo !== homeBase.lo || hi !== homeBase.hi) && v.lo >= v.hi) throw new Error(`nothing changed: the floor of ${lnFileText(o)} would reach its ceiling`);
+    want.set(o, v);
+  }
   HG.rowBusy++;
   try {
     const snap = await rowSnap(names);
@@ -630,14 +643,14 @@ async function rowLoud(home, others, homeBase, lo, hi, cut) {
     if (homeBase.cut === null) delete page.params.vel_cut_db; else page.params.vel_cut_db = homeBase.cut;
     for (const e of page.events) { const b = homeBase.v.get(e.id); if (b) { e.v = b[0]; if (b[1]) e.cut = true; else delete e.cut; } }
     for (const o of names) {
-      const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [];
-      try { got.push({ o, base, sent, r: await rowRetry(() => B.velocitySet(S.sid, o, lo, hi, cut, loudSent(sent)), S.sid) }); }
+      const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [], v = want.get(o);
+      try { got.push({ o, base, sent, v, r: await rowRetry(() => B.velocitySet(S.sid, o, v.lo, v.hi, v.cut, loudSent(sent)), S.sid) }); }
       catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
     }
     const steps = [];
-    for (const { o, base, sent, r } of got) {
+    for (const { o, base, sent, v, r } of got) {
       if (r.follows) { S.events[o] = normEvents(r.events); invalidateHits(o); refreshCounts(o); continue; }
-      const op = loudOp(o, base, sent, r, lo, hi, cut);
+      const op = loudOp(o, base, sent, r, v.lo, v.hi, v.cut);
       hgApplyLoudOp(op, false, true); steps.push(op);
       try { await pushEvents(o); }   // velocitySet stores the map only; one write at a time (the service refuses a second writer)
       catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }

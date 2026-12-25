@@ -555,8 +555,14 @@ mod tests {
                 json!({"t": 3.5, "v": 70, "learned": true, "filtered": true}),
             ];
             let forced = [json!({"t": 4.0, "v": 70, "forced": true})];
-            let out = crate::learn_filter::refilter_merge(&current, &base, &forced, &[]);
-            assert_eq!(lines(&out), REFILTER);
+            // 2.5 is a forced hit of an example the step takes away
+            let step = crate::learn_filter::LearnStep {
+                forced_gone: vec![2.5],
+                filtering: true,
+                ..Default::default()
+            };
+            let out = crate::learn_filter::refilter_merge(&current, &base, &forced, &[], &step);
+            assert_eq!(lines(&out.hits), REFILTER);
         }
     }
 

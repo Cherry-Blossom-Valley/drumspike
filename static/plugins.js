@@ -69,8 +69,7 @@ function plHooks() {
     if (!pend) return;
     try { await B.pluginAccept(S.sid, pend.id); } catch (e) { setMsg(`plug-in: ${errText(e)}`, "error"); return; }
     pend.sel.value = pend.id;
-    const p = S.tracks[pend.name].params || (S.tracks[pend.name].params = {});
-    p.detector = pend.id;
+    rowDetection(pend.name, "detector", pend.id);
     setDetectorNote(pend.name, pend.id);
     setMsg(`${pend.id}: licence accepted, the plug-in runs on the next re-analyze`);
   };

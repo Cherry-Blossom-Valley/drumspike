@@ -255,6 +255,8 @@ pub(crate) struct PickInputs {
 pub(crate) struct RefilterPlan {
     pub(crate) merged: Vec<Value>,
     pub(crate) marked: Option<Vec<Value>>,
+    /// The times of the hits in `merged` that the pick has no hit for (#902: they stay).
+    pub(crate) unjudged: Vec<f64>,
 }
 
 pub(crate) struct TrackState {
@@ -457,8 +459,14 @@ impl Service {
     /// (hand deletions, velocity edits and edited hits stay), plus the forced "this" hits and the Add-rule
     /// hits; stored as `events_set` stores the page's hits. No new detection is stored and no pick rule runs
     /// again. #293: the DSP candidates replace the kept activations. Answers `{events, followers?}`.
-    pub(crate) fn learn_refilter_track(&self, sid: &str, name: &str) -> Result<Value, AppError> {
-        let plan = self.learn_refilter_plan(sid, name, None, false)?;
+    /// `prev`: the rule before the change, when its pick ran (#902: the hits it added can go).
+    pub(crate) fn learn_refilter_track(
+        &self,
+        sid: &str,
+        name: &str,
+        prev: Option<&Map<String, Value>>,
+    ) -> Result<Value, AppError> {
+        let plan = self.learn_refilter_plan(sid, name, None, false, prev)?;
         self.learn_refilter_store(sid, name, &plan.merged)
     }
 
@@ -472,8 +480,9 @@ impl Service {
         name: &str,
         learn: Option<&Map<String, Value>>,
         with_marks: bool,
+        prev: Option<&Map<String, Value>>,
     ) -> Result<RefilterPlan, AppError> {
-        self.learn_refilter_plan_on(sid, name, learn, with_marks, None)
+        self.learn_refilter_plan_on(sid, name, learn, with_marks, None, prev)
     }
 
     /// [`Service::learn_refilter_plan`] over the hit list `hits` instead of the stored one (#610: Re-analyze Selection
@@ -485,6 +494,7 @@ impl Service {
         learn: Option<&Map<String, Value>>,
         with_marks: bool,
         hits: Option<&[Value]>,
+        prev: Option<&Map<String, Value>>,
     ) -> Result<RefilterPlan, AppError> {
         let PickInputs {
             op,
@@ -506,21 +516,17 @@ impl Service {
             Some(l) => crate::learn::pick_runs(l).then(|| l.clone()),
             None => learn_of_track(&op, name),
         };
-        let (base, forced) = if let Some(learn) = rule {
-            // P4-38e: the Learn hits the engineer deleted (times before the Hitpoint shift) stay out
-            let shift_s = crate::learn::shift_s_of(lock(&op).track(name)?);
-            dropped = crate::learn_filter::dropped_times(&learn)
-                .into_iter()
-                .map(|d| d + shift_s)
-                .collect();
-            let edited = crate::learn_filter::edited_times(&current);
-            let pick = crate::learn_filter::learn_pick(
+        // P4-38e: the Learn hits the engineer deleted (times before the Hitpoint shift) stay out
+        let shift_s = crate::learn::shift_s_of(lock(&op).track(name)?);
+        let edited = crate::learn_filter::edited_times(&current);
+        let learn_pick = |learn: &Map<String, Value>| {
+            crate::learn_filter::learn_pick(
                 &dec.samples,
                 dec.sr,
                 &st.role,
                 (&cands, &cparams, weak_limit),
                 &rows,
-                &learn,
+                learn,
                 &edited,
                 &parsed.params,
                 sensitivity::sensitivity_of(&parsed.params.thresholds).round(),
@@ -528,7 +534,14 @@ impl Service {
                 Some(&st.dir),
                 Some(&json!({"source": st.key, "mix": st.mix})),
             )
-            .map_err(AppError::bad)?;
+            .map_err(AppError::bad)
+        };
+        let (base, forced) = if let Some(learn) = &rule {
+            dropped = crate::learn_filter::dropped_times(learn)
+                .into_iter()
+                .map(|d| d + shift_s)
+                .collect();
+            let pick = learn_pick(learn)?;
             (analysis_values(&pick.base), analysis_values(&pick.forced))
         } else {
             let detector = drumspike_core::analyze::Detector::Candidates {
@@ -545,7 +558,47 @@ impl Service {
         mark_cut_values(&mut forced, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
         // P4-38d: the Add-rule hits of the base come in like the forced ones (the loudness cut marks them too)
         mark_cut_values(&mut base, &dec.samples, dec.sr, cut_of(params.as_ref()))?;
-        let merged = crate::learn_filter::refilter_merge(&current, &base, &forced, &dropped);
+        let mut step = crate::learn_filter::LearnStep::default();
+        if let Some(learn) = &rule {
+            let (this, not) = crate::learn_score::example_times(learn);
+            step.filtering = crate::learn::filter_on(learn);
+            step.this = this.into_iter().map(|t| t + shift_s).collect();
+            if step.filtering {
+                step.not = not.into_iter().map(|t| t + shift_s).collect();
+            }
+        }
+        if let Some(prev) = prev {
+            let this = |l: &Map<String, Value>| crate::learn_score::example_times(l).0;
+            let kept = rule.as_ref().map(this).unwrap_or_default();
+            step.removed = this(prev)
+                .into_iter()
+                .filter(|t| !kept.iter().any(|k| (k - t).abs() < 1e-6))
+                .map(|t| t + shift_s)
+                .collect();
+        }
+        // #902: what the step withdraws: the hits the old rule adds under the same settings that the new pick has not.
+        // Only a current hit off the new pick's times can be one, so the old rule picks only then.
+        let changed = prev.filter(|p| rule.as_ref() != Some(*p));
+        if let Some(prev) = changed.filter(|_| !crate::learn_filter::all_at_pick_times(&current, &base, &forced)) {
+            let old = learn_pick(prev)?;
+            let mut new: Vec<f64> = base
+                .iter()
+                .chain(&forced)
+                .filter_map(|e| e.get("t").and_then(Value::as_f64))
+                .collect();
+            new.sort_by(f64::total_cmp);
+            let gone = |t: f64| {
+                let i = new.partition_point(|&x| x <= t - 1e-6);
+                new.get(i).is_none_or(|&x| (x - t).abs() >= 1e-6)
+            };
+            step.forced_gone = old.forced.events.iter().map(|h| h.t).filter(|&t| gone(t)).collect();
+            step.added_gone = (old.base.events.iter().enumerate())
+                .filter(|&(i, h)| old.base.is_learned(i) && gone(h.t))
+                .map(|(_, h)| h.t)
+                .collect();
+        }
+        let crate::learn_filter::Refilter { hits: merged, unjudged } =
+            crate::learn_filter::refilter_merge(&current, &base, &forced, &dropped, &step);
         let role = lock(&op).track(name)?.role.clone();
         let marked = (with_marks && crate::tom_bleed::is_tom_close_mic(name, role.as_deref()))
             .then(|| {
@@ -556,7 +609,11 @@ impl Service {
                 crate::tom_bleed::plan_hits(self, &op, name, v, &merged)
             })
             .flatten();
-        Ok(RefilterPlan { merged, marked })
+        Ok(RefilterPlan {
+            merged,
+            marked,
+            unjudged,
+        })
     }
 
     /// #607: store the hits of [`Service::learn_refilter_plan`] as `events_set` stores the page's hits; the tom bleed

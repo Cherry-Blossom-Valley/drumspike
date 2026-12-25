@@ -22,7 +22,8 @@ track, so a rule made on one clip must act on every audio file of the row.
 - What Learn does to hits the user placed or edited today (on one file): an edited hit (added or moved, `edit::is_kept`) is never taken
   out by the score (`EDITED_REACH`). The one exception is the hit nearest to a "not" example, which goes even when edited, because
   the user marked exactly that hit. A hit the user deleted stays deleted (`dropped`). A filtered hit stays in the document, grey
-  (`"filtered": true`), and comes back when the rule goes. Learn never removes a hit from the document.
+  (`"filtered": true`), and comes back when the rule goes. Learn never removes a hit from the document. The one exception (#902):
+  a Learn step removes the hit that an earlier step added for an example, when the step takes that support away.
 - The page calls `track_learn_mark` on the file of the hit or range, adopts the answer (`lnApply`), pushes one undo step of type
   `learn` (`lnPush`: `learn` before and after, plus the hits before and after) and runs the guard (`lnGuard`: the answer carries
   `learn_out_before/after`, `hits`, `hits_before`; a step that takes out many more hits asks for a decision). Undo calls
@@ -77,8 +78,8 @@ Protection, in the order the user meets it:
 2. The guard (`lnGuard`) runs for each file, with the file name in the message. One refused file does not hide another. The choice is
    made for the whole step (decision 4): "Keep" or "Undo" (undo = the one group step).
 3. One undo takes all files back (decision 4).
-4. A per-file switch is not built. A user who wants file B to stay out turns Learn off on file B (the existing "Learn Filter" check
-   of that file); the copies stay but the filter does not run there.
+4. A per-file switch is not built. The "Learn Filter" check, the two thresholds and Auto act on every file of the row that holds a
+   Learn object, as one undo step and all files or none (#904). The copies stay when the filter is off.
 
 Not built: a count BEFORE the action. The rule does not exist before the mark, so a count before needs a dry run of the pick on each
 file (a full pick of each file without storing it). That is the cost of one more Learn step per file and doubles the wait. It is
@@ -258,8 +259,9 @@ nudge stops at the clip edge (R5), the guard is reused per file (R6).
 - **The hint of R1.** The status line shows "N audio file(s) of this track do/does not follow its Learn marks yet" with "Apply" when a file
   of a DAW track lacks a copy of a mark of another file of the track. "Apply" is the same command, one undo step.
 - **Not built, stated limits.** Remove Example, Flip and Forget Examples of one file are not copied to the other files (they do not know
-  the copy). "Forget Examples of Track" of a file removes its copies too. The Learn Filter check box of a file that holds only copies is
-  off (it needs an own mark); the copies filter when the file's `on` is true, which the first copied "not" example sets as on one file.
+  the copy). "Forget Examples of Track" of a file removes its copies too. The Learn Filter check box of a row is usable when one file of the
+  row has a mark or a copy, and it is on when one file has `on` true (#904). The copies filter when the file's `on` is true, which the
+  first copied "not" example sets as on one file.
 - **The nudge (R5), amended.** The cause is not the choice of the clip in `HT.clampTo`. The nudge of ONE hit already stops at the clip
   edge. The nudge of a RANGE (`rangeNudge`, `move-many`) did not call `HT.clampTo`, so a range moved hits across the join into the next
   clip of the same file. The fix is the one call in `rangeNudge`. The page test fails without it (the hit left its clip) and passes with it.
