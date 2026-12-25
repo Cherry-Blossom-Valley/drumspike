@@ -5690,7 +5690,7 @@ unsafe fn tell_objects(
     }
 }
 unsafe extern "C" fn dc_beginRestoringDocumentFromArchive(
-    _c: ARADocumentControllerRef,
+    c: ARADocumentControllerRef,
     _r: ARAArchiveReaderHostRef,
 ) -> ARABool {
     // Reaper 7 restores a project with the older calls: this one says yes (the objects do not exist yet); the restore
@@ -5699,6 +5699,7 @@ unsafe extern "C" fn dc_beginRestoringDocumentFromArchive(
         if crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
             0
         } else {
+            archive_progress(c, true, 0.0);
             1
         }
     })
@@ -8097,6 +8098,7 @@ unsafe fn store_archive(
         let events = events_guard.clone();
         drop(settings_guard);
         drop(events_guard);
+        archive_progress(_c, false, 0.25);
         // #568: the document data are read after the events and the settings (the order of the locks)
         let blob = state::encode(&state::ArchiveState {
             version: state::ARCHIVE_VERSION,
@@ -8109,6 +8111,7 @@ unsafe fn store_archive(
             row_heights: ctl.doc.row_heights.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             tempo_map: ctl.doc.tempo_map.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         });
+        archive_progress(_c, false, 0.5);
         if ctl.host.is_null() {
             return 0;
         }
@@ -8127,15 +8130,59 @@ unsafe fn store_archive(
     }
 }
 
+/// #911: the progress of a store or a restore (0 to 1) on the host's archiving controller. The call is made only when the
+/// host's struct reaches it, and only from inside the archive call (ARA allows no other place). `DS_ARA_PROGRESS_FAULT=no-store`
+/// or `no-restore` sends none for that direction (the check's fault runs).
+unsafe fn archive_progress(c: ARADocumentControllerRef, unarchiving: bool, value: f32) {
+    let ctl = controller_of(c);
+    let fault = if unarchiving { "no-restore" } else { "no-store" };
+    if ctl.host.is_null() || crate::test_switch("DS_ARA_PROGRESS_FAULT").as_deref() == Ok(fault) {
+        return;
+    }
+    let table = (*ctl.host).archivingControllerInterface;
+    let host_ref = (*ctl.host).archivingControllerHostRef;
+    tell_archive_progress(table, host_ref, unarchiving, value);
+}
+
+unsafe fn tell_archive_progress(
+    table: *const ARAArchivingControllerInterface,
+    host_ref: ARAArchivingControllerHostRef,
+    unarchiving: bool,
+    value: f32,
+) {
+    if table.is_null() {
+        return;
+    }
+    let offset = if unarchiving {
+        std::mem::offset_of!(ARAArchivingControllerInterface, notifyDocumentUnarchivingProgress)
+    } else {
+        std::mem::offset_of!(ARAArchivingControllerInterface, notifyDocumentArchivingProgress)
+    };
+    let declared = std::ptr::addr_of!((*table).structSize).read_unaligned();
+    if !size_covers(declared, offset, std::mem::size_of::<usize>()) {
+        return;
+    }
+    let call = if unarchiving {
+        std::ptr::addr_of!((*table).notifyDocumentUnarchivingProgress).read_unaligned()
+    } else {
+        std::ptr::addr_of!((*table).notifyDocumentArchivingProgress).read_unaligned()
+    };
+    if let Some(call) = call {
+        call(host_ref, value);
+    }
+}
+
 /// One report row for every store call (`kind`: `objects` or `document`, the older call of Reaper 7), also when the
 /// call returns early: the check reads which call the host made and what it wrote.
 unsafe fn store_call(kind: &str, c: ARADocumentControllerRef, w: ARAArchiveWriterHostRef) -> ARABool {
     let bytes = std::cell::Cell::new(0usize);
+    archive_progress(c, false, 0.0);
     let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
         0
     } else {
         store_archive(c, w, &bytes)
     };
+    archive_progress(c, false, 1.0); // also after a failure: the host's progress display ends
     session().log(json!({"event": "archive_store", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
     ok
 }
@@ -8366,7 +8413,9 @@ unsafe fn restore_archive(
         if read_bytes(host_ref, reader, 0, size, bytes.as_mut_ptr()) == 0 {
             return 0;
         }
+        archive_progress(c, true, 0.25);
         let Ok(st) = state::decode(&bytes) else { return 0 };
+        archive_progress(c, true, 0.5);
         let fault = crate::test_switch("DS_ARA_RESTORE_FAULT").unwrap_or_default();
         // #686: what the host asks for. A restore changes only the objects the filter names (no filter: all the
         // archive holds); a source that is live in the project already (it has a track) keeps its state, and no
@@ -8473,7 +8522,9 @@ unsafe fn restore_archive(
         let mut kept_seq: HashMap<usize, serde_json::Map<String, Value>> = HashMap::new();
         let mut kept_live: Vec<String> = Vec::new();
         if let Ok(list) = ctl.sources.lock() {
-            for src in list.iter() {
+            for (done, src) in list.iter().enumerate() {
+                // one step per source, from 0.5 to 0.9
+                archive_progress(c, true, 0.5 + 0.4 * done as f32 / list.len() as f32);
                 let p = src.props();
                 // two sources of one name and no persistent ID match two different entries
                 let found = if scope.filtered {
@@ -8719,11 +8770,16 @@ unsafe fn restore_call(
     filter: *const ARARestoreObjectsFilter,
 ) -> ARABool {
     let bytes = std::cell::Cell::new(0usize);
+    // the older calls: the first progress call was made by `beginRestoringDocumentFromArchive` (the rule of ARA)
+    if kind != "document" {
+        archive_progress(c, true, 0.0);
+    }
     let ok = if kind == "document" && crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("old-archive-zero") {
         0
     } else {
         restore_archive(c, r, filter, &bytes)
     };
+    archive_progress(c, true, 1.0);
     session().log(json!({"event": "archive_restore", "kind": kind, "bytes": bytes.get(), "ok": ok != 0}).to_string());
     ok
 }
@@ -10948,6 +11004,33 @@ mod tests {
         iface.structSize = std::mem::size_of::<ARAModelUpdateControllerInterface>();
         tell(&iface);
         assert_eq!((MODS.load(Ordering::SeqCst), REGIONS.load(Ordering::SeqCst)), (2, 1));
+    }
+
+    /// #911: a host whose archiving struct ends before a progress call gets no such call.
+    #[test]
+    fn a_host_struct_without_a_progress_call_gets_no_progress() {
+        static STORE: AtomicUsize = AtomicUsize::new(0);
+        static RESTORE: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn a_store(_h: ARAArchivingControllerHostRef, _v: f32) {
+            STORE.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn a_restore(_h: ARAArchivingControllerHostRef, _v: f32) {
+            RESTORE.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut iface: ARAArchivingControllerInterface = unsafe { std::mem::zeroed() };
+        iface.notifyDocumentArchivingProgress = Some(a_store);
+        iface.notifyDocumentUnarchivingProgress = Some(a_restore);
+        let tell = |i: &ARAArchivingControllerInterface| unsafe {
+            tell_archive_progress(i, std::ptr::null_mut(), false, 0.5);
+            tell_archive_progress(i, std::ptr::null_mut(), true, 0.5);
+            (STORE.load(Ordering::SeqCst), RESTORE.load(Ordering::SeqCst))
+        };
+        iface.structSize = std::mem::offset_of!(ARAArchivingControllerInterface, notifyDocumentArchivingProgress);
+        assert_eq!(tell(&iface), (0, 0));
+        iface.structSize = std::mem::offset_of!(ARAArchivingControllerInterface, notifyDocumentUnarchivingProgress);
+        assert_eq!(tell(&iface), (1, 0));
+        iface.structSize = std::mem::size_of::<ARAArchivingControllerInterface>();
+        assert_eq!(tell(&iface), (2, 1));
     }
 
     #[test]
