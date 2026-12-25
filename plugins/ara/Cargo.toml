@@ -4,7 +4,7 @@
 # ARA SDK (the bindgen in build.rs reads $ARA_API_DIR, fetched by check.sh).
 [package]
 name = "drumspike-ara"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2021"
 publish = false
 
