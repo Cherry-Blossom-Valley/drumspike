@@ -289,7 +289,7 @@ function lnGuard(r) {   // not awaited by the Learn queue: the Undo button joins
    lnPeers is empty and nothing here runs. Design: docs/design/daw-plugin/m1b14-learn-row.md. */
 const LN_RECIPE_LEN = {"patch-2": 191, "mfcc-2": 83};   // #607: the length of a feature vector of each recipe (crates/app/tests/learn_row.rs keeps it equal to the recipes)
 function lnRowCopies(track) { const row = HT.on() && S.tracks[track] && S.tracks[track].learn && S.tracks[track].learn.row; return Array.isArray(row) ? row.reduce((n, x) => n + (Number.isFinite(x.n) ? x.n : Array.isArray(x.fps) ? x.fps.length : 0), 0) : 0; }   // #610: an entry on the wire is light: `n` is its count of vectors
-function lnPeers(track) { return HT.on() ? HT.srcsOf(track).filter(n => n !== track && S.tracks[n] && !S.tracks[n].follows) : []; }   // the other audio files of the DAW track
+function lnPeers(track) { return HT.on() ? HT.srcsOf(HT.homeFor(track)).filter(n => n !== track && S.tracks[n] && !S.tracks[n].follows) : []; }   // the other audio files of the DAW track
 function lnFileText(track) {   // the file in the words of a DAW: its place on the DAW track (the key of the file is never shown); the key itself with the mode off
   const p = HT.place(track);
   return p && p.of > 1 ? `audio file ${p.n} of ${p.of} of ${trackLabel(track)}` : trackLabel(track);

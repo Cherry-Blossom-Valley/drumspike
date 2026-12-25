@@ -3,10 +3,10 @@ does not hold: Split flams, the detection method, the Learn threshold and Auto, 
 import pytest
 
 from app_support import inspect_track, open_project
-from row_hunt_support import (NAMES, build, close_row, diff, open_row, own_settings, page_differs, settle, snapshot)
+from row_hunt_support import (NAMES, build, close_row, diff, open_row, own_settings, page_differs, rows, settle, snapshot)
 from test_row_hunt import field, key, select_hit
 from test_row_hunt_faults import REFUSE
-from test_row_hunt_more import analyse_all
+from test_row_hunt_more import analyse_all, count_analyses
 from test_subtracks import analyse
 
 
@@ -192,3 +192,79 @@ def test_one_file_sends_the_same_service_calls_as_before(app, make_project, tmp_
     settle(app)
     assert app.evaluate("window.__calls") == ["setNote"]
     assert app.evaluate("() => S.undo.length") == 0
+
+
+def mark_hit(page, name, k):
+    page.evaluate("() => { S.undo = []; S.redo = []; }")
+    key(page, name, 1, k)
+    page.wait_for_timeout(800)
+    settle(page)
+
+
+def marks_of(page, names, marked_name):
+    """{file: True when it holds the mark of `marked_name` (its own mark, or the copy of it)}."""
+    now = snapshot(page, names)
+    learn = {n: now[n]["learn"] or {} for n in names}
+    return {n: bool(learn[n].get("marks")) if n == marked_name else any(x.get("from") == marked_name for x in learn[n].get("row") or [])
+            for n in names}
+
+
+@pytest.mark.parametrize("mark", ["K", "Shift+K"])
+def test_learn_on_a_hit_of_any_file_reaches_every_file_as_one_step(plain_row, mark):
+    page, names = plain_row
+    for marked_name in names[1:]:
+        before = snapshot(page, names)
+        mark_hit(page, marked_name, mark)
+        assert marks_of(page, names, marked_name) == {n: True for n in names}, marked_name
+        assert page.evaluate("() => S.undo.length") == 1
+        assert page_differs(page, names) == []
+        undo(page)
+        assert {n: w for n, w in diff(before, snapshot(page, names)).items() if w} == {}, marked_name
+
+
+@pytest.mark.parametrize("mark", ["K", "Shift+K"])
+def test_a_refused_learn_copy_of_a_later_file_changes_no_file(plain_row, mark):
+    page, names = plain_row
+    for marked_name in names[1:]:
+        refused = [n for n in names if n != marked_name][-1]   # the last file that gets the copy
+        before = snapshot(page, names)
+        page.evaluate("() => { window.__real = window.__real || B.learnAdopt; B.learnAdopt = window.__real; }")
+        page.evaluate(REFUSE, ["learnAdopt", refused])
+        mark_hit(page, marked_name, mark)
+        assert page.evaluate("window.__refused") >= 1
+        assert {n: w for n, w in diff(before, snapshot(page, names)).items() if w} == {}, marked_name
+        assert page.evaluate("() => S.undo.length") == 0
+        assert page_differs(page, names) == []
+
+
+def test_a_selected_file_that_a_new_row_takes_in_selects_the_row(plain_row):
+    """The DAW puts a second track onto the first one while the second one is selected: the Inspector shows the row, and its
+    settings reach every file."""
+    page, names = plain_row
+    apart = rows(names, gen=2)
+    apart["rows"] = [{"id": f"q{k + 1}", "name": f"Drums {k + 1}", "srcs": [n], "clips": [apart["rows"][0]["clips"][k]]} for k, n in enumerate(names)]
+    page.evaluate("p => HT.take(p)", apart)
+    inspect_track(page, names[1])
+    page.evaluate("p => HT.take(p)", rows(names, gen=3))
+    page.wait_for_function("n => S.selTrack === n && INS.name === n", arg=names[0])
+    field(page, names, ".pRefineLo", "-5")
+    settle(page)
+    now = snapshot(page, names)
+    assert {n: now[n]["params"].get("refine_lo_ms") for n in names} == {n: -5 for n in names}
+
+
+@pytest.mark.parametrize("how", ["menu", "command"])
+def test_re_analyze_of_the_track_analyses_every_file_of_the_row(plain_row, how):
+    page, names = plain_row
+    inspect_track(page, names[0])
+    count_analyses(page)
+    if how == "menu":
+        page.locator(f'.track[data-name="{names[0]}"] .thead .tname').click(button="right")
+        page.get_by_text("Re-analyze", exact=True).last.click()
+    else:
+        page.evaluate("() => { analyzeSelected(); }")
+    ask = page.locator("#raKeep:visible, #confirmActions button[data-act='go']:visible")
+    ask.first.click()
+    page.wait_for_function("() => window.__analysed.length && !analysisRunning", timeout=90000)
+    seen = " ".join(page.evaluate("window.__analysed"))
+    assert [n for n in names if n not in seen] == [], seen
