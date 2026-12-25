@@ -23,7 +23,7 @@ which used public pages only.
 | Time stretch | yes | no | no |
 | Content-based fades | yes | yes | no |
 | Audio file chunks | yes | no | no |
-| Analysis algorithms | 5 or more (Automatic, Universal, Percussive, Melodic, ...) | none | none |
+| Analysis algorithms | 7 (Automatic, Universal, Percussive, Percussive Pitched, Melodic, 2 polyphonic) | none | none |
 | Older archive IDs it reads | 10 | 0 | 0 |
 | Changes the sound | yes | yes | no (preserves the signal) |
 
