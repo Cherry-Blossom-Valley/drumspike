@@ -185,12 +185,11 @@ struct SourceState {
     /// A job covered this source (its content is available).
     has_events: AtomicBool,
     /// The source takes part in the rounds once its audio is here: the host asked for its
-    /// analysis, or the plugin took it as wanted (see `asked`).
+    /// analysis, or the plugin took it as wanted (the host need not ask: LUNA does not).
     requested: AtomicBool,
-    /// The host called `requestAudioSourceContentAnalysis` for this source. A source that the
-    /// host never asked for is analysed all the same (LUNA does not ask), and the host is told
-    /// when its notes are here, since it does not wait for them.
-    asked: AtomicBool,
+    /// #908: the hits changed since the host was last told: the next source notice is followed by the notices for the
+    /// audio modifications and the playback regions of the source. A notice for a failure or a setting alone leaves it unset.
+    hits_changed: AtomicBool,
     /// The analysis of this source ended without a result (its read failed, its round failed
     /// or the service could not analyse its track). The host sees the analysis as complete
     /// (it must not wait for ever), and a new request tries again.
@@ -583,6 +582,17 @@ struct Modification {
     seq: usize,
     /// #872: the source it belongs to (weak: the host destroys the modifications before the source, but a late call must not keep it alive).
     src: std::sync::Weak<SourceState>,
+    /// #908: the host's ref of the modification (the notice of a change names it).
+    host: ARAAudioModificationHostRef,
+    /// #908: the host took it into its undo history: no notice for it.
+    deactivated: AtomicBool,
+}
+
+/// #908: an edit changed the hits of the source. (`DS_ARA_CONTENT_FAULT=no-edit-objects`: an edit tells the source alone.)
+fn mark_hits_edited(s: &SourceState) {
+    if crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() != Ok("no-edit-objects") {
+        s.hits_changed.store(true, Ordering::SeqCst);
+    }
 }
 
 /// #872: a modification came or went: the count of its source changes and the page gets the new state. The fault run
@@ -736,6 +746,8 @@ struct PlaybackRegion {
     id: u64,
     /// #640: the source of the region (the renderer plays its audio).
     src: Option<Arc<SourceState>>,
+    /// #908: the host's ref of the region (the notice of a change names it).
+    host: ARAPlaybackRegionHostRef,
 }
 
 /// #666: a source audio, the rate bits it was converted to, and the converted copy.
@@ -1004,6 +1016,8 @@ struct DocShared {
     /// M1b13: the refs of the live playback regions (the address of each `PlaybackRegion` the host holds). A selection of the host
     /// names regions by ref; a ref is read only when it is in this set, so a ref of a destroyed region is never read.
     live_regions: Mutex<std::collections::HashSet<usize>>,
+    /// #908: the refs of the live audio modifications (the address of each `Modification` the host holds), in creation order.
+    live_modifications: Mutex<Vec<usize>>,
     /// M1b13: what the host selected and hides, and the payload the page was told last.
     view: Mutex<selection::ViewState>,
     view_pushed: Mutex<Option<Value>>,
@@ -1157,6 +1171,7 @@ impl DocShared {
             if crate::test_switch("DS_ARA_EDITOR_FAULT").as_deref() == Ok("no-mark-notice") {
                 continue;
             }
+            mark_hits_edited(s);
             if let Ok(mut p) = self.pending.lock() {
                 if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
                     p.push(s.clone());
@@ -1200,6 +1215,7 @@ impl DocShared {
             }
             if s.has_events.load(Ordering::SeqCst) && !s.removed.load(Ordering::SeqCst) {
                 changed.push(s.props().name);
+                mark_hits_edited(s);
                 if let Ok(mut p) = self.pending.lock() {
                     if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
                         p.push(s.clone());
@@ -1254,6 +1270,7 @@ impl DocShared {
             renderers: Mutex::new(Vec::new()),
             musical: Mutex::new(musical::Snapshot::default()),
             live_regions: Mutex::new(std::collections::HashSet::new()),
+            live_modifications: Mutex::new(Vec::new()),
             view: Mutex::new(selection::ViewState::default()),
             view_pushed: Mutex::new(None),
             view_gate: Arc::new(Mutex::new(selection::PushGate::default())),
@@ -1623,6 +1640,7 @@ impl DocShared {
                     *old = notes;
                 }
                 if s.has_events.load(Ordering::SeqCst) && !s.removed.load(Ordering::SeqCst) {
+                    mark_hits_edited(&s);
                     if let Ok(mut p) = self.pending.lock() {
                         if !p.iter().any(|x| Arc::ptr_eq(x, &s)) {
                             p.push(s.clone());
@@ -3070,6 +3088,15 @@ fn tell_host_of_failure(s: &Arc<SourceState>) {
     }
 }
 
+/// #908: the analysis of the source ends without a result. The host is told when this changes what it is told by
+/// `isAudioSourceContentAnalysisIncomplete`: the first failure of a source without a result, or of new audio.
+fn fail_analysis(s: &Arc<SourceState>) {
+    let was_failed = s.analysis_failed.swap(true, Ordering::SeqCst);
+    if !was_failed && (!s.has_events.load(Ordering::SeqCst) || s.reanalyse.load(Ordering::SeqCst)) {
+        tell_host_of_failure(s);
+    }
+}
+
 /// The host turned the samples access off. A source that waits for new audio and is not failed yet
 /// (state 1 or 2: no reader reports back any more, no retry will run) goes to state 4: failed for
 /// good, complete for the host, the old hits stay. A later enable starts again at state 1 (U1).
@@ -3953,7 +3980,7 @@ impl Session {
             if waits_for_new_audio(s) {
                 continue;
             }
-            s.analysis_failed.store(true, Ordering::SeqCst);
+            fail_analysis(s);
             set_fail(
                 s,
                 if s.failed.load(Ordering::SeqCst) {
@@ -4035,7 +4062,7 @@ impl Session {
                 // for the host (it must not wait for ever) and are tried again at the next
                 // request; their tracks stay (a source is one track for its life)
                 for s in &usable {
-                    s.analysis_failed.store(true, Ordering::SeqCst);
+                    fail_analysis(s);
                     set_fail(s, firstopen::Fail::Round);
                 }
                 let outcome = if e.contains("cancelled") { "cancelled" } else { "failed" };
@@ -4255,15 +4282,22 @@ impl Session {
             }
             // a complete source whose notes changed, or one that had no result and has one
             // now, is told to the host
-            // a source the host never asked for does not wait for its notes: it is told when they
-            // come (M1b4)
-            let first = !was_complete && !was_failed && !failed && !s.asked.load(Ordering::SeqCst);
+            // #908: the first result is told whether the host asked for it or not (a host that asked waits for this
+            // notice), and a failed first analysis too: the completion state is part of the content.
+            // (`DS_ARA_CONTENT_FAULT=no-first-notice`: the way before, for a host that asked.)
+            let first = !was_complete
+                && !was_failed
+                && (s.has_events.load(Ordering::SeqCst) || s.analysis_failed.load(Ordering::SeqCst))
+                && crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() != Ok("no-first-notice");
             let on_old_audio = s.reanalyse.load(Ordering::SeqCst)
                 && !snap_gens
                     .get(seq)
                     .is_some_and(|(g, ready)| *ready && *g == s.audio_gen.load(Ordering::SeqCst));
             let told = (was_complete && differs) || (was_failed && !failed && !on_old_audio) || first;
             if told && !s.removed.load(Ordering::SeqCst) {
+                if differs || !failed {
+                    s.hits_changed.store(true, Ordering::SeqCst);
+                }
                 changed.push(s.props().name);
                 if let Ok(mut p) = doc.pending.lock() {
                     if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
@@ -4482,7 +4516,8 @@ impl Session {
         events: &serde_json::Map<String, Value>,
     ) {
         static DONE: AtomicBool = AtomicBool::new(false);
-        if crate::test_switch("DS_ARA_SCENARIO").as_deref() != Ok("hand-edit") || DONE.swap(true, Ordering::SeqCst) {
+        let scenario = crate::test_switch("DS_ARA_SCENARIO").unwrap_or_default();
+        if !matches!(scenario.as_str(), "hand-edit" | "hand-edit-late") || DONE.swap(true, Ordering::SeqCst) {
             return;
         }
         let fail = |why: String| {
@@ -4502,6 +4537,10 @@ impl Session {
         }
         let (deleted, moved_from, moved_to, added) =
             (times[0], times[1], times[1] + 0.037, (times[2] + times[3]) / 2.0);
+        // #908: the late form leaves the host the time to see the notices of the round first
+        if scenario == "hand-edit-late" {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
         let steps = [
             json!({"op": "delete", "index": 0}),
             json!({"op": "move", "index": 0, "t": moved_to}),
@@ -4926,6 +4965,22 @@ impl Session {
                 });
                 if !result.dropped_copies.is_empty() {
                     row["dropped_copies"] = json!(result.dropped_copies); // #610: only when a copy was dropped
+                }
+                // #908: a restore is the host's own change and tells it nothing. (`DS_ARA_CONTENT_FAULT=notify-restore`, the check's
+                // fault run: every restored source is told as changed.)
+                if crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("notify-restore") {
+                    let members: Vec<Arc<SourceState>> = doc
+                        .members
+                        .lock()
+                        .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+                        .unwrap_or_default();
+                    for s in members
+                        .iter()
+                        .filter(|s| tracks.iter().any(|t| t.snapshot.seq == s.seq))
+                    {
+                        s.hits_changed.store(true, Ordering::SeqCst);
+                        tell_host_of_failure(s);
+                    }
                 }
                 self.log(row.to_string());
                 if let Some(old) = &old {
@@ -5566,8 +5621,75 @@ unsafe extern "C" fn dc_notifyModelUpdates(c: ARADocumentControllerRef) {
                 std::ptr::null(),
                 kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags,
             );
+            // #908: the modifications and the regions give the same hits (#852), so they changed too
+            if s.hits_changed.swap(false, Ordering::SeqCst)
+                && crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() != Ok("no-object-notice")
+            {
+                let (mods, regions) = objects_of(&ctl.doc, s.seq);
+                tell_objects(iface, host_ref, &mods, &regions);
+            }
         }
     })
+}
+
+/// #908: the host refs of the live audio modifications of source `seq` (not the ones in the undo history) and of its live
+/// playback regions. The lists are copied: no lock is held while the host is called.
+unsafe fn objects_of(doc: &DocShared, seq: usize) -> (Vec<ARAAudioModificationHostRef>, Vec<ARAPlaybackRegionHostRef>) {
+    let mods = doc
+        .live_modifications
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|a| &*(*a as *const Modification))
+        .filter(|m| m.seq == seq && !m.deactivated.load(Ordering::SeqCst))
+        .map(|m| m.host)
+        .collect();
+    let mut regions: Vec<(u64, ARAPlaybackRegionHostRef)> = doc
+        .live_regions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|a| &*(*a as *const PlaybackRegion))
+        .filter(|r| r.seq == seq)
+        .map(|r| (r.id, r.host))
+        .collect();
+    regions.sort_by_key(|r| r.0);
+    (mods, regions.into_iter().map(|r| r.1).collect())
+}
+
+/// #908: the content notices for modifications and regions. Each call is made only when the host's struct reaches it: the
+/// region call came with ARA 2.0. The sound does not change, and a null range is the whole object.
+unsafe fn tell_objects(
+    iface: *const ARAModelUpdateControllerInterface,
+    host_ref: ARAModelUpdateControllerHostRef,
+    mods: &[ARAAudioModificationHostRef],
+    regions: &[ARAPlaybackRegionHostRef],
+) {
+    let declared = std::ptr::addr_of!((*iface).structSize).read_unaligned();
+    let word = std::mem::size_of::<usize>();
+    let flags = kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags;
+    if size_covers(
+        declared,
+        std::mem::offset_of!(ARAModelUpdateControllerInterface, notifyAudioModificationContentChanged),
+        word,
+    ) {
+        if let Some(call) = (*iface).notifyAudioModificationContentChanged {
+            for m in mods {
+                call(host_ref, *m, std::ptr::null(), flags);
+            }
+        }
+    }
+    if size_covers(
+        declared,
+        std::mem::offset_of!(ARAModelUpdateControllerInterface, notifyPlaybackRegionContentChanged),
+        word,
+    ) {
+        if let Some(call) = (*iface).notifyPlaybackRegionContentChanged {
+            for r in regions {
+                call(host_ref, *r, std::ptr::null(), flags);
+            }
+        }
+    }
 }
 unsafe extern "C" fn dc_beginRestoringDocumentFromArchive(
     _c: ARADocumentControllerRef,
@@ -5751,10 +5873,16 @@ unsafe extern "C" fn dc_updateAudioModificationProperties(
 }
 unsafe extern "C" fn dc_deactivateAudioModificationForUndoHistory(
     _c: ARADocumentControllerRef,
-    _m: ARAAudioModificationRef,
-    _d: ARABool,
+    m: ARAAudioModificationRef,
+    d: ARABool,
 ) {
-    guard("deactivateAudioModificationForUndoHistory", (), move || {})
+    guard("deactivateAudioModificationForUndoHistory", (), move || {
+        if !m.is_null() {
+            (*(m as *const Modification))
+                .deactivated
+                .store(d != 0, Ordering::SeqCst);
+        }
+    })
 }
 unsafe extern "C" fn dc_isAudioModificationContentAvailable(
     c: ARADocumentControllerRef,
@@ -6161,7 +6289,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 progress: Mutex::new(ProgressState::default()),
                 has_events: AtomicBool::new(false),
                 requested: AtomicBool::new(false),
-                asked: AtomicBool::new(false),
+                hits_changed: AtomicBool::new(false),
                 analysis_failed: AtomicBool::new(false),
                 wav_len: AtomicU64::new(0),
                 audio: Mutex::new(None),
@@ -6715,7 +6843,6 @@ unsafe extern "C" fn dc_requestAudioSourceContentAnalysis(
         ));
         let Some(src) = state_of(audioSourceRef) else { return };
         src.requested.store(true, Ordering::SeqCst);
-        src.asked.store(true, Ordering::SeqCst);
         // T1: a source that failed for good (new audio, no retry left) reads again on a request
         // while the samples access is on
         if src.reanalyse.load(Ordering::SeqCst) && src.access.load(Ordering::SeqCst) {
@@ -7263,9 +7390,9 @@ unsafe extern "C" fn dc_destroyContentReader(_c: ARADocumentControllerRef, r: AR
 }
 
 unsafe extern "C" fn dc_createAudioModification(
-    _c: ARADocumentControllerRef,
+    c: ARADocumentControllerRef,
     audioSourceRef: ARAAudioSourceRef,
-    _h: ARAAudioModificationHostRef,
+    h: ARAAudioModificationHostRef,
     _p: *const ARAAudioModificationProperties,
 ) -> ARAAudioModificationRef {
     guard("createAudioModification", std::ptr::null_mut(), move || {
@@ -7273,26 +7400,53 @@ unsafe extern "C" fn dc_createAudioModification(
         let seq = st.as_ref().map(|s| s.seq).unwrap_or(usize::MAX);
         let src = st.as_ref().map(Arc::downgrade).unwrap_or_default();
         count_modification(&src, true);
-        Box::into_raw(Box::new(Modification { seq, src })) as ARAAudioModificationRef
+        new_modification(controller_of(c), seq, src, h)
     })
 }
 
+/// #908: a modification the host holds, listed so that a change of the hits can name it.
+fn new_modification(
+    ctl: &Controller,
+    seq: usize,
+    src: std::sync::Weak<SourceState>,
+    host: ARAAudioModificationHostRef,
+) -> ARAAudioModificationRef {
+    let made = Box::into_raw(Box::new(Modification {
+        seq,
+        src,
+        host,
+        deactivated: AtomicBool::new(false),
+    }));
+    ctl.doc
+        .live_modifications
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(made as usize);
+    made as ARAAudioModificationRef
+}
+
 unsafe extern "C" fn dc_cloneAudioModification(
-    _c: ARADocumentControllerRef,
+    c: ARADocumentControllerRef,
     m: ARAAudioModificationRef,
-    _h: ARAAudioModificationHostRef,
+    h: ARAAudioModificationHostRef,
     _p: *const ARAAudioModificationProperties,
 ) -> ARAAudioModificationRef {
     guard("cloneAudioModification", std::ptr::null_mut(), move || {
         let from = &*(m as *mut Modification);
         let (seq, src) = (from.seq, from.src.clone());
         count_modification(&src, true);
-        Box::into_raw(Box::new(Modification { seq, src })) as ARAAudioModificationRef
+        new_modification(controller_of(c), seq, src, h)
     })
 }
 
-unsafe extern "C" fn dc_destroyAudioModification(_c: ARADocumentControllerRef, m: ARAAudioModificationRef) {
+unsafe extern "C" fn dc_destroyAudioModification(c: ARADocumentControllerRef, m: ARAAudioModificationRef) {
     guard("destroyAudioModification", (), move || {
+        controller_of(c)
+            .doc
+            .live_modifications
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| *x != m as usize);
         let gone = Box::from_raw(m as *mut Modification);
         count_modification(&gone.src, false);
         drop(gone);
@@ -7385,7 +7539,7 @@ unsafe fn region_times(p: *const ARAPlaybackRegionProperties) -> service::Region
 unsafe extern "C" fn dc_createPlaybackRegion(
     c: ARADocumentControllerRef,
     m: ARAAudioModificationRef,
-    _h: ARAPlaybackRegionHostRef,
+    h: ARAPlaybackRegionHostRef,
     p: *const ARAPlaybackRegionProperties,
 ) -> ARAPlaybackRegionRef {
     guard("createPlaybackRegion", std::ptr::null_mut(), move || {
@@ -7428,7 +7582,12 @@ unsafe extern "C" fn dc_createPlaybackRegion(
         if let Some(s) = &src_arc {
             count_alias(s);
         }
-        let made = Box::into_raw(Box::new(PlaybackRegion { seq, id, src: src_arc })) as ARAPlaybackRegionRef;
+        let made = Box::into_raw(Box::new(PlaybackRegion {
+            seq,
+            id,
+            src: src_arc,
+            host: h,
+        })) as ARAPlaybackRegionRef;
         ctl.doc
             .live_regions
             .lock()
@@ -10434,7 +10593,7 @@ mod tests {
             progress: Mutex::new(ProgressState::default()),
             has_events: AtomicBool::new(false),
             requested: AtomicBool::new(true),
-            asked: AtomicBool::new(false),
+            hits_changed: AtomicBool::new(false),
             analysis_failed: AtomicBool::new(false),
             wav_len: AtomicU64::new(0),
             audio: Mutex::new(None),
@@ -10751,6 +10910,46 @@ mod tests {
         let pending = doc.pending.lock().unwrap();
         assert_eq!(pending.len(), 1, "the host is told about the source");
         assert!(Arc::ptr_eq(&pending[0], &a));
+    }
+
+    /// #908: a host whose interface struct ends before the region call (ARA 1) gets the modification notice and no region call.
+    #[test]
+    fn a_host_struct_without_the_region_call_gets_no_region_notice() {
+        static MODS: AtomicUsize = AtomicUsize::new(0);
+        static REGIONS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn a_mod(
+            _h: ARAModelUpdateControllerHostRef,
+            _m: ARAAudioModificationHostRef,
+            _r: *const ARAContentTimeRange,
+            _f: ARAContentUpdateFlags,
+        ) {
+            MODS.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn a_region(
+            _h: ARAModelUpdateControllerHostRef,
+            _r: ARAPlaybackRegionHostRef,
+            _t: *const ARAContentTimeRange,
+            _f: ARAContentUpdateFlags,
+        ) {
+            REGIONS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut iface: ARAModelUpdateControllerInterface = unsafe { std::mem::zeroed() };
+        iface.notifyAudioModificationContentChanged = Some(a_mod);
+        iface.notifyPlaybackRegionContentChanged = Some(a_region);
+        iface.structSize = std::mem::offset_of!(ARAModelUpdateControllerInterface, notifyPlaybackRegionContentChanged);
+        let tell = |i: &ARAModelUpdateControllerInterface| unsafe {
+            tell_objects(
+                i,
+                std::ptr::null_mut(),
+                &[std::ptr::null_mut()],
+                &[std::ptr::null_mut()],
+            )
+        };
+        tell(&iface);
+        assert_eq!((MODS.load(Ordering::SeqCst), REGIONS.load(Ordering::SeqCst)), (1, 0));
+        iface.structSize = std::mem::size_of::<ARAModelUpdateControllerInterface>();
+        tell(&iface);
+        assert_eq!((MODS.load(Ordering::SeqCst), REGIONS.load(Ordering::SeqCst)), (2, 1));
     }
 
     #[test]
