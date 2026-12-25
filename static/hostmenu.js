@@ -79,7 +79,7 @@ function hostMenuModel() {
     if (c.id === "redo" && st.redoTitle) title = st.redoTitle;
     const check = c.kind === "check", key = DSKeys.shownKeyOf(c, DSKeys.preset);
     grp(parts[0]).items.push({ id: c.id, title, keys: key ? DSKeys.display(key) : "", check, checked: check && !!(HM_CHECKS[c.id] && HM_CHECKS[c.id](st)), enabled, sub });
-    if (c.id === "follow_own") for (const n of st.tracks || []) if (n !== st.selected) grp(parts[0]).items.push({ id: "follow", title: trackLabel(n), keys: "", check: true, checked: n === st.follows, enabled: !!st.selected, sub, arg: { name: n } });
+    if (c.id === "follow_own") for (const n of st.tracks || []) if (n !== st.selected && !(st.selected && followFiles(st.selected).includes(n))) grp(parts[0]).items.push({ id: "follow", title: trackLabel(n), keys: "", check: true, checked: n === st.follows, enabled: !!st.selected, sub, arg: { name: n } });
     if (c.id === "zoom_organize") (st.zoomOwn || []).forEach((n, i) => grp(parts[0]).items.push({ id: "zoom_own", title: n, keys: "", check: false, checked: false, enabled: have, sub, arg: { n: i } }));
   }
   for (const g of groups) g.direct = g.items.length === 1 && !HM_EXTRA.some(e => e.group === g.name);   // #657: a menu with one item is that item, one click less

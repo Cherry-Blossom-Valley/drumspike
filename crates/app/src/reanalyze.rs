@@ -12,8 +12,8 @@
 //!    outside the range; a hit outside is never moved.
 //! 4. Edited and manual hits inside the range follow the Keep dialog as today (the page counts
 //!    only the hits of the range); with `keep_edited` they stay and win within 20 ms over a
-//!    picked one ([`crate::edit::merge_edited`], which also gives a confirmation `reviewed` to the new
-//!    hit at its time), without it they are replaced.
+//!    picked one ([`crate::edit::merge_edited`]), without it they are replaced. With or without it a
+//!    confirmation `reviewed` goes to the new hit at its time.
 //! 5. The Learn marks of the track stay and are applied to the new hits inside the range
 //!    (geometrically: a hit at a This example is `learned`, a hit at a Forget example is
 //!    `filtered` when the filter is on; the score-based filter of a whole-track run is a
@@ -174,9 +174,12 @@ impl Service {
             !out_times.iter().any(|&o| (o - t).abs() < min_gap - 1e-9)
         });
 
-        // rule 4: the edited hits of the range stay when the Keep dialog said so; a confirmation goes to the new hit (#913)
+        // rule 4: the edited hits of the range stay when the Keep dialog said so; a confirmation goes to the new
+        // hit (#913), also without Keep (#918)
         if keep_edited {
             picked = crate::edit::merge_edited(std::mem::take(&mut picked), &inside_old);
+        } else {
+            crate::edit::carry_reviewed(&mut picked, &inside_old);
         }
         let n_old = inside_old.len();
         let n_new = picked.len();

@@ -250,3 +250,29 @@ def test_a_confirmation_stays_through_a_sensitivity_change_and_a_reanalyze(app, 
 
 def stored_sensitivity(page, sid):
     return invoke(page, "tracks_get", sid=sid)["tracks"]["Kick In"]["params"].get("sensitivity")
+
+
+# ---------- #918: the confirmation stays through a Re-analyze that shows no Keep dialog ----------
+def test_a_confirmation_stays_through_a_reanalyze_with_no_edited_hit(app, make_project, tmp_path):
+    sid = open_project(app, build(make_project, tmp_path))
+    wait_counter(app, "0 / 10")
+    js(app, "() => runAnalysis(S.order, false)")
+    analyze(app)
+    times = [e["t"] for e in stored(app, sid)]
+    for i in (3, 5):
+        assert invoke(app, "events_edit", sid=sid, name="Kick In", ops=[{"op": "review", "index": i, "reviewed": True}])["toggled"] == 1
+    js(app, "async () => { S.events['Kick In'] = normEvents(await B.events(S.sid, 'Kick In')); S.events['Kick In'].forEach(e => e.id = newId()); }")
+    assert confirmed(app, sid) == [times[3], times[5]]
+
+    # the whole track: the plain question, no Keep dialog
+    js(app, "() => { window.__old = S.events['Kick In']; startAnalysisGo(['Kick In']); }")
+    app.click("#confirmActions [data-act=go]")
+    app.wait_for_function("() => !analysisRunning && S.events['Kick In'] !== window.__old && S.events['Kick In'].length")
+    assert app.locator("#reanalyzeModal").is_hidden()
+    assert confirmed(app, sid) == [times[3], times[5]]
+
+    # a range: it runs at once
+    js(app, "([a, b]) => { LN.sel = { track: 'Kick In', t0: a, t1: b }; reanalyzeSelected(); }", [times[3] - 0.05, times[5] + 0.05])
+    app.wait_for_function("() => S.undo.some(o => o.type === 'reanalyze')")
+    assert app.locator("#reanalyzeModal").is_hidden()
+    assert confirmed(app, sid) == [times[3], times[5]]

@@ -1081,7 +1081,8 @@ fn finish_one(
 /// analysis), the events, the rate and length, the detector record, the params the retry changed
 /// and the `weak_signal` note (`picked`: the analysis and the note of [`pick_kept`]), then the
 /// followers. With `keep` (P4-5 step 2b) the edited hits of the track's current events stay and win
-/// within 20 ms over the picked ones ([`crate::edit::merge_edited`]). `learned` (#293): the hits of a track
+/// within 20 ms over the picked ones ([`crate::edit::merge_edited`]); with or without it a confirmation goes to
+/// the new hit at its time. `learned` (#293): the hits of a track
 /// with a Learn ([`crate::learn_filter::stored_learn_events`]), flags included, in place of the analysis's
 /// hits. Returns the job entry.
 #[allow(clippy::too_many_arguments)]
@@ -1111,10 +1112,16 @@ pub(crate) fn store_analysis(
             })
             .collect(),
     };
-    if keep {
-        let current = track_events(op, name);
-        let picked: Vec<Value> = events.iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
-        let merged = crate::edit::merge_edited(picked, &current);
+    // without `keep` only a confirmation goes to the new hits (#918)
+    let current = track_events(op, name);
+    if keep || current.iter().any(|e| e.get("reviewed") == Some(&Value::Bool(true))) {
+        let mut picked: Vec<Value> = events.iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
+        let merged = if keep {
+            crate::edit::merge_edited(picked, &current)
+        } else {
+            crate::edit::carry_reviewed(&mut picked, &current);
+            picked
+        };
         events = merged
             .into_iter()
             .filter_map(|v| serde_json::from_value::<Event>(v).ok())
