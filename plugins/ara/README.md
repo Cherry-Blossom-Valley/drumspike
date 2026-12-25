@@ -56,7 +56,8 @@ seal covers the page. A real identity and the notarization are part of M2.
 `./check.sh deps` fetches the third-party parts into `.deps` (or `$DS_ARA_DEPS`): the ARA
 SDK 2.3.0 API headers, the ARA examples (with `ARA_Library` and the CLAP 1.1.9 and
 VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent conformance
-host), clap-wrapper 0.18.0 (pinned by commit, no local patch), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
+host), clap-wrapper 0.18.0 (pinned by commit, one local patch,
+`patches/clap-wrapper-0.18.0-aax-transport.patch`: AAX files only, #923), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
 and clap-validator 0.4.1, and both macOS Rust targets. Heavy: run it under the host lock.
 
 ### The three warnings of `auval` (#805)
@@ -789,7 +790,7 @@ ones `.deps` fetches):
 | --- | --- | --- | --- |
 | ARA SDK (ARA_API, ARA_Library, ARA_Examples, Celemony) | 2.3.0 | Apache-2.0 (its bundled examples: cpp-base64 zlib, pugixml MIT, ICST AudioFile BSD-2-Clause) | `ARA_API` headers feed the bindgen bindings; the examples build the independent `ARATestHost` of the conformance run. Nothing of it is linked into the plugin. |
 | CLAP | 1.1.9 | MIT | The entry/factory ABI the plugin implements (headers only). |
-| clap-wrapper | 0.18.0 | MIT | Compiled into the wrapped VST3 and the AUv2 bundle (pinned by commit; no local patch). |
+| clap-wrapper | 0.18.0 | MIT | Compiled into the wrapped VST3 and the AUv2 bundle (pinned by commit; the local patch `patches/clap-wrapper-0.18.0-aax-transport.patch` changes only AAX files, which these bundles do not compile). |
 | Apple AudioUnitSDK | 1.1.0 | Apache-2.0 | #787: compiled into the AUv2 bundle (the Audio Unit base classes; pinned by commit, fetched into `.deps`). |
 | VST3 SDK | 3.8.0_build_66 | MIT | Compiled into the wrapped VST3 bundle (the wrapper's module and `pluginterfaces`). |
 | pluginval | 1.0.4 | GPL-3.0 (Tracktion) | Check-time tool only; never part of a bundle. |
