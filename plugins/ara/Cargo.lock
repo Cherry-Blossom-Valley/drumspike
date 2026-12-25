@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "drumspike-app"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "caseless",
  "drumspike-core",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "drumspike-ara"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "bindgen",
  "block2",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "drumspike-core"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "chrono",
  "cpal",
