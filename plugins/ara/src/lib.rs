@@ -4793,6 +4793,7 @@ impl Session {
                     let mut ev = worker_doc.events.lock().unwrap_or_else(|e| e.into_inner());
                     let mut st = worker_doc.settings.lock().unwrap_or_else(|e| e.into_inner());
                     *ev = result.events.clone();
+                    let names = service::renamed_names(&result.renamed);
                     for t in &tracks {
                         let name = result
                             .renamed
@@ -4800,7 +4801,9 @@ impl Session {
                             .find(|(q, _, _)| *q == t.snapshot.seq)
                             .map_or(&t.track, |(_, _, n)| n);
                         if !t.settings.is_empty() {
-                            st.insert(name.clone(), Value::Object(t.settings.clone()));
+                            let mut settings = t.settings.clone();
+                            service::map_track_names(&mut settings, &names);
+                            st.insert(name.clone(), Value::Object(settings));
                         }
                     }
                 }
@@ -8055,6 +8058,9 @@ unsafe fn store_archive(
                     .collect()
             })
             .unwrap_or_default();
+        // #922: a restored source with no result has no track: its settings are those the restore kept by source. They are
+        // copied before the locks below (the order of a round is `kept_seq`, then `settings`)
+        let kept = ctl.doc.kept_seq.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // the events and the settings are read under both locks (the order everywhere: events, then
         // settings), so the archive never holds a new role with old hits
         let events_guard = ctl.doc.events.lock().unwrap_or_else(|e| e.into_inner());
@@ -8073,14 +8079,11 @@ unsafe fn store_archive(
                         // F6 (#582): while the host's new samples wait for their round, the hits are those of the OLD audio:
                         // the archive says so (stale) and carries no hash, so a restore analyses the source again
                         stale: archive_marks(src).0,
-                        settings: {
-                            let track = src.track.lock().ok().and_then(|t| t.clone()).unwrap_or_default();
-                            settings_guard
-                                .get(&track)
-                                .and_then(Value::as_object)
-                                .cloned()
-                                .unwrap_or_default()
-                        },
+                        settings: match src.track.lock().ok().and_then(|t| t.clone()) {
+                            Some(track) => settings_guard.get(&track).and_then(Value::as_object).cloned(),
+                            None => kept.get(&src.seq).cloned(),
+                        }
+                        .unwrap_or_default(),
                         sample_count: p.sample_count,
                         content_hash: archive_marks(src).1,
                         detected: src.detected.lock().unwrap_or_else(|e| e.into_inner()).clone(),
@@ -8521,6 +8524,8 @@ unsafe fn restore_archive(
         let mut no_result: Vec<(String, serde_json::Map<String, Value>)> = Vec::new();
         let mut kept_seq: HashMap<usize, serde_json::Map<String, Value>> = HashMap::new();
         let mut kept_live: Vec<String> = Vec::new();
+        // #922: the track name of the archive to the track name in the project, for what the settings name
+        let mut names: HashMap<String, String> = HashMap::new();
         if let Ok(list) = ctl.sources.lock() {
             for (done, src) in list.iter().enumerate() {
                 // one step per source, from 0.5 to 0.9
@@ -8544,6 +8549,10 @@ unsafe fn restore_archive(
                         // #686: a live source of the project (it has a track: its hits are the work of the user or
                         // of a round) is never replaced by the older state of an archive, also when the filter names it
                         kept_live.push(p.name.clone());
+                        if let Some(now) = src.track.lock().ok().and_then(|t| t.clone()) {
+                            // a restored source of this name wins (it inserts)
+                            names.entry(a.track.clone()).or_insert(now);
+                        }
                         continue;
                     }
                     let at = st.sources.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0);
@@ -8592,6 +8601,7 @@ unsafe fn restore_archive(
                     } else {
                         track
                     };
+                    names.insert(stored.clone(), track.clone());
                     if fault != "result" && !has_entry {
                         s.log(json!({"event": "restore_no_result", "name": a.name, "track": track}).to_string());
                         if !a.settings.is_empty() {
@@ -8659,6 +8669,15 @@ unsafe fn restore_archive(
                     }
                 }
             }
+        }
+        // #922: only now is the table complete (a follower can come before its leader)
+        for settings in restored
+            .iter_mut()
+            .map(|t| &mut t.settings)
+            .chain(no_result.iter_mut().map(|(_, settings)| settings))
+            .chain(kept_seq.values_mut())
+        {
+            service::map_track_names(settings, &names);
         }
         s.log(
             json!({"event": "restore_filter", "filtered": scope.filtered, "document_data": scope.document_data,
@@ -10674,6 +10693,188 @@ mod tests {
             alias: std::sync::atomic::AtomicUsize::new(0),
             life: Life::new(),
         })
+    }
+
+    // ---------------------------------------------------------- #922: the names a restore gives
+
+    /// A host's archive: the bytes the plugin reads or writes.
+    type Blob = Mutex<Vec<u8>>;
+
+    unsafe extern "C" fn blob_size(h: ARAArchivingControllerHostRef, _r: ARAArchiveReaderHostRef) -> ARASize {
+        (*(h as *const Blob)).lock().unwrap().len() as ARASize
+    }
+
+    unsafe extern "C" fn blob_read(
+        h: ARAArchivingControllerHostRef,
+        _r: ARAArchiveReaderHostRef,
+        position: ARASize,
+        length: ARASize,
+        buffer: *mut ARAByte,
+    ) -> ARABool {
+        let b = (*(h as *const Blob)).lock().unwrap();
+        std::ptr::copy_nonoverlapping(b.as_ptr().add(position), buffer, length);
+        1
+    }
+
+    unsafe extern "C" fn blob_write(
+        h: ARAArchivingControllerHostRef,
+        _w: ARAArchiveWriterHostRef,
+        _position: ARASize,
+        length: ARASize,
+        buffer: *const ARAByte,
+    ) -> ARABool {
+        *(*(h as *const Blob)).lock().unwrap() = std::slice::from_raw_parts(buffer, length).to_vec();
+        1
+    }
+
+    /// A document controller with a host that has only the archive calls, and the sources
+    /// `(persistent id, name, live track)`. It lives to the end of the test process.
+    fn archive_controller(sources: &[(&str, &str, Option<&str>)]) -> (&'static Controller, &'static Blob) {
+        let blob: &'static Blob = Box::leak(Box::new(Mutex::new(Vec::new())));
+        let table: &'static mut ARAArchivingControllerInterface = Box::leak(Box::new(unsafe { std::mem::zeroed() }));
+        table.structSize = std::mem::size_of::<ARAArchivingControllerInterface>() as _;
+        table.getArchiveSize = Some(blob_size);
+        table.readBytesFromArchive = Some(blob_read);
+        table.writeBytesToArchive = Some(blob_write);
+        let host: &'static mut ARADocumentControllerHostInstance = Box::leak(Box::new(unsafe { std::mem::zeroed() }));
+        host.archivingControllerInterface = table;
+        host.archivingControllerHostRef = blob as *const Blob as ARAArchivingControllerHostRef;
+        let doc = DocShared::new();
+        let list = sources
+            .iter()
+            .enumerate()
+            .map(|(seq, (id, name, track))| {
+                let src = bare_source(&doc, seq);
+                *src.props.lock().unwrap() = SourceProps {
+                    name: (*name).into(),
+                    persistent_id: (*id).into(),
+                    sample_count: 48_000,
+                    sample_rate: 48_000.0,
+                    channels: 1,
+                };
+                *src.track.lock().unwrap() = track.map(str::to_string);
+                src
+            })
+            .collect();
+        let ctl = Box::leak(Box::new(Controller {
+            host,
+            instance: unsafe { std::mem::zeroed() },
+            sources: Mutex::new(list),
+            doc,
+        }));
+        (ctl, blob)
+    }
+
+    fn stored(id: &str, track: &str, settings: Value) -> state::ArchiveSource {
+        state::ArchiveSource {
+            persistent_id: id.into(),
+            name: format!("{track}.wav"),
+            sample_rate: 48_000.0,
+            notes: Vec::new(),
+            track: track.into(),
+            stale: false,
+            settings: settings.as_object().cloned().unwrap_or_default(),
+            sample_count: 48_000,
+            content_hash: String::new(),
+            detected: None,
+            compare: None,
+        }
+    }
+
+    fn restore_blob(ctl: &'static Controller, blob: &Blob, sources: Vec<state::ArchiveSource>, events: &[&str]) {
+        *blob.lock().unwrap() = state::encode(&state::ArchiveState {
+            version: state::ARCHIVE_VERSION,
+            archive_id: ARCHIVE_ID.into(),
+            doc_id: String::new(),
+            events: events
+                .iter()
+                .map(|t| ((*t).to_string(), json!([{"t": 0.3, "v": 90}])))
+                .collect(),
+            sources,
+            export: Default::default(),
+            markers: Default::default(),
+            row_heights: Default::default(),
+            tempo_map: None,
+        });
+        let c = ctl as *const Controller as ARADocumentControllerRef;
+        let ok = unsafe { restore_archive(c, std::ptr::null_mut(), std::ptr::null(), &std::cell::Cell::new(0)) };
+        assert_ne!(ok, 0, "the restore took the archive");
+    }
+
+    fn store_blob(ctl: &'static Controller, blob: &Blob) -> state::ArchiveState {
+        let c = ctl as *const Controller as ARADocumentControllerRef;
+        let ok = unsafe { store_archive(c, std::ptr::null_mut(), &std::cell::Cell::new(0)) };
+        assert_ne!(ok, 0, "the store wrote the archive");
+        state::decode(&blob.lock().unwrap()).unwrap()
+    }
+
+    fn follower_of(leader: &str) -> Value {
+        json!({"role": "kick", "follows": leader,
+            "learn": {"row": [{"id": "m1", "from": leader, "kind": "not", "fps": [[0.5]], "atk": [1.0]}]}})
+    }
+
+    /// #922: the restored leader takes another name (a live track of other audio has its name): the follow and the
+    /// Learn copies of the other restored files name the restored leader, not the live track.
+    #[test]
+    fn a_restore_that_renames_a_track_renames_what_the_settings_name() {
+        let (ctl, blob) = archive_controller(&[
+            ("Z", "other.wav", Some("kick")),
+            ("A", "kick.wav", None),
+            ("B", "sub.wav", None),
+        ]);
+        restore_blob(
+            ctl,
+            blob,
+            vec![
+                stored("A", "kick", json!({"role": "kick"})),
+                stored("B", "sub", follower_of("kick")),
+            ],
+            &["kick", "sub"],
+        );
+        let st = ctl.doc.settings.lock().unwrap().clone();
+        assert!(st.contains_key("kick_2"), "the leader is renamed: {st:?}");
+        assert_eq!(st["sub"]["follows"], "kick_2");
+        assert_eq!(st["sub"]["learn"]["row"][0]["from"], "kick_2");
+    }
+
+    /// #922: the leader is live in the project under another name (it is kept): the restored follower names it.
+    #[test]
+    fn a_restored_follower_of_a_kept_live_file_takes_its_name_of_now() {
+        let (ctl, blob) = archive_controller(&[("A", "kick.wav", Some("kick_in")), ("B", "sub.wav", None)]);
+        restore_blob(
+            ctl,
+            blob,
+            vec![
+                stored("A", "kick", json!({"role": "kick"})),
+                stored("B", "sub", follower_of("kick")),
+            ],
+            &["kick", "sub"],
+        );
+        let st = ctl.doc.settings.lock().unwrap().clone();
+        assert_eq!(st["sub"]["follows"], "kick_in");
+        assert_eq!(st["sub"]["learn"]["row"][0]["from"], "kick_in");
+    }
+
+    /// #922: a restored file with no result has no track yet: a store keeps its settings, with the new names.
+    #[test]
+    fn a_store_keeps_the_settings_of_a_restored_file_with_no_result() {
+        let (ctl, blob) = archive_controller(&[
+            ("Z", "other.wav", Some("kick")),
+            ("A", "kick.wav", None),
+            ("B", "sub.wav", None),
+        ]);
+        restore_blob(
+            ctl,
+            blob,
+            vec![
+                stored("A", "kick", json!({"role": "kick"})),
+                stored("B", "sub", follower_of("kick")),
+            ],
+            &["kick"],
+        );
+        let again = store_blob(ctl, blob);
+        let sub = again.sources.iter().find(|s| s.persistent_id == "B").unwrap();
+        assert_eq!(Value::Object(sub.settings.clone()), follower_of("kick_2"));
     }
 
     /// A source with a track and `n` regions on region sequence `seq_id` (named in the document).
