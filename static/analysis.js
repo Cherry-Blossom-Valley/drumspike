@@ -8,7 +8,17 @@
 /* ---------------- events reload (the analysis wrote new events into the open project) ---------------- */
 async function loadEventsOnly() {
   S.undo.length = 0; S.redo.length = 0;   // B2: stacks reference pre-analysis state
-  for (const n of S.order) S.events[n] = normEvents(await B.events(S.sid, n));
+  const gen = loadGen();
+  /* #893: a rename (or another project load) during this load: loadProject reads every track under its new name, this load stops.
+     A rename on its way is waited for: the service may know the new name before the page does. */
+  const moved = async () => { await renameCall?.catch(() => {}); return gen !== loadGen(); };
+  for (const n of S.order) {
+    let r;
+    try { if (await moved()) return; r = await B.events(S.sid, n); }
+    catch (e) { if (await moved()) return; throw e; }
+    if (gen !== loadGen()) return;
+    S.events[n] = normEvents(r);
+  }
   S.sel = null; setDirtyState(true);   // the analysis wrote new events into the open project
   invalidateHits(); updateStatus(); refreshCounts();
 }
