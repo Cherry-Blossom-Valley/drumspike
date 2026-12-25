@@ -76,7 +76,7 @@ def test_the_icon_toggle_shows_the_detected_hits_and_brings_the_edits_back(host)
     host.screenshot(path=str(shot_dir("host-compare-on-1316x420.png")))
     btn.click()
     host.wait_for_function("() => !document.body.classList.contains('cmpOn')")
-    host.wait_for_function("([n, k]) => S.events[n].length === k", arg=[name, len(edited)])
+    host.wait_for_function("([n, k]) => S.events[n]?.length === k", arg=[name, len(edited)])
     assert times(host, name) == edited, "the edits are back, none lost"
     assert host.evaluate("() => document.querySelector('#stMsg').textContent") == "Compare is off: your edits are back."
     assert host.evaluate("() => window.__plugin.calls") == [True, False]
@@ -107,7 +107,7 @@ def test_an_edit_while_compare_is_on_is_refused_with_a_status_line_and_changes_n
     assert "edit-refused" in host.evaluate("() => window.__plugin.calls")
     assert times(host, name) == shown, "the hits are as they were"
     host.click("#compareBtn")
-    host.wait_for_function("([n, k]) => S.events[n].length === k", arg=[name, len(edited)])
+    host.wait_for_function("([n, k]) => S.events[n]?.length === k", arg=[name, len(edited)])
     assert times(host, name) == edited, "after Compare the edits are exactly the edits of before"
 
 
