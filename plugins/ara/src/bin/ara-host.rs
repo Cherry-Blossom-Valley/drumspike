@@ -450,8 +450,8 @@ static ARCHIVING: SyncPtr<ARAArchivingControllerInterface> = SyncPtr(ARAArchivin
     getArchiveSize: Some(ar_size),
     readBytesFromArchive: Some(ar_read),
     writeBytesToArchive: Some(ar_write),
-    notifyDocumentArchivingProgress: Some(ar_progress),
-    notifyDocumentUnarchivingProgress: Some(ar_progress),
+    notifyDocumentArchivingProgress: Some(ar_store_progress),
+    notifyDocumentUnarchivingProgress: Some(ar_restore_progress),
     getDocumentArchiveID: Some(ar_id),
 });
 
@@ -587,7 +587,14 @@ unsafe extern "C" fn ar_write(
     1
 }
 
-unsafe extern "C" fn ar_progress(_ctl: ARAArchivingControllerHostRef, _value: f32) {}
+/// #911: one row per archive progress call, so the check counts them per direction.
+unsafe extern "C" fn ar_store_progress(_ctl: ARAArchivingControllerHostRef, value: f32) {
+    println!("{{\"event\":\"host_archive_progress\",\"kind\":\"store\",\"value\":{value}}}");
+}
+
+unsafe extern "C" fn ar_restore_progress(_ctl: ARAArchivingControllerHostRef, value: f32) {
+    println!("{{\"event\":\"host_archive_progress\",\"kind\":\"restore\",\"value\":{value}}}");
+}
 
 /// The document archive ID of the factory (the plugin reads its own ID back).
 unsafe extern "C" fn ar_id(_ctl: ARAArchivingControllerHostRef, _reader: ARAArchiveReaderHostRef) -> ARAPersistentID {

@@ -13197,6 +13197,71 @@ def stage_content_notice_restore_fault() -> bool:
     return notice_stage("content-notice-restore", notice_restore_parts, "notify-restore")
 
 
+# ---- #911: the progress of a store and a restore of the archive
+
+
+def progress_values(lines: list, kind: str) -> list:
+    return [r.get("value") for r in lines if r.get("event") == "host_archive_progress" and r.get("kind") == kind]
+
+
+def progress_ok(values: list) -> bool:
+    """One archive call: it starts with 0, ends with 1, never goes back and has no value outside 0 to 1."""
+    return len(values) >= 2 and values[0] == 0 and values[-1] == 1 and values == sorted(values) and all(0 <= v <= 1 for v in values)
+
+
+def archive_progress_parts(label: str, kind: str, extra: dict | None = None) -> tuple[bool, str]:
+    """A store and a restore in two processes, with the current calls and with the older ones (#662); `kind` names the
+    direction that is counted."""
+    ok, parts = True, []
+    for store, restore, call in (("store", "restore", "current"), ("store-old", "restore-old", "older")):
+        archive = OUT / f"{label}-{call}.araarchive"
+        archive.unlink(missing_ok=True)
+        cache = f"cache-{label}-{call}"
+        rc, _t, lines = host_run(
+            f"{label}-{call}-store", CLAP, [store, "--files", *fixture_args(FILES), "--archive", str(archive)], cache, extra=extra,
+        )
+        if rc != 0 or not archive.exists():
+            return False, f"ara-host {store} rc={rc}: no archive (out/host-{label}-{call}-store.log)"
+        if kind == "restore":
+            rc, _t, lines = host_run(
+                f"{label}-{call}-restore", CLAP, [restore, "--files", *fixture_args(FILES), "--archive", str(archive)], cache,
+                extra=extra, keep_cache=True,
+            )
+        values = progress_values(lines, kind)
+        ok = ok and rc == 0 and progress_ok(values)
+        parts.append(f"{call} call: rc={rc}, {len(values)} {kind} progress value(s) {[round(v, 2) for v in values]}")
+    return ok, "; ".join(parts) + "; want at least 2 per call, from 0 to 1, never back"
+
+
+def archive_progress_stage(kind: str, fault: bool) -> bool:
+    stage = f"archive-progress-{kind}" + ("-fault" if fault else "")
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail(stage, False, "no host or no CLAP: run check.sh build first")
+    switch = f"no-{kind}"
+    good, ev = archive_progress_parts(stage, kind, {"DS_ARA_PROGRESS_FAULT": switch} if fault else None)
+    if not fault:
+        return pass_fail(stage, good, ev)
+    # both calls must have run to the count, and the count must be 0
+    seen = not good and ev.count(f"rc=0, 0 {kind} progress value(s)") == 2
+    return pass_fail(stage, seen, f"the fault switch DS_ARA_PROGRESS_FAULT={switch} and the check refused it: {ev}")
+
+
+def stage_archive_progress_store() -> bool:
+    return archive_progress_stage("store", False)
+
+
+def stage_archive_progress_store_fault() -> bool:
+    return archive_progress_stage("store", True)
+
+
+def stage_archive_progress_restore() -> bool:
+    return archive_progress_stage("restore", False)
+
+
+def stage_archive_progress_restore_fault() -> bool:
+    return archive_progress_stage("restore", True)
+
+
 GUARD_TESTS = [
     "a_restored_track_with_the_name_of_a_live_track_of_another_source_never_replaces_it",
     "two_restored_tracks_of_one_name_get_two_names",
@@ -14043,6 +14108,10 @@ STAGES = {
     "content-notice-edit-fault": stage_content_notice_edit_fault,
     "content-notice-restore": stage_content_notice_restore,
     "content-notice-restore-fault": stage_content_notice_restore_fault,
+    "archive-progress-store": stage_archive_progress_store,
+    "archive-progress-store-fault": stage_archive_progress_store_fault,
+    "archive-progress-restore": stage_archive_progress_restore,
+    "archive-progress-restore-fault": stage_archive_progress_restore_fault,
     "doc-restore-guard": stage_doc_restore_guard,
     "doc-restore-guard-fault": stage_doc_restore_guard_fault,
     "doc-deletes-page": stage_doc_deletes_page,
@@ -14316,7 +14385,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "restore-read-in-flight", "restore-read-in-flight-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "content-notice-analysis", "content-notice-analysis-fault", "content-notice-edit", "content-notice-edit-fault", "content-notice-restore", "content-notice-restore-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "content-notice-analysis", "content-notice-analysis-fault", "content-notice-edit", "content-notice-edit-fault", "content-notice-restore", "content-notice-restore-fault", "archive-progress-store", "archive-progress-store-fault", "archive-progress-restore", "archive-progress-restore-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
