@@ -67,7 +67,9 @@ function plHooks() {
     const pend = plPending; plPending = null;
     $("#pluginLicenceModal").classList.add("hidden");
     if (!pend) return;
-    try { await B.pluginAccept(S.sid, pend.id); } catch (e) { setMsg(`plug-in: ${errText(e)}`, "error"); return; }
+    const gone = answerGone();
+    try { await B.pluginAccept(S.sid, pend.id); } catch (e) { if (!await gone()) setMsg(`plug-in: ${errText(e)}`, "error"); return; }
+    if (await gone()) return;
     pend.sel.value = pend.id;
     rowDetection(pend.name, "detector", pend.id);
     setDetectorNote(pend.name, pend.id);
