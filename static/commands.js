@@ -699,7 +699,7 @@ function trackButton(cls) {   // Track > Mute or Solo Selected Track: the header
   const row = n && document.querySelector(`.track[data-name="${CSS.escape(n)}"]`);
   if (row) row.querySelector(cls).click();
 }
-function analyzeSelected() { const n = needTrack(); if (n) startAnalysis([n]); }
+function analyzeSelected() { const n = needTrack(); if (n) startAnalysis(HT.srcsOf(n).filter(o => S.tracks[o])); }   // #904: every audio file of the DAW track
 function exportSelectedTracks() { if (hostAbsent("files")) return; const n = needTrack(); if (n) return openExport("selected", n); }   // P4-30: Track > Export Selected Tracks…
 function showModal(id) {   // Settings and Keyboard Shortcuts: Escape or the button closes them
   const m = $(id);

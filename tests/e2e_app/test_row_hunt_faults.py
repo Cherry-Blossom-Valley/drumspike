@@ -102,11 +102,7 @@ REFUSALS = {"shift": "shiftSet", "refine-before": "paramsSet", "floor": "velocit
             "box-delete": "eventsEdit"}
 
 
-NOTE = pytest.param("note", marks=pytest.mark.xfail(strict=True, reason="found by the row hunt: a refused note of one file "
-                    "leaves the files before it changed, with no undo step"))
-
-
-@pytest.mark.parametrize("what", [NOTE if w == "note" else w for w in REFUSALS])
+@pytest.mark.parametrize("what", list(REFUSALS))
 def test_a_refused_last_file_leaves_no_file_changed_or_one_undo_takes_it_back(row, what):
     page, names = row
     act = ACTIONS[what][0]

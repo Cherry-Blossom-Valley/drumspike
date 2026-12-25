@@ -30,7 +30,6 @@ def analyse_all(page):
 ADVANCED = {"min-gap": (".pGap", "50", "min_gap_ms", 50), "snap-off": (".pRefine", False, "refine", False)}
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "Minimum gap and Snap to attack reach only the first file of a DAW row")
 @pytest.mark.parametrize("what", list(ADVANCED))
 def test_an_advanced_setting_reaches_every_file_of_the_row(row, what):
     page, names = row
@@ -58,7 +57,6 @@ def count_analyses(page):
       B.analyze = (...a) => { window.__analysed.push(JSON.stringify(a)); return real(...a); }; }""")
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "the Re-analyze button of a DAW row analyses only the first file")
 def test_the_re_analyze_button_analyses_every_file_of_the_row(row):
     page, names = row
     inspect_track(page, names[0])
@@ -78,7 +76,6 @@ def stored_sensitivity(page, names):
     return [now[n]["params"].get("sensitivity") for n in names]
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "the hits go out to an export while a row re-pick is half stored")
 def test_the_wait_before_an_export_covers_a_running_row_re_pick(row):
     """openExport and the export run call flushEvents before they hand the hits out (static/export.js)."""
     page, names = row
@@ -92,6 +89,22 @@ def test_the_wait_before_an_export_covers_a_running_row_re_pick(row):
     settle(page)
     assert stored_sensitivity(page, names) == [60] * len(names), "after the queue: every file"
     assert not early, f"flushEvents answered while the files held {seen}"
+
+
+def test_standalone_the_wait_before_an_export_covers_a_running_re_pick(app, make_project, tmp_path):
+    names = [NAMES[0]]
+    open_project(app, build(make_project, tmp_path, names))
+    analyse(app)
+    inspect_track(app, names[0])
+    gate(app, "repick", names[0], store=True)
+    field(app, names, ".pSens", "60")
+    held(app)
+    app.evaluate("() => { window.__flushed = false; flushEvents().then(() => { window.__flushed = true; }); }")
+    app.wait_for_timeout(1500)
+    assert not app.evaluate("window.__flushed"), "flushEvents answered before the store"
+    app.evaluate("() => window.__go()")
+    app.wait_for_function("() => window.__flushed", timeout=20000)
+    assert stored_sensitivity(app, names) == [60]
 
 
 @pytest.fixture(params=[2, 3], ids=["2files", "3files"])
@@ -112,7 +125,6 @@ def learned(page, names):
         assert any(e.get("filtered") for e in now[n]["events"]), f"{n}: the mark takes hits out of every file"
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "Learn Filter off on a DAW row leaves the other files filtered")
 def test_learn_filter_off_on_a_row_brings_back_the_hits_of_every_file(plain_row):
     page, names = plain_row
     learned(page, names)
@@ -134,7 +146,6 @@ def test_learn_filter_off_brings_back_the_hits_of_the_first_file(plain_row):
     assert not any(e.get("filtered") for e in snapshot(page, names)[names[0]]["events"])
 
 
-@pytest.mark.xfail(strict=True, reason=FOUND + "a preset compares the first file of a DAW row only, the other files keep their values")
 def test_a_preset_reaches_the_files_that_differ_when_the_first_one_matches(row):
     page, names = row
     page.evaluate("""async n => { S.tracks[n].params.min_gap_ms = 50; await B.paramsSet(S.sid, n, S.tracks[n].params);

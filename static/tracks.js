@@ -156,7 +156,7 @@ function ensureSelTrack() {   // in updateStatus: a lost selection moves on; the
   if (!S.selTrack || !S.tracks[S.selTrack]) {
     const n = pickSelTrack(selMem.order, S.selTrack);
     if (n) { setSelTrack(n); return; }
-  }
+  } else if (HT.isMerged(S.selTrack)) { setSelTrack(S.selTrack); return; }   // #904: new rows of the DAW took the selected file into another row: select that row
   const o = S.order;
   if (o.length !== selMem.order.length || o.some((n, i) => n !== selMem.order[i])) selMem.order = o.slice();
 }
@@ -722,7 +722,7 @@ function closeTrackMenu() {
 function openTrackMenu(name, x, y) {
   const items = [
     ["export", "Export…", () => openExport("selected", name)],   // P4-30: the one Export dialog with this track
-    ["reanalyze", "Re-analyze", () => startAnalysis([name])],
+    ["reanalyze", "Re-analyze", () => startAnalysis(HT.srcsOf(name).filter(o => S.tracks[o]))],   // #904: every audio file of the DAW track
     ["mix", "Reset Volume and Pan", () => { setTrackMix(name, 0, 0); setMsg(`${trackLabel(name)}: volume 0 dB, pan centre`); }],   // P3-16
   ].filter(it => !hostMode() || it[0] === "reanalyze");   // #539: in host mode only Re-analyze (the host owns the files and the mix)
   openCtxItems(items, x, y);
