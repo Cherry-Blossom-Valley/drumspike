@@ -364,7 +364,10 @@ pub fn merge_edited(picked: Vec<Value>, current: &[Value]) -> Vec<Value> {
         .filter(|p| !edited.iter().any(|m| (t(m) - t(p)).abs() < MERGE_WINDOW))
         .collect();
     for c in current {
-        if !c.as_object().is_some_and(|o| !is_kept(o) && is_marked(o, Mark::Reviewed)) {
+        if !c
+            .as_object()
+            .is_some_and(|o| !is_kept(o) && is_marked(o, Mark::Reviewed))
+        {
             continue;
         }
         let near = out
