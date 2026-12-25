@@ -413,6 +413,27 @@ async function refreshTrackMeta() {   // after an analysis: the params the retry
   } catch (e) { /* the next project load shows them */ }
   if (INS.name) syncInspector(true);
 }
+/* #914: the audio files of the DAW track of `name` ([name] outside a DAW): a follow is a setting of the row, and no file of the row leads it */
+const followFiles = name => HT.srcsOf(HT.homeFor(name)).filter(n => S.tracks[n]);
+/* #914: the follow of a DAW row with several audio files: all files or none. The service has one call per file; after a refusal each file that
+   took the new follow gets its old one, then its hits, as before (rowSnap). Answers false after a refusal. */
+function rowFollow(files, src) {
+  return shSerial(async () => {
+    const snap = await rowSnap(files), sid = snap.sid, done = [];
+    for (const n of files) {
+      try { await rowRetry(() => B.setFollow(sid, n, src), sid); done.push(n); }
+      catch (e) {
+        let stuck = false;
+        for (const o of done) await rowRetry(() => B.setFollow(sid, o, S.tracks[o].follows || null), sid).catch(() => { stuck = true; });
+        await rowBack("Follow Hits Of", snap, n, []);
+        if (stuck) await refreshTrackMeta();   // the page shows the follow that the service holds
+        return false;
+      }
+    }
+    for (const n of files) { S.tracks[n].follows = src; S.events[n] = normEvents(await B.events(sid, n)); }
+    return true;
+  });
+}
 /* Inspector "Hits" and Track > Follow Hits Of / Own Detection: the track takes the hits of `src`, or detects itself */
 async function setTrackFollow(name, src) {
   if (!S.tracks[name]) return false;
@@ -421,17 +442,24 @@ async function setTrackFollow(name, src) {
   if (src && !S.tracks[src]) { setMsg(`no track named ${trackLabel(src)}`); return false; }
   try { await flushEvents(); }
   catch (e) { setMsg(`follow failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the follow must not take the service's old hits
+  const files = followFiles(name);
   try {
-    await B.setFollow(S.sid, name, src);
-    S.tracks[name].follows = src;
-    S.events[name] = normEvents(await B.events(S.sid, name));
+    if (files.length > 1) {
+      if (!await rowFollow(files, src)) return false;
+    } else {
+      await B.setFollow(S.sid, name, src);
+      S.tracks[name].follows = src;
+      S.events[name] = normEvents(await B.events(S.sid, name));
+    }
   } catch (e) { setMsg(`follow failed: ${errText(e)}`, "error"); if (name === INS.name) syncInspector(true); return false; }
-  if (S.sel && S.sel.track === name) S.sel = null;
-  setDirtyState(true); refreshHeadRole(name); invalidateHits(name); refreshCounts(name); updateStatus();
+  if (S.sel && files.includes(S.sel.track)) S.sel = null;
+  setDirtyState(true);
+  for (const n of files) { refreshHeadRole(n); invalidateHits(n); refreshCounts(n); }
+  updateStatus();
   if (name === INS.name) syncInspector(true);
   DSShell.sync();   // the check marks of Track > Follow Hits Of
   if (src) {   // #411: one hit reads "1 hit", not "1 hits"
-    const n = S.events[name].length;
+    const n = files.reduce((sum, f) => sum + S.events[f].length, 0);
     setMsg(`${trackLabel(name)} follows ${trackLabel(src)}: ${n} ${n === 1 ? "hit" : "hits"}, velocities from its own signal`);
   } else {
     setMsg(`${trackLabel(name)}: own detection (re-analyze to detect its hits)`);

@@ -162,8 +162,9 @@ function buildParamsPanel(div, name, p) {
   // P3-18: the follow of this track: own detection or one of the other tracks
   const follow = div.querySelector(".pFollow");
   const own = document.createElement("option"); own.value = ""; own.textContent = "own detection"; follow.appendChild(own);
+  const mine = followFiles(name);   // #914: no file of the same DAW track leads it
   for (const n of S.order) {
-    if (n === name) continue;
+    if (n === name || mine.includes(n)) continue;
     const o = document.createElement("option"); o.value = n; o.textContent = `follow ${trackLabel(n)}`; follow.appendChild(o);   // names are data
   }
   follow.value = t.follows && S.tracks[t.follows] ? t.follows : "";
