@@ -304,7 +304,9 @@ folder of the temporary document id; the report row is `temp_folder_removed`). S
   `docs/design/daw-plugin/f5-restore-empty.md`.
 - The notes of an earlier source can change in a later round (a bleed hit leaves the output).
   The plugin then tells the host: in `notifyModelUpdates` it calls the host's
-  `notifyAudioSourceContentChanged` for exactly those sources, and serves the new notes.
+  `notifyAudioSourceContentChanged` for exactly those sources, and serves the new notes. The first result of a source is told too,
+  also to a host that asked for the analysis, and each change of the hits is told for the audio modifications and the playback
+  regions of the source as well (#908, `docs/design/daw-plugin/m908-content-notices.md`).
 - `destroyAudioSource` removes the source from the controller's list at once; its track
   leaves the project (and its cached audio the cache) on the worker thread, and the tracks
   that are left are analysed together again.
@@ -621,6 +623,7 @@ The stages `region-stretch` and `region-stretch-fault` (#878) set a region in pl
 The stages `preserving` and `preserving-fault` (#866) read `isAudioModificationPreservingAudioSourceSignal` for every modification: the answer is 1, because the plugin plays its source 1:1 and never changes the sound (hosts such as Pro Tools then show the clip as not altered); `DS_ARA_CONTENT_FAULT=not-preserving` must be refused.
 
 The stages `progress` and `progress-fault` (#867) read the `notifyAudioSourceAnalysisProgress` calls of the host for every source of the four-source fixture: Started (0), Updated values that do not fall, Completed (1.0), sent inside `notifyModelUpdates` only (never from the audio thread); a failed or cancelled analysis ends with Completed too, and a host that never calls `notifyModelUpdates` gets its analysis without progress; `DS_ARA_CONTENT_FAULT=no-completed` must be refused.
+The stages `content-notice-analysis`, `content-notice-edit` and `content-notice-restore` (#908, each with a fault run) count the content notices the host gets for the source, the audio modification and the playback region: one of each after a requested analysis (`no-first-notice`), again after a hit edit (`no-edit-objects`), none after a restore (`notify-restore`).
 The M1b1 stages
 (`doc-*`, each with a fault run) drive the host modes `grow` (sources arrive in batches, one
 can be destroyed) and `docs` (two document controllers in one process): one service per

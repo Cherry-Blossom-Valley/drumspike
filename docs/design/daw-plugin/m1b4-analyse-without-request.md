@@ -46,10 +46,11 @@ of this ticket: a plugin that waits for the request works in our test hosts and 
   has a result, or its analysis ended without one. It did not depend on a request before, and
   it does not now.
 - The content readers give the notes after the round. Before it they give none.
-- A host that never asked does not wait for the notes, so it would not read them. The plugin
-  tells it: `notifyAudioSourceContentChanged` is sent for such a source when its first result
-  is here. As before, it is sent inside `notifyModelUpdates`, never from the worker thread. A
-  host that did ask gets the same calls as before.
+- The first result of a source is told to the host with `notifyAudioSourceContentChanged`,
+  whether the host asked for the analysis or not. A failed first analysis is told too. It is sent
+  inside `notifyModelUpdates`, never from the worker thread. Until #908 the plugin told it only for
+  a source that the host never asked for. That was wrong: a host that asks waits for this notice
+  (see `m908-content-notices.md`).
 
 ## New audio: the content update rule
 
