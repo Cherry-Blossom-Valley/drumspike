@@ -203,3 +203,41 @@ fn a_confirmation_stays_with_the_detected_hit_through_a_repick_and_a_reanalyze()
         assert_eq!(events_of(&svc, &sid).unwrap(), want, "{name}");
     }
 }
+
+/// #918: a Re-analyze without Keep edited also gives the confirmation (Y) of a hit to the new hit at its
+/// time. It keeps no edit and no confirmed hit that the run does not detect.
+#[test]
+fn a_confirmation_stays_with_the_detected_hit_through_a_reanalyze_without_keep() {
+    let (svc, sid, _dir, before) = analyzed("reanalyze_reviewed_replace");
+    type Run<'a> = &'a dyn Fn(&drumspike_app::Service);
+    let range: Run = &|s| {
+        s.reanalyze_selection(&sid, "k in", 0.0, 10.0, false).unwrap();
+    };
+    let whole: Run = &|s| {
+        s.analyze_start(&sid, None, None, None).unwrap();
+        wait_done(s, &sid);
+    };
+    for (name, run) in [("range", range), ("track", whole)] {
+        svc.events_set(&sid, "k in", &Value::Array(before.clone())).unwrap();
+        run(&svc);
+        let plain = events_of(&svc, &sid).unwrap();
+        assert!(plain.len() > 2, "{name}");
+
+        // confirmed: a hit 5 ms off the pick, an edited one, and one with no attack in the audio
+        let mut stored = plain.clone();
+        let at = plain[1]["t"].as_f64().unwrap();
+        stored[1]["t"] = Value::from(at + 0.005);
+        stored[1]["reviewed"] = Value::Bool(true);
+        stored[2]["keep"] = Value::Bool(true);
+        stored[2]["reviewed"] = Value::Bool(true);
+        stored.push(serde_json::json!({"t": at + 0.2, "v": 80, "reviewed": true}));
+        assert!(times(&plain).iter().all(|t| (t - at - 0.2).abs() >= 0.02));
+        svc.events_set(&sid, "k in", &Value::Array(stored)).unwrap();
+        run(&svc);
+
+        let mut want = plain.clone();
+        want[1]["reviewed"] = Value::Bool(true);
+        want[2]["reviewed"] = Value::Bool(true);
+        assert_eq!(events_of(&svc, &sid).unwrap(), want, "{name}");
+    }
+}

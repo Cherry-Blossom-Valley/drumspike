@@ -363,14 +363,22 @@ pub fn merge_edited(picked: Vec<Value>, current: &[Value]) -> Vec<Value> {
         .into_iter()
         .filter(|p| !edited.iter().any(|m| (t(m) - t(p)).abs() < MERGE_WINDOW))
         .collect();
+    carry_reviewed(&mut out, current.iter().filter(|c| !c.as_object().is_some_and(is_kept)));
+    out.extend(edited.into_iter().cloned());
+    out.sort_by(|a, b| t(a).total_cmp(&t(b)));
+    out
+}
+
+/// Each confirmed hit (`reviewed`) of `current` gives its mark to the nearest hit of `picked` within
+/// [`MERGE_WINDOW`]; with none there the mark goes. A Re-analyze without Keep edited calls this for all
+/// hits (#918).
+pub fn carry_reviewed<'a>(picked: &mut [Value], current: impl IntoIterator<Item = &'a Value>) {
+    let t = |e: &Value| e.get("t").and_then(Value::as_f64).unwrap_or(0.0);
     for c in current {
-        if !c
-            .as_object()
-            .is_some_and(|o| !is_kept(o) && is_marked(o, Mark::Reviewed))
-        {
+        if !c.as_object().is_some_and(|o| is_marked(o, Mark::Reviewed)) {
             continue;
         }
-        let near = out
+        let near = picked
             .iter_mut()
             .filter(|p| (t(c) - t(p)).abs() < MERGE_WINDOW)
             .min_by(|a, b| (t(c) - t(a)).abs().total_cmp(&(t(c) - t(b)).abs()));
@@ -378,9 +386,6 @@ pub fn merge_edited(picked: Vec<Value>, current: &[Value]) -> Vec<Value> {
             mark(p, Mark::Reviewed);
         }
     }
-    out.extend(edited.into_iter().cloned());
-    out.sort_by(|a, b| t(a).total_cmp(&t(b)));
-    out
 }
 
 impl Service {
