@@ -103,7 +103,9 @@
   }
   async function recomputeVelocities() {
     if (!needProject()) return;
+    const gone = answerGone();
     await flushEvents();
+    if (await gone()) return;
     const names = S.order.filter(n => (S.events[n] || []).length && !(S.tracks[n] && S.tracks[n].offline));
     if (!names.length) { setMsg("no hits to recompute: run Analyze first"); return; }
     const op = { type: "vel", tracks: {} };
@@ -113,6 +115,7 @@
       try {
         const sent = S.events[n];
         const r = await B.recomputeVelocities(S.sid, n, sent);
+        if (await gone()) return;
         const before = {}, after = {};
         (r.events || []).forEach((e, i) => {
           const old = sent[i];
@@ -120,7 +123,7 @@
         });
         const k = Object.keys(after).length;
         if (k) { op.tracks[n] = { before, after }; changed += k; }
-      } catch (e) { failed.push(`${n}: ${e.message}`); }
+      } catch (e) { if (await gone()) return; failed.push(`${n}: ${e.message}`); }
     }
     if (changed) { applyVel(op, false); pushUndo(op); }
     setMsg(`velocities recomputed for ${countOf(names.length - failed.length, "track")}: ${countOf(changed, "hit")} changed` + (failed.length ? `; failed: ${failed.join("; ")}` : ""));

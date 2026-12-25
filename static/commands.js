@@ -84,10 +84,12 @@ function toggleHitActive() {
   if (followerLocked(trk)) return;   // P3-18
   if (id === undefined) { setMsg("No hit selected"); return; }
   return shSerial(async () => {
+    const gone = answerGone();
     let stored = [];   // the service's hits: the step keeps the flags of the hit as they are stored
     try {
       if (S.sid && (S.events[trk] || []).some(x => x.id === id)) { if (hasPendingWrite(trk)) await settleEvents(trk); const r = await B.events(S.sid, trk); stored = Array.isArray(r) ? r : (r && r.events) || []; }
     } catch (e) { stored = []; }
+    if (await gone()) return false;
     return edNow(trk, evs => {
       const j = edIndex(evs, id);
       if (j < 0) { setMsg("The hit is not there any more"); return null; }
@@ -108,10 +110,12 @@ function toggleHitActive() {
 async function rangeDelete() {
   const s = LN.sel, trk = s.track;
   if (followerLocked(trk)) return;
+  const gone = answerGone();
   let stored = [];   // the service's hits: the step keeps the fields of each hit as they are stored
   try {
     if (S.sid && (S.events[trk] || []).length) { if (hasPendingWrite(trk)) await settleEvents(trk); const r = await B.events(S.sid, trk); stored = Array.isArray(r) ? r : (r && r.events) || []; }
   } catch (e) { stored = []; }
+  if (await gone()) return false;
   return edCall(trk, evs => {
     const pool = stored.slice(), list = [];
     for (const e of evs) {
@@ -186,8 +190,10 @@ async function setRead(src) {   // the service's hits of one source, as rangeDel
 async function setDelete() {   // #698: the hits of the set, one undo step (a del-many step per track, one group for several tracks)
   const items = [...hsetMembers()].map(([src, ids]) => ({ src, ids })), prim = HSET.prim, total = hsetCount();
   if (items.some(it => followerLocked(it.src))) return;
+  const gone = answerGone();
   const jobs = items.map(({ src, ids }) => setJob(src, async none => {
     const stored = await setRead(src);
+    if (await gone()) return false;
     return edNow(src, evs => {
       const pool = stored.slice(), list = [];
       for (const e of evs) {

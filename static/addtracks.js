@@ -173,6 +173,7 @@ async function addTracksFlow(paths) {
     if (!pick) { setMsg("adding tracks cancelled"); return; }
     if (!S.sid) await useProject(await newDropProject(dropProjectName(paths), pick.copy));
     await flushEvents();
+    const gone = answerGone();
     showProgress(0, `${pick.copy ? "copying" : "adding"} 0/${pick.paths.length}`, pick.copy);   // P3-4d: a copy has Cancel
     let live = true;   // a late message (the test bridge polls) must not override the result
     const r = await B.tracksAdd(S.sid, pick.paths, pick.roles, pick.notes, pick.copy,
@@ -182,6 +183,7 @@ async function addTracksFlow(paths) {
         else if (p.state === "peaks") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `building waveforms: ${p.done} of ${p.total}`);
       });
     live = false; hideProgress();
+    if (await gone()) return;   // #921: another project is open; the tracks are in the one that asked
     if (r.cancelled) { setMsg("adding tracks cancelled: no track was added and the copied files are removed"); return; }
     const followed = await applyAddFollows(pick, r);   // P3-18
     await initSessions();
@@ -199,13 +201,13 @@ async function addTracksFlow(paths) {
 async function applyAddFollows(pick, r) {
   const byPath = {};
   for (const t of r.tracks || []) byPath[t.path] = t.name;
-  const out = [];
-  for (let i = 0; i < pick.paths.length; i++) {
+  const out = [], sid = S.sid;
+  for (let i = 0; i < pick.paths.length && sid === S.sid; i++) {
     const f = pick.follows && pick.follows[i], name = byPath[pick.paths[i]];
     if (!f || !name) continue;
     const src = f.src || (f.srcStem ? byPath[pick.paths[pick.stems.indexOf(f.srcStem)]] : null);
     if (!src || src === name) continue;
-    try { await B.setFollow(S.sid, name, src); out.push([name, src]); }
+    try { await B.setFollow(sid, name, src); out.push([name, src]); }
     catch (e) { setMsg(`${trackLabel(name)}: follow failed: ${errText(e)}`, "error"); }
   }
   return out;

@@ -188,9 +188,10 @@ function applyOrder(newOrder) {
     const r = document.querySelector(`.track[data-name="${n}"]`);
     if (r) scroll.appendChild(r);   // moves existing DOM nodes — canvas pixels survive
   }
+  const gone = answerGone();
   B.reorder(S.sid, newOrder)
-    .then(() => { setMsg("track order saved"); setDirtyState(true); })
-    .catch(e => setMsg(`reorder failed: ${e.message}`, "error"));
+    .then(async () => { if (await gone()) return; setMsg("track order saved"); setDirtyState(true); })
+    .catch(async e => { if (!await gone()) setMsg(`reorder failed: ${e.message}`, "error"); });
   invalidate(F.VIEW);   // the overview shows the tracks in this order; the rows' places come from the observer
 }
 function setupTrackDrag(row) {
@@ -389,19 +390,24 @@ function refreshHeadRole(name) {   // the role line of the header, and the Inspe
   }
 }
 async function reloadFollowers(names) {   // the service derived the followers' events again (an edit or an analysis of the source)
+  const gone = answerGone();
   for (const f of names || []) {
     if (!S.tracks[f] || !S.sid) continue;
-    S.events[f] = normEvents(await B.events(S.sid, f));
+    let r;
+    try { r = await B.events(S.sid, f); }
+    catch (e) { if (await gone()) return; throw e; }
+    if (await gone()) return;
+    S.events[f] = normEvents(r);
     if (S.sel && S.sel.track === f && S.sel.index >= S.events[f].length) S.sel = null;
     invalidateHits(f); refreshCounts(f);
   }
 }
 async function refreshTrackMeta() {   // after an analysis: the params the retry changed and the follows, without a DOM rebuild
   if (!S.sid) return;
-  const gen = loadGen();
+  const gone = answerGone();
   try {
     const r = await B.tracks(S.sid);
-    if (gen !== loadGen()) return;
+    if (await gone()) return;
     for (const [n, t] of Object.entries(r.tracks || {})) {
       if (!S.tracks[n]) continue;
       if (t.params) S.tracks[n].params = t.params;
@@ -419,7 +425,8 @@ const followFiles = name => HT.srcsOf(HT.homeFor(name)).filter(n => S.tracks[n])
    took the new follow gets its old one, then its hits, as before (rowSnap). Answers false after a refusal. */
 function rowFollow(files, src) {
   return shSerial(async () => {
-    const snap = await rowSnap(files), sid = snap.sid, done = [];
+    const gone = answerGone(), snap = await rowSnap(files), sid = snap.sid, done = [];
+    if (await gone()) return false;
     for (const n of files) {
       try { await rowRetry(() => B.setFollow(sid, n, src), sid); done.push(n); }
       catch (e) {
@@ -430,7 +437,12 @@ function rowFollow(files, src) {
         return false;
       }
     }
-    for (const n of files) { S.tracks[n].follows = src; S.events[n] = normEvents(await B.events(sid, n)); }
+    for (const n of files) {
+      if (await gone()) return false;
+      const r = await B.events(sid, n);
+      if (await gone()) return false;
+      S.tracks[n].follows = src; S.events[n] = normEvents(r);
+    }
     return true;
   });
 }
@@ -440,18 +452,24 @@ async function setTrackFollow(name, src) {
   if (analysisRunning) { setMsg("analysis running: change the follow after it"); return false; }
   src = src || null;
   if (src && !S.tracks[src]) { setMsg(`no track named ${trackLabel(src)}`); return false; }
+  const gone = answerGone();
   try { await flushEvents(); }
   catch (e) { setMsg(`follow failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the follow must not take the service's old hits
+  if (await gone()) return false;
   const files = followFiles(name);
   try {
     if (files.length > 1) {
       if (!await rowFollow(files, src)) return false;
     } else {
       await B.setFollow(S.sid, name, src);
+      if (await gone()) return false;
+      const r = await B.events(S.sid, name);
+      if (await gone()) return false;
       S.tracks[name].follows = src;
-      S.events[name] = normEvents(await B.events(S.sid, name));
+      S.events[name] = normEvents(r);
     }
-  } catch (e) { setMsg(`follow failed: ${errText(e)}`, "error"); if (name === INS.name) syncInspector(true); return false; }
+    if (await gone()) return false;
+  } catch (e) { if (await gone()) return false; setMsg(`follow failed: ${errText(e)}`, "error"); if (name === INS.name) syncInspector(true); return false; }
   if (S.sel && files.includes(S.sel.track)) S.sel = null;
   setDirtyState(true);
   for (const n of files) { refreshHeadRole(n); invalidateHits(n); refreshCounts(n); }
@@ -838,13 +856,14 @@ function insRoleControls(offer) {   // the role select, the source hint and the 
 async function setTrackRole(name, role, apply = {}) {   // apply: {note?, source?, events?, op?}; true when the service did it
   if (!S.tracks[name] || !INS_ROLES.includes(role)) return false;
   if (analysisRunning) { setMsg("analysis running: change the role after it"); return false; }
-  const sid = S.sid;
+  const sid = S.sid, gone = answerGone();
   try { await trFlush(!apply.op); }
   catch (e) { setMsg(`role change failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the role change must not run while its edits are refused
+  if (await gone()) return false;
   let r;
   try { r = await B.trackSetRole(sid, name, role, apply.note ?? null, apply.source ?? null, apply.role_match ?? null, apply.events ?? null); }
-  catch (e) { setMsg(`role change failed: ${errText(e)}`, "error"); return false; }
-  if (sid !== S.sid) return false;
+  catch (e) { if (!await gone()) setMsg(`role change failed: ${errText(e)}`, "error"); return false; }
+  if (await gone()) return false;
   S.tracks[name].role = role;
   if (S.tracks[name].colorFromRole) delete S.tracks[name].color;   // the colour of the old role was only a default
   trackColors(S.tracks);
@@ -858,11 +877,12 @@ async function setTrackRole(name, role, apply = {}) {   // apply: {note?, source
     if (o === name || !S.tracks[o]) continue;
     try {
       const r2 = await B.trackSetRole(sid, o, role, r.note, apply.source ?? null, apply.role_match ?? null, null);
+      if (await gone()) return false;
       S.tracks[o].role = role; S.tracks[o].note = r2.note; S.tracks[o].role_source = r2.role_source;
       steps.push({ type: "role", sid, track: o, before: r2.previous, after: { role, note: r2.note, role_source: r2.role_source, role_match: apply.source === "user" || apply.source === "audio" ? null : (apply.role_match ?? S.tracks[o].role_match ?? null) } });   // each source keeps its own previous state (its hand edits come back with the undo)
-    } catch (e) { refused = o; setMsg(`role change of ${trackLabel(o)} failed: ${errText(e)}; the sources before it have the new role (one undo step takes them back)`, "error"); break; }   // a refused source stops the row: the entry holds exactly the sources that changed
+    } catch (e) { if (await gone()) return false; refused = o; setMsg(`role change of ${trackLabel(o)} failed: ${errText(e)}; the sources before it have the new role (one undo step takes them back)`, "error"); break; }   // a refused source stops the row: the entry holds exactly the sources that changed
   }
-  await trReload(!!apply.op, name);   // the lanes, histograms and the panel follow the new role
+  if (!await trReload(!!apply.op, name)) return false;   // the lanes, histograms and the panel follow the new role
   refreshHeadRole(name);
   if (!apply.op) pushGroup(`Set Role (${trackLabel(name)})`, steps);
   insRoleControls(r);
@@ -877,18 +897,20 @@ async function roleApplyOp(op, reverse) {   // the undo and the redo of a role c
 /* The name field: the service renames the record, its place in the order and the Analysis/ folder (track_rename). Every
    key of the page (events, peaks, meters, the engine's tiles) carries the name, so the project is loaded again; the view,
    the playhead and the selection stay. */
-let renameCall = null;   // #893: the last track_rename call; a load of hits waits for it (loadEventsOnly)
 async function renameTrack(name, to) {
   if (hostAbsent("tracks")) return false;   // #539: the host names the tracks
   to = String(to || "").trim();
   if (!to || to === name || !S.tracks[name]) return false;
   if (S.tracks[to]) { setMsg(`a track named "${to}" exists`); return false; }
   if (analysisRunning) { setMsg("analysis running: rename the track after it"); return false; }
-  try { await flushEvents(); await (renameCall = B.renameTrack(S.sid, name, to)); }
-  catch (e) { setMsg(`rename failed: ${errText(e)}`, "error"); return false; }
+  const sid = S.sid;
+  try { await flushEvents(); await projectChange(B.renameTrack(sid, name, to)); }
+  catch (e) { if (sid === S.sid) setMsg(`rename failed: ${errText(e)}`, "error"); return false; }
+  if (sid !== S.sid) return false;   // #921
   if (S.playing) pause();   // P4-1b fix round: loadProject pauses; the playhead to keep is the one of the pause, not one read before it
   const view = { ...S.view }, ph = S.playhead;
   await loadProject();
+  if (sid !== S.sid) return false;
   S.view = view; S.playhead = ph; S.selTrack = to;
   document.querySelectorAll(".track").forEach(r => r.classList.toggle("selTrack", r.dataset.name === to));
   invalidate(F.VIEW); updateStatus();
@@ -904,12 +926,14 @@ async function renameTrack(name, to) {
 function trModalOpen() { return !!document.querySelector(".modal:not(.hidden):not(.sheet)"); }
 async function trReload(keepStacks, pick) {
   if (S.playing) pause();   // loadProject pauses; the playhead to keep is the one of the pause
-  const view = { ...S.view }, ph = S.playhead, undo = S.undo, redo = S.redo;
+  const view = { ...S.view }, ph = S.playhead, undo = S.undo, redo = S.redo, sid = S.sid;
   await loadProject();
+  if (sid !== S.sid) return false;   // #921: another project opened meanwhile; these stacks and this view are not its own
   if (keepStacks) { S.undo = undo; S.redo = redo; }
   S.view = view; S.playhead = Math.min(ph, maxDur());
   setSelTrack(pick && S.tracks[pick] ? pick : null);
   invalidate(F.VIEW); DSShell.sync(); updateStatus();
+  return true;
 }
 async function trFlush(inQueue) {   // the hit edits on their way, then the page's own writes; a step of the SH queue must not wait for the queue (edIdle)
   if (!inQueue) await edIdle();
@@ -921,14 +945,14 @@ async function trRemove(name, op) {   // true when the service removed the track
   try { await trFlush(!!op); }
   catch (e) { setMsg(`remove failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the removal must not run while its edits are refused
   let r;
-  try { r = await B.tracksRemove(sid, [name]); }
-  catch (e) { setMsg(`remove failed: ${errText(e)}`, "error"); return false; }
+  try { r = await projectChange(B.tracksRemove(sid, [name])); }
+  catch (e) { if (sid === S.sid) setMsg(`remove failed: ${errText(e)}`, "error"); return false; }
   if (sid !== S.sid) return false;
   const rest = S.order.filter(n => n !== name), idx = S.order.indexOf(name);
   const step = op || { type: "trkdel", sid, name, snapshot: null, muted: !!S.muted[name], solo: !!S.solo[name] };
   step.snapshot = r.snapshot; step.muted = !!S.muted[name]; step.solo = !!S.solo[name];
   delete S.muted[name]; delete S.solo[name]; dropQueuedWrite(name);
-  await trReload(!!op, rest[idx] || rest[idx - 1] || null);   // the next track in order, else the previous one
+  if (!await trReload(!!op, rest[idx] || rest[idx - 1] || null)) return false;   // the next track in order, else the previous one
   if (!op) pushUndo(step);
   setMsg(op ? `${trackLabel(name)} removed` : `${trackLabel(name)} removed (undo: Cmd+Z)`);
   return true;
@@ -952,10 +976,11 @@ async function trApplyOp(op, reverse) {   // the undo and the redo of a removal;
   try { await trFlush(true); }
   catch (e) { setMsg(`undo failed: ${errText(e)}`, "error"); return false; }   // #249 R02: the restore must not run while its edits are refused
   try { await B.tracksRestore(op.sid, op.snapshot); }
-  catch (e) { setMsg(`undo failed: ${errText(e)}`, "error"); return false; }
+  catch (e) { if (op.sid === S.sid) setMsg(`undo failed: ${errText(e)}`, "error"); return false; }
+  if (op.sid !== S.sid) return false;   // #921
   if (op.muted) S.muted[op.name] = true;
   if (op.solo) S.solo[op.name] = true;
-  await trReload(true, op.name);
+  if (!await trReload(true, op.name)) return false;
   for (const n of [op.name]) { const row = rowOf(n); if (row) { row.classList.toggle("muted", !!S.muted[n]); row.classList.toggle("solo", !!S.solo[n]); row.querySelector(".bMute").classList.toggle("on", !!S.muted[n]); row.querySelector(".bSolo").classList.toggle("on", !!S.solo[n]); } }
   if (op.muted || op.solo) applyMixer();
   setMsg(`${op.name} restored`);

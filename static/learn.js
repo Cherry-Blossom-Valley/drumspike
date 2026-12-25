@@ -169,7 +169,9 @@ function lnRangeGesture(ev, name) {
 function lnQueue(fn) {   // the calls run one after the other; an undo waits while one is on its way
   LN.pending++;
   // P4-6c: the hit edits on their way first: a Learn change with the filter on re-picks in the service, keeping them
-  const p = LN.chain.then(async () => { await flushEvents(); LN.busy++; try { return await fn(); } finally { LN.busy--; } }).catch(e => setMsg(`Learn failed: ${errText(e)}`, "error")).finally(() => { LN.pending--; lnInspector(); });
+  const sid = S.sid;
+  let gone = null;   // #921: the queued call reads what it needs when it runs; only a call that another project asked for is not run
+  const p = LN.chain.then(async () => { await flushEvents(); if (sid !== S.sid) return; gone = answerGone(); LN.busy++; try { return await fn(gone); } finally { LN.busy--; } }).catch(async e => { if (!(gone && await gone())) setMsg(`Learn failed: ${errText(e)}`, "error"); }).finally(() => { LN.pending--; lnInspector(); });
   LN.chain = p;
   return p;
 }
@@ -311,14 +313,16 @@ async function lnGuardWithRefused(answers, refused, from, markId, label, at, top
     buttons: [{ label: "Keep on all audio files", act: "all" }, { label: "Keep on this audio file only", act: "keep" }, { label: "Undo", act: "undo", cls: "primary" }] });   // the default (primary) is the same choice as in the dialog of one file: Undo
   if (a === "undo") { await LN.chain; undo(); return; }
   if (a === "all") {
-    await lnQueue(async () => {
+    await lnQueue(async gone => {
       const steps = [], got = [];
       const snap = await rowSnap(refused.map(x => x.p)), was = { ...LN.refused };   // #900: all files or none
       let file = null;
+      if (await gone()) return;
       try {
         for (const x of refused) {   // exactly the files that this action was refused on, with the marks of this action
           file = x.p;
           const rr = await B.learnAdopt(S.sid, x.p, from, [markId], true);
+          if (await gone()) return;
           const b = lnApply(rr.track, rr.learn, rr);
           steps.push(lnStep(rr, b, label, at)); got.push(rr); delete LN.refused[`${x.p}|${from}`];
         }
@@ -410,18 +414,21 @@ function lnRowNote() {   // the status line: a file that joined the DAW track la
 function lnApplyRow(force) {   // the button of the note: copy the marks to the files that lack them, one undo step. Apply anyway (force) acts only on the refused files that the note shows
   const gaps = lnRowGaps().filter(g => force ? g.why === "refused" : g.why !== "refused");
   if (!gaps.length) return false;
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     const steps = [], answers = [], refusals = [];
     const snap = await rowSnap([...new Set(gaps.map(g => g.to))]), refused = { ...LN.refused };   // #899: all files or none
     let file = null;
+    if (await gone()) return;
     try {
       for (const g of gaps) {
         file = g.to;
         const ids = force && g.ref ? g.ref.ids : g.ids;   // Apply anyway sends the marks the line showed, no others
         const rr = await B.learnAdopt(S.sid, g.to, g.from, ids, force);
+        if (await gone()) return;
         let got = rr;
         if (rr.refused) {
           const o = await lnRefuse(g.to, g.from, ids, rr);
+          if (await gone()) return;
           if (!o.stored) { refusals.push(o.text); continue; }
           got = o.rr;   // a second ask stored the copy: it is a step of this action
         }
@@ -443,10 +450,11 @@ function lnApplyRow(force) {   // the button of the note: copy the marks to the 
   });
 }
 async function lnRefuse(to, from, ids, rr) {   // #607: the service refused a copy (rr). Answers {rr, text} for a refusal (rr: the answer of the LAST call, text: its line) or {rr, stored: true} when a second ask stored the copy. It pushes no undo step: the caller puts a stored step into the group of its action
-  const key = `${to}|${from}`, old = LN.refused[key];
+  const key = `${to}|${from}`, old = LN.refused[key], gone = answerGone();
   const all = [...new Set([...(old ? old.ids : []), ...(ids || [])])];
   if (old && all.some(id => !(ids || []).includes(id)) && HT.fault !== "no-union-ask") {   // a second refused mark for the same file: the count of both together comes from the service (the sum of two counts is not exact when the marks take out the same hits). Not asked again when this call already carried every id
     const again = await B.learnAdopt(S.sid, to, from, all);
+    if (await gone()) return { rr, text: "" };
     if (!again.refused) { delete LN.refused[key]; return { rr: again, stored: true }; }   // both marks together are under the limit: the service stored the copy
     rr = again;
   }
@@ -470,8 +478,9 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
   else if (S.sel && (S.events[S.sel.track] || [])[S.sel.index]) { name = S.sel.track; hitId = S.events[name][S.sel.index].id; hit = S.events[name][S.sel.index].t; a = { hit }; }
   else { setMsg("Select a range or a hit first"); return false; }
   const track = S.tracks[name], routed = track && track.follows && S.tracks[track.follows] ? track.follows : null;
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     await flushEvents();   // the hit edits on their way first (P4-9 stage 2)
+    if (await gone()) return;
     if (hitId !== null) {   // the time of the hit when the call runs: a nudge asked before it has moved the hit
       const e = (S.events[name] || []).find(x => x.id === hitId);
       if (!e) { setMsg(`${trackLabel(name)}: the hit is not there any more`); return; }
@@ -480,7 +489,9 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
     const training = trainingOn();   // #343
     const home = lnTarget(name), row = lnPeers(home);
     const snap = row.length ? await rowSnap([home, ...row]) : null, was = { ...LN.refused };   // #900: all files or none
+    if (await gone()) return;
     const r = await B.learnMark(S.sid, name, kind, a.t0, a.t1, a.hit, training);
+    if (await gone()) return;
     if (training) trainingNote(r);
     if (!r.marked) { setMsg(r.reason === "already marked" ? `${trackLabel(name)}: ${hit === null ? "those hits are" : "that hit is"} already ${kind === "this" ? "learned" : "marked not"}` : `${trackLabel(name)}: no hit in the selection`); return; }
     // P4-6c (controller 2026-10-13): the first Shift+K of a track whose filter is off turns the filter on in the
@@ -495,9 +506,11 @@ function learnMark(kind) {   // Hits > Learn This (K), Forget This (Shift+K)
         for (const p of peers) {
           cur = p;
           const rr = await B.learnAdopt(S.sid, p, r.track, [markId]);
+          if (await gone()) return;
           let got = rr;
           if (rr.refused) {   // #607: the service stored nothing on this file; the line says why and updateStatus shows "Apply anyway"
             const o = await lnRefuse(p, r.track, [markId], rr);
+            if (await gone()) return;
             if (!o.stored) { refusals.push(o.text); refused.push({ p, rr: o.rr }); continue; }
             got = o.rr;   // a second ask (both marks of this file together) stored the copy: a step and an answer of this action
             if (HT.fault === "stored-but-listed") { refusals.push(lnRefusalText(p, rr)); refused.push({ p, rr }); }   // the fault run: the old bug
@@ -546,8 +559,9 @@ function learnForget() {   // Hits > Forget Examples of Track
   if (!name) { setMsg("No track selected: click a track header first"); return false; }
   const target = lnTarget(name);
   if (!lnLearn(target)) { setMsg(`${target}: no Learn examples to forget`); return false; }
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     const r = await B.learnForget(S.sid, name);
+    if (await gone()) return;
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Forget Examples"); lnGuard(r);
     if (LN.mark && LN.mark.track === r.track) lnSetMark(null);
@@ -562,14 +576,16 @@ function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the e
   else if (LN.mark) return learnRemove(LN.mark.track, LN.mark.id);
   else { setMsg("Remove Example: select a hit, a range or a mark first"); return false; }
   if (!lnLearn(lnTarget(name))) { setMsg(`${lnTarget(name)}: no Learn example to forget`); return false; }
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     await flushEvents();   // the time of the hit when the call runs, as in learnMark
+    if (await gone()) return;
     if (hitId !== null) {
       const e = (S.events[name] || []).find(x => x.id === hitId);
       if (!e) { setMsg(`${trackLabel(name)}: the hit is not there any more`); return; }
       a = { hit: e.t };
     }
     const r = await B.learnForgetAt(S.sid, name, a.t0, a.t1, a.hit);
+    if (await gone()) return;
     if (!r.removed) { setMsg(`${trackLabel(r.track)}: no Learn example ${a.hit === undefined ? "in the selection" : "at that hit"}`); return; }   // nothing changed: no undo step
     const evBefore = r.swept ? lnSnap(r.track) : null;   // the sweep drops hits: snapshot them for the undo step
     const before = lnApply(r.track, r.learn, r);
@@ -584,8 +600,9 @@ function learnForgetThis() {   // P4-36: Hits > Remove Example (Option+K): the e
 function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete with the bar selected
   const m = lnLearn(track) && lnLearn(track).marks.find(x => x.id === id);
   if (!m) return false;
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     const r = await B.learnRemove(S.sid, track, id);
+    if (await gone()) return;
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Remove Example"); lnGuard(r);
     if (LN.mark && LN.mark.id === id) lnSetMark(null);
@@ -594,8 +611,9 @@ function learnRemove(track, id) {   // a mark bar: Remove Example, or Delete wit
 }
 function learnFlip(track, id) {
   if (!lnLearn(track)) return false;
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     const r = await B.learnFlip(S.sid, track, id);
+    if (await gone()) return;
     const before = lnApply(r.track, r.learn, r);
     lnPush(r, before, "Flip Example"); lnGuard(r);
     lnSay(`${trackLabel(r.track)}: example is now ${r.kind === "this" ? "Learn This" : "Forget This"}${lnResult(r)}`, [`Mark ${id}`, lnMore(r)]);
@@ -748,20 +766,23 @@ function lnSetLearn(name, change, msg) {   // P4-6c: one change of the learn obj
   const label = "on" in change ? `Learn Filter ${change.on ? "On" : "Off"}` : "Learn Settings";
   if (files.length === 1) {
     const file = files[0], next = Object.assign({}, S.tracks[file].learn, change);
-    return lnQueue(async () => {
+    return lnQueue(async gone => {
       const r = await B.learnSet(S.sid, file, next);
+      if (await gone()) return;
       const before = lnApply(r.track, r.learn, r);
       lnPush(r, before, label); if ("on" in change) lnGuard(r);   // filter on or off asks; a threshold or Auto change is an explicit choice
       lnSay(`${trackLabel(r.track)}: ${msg}${lnResult(r)}`, lnMore(r));
     });
   }
-  return lnQueue(async () => {
+  return lnQueue(async gone => {
     const sid = S.sid, snap = await rowSnap(files), steps = [], answers = [];
     let file = null;
+    if (await gone()) return;
     try {
       for (file of files) {
         const next = Object.assign({}, S.tracks[file].learn, change);
         const r = await rowRetry(() => B.learnSet(sid, file, next), sid);
+        if (await gone()) return;
         const before = lnApply(r.track, r.learn, r);
         steps.push(lnStep(r, before, label)); answers.push(r);
       }
@@ -781,14 +802,16 @@ function lnGoneTake() { const g = LN.gone; LN.gone = false; return g; }   // #61
 function lnApplyOp(op, reverse, wait) {   // applyOp: undo and redo of a Learn step. #587: with `wait` (a step inside a group) it answers true when the service applied it, so the group can take its steps back. #610: so does a step that holds light copies (a DAW track only): a refused one stays on its stack
   const learn = (reverse ? op.before : op.after) || null, events = reverse ? op.evBefore : op.evAfter;   // P4-6c: the snapshot, exactly
   const light = lnLight(op.before) || lnLight(op.after);
-  const p = lnQueue(async () => {
+  const p = lnQueue(async gone => {
     let r;
     try { r = await B.learnSet(S.sid, op.track, learn, events); }
     catch (e) {
+      if (await gone()) return false;
       if (!/no longer in memory/.test(errText(e))) throw e;
       LN.gone = true; setMsg(`${reverse ? "Undo" : "Redo"} is not possible: the Learn data is no longer in memory`, "error");   // #610: nothing was stored; the step stays on its stack
       return false;
     }
+    if (await gone()) return false;
     lnApply(r.track, r.learn, r);
     if (LN.mark && !lnLearn(op.track)) lnSetMark(null);
     setMsg(`${reverse ? "Undo" : "Redo"}: Learn marks of ${trackLabel(op.track)}`);

@@ -197,17 +197,21 @@ async function hgRepickIdle() {   // #903: flushEvents waits here for the stored
 async function hgPump(name, s = HG.sens) {   // one re-pick at a time; the newest value wins, a store is never dropped (#903: also when the Inspector leaves the track)
   if (s.busy || !s.want) return;
   const w = s.want; s.want = null; s.busy = true;
+  const gone = answerGone(), drop = () => { s.base = null; s.n = null; s.weak = null; hgDropWant(s); };   // #921: the answer of another load: no hits, no step
   try {
     await edIdle(); await settleEvents(name);   // P4-9: the service merges the edited hits it holds
+    if (await gone()) return drop();
     const others = w.store && s.base ? HT.srcsOf(name).filter(o => o !== name && S.tracks[o]) : [];
     if (others.length) await rowRepick(name, others, w.params, s);
     else {
       const r = await B.repick(S.sid, name, w.params, w.store);
+      if (await gone()) return drop();
       if (w.store) { if (s.base && S.tracks[name]) hgStored(name, r, w.params, s); }
       else if (s === HG.sens && HG.name === name && s.base) hgPreview(name, r);
     }
   } catch (e) {
-    if (e && e.status === 409) {   // no kept activations (or a missing detection, an analysis running): the slider applies on the next re-analyze
+    if (await gone()) drop();
+    else if (e && e.status === 409) {   // no kept activations (or a missing detection, an analysis running): the slider applies on the next re-analyze
       if (/re-analyze it once/.test(e.message)) HG.kept = false; else setMsg(`re-pick: ${errText(e)}`);
       hgRestore(name, true, s); hgDropWant(s);
     } else { setMsg(`re-pick: ${errText(e)}`); hgRestore(name, false, s); }
@@ -269,7 +273,7 @@ function hgStored(name, r, params, s, more) {   // more: the steps of the other 
   hgLoad();
 }
 async function rowRepick(name, others, params, s) {   // #555: the stored re-pick of every audio file of a DAW track, one undo step; #899: all files or none
-  const sid = S.sid, base = s.base, got = [];
+  const sid = S.sid, base = s.base, got = [], gone = answerGone();
   HG.rowBusy++;
   try {
     const snap = await rowSnap(S.order.filter(n => S.tracks[n] && !S.tracks[n].follows));   // every track: a stored re-pick marks tom bleed on other tracks too
@@ -277,6 +281,7 @@ async function rowRepick(name, others, params, s) {   // #555: the stored re-pic
     home.events = base.events;   // the page shows the preview: its way back is the drag start
     home.params = { ...home.params, thresholds: base.thresholds, sensitivity: base.sensitivity };
     let pick = params;
+    if (await gone()) { s.base = null; hgDropWant(s); return; }
     for (const o of [name, ...others]) {
       // #899: a stored re-pick stores the params it is sent: another file of the row gets its own ones, with the new slider values
       const sent = o === name ? { ...pick } : { ...snap.files.find(f => f.name === o).stored.params, thresholds: pick.thresholds, sensitivity: pick.sensitivity };
@@ -292,7 +297,7 @@ async function rowRepick(name, others, params, s) {   // #555: the stored re-pic
         pick = weak && weak.to != null ? { thresholds: weak.thresholds, sensitivity: weak.to } : { thresholds: (params.thresholds || []).slice(), sensitivity: params.sensitivity };
       }
     }
-    if (sid !== S.sid || !S.tracks[name]) return;
+    if (await gone()) { s.base = null; hgDropWant(s); return; }
     const rest = got.slice(1).filter(g => S.tracks[g.o]).map(g => rowRepicked(g.o, g.r, pick));
     hgStored(name, got[0].r, params, s, rest);   // #903: also when the Inspector left the track: every file is stored, so every file shows it
   } finally { HG.rowBusy--; }
@@ -336,7 +341,8 @@ function hgSetInGap() {
    reach the service in the order they were made */
 function hgSerial(track, call) {
   const q = HG.queue || (HG.queue = {});
-  const next = (q[track] || Promise.resolve()).then(call).catch(e => setMsg(`${trackLabel(track)}: ${errText(e)}`));
+  const gone = answerGone();
+  const next = (q[track] || Promise.resolve()).then(call).catch(async e => { if (!await gone()) setMsg(`${trackLabel(track)}: ${errText(e)}`); });
   q[track] = next;
   return next;
 }
@@ -355,13 +361,16 @@ function adoptEvents(raw, old) {   // the service's hits with page ids; an edite
 }
 function shiftNow(name) { const t = S.tracks[name]; return Math.round((t && t.params && t.params.shift_samples) || 0); }
 async function shiftApply(name, nv) {   // true when the service shifted the track to nv samples; the hits shown are the stored ones
-  const sid = S.sid;
+  const sid = S.sid, gone = answerGone();
   if (hgRepickBusy()) { setMsg("a re-pick is being stored: try the shift again"); return false; }
   try {
     await settleEvents(name);
+    if (await gone()) return false;
     const r = await B.shiftSet(sid, name, nv);
-    if (sid !== S.sid || !S.tracks[name]) return false;
-    const t = S.tracks[name], old = S.events[name] || [], fresh = normEvents(await B.events(sid, name));
+    if (await gone()) return false;
+    const got = await B.events(sid, name);
+    if (await gone()) return false;
+    const t = S.tracks[name], old = S.events[name] || [], fresh = normEvents(got);
     if (fresh.length === old.length) fresh.forEach((e, i) => { e.id = old[i].id; });   // the same hits: the ids (undo, selection) stay
     S.events[name] = fresh;
     t.params = t.params || defaultParams(t.role); t.params.shift_samples = r.shift_samples;
@@ -374,12 +383,13 @@ async function shiftApply(name, nv) {   // true when the service shifted the tra
       insSumRefresh();
     }
     return true;
-  } catch (e) { setMsg(`shift: ${errText(e)}`); return false; }
+  } catch (e) { if (!await gone()) setMsg(`shift: ${errText(e)}`); return false; }
 }
 async function rowShift(names, nv) {   // #899: every file of the row to nv samples, one undo step; all files or none (false)
   if (hgRepickBusy()) { setMsg("a re-pick is being stored: try the shift again"); return false; }
-  const snap = await rowSnap(names), steps = [];
+  const sid = S.sid, snap = await rowSnap(names), steps = [];
   for (const n of names) {
+    if (sid !== S.sid) return false;   // #921
     const from = shiftNow(n);
     if (!await shiftApply(n, nv)) { await rowBack("Shift Hits", snap, n, steps); return false; }
     steps.push({ type: "shift", track: n, from, to: nv });
@@ -420,15 +430,16 @@ function paramsFieldCommit(name, key, value) {
   t.params[key] = value;
   pushUndo({ type: "params", label: "Detection setting", sid: S.sid, track: name,
     before: { params: before }, after: { params: JSON.parse(JSON.stringify(t.params)) } });
-  const sid = S.sid;
+  const sid = S.sid, gone = answerGone();
   hgSerial(name, () => B.paramsSet(sid, name, JSON.parse(JSON.stringify(t.params))))
-    .then(() => setDirtyState(true));
+    .then(async () => { if (!await gone()) setDirtyState(true); });
   return value;
 }
 function rowParams(names, key, value) {   // one setting for every audio file of a DAW row: one undo step; #899: all files or none
   return shSerial(async () => {
-    const sid = S.sid, snap = await rowSnap(names), steps = [];
+    const sid = S.sid, gone = answerGone(), snap = await rowSnap(names), steps = [];
     for (const n of names) {
+      if (sid !== S.sid) return;   // #921
       const before = rowCopy(S.tracks[n].params || {});
       if (before[key] === undefined) before[key] = PARAM_FIELD_DEFAULTS[key];
       const after = { ...rowCopy(S.tracks[n].params || defaultParams(S.tracks[n].role)), [key]: value };
@@ -436,6 +447,7 @@ function rowParams(names, key, value) {   // one setting for every audio file of
       catch (e) { await rowBack("Detection setting", snap, n, steps); return; }
       steps.push({ type: "params", label: "Detection setting", sid, track: n, before: { params: before }, after: { params: after } });
     }
+    if (await gone()) return;
     for (const s of steps) S.tracks[s.track].params = Object.assign(S.tracks[s.track].params || {}, s.after.params);
     pushGroup("Detection setting", steps);
     setDirtyState(true);
@@ -584,13 +596,16 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
   p.vel_lo_db = lo; p.vel_hi_db = hi;
   if (cut === null) delete p.vel_cut_db; else p.vel_cut_db = cut;
   if (HG.el && HG.name === name) hgShowLoudFields();
+  const gone = answerGone();
   try {
     await edIdle();   // P4-9 stage 2: a hit edit on its way is stored first
+    if (await gone()) return;
     const others = HT.srcsOf(name).filter(o => o !== name && S.tracks[o]);   // #555: the changed value also goes to the other files of the DAW track (#904)
     if (others.length) { if (!await rowLoud(name, others, base, lo, hi, cut)) { if (HG.name === name) hgDrawLoud(); return; } }
     else {
       const sent = S.events[name] || [];
       const r = await B.velocitySet(S.sid, name, lo, hi, cut, loudSent(sent));
+      if (await gone()) return;
       if (r.follows) { S.events[name] = normEvents(r.events); invalidateHits(name); refreshCounts(name); }
       else {
         const op = loudOp(name, base, sent, r, lo, hi, cut);
@@ -599,6 +614,7 @@ async function hgVelCommit(name, p, lo, hi, cut, fromDrag) {   // a handle let g
     }
     setMsg(`${trackLabel(name)}: velocity 20 at ${lo} dB, 127 at ${hi} dB` + (cut === null ? "" : `, hits below ${cut} dB cut`));
   } catch (e) {
+    if (await gone()) return;
     setMsg(`velocities: ${errText(e)}`);
     // round 2: nothing was stored: the floor, ceiling and cut, the fields and the live velocities go back
     p.vel_lo_db = base.lo; p.vel_hi_db = base.hi;
@@ -636,25 +652,30 @@ async function rowLoud(home, others, homeBase, lo, hi, cut) {
     want.set(o, v);
   }
   HG.rowBusy++;
+  const sid = S.sid, gone = answerGone();
   try {
     const snap = await rowSnap(names);
+    if (await gone()) return false;
     const page = snap.files[0].page;   // the home file already shows the live values of the drag or the field
     page.params = { ...page.params, vel_lo_db: homeBase.lo, vel_hi_db: homeBase.hi };
     if (homeBase.cut === null) delete page.params.vel_cut_db; else page.params.vel_cut_db = homeBase.cut;
     for (const e of page.events) { const b = homeBase.v.get(e.id); if (b) { e.v = b[0]; if (b[1]) e.cut = true; else delete e.cut; } }
     for (const o of names) {
+      if (sid !== S.sid) return false;   // #921
       const base = o === home ? homeBase : hgLoudBase(o), sent = S.events[o] || [], v = want.get(o);
-      try { got.push({ o, base, sent, v, r: await rowRetry(() => B.velocitySet(S.sid, o, v.lo, v.hi, v.cut, loudSent(sent)), S.sid) }); }
+      try { got.push({ o, base, sent, v, r: await rowRetry(() => B.velocitySet(sid, o, v.lo, v.hi, v.cut, loudSent(sent)), sid) }); }
       catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
     }
     const steps = [];
     for (const { o, base, sent, v, r } of got) {
+      if (await gone()) return false;
       if (r.follows) { S.events[o] = normEvents(r.events); invalidateHits(o); refreshCounts(o); continue; }
       const op = loudOp(o, base, sent, r, v.lo, v.hi, v.cut);
       hgApplyLoudOp(op, false, true); steps.push(op);
       try { await pushEvents(o); }   // velocitySet stores the map only; one write at a time (the service refuses a second writer)
       catch (e) { await rowBack("Set Loudness Range", snap, o, []); return false; }
     }
+    if (await gone()) return false;
     pushGroup("Set Loudness Range", steps);
     return true;
   } finally { HG.rowBusy--; }

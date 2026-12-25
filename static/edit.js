@@ -83,7 +83,9 @@ function undoMeta(op) {
 async function noteApplyOp(op, reverse) {   // #577: the undo and the redo of a note that Load Preset set
   if (op.sid !== S.sid) { setMsg("That project is not the open one"); return false; }
   const n = reverse ? op.before : op.after;
-  try { await B.setNote(op.sid, op.track, n); } catch (e) { setMsg(`Note failed: ${errText(e)}`, "error"); return false; }
+  const gone = answerGone();
+  try { await B.setNote(op.sid, op.track, n); } catch (e) { if (!await gone()) setMsg(`Note failed: ${errText(e)}`, "error"); return false; }
+  if (await gone()) return false;
   if (S.tracks[op.track]) { S.tracks[op.track].note = n; refreshHeadNote(op.track); if (INS.name === op.track) syncInspector(true); }
   setDirtyState(true);
   return true;
@@ -144,8 +146,10 @@ async function groupApplyOp(op, reverse, apply) {   // all or nothing: a refused
   const list = reverse ? op.steps.slice().reverse() : op.steps, done = [];
   const run = async (s, rev) => { try { const r = (apply || applyOp)(s, rev, true); return r === false ? false : r && typeof r.then === "function" ? !!(await r) : true; } catch (e) { return false; } };
   const nameOf = s => trackLabel(s.track || (s.where && s.where.track) || "");
+  const sid = S.sid;   // #921: not the load generation: a step of a group (a role) loads the project itself
   for (const s of list) {
     if (await run(s, reverse)) { done.push(s); continue; }
+    if (sid !== S.sid) return false;
     const gone = typeof lnGoneTake === "function" && lnGoneTake();   // #610: the service no longer holds the Learn copies of this step
     const stuck = [];   // #587: a step that cannot be taken back is reported, not dropped
     for (const d of done.reverse()) if (!(await run(d, !reverse))) stuck.push(d);
@@ -241,19 +245,21 @@ function adoptHits(raw, old, drop, make) {   // the stored hits with page ids: t
 async function edReload(sid, name) {   // after a refused call: the page shows what the service holds
   try {
     if (sid !== S.sid || !S.tracks[name]) return;
-    S.events[name] = adoptHits(await B.events(sid, name), S.events[name] || [], [], []);
+    const gone = answerGone(), r = await B.events(sid, name);
+    if (await gone()) return;
+    S.events[name] = adoptHits(r, S.events[name] || [], [], []);
     EDGEN[name] = (EDGEN[name] || 0) + 1;
     invalidateHits(name); refreshCounts(name); updateStatus();
   } catch (e) { /* the next load shows them */ }
 }
 async function edNow(name, mk, before) {   // true when the service applied the plan mk() made; mk(evs) -> null (nothing to do) or {ops, drop, make, sel, step, msg}
-  const sid = S.sid;
+  const sid = S.sid, gone = answerGone();
   if (!sid || !S.tracks[name]) return false;
   if (analysisRunning) { jobNote("hit edits are refused while an analysis runs"); return false; }
   if (hgRepickBusy()) { setMsg("Edit not applied: a re-pick is being stored"); return false; }
   if (LN.busy > 0) { setMsg("Edit not applied: a Learn change is running"); return false; }   // P4-6c: its answer replaces the hit list; a Learn call that still waits for the edits on their way does not refuse them (they run first)
-  if (hasPendingWrite(name)) { if (before) before(); try { await settleEvents(name); } catch (e) { setMsg(`Edit: ${errText(e)}`, "error"); return false; } }   // the 400 ms writes of other steps reach the service first; #249 R02: a refused one refuses the edit
-  if (sid !== S.sid || !S.tracks[name]) return false;
+  if (hasPendingWrite(name)) { if (before) before(); try { await settleEvents(name); } catch (e) { if (!await gone()) setMsg(`Edit: ${errText(e)}`, "error"); return false; } }   // the 400 ms writes of other steps reach the service first; #249 R02: a refused one refuses the edit
+  if (await gone()) return false;
   const pl = mk(S.events[name] || []);
   if (!pl) return false;
   let r;
@@ -261,15 +267,15 @@ async function edNow(name, mk, before) {   // true when the service applied the 
   const view = training ? trainingView(name) : null;   // #353: the view rides with the training flag
   const by = training ? editBy() : null;   // #389: person or agent, read when the call runs
   try { r = await storeWrite(() => rowRetry(() => B.eventsEdit(sid, name, pl.ops, training, view, by), sid)); }   // #900: behind the writes on their way
-  catch (e) { setMsg(`Edit: ${errText(e)}`); await edReload(sid, name); return false; }
+  catch (e) { if (await gone()) return false; setMsg(`Edit: ${errText(e)}`); await edReload(sid, name); return false; }
   if (training) trainingNote(r);
-  if (sid !== S.sid || !S.tracks[name]) return false;
+  if (await gone()) return false;
   if (pl.done) pl.done(r);   // #144: the plan reads the answer (where a snapped hit landed)
   const old = S.events[name] || [], cur = S.sel && S.sel.track === name ? (old[S.sel.index] || {}).id : undefined;
   let fresh;
   try { fresh = adoptHits(await B.events(sid, name), old, pl.drop, pl.make); }
-  catch (e) { setMsg(`Edit: ${errText(e)}`); return false; }
-  if (sid !== S.sid || !S.tracks[name]) return false;
+  catch (e) { if (!await gone()) setMsg(`Edit: ${errText(e)}`); return false; }
+  if (await gone()) return false;
   S.events[name] = fresh; EDGEN[name] = (EDGEN[name] || 0) + 1;
   const want = pl.sel !== undefined ? pl.sel : cur;
   if (want !== undefined) { const j = want ? fresh.findIndex(x => x.id === want) : -1; S.sel = j >= 0 ? { track: name, index: j } : null; }
@@ -296,12 +302,13 @@ function edCall(name, mk, before) { return shSerial(() => edNow(name, mk, before
    the name of the refusing track. The service has one call per track, and the plugin checks each call by its track name, so the page does this. */
 function edMany(label, jobs, nothing) {
   return shSerial(async () => {
-    const mark = S.undo[S.undo.length - 1], redo = S.redo.slice(); let ok = 0, refused = null;
+    const mark = S.undo[S.undo.length - 1], redo = S.redo.slice(), gone = answerGone(); let ok = 0, refused = null;
     for (const job of jobs) {
       const r = await job();
       if (r) ok++;
       else if (nothing && r === false) { refused = job.track; break; }
     }
+    if (await gone()) return null;   // #921: the stacks are not the ones of this gesture any more
     const added = S.undo.splice(S.undo.lastIndexOf(mark) + 1);   // by the last old step, not by the length: a full stack drops its oldest step on a push
     if (refused !== null) { await edTakeBack(label, added, redo, nothing(trackLabel(refused))); return null; }
     if (added.length === 1) { S.undo.push(added[0]); undoShell(); }
@@ -313,8 +320,9 @@ function edMany(label, jobs, nothing) {
    before them (a gesture that changed nothing keeps it). The service can refuse the way back too: those changes stay, the page shows them and
    they stay one undo step, so Undo takes them back later. */
 async function edTakeBack(label, steps, redo, msg) {
-  const stuck = [];
+  const stuck = [], gone = answerGone();
   for (const s of steps.slice().reverse()) if (!(await edApplyOp(s, true))) stuck.unshift(s);
+  if (await gone()) return;
   if (!stuck.length) {
     S.redo = redo; undoShell(); cleanCheckSoon();
     setMsg(msg, "error");
@@ -374,6 +382,7 @@ async function rowBack(label, snap, file, steps) {
     }
     await reloadFollowers(followersOf(f.name));
   }
+  if (sid !== S.sid) return;   // #921: the last restore ran into another project
   if (snap.files.some(f => f.name === INS.name)) syncInspector(true);
   if (!pendingWriteTracks().length) evFailSet(false);
   lnInspector(); updateStatus(); setDirtyState(true); cleanCheckSoon();
@@ -468,10 +477,12 @@ function delKeep(raw) {   // P4-40a: the stored fields of a deleted hit besides 
 function edDelete(trk, id) {   // delete the hit with this id (the key, the right-click)
   // the read of the stored hits is inside the queue: SH.pending counts the delete from the moment it is asked (edits_done waits for it)
   return shSerial(async () => {
+    const gone = answerGone();
     let stored = [];   // the service's hits: the step keeps the fields of the hit as they are stored
     try {
       if (S.sid && (S.events[trk] || []).some(x => x.id === id)) { if (hasPendingWrite(trk)) await settleEvents(trk); const r = await B.events(S.sid, trk); stored = Array.isArray(r) ? r : (r && r.events) || []; }
     } catch (e) { stored = []; }
+    if (await gone()) return false;
     return edNow(trk, evs => {
       const j = edIndex(evs, id);
       if (j < 0) return null;

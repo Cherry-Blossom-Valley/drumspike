@@ -70,7 +70,8 @@ function rqTraining() { return SETTINGS().training === true; }   // #343: Traini
 async function rqRatings(n) {
   const evs = S.events[n] || [], sig = `${rqTraining() ? "t" : ""}:${evs.map(rqKey).join(",")}`;   // #344: the flag in the signature asks again when the setting flips
   if (RQ.sig[n] !== sig) {
-    const r = await B.confidence(S.sid, n, evs, rqTraining());
+    const gone = answerGone(), r = await B.confidence(S.sid, n, evs, rqTraining());
+    if (await gone()) return [];
     RQ.sig[n] = sig; RQ.rate[n] = r.confidence;
   }
   evs.forEach((e, i) => RQ.at.set(e, { key: rqKey(e), r: RQ.rate[n][i] }));
@@ -88,7 +89,9 @@ async function rqQueue() {   // [{track, e, c}], lowest confidence first; ties b
 async function reviewStep(dir) {   // Hits > Next Doubtful Hit (dir 1), Previous Doubtful Hit (dir -1)
   if (!S.sid) return;
   let q;
-  try { q = await rqQueue(); } catch (err) { setMsg(`review queue: ${errText(err)}`, "error"); return; }
+  const gone = answerGone();
+  try { q = await rqQueue(); } catch (err) { if (!await gone()) setMsg(`review queue: ${errText(err)}`, "error"); return; }
+  if (await gone()) return;
   if (!q.length) { setMsg("no doubtful hits"); return; }
   const cur = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const at = cur ? q.findIndex(p => p.e === cur) : -1;   // the selected hit's place; a hit out of the queue starts it again
@@ -179,7 +182,9 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the next doubtful hit is selected (without a doubtful selection: the first)
   if (!S.sid) return;
   let q;
-  try { q = await rqQueue(); } catch (err) { setMsg(`review queue: ${errText(err)}`, "error"); return; }
+  const gone = answerGone();
+  try { q = await rqQueue(); } catch (err) { if (!await gone()) setMsg(`review queue: ${errText(err)}`, "error"); return; }
+  if (await gone()) return;
   const cur = S.sel && (S.events[S.sel.track] || [])[S.sel.index];
   const at = cur ? q.findIndex(p => p.e === cur) : -1;
   if (at >= 0) {
@@ -194,6 +199,7 @@ async function reviewOk() {   // Y: the selected doubtful hit is reviewed; the n
     if (!done) return;
     drawHits(HT.on() ? HT.homeFor(q[at].track) : q[at].track);
     q = await rqQueue();
+    if (await gone()) return;
   }
   rqCountSoon();
   const nx = at >= 0 ? (q[at] || q[0]) : q[0];   // the one after the confirmed hit, else the first left

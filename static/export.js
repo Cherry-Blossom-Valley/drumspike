@@ -347,17 +347,21 @@ async function exChoose() {
   EX.destOpen = true;   // #575: the user is in the row
   const pick = await pickFolder({ title: "Choose the export folder", start: EX.dest });
   if (!pick || !pick.dir) return;
+  const gone = answerGone();
   try {
     await B.exportExisting(S.sid, { dest: pick.dir });   // absolute, a folder, writable: the service checks
     await B.exportDestSet(S.sid, pick.dir);
-  } catch (e) { EX.destNote = `The folder cannot be used: ${errText(e)}`; exRender(); return; }
+    if (await gone()) return;
+  } catch (e) { if (!await gone()) { EX.destNote = `The folder cannot be used: ${errText(e)}`; exRender(); } return; }
   EX.dest = pick.dir; EX.remembered = pick.dir; EX.destNote = ""; EX.destOk = true;
   setDirtyState(true);
   exChanged(); exRecord();   // P4-31: the folder is part of the export shape
 }
 async function exReset() {
   EX.destOpen = true;   // #575: the row stays open under the focused Reset button
-  try { await B.exportDestSet(S.sid, null); } catch (e) { EX.destNote = errText(e); exRender(); return; }
+  const gone = answerGone();
+  try { await B.exportDestSet(S.sid, null); } catch (e) { if (!await gone()) { EX.destNote = errText(e); exRender(); } return; }
+  if (await gone()) return;
   EX.dest = EX.def; EX.remembered = null; EX.destNote = ""; EX.destOk = true;
   setDirtyState(true);
   exChanged(); exRecord();   // P4-31: back to Exports/ in the record
@@ -514,7 +518,9 @@ function exRecord(ran) {
   if (!S.sid) return;
   const last = { formats: exFormats(), midi_mode: EX.mode, compensate: EX.comp, scope: EX.scope,
     track: EX.scope === "selected" ? EX.selected : null, dest: EX.dest && EX.dest !== EX.def ? EX.dest : null };
-  B.exportLastSet(S.sid, last).then(r => {
+  const gone = answerGone();
+  B.exportLastSet(S.sid, last).then(async r => {
+    if (await gone()) return;
     S.exportAgain = true;
     if (r.changed) setDirtyState(true);   // the record is a document field, like the folder and the markers checkbox
     if (typeof DSShell !== "undefined") DSShell.sync();   // the Export Again item follows at once
@@ -562,16 +568,18 @@ function setupExport() {
     if (hostAbsent("files")) return;   // #560: the row is hidden in a DAW (no sampler offset there)
     const on = ev.target.checked;
     EX.comp = on;
-    try { await B.exportCompensateSet(S.sid, on); setDirtyState(true); }
-    catch (e) { setMsg(`The Compensate choice failed: ${errText(e)}`, "error"); }
+    const gone = answerGone();
+    try { await B.exportCompensateSet(S.sid, on); if (await gone()) return; setDirtyState(true); }
+    catch (e) { if (await gone()) return; setMsg(`The Compensate choice failed: ${errText(e)}`, "error"); }
     exChanged(); exRecord();
   };
   $("#exMarkers").onchange = async ev => {   // P4-40g: the checkbox is remembered per project
     if (hostAbsent("files")) return;   // #560: the row is hidden in a DAW (no markers in a song-time file)
     const on = ev.target.checked;
     EX.markers = on;
-    try { await B.exportMarkersSet(S.sid, on); setDirtyState(true); }
-    catch (e) { EX.markers = !on; setMsg(`The Markers in MIDI choice failed: ${errText(e)}`, "error"); }
+    const gone = answerGone();
+    try { await B.exportMarkersSet(S.sid, on); if (await gone()) return; setDirtyState(true); }
+    catch (e) { if (await gone()) return; EX.markers = !on; setMsg(`The Markers in MIDI choice failed: ${errText(e)}`, "error"); }
     exChanged();
   };
   $("#exModeTrack").onchange = () => { EX.mode = "per_track"; exChanged(); exRecord(); };

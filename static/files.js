@@ -235,7 +235,7 @@ async function saveProjectNow(flushOnly, force) {   // Cmd/Ctrl+S: flush pending
     /* R12: the save is committed; a failed backup cleanup comes back as a warning on the status line */
     if (r && r.warning) setMsgBg(`Project saved, but the backup cleanup failed: ${r.warning}`, "error"); }
   catch(e) {
-    if (isStale(e)) staleSet(S.sid);
+    if (isStale(e)) staleSet(sid);
     setMsg(`Save failed: ${e.message}`, "error");
   }
 }
@@ -255,7 +255,7 @@ async function staleReload(sid) {   // #127: also a project that is not the open
   try {
     const cur = sid === S.sid, folder = (await B.projectGet(sid)).folder;
     cancelEvents(sid);
-    await B.closeProject(sid, true);
+    await closeCall(sid, true);
     if (_staleSid === sid) staleSet(null);
     const r = await B.openProject(folder);
     if (cur) await useProject(r); else await initSessions();

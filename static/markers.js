@@ -23,7 +23,8 @@ function mkQueue(fn) {   // every write runs in order (the tempo chain pattern)
 async function mkLoad() {   // with the project, and after every write: the copy of the marker list
   MK.list = [];
   if (S.sid && B.markersGet) {
-    try { const r = await B.markersGet(S.sid); MK.list = Array.isArray(r.markers) ? r.markers : []; } catch (e) { /* no markers */ }
+    const gone = answerGone();
+    try { const r = await B.markersGet(S.sid); if (await gone()) return; MK.list = Array.isArray(r.markers) ? r.markers : []; } catch (e) { /* no markers */ }
   }
   MK.items = mkItems();
   if (TM.sel && TM.sel.kind === "markers" && TM.sel.i >= MK.list.length) TM.sel = null;
@@ -31,20 +32,21 @@ async function mkLoad() {   // with the project, and after every write: the copy
   invalidate(F.VIEW);
 }
 function mkCommit(list, what, selT) {   // the whole new list goes to the service; selT: the marker to select after
-  const sid = S.sid;
+  const sid = S.sid, gone = answerGone();
   return mkQueue(async () => {
-    if (sid !== S.sid) return false;
+    if (await gone()) return false;
     try {
       const r = await B.markersSet(sid, list);
-      if (sid !== S.sid) return false;
+      if (await gone()) return false;
       await mkLoad();
+      if (await gone()) return false;
       if (r.changed) { setDirtyState(true); setMsg(what); } else setMsg(`${what}: no change`);
       if (selT !== undefined) {   // the marker at selT stays selected (its index moved with the sort)
         const i = MK.list.findIndex(m => Math.abs(m.t - selT) < 1e-9);
         if (i >= 0) { TM.sel = { kind: "markers", id: "m" + i, i, del: true }; invalidate(F.VIEW); }
       }
       return true;
-    } catch (e) { setMsg(`${what} refused: ${errText(e)}`); return false; }
+    } catch (e) { if (!await gone()) setMsg(`${what} refused: ${errText(e)}`); return false; }
   });
 }
 function markerAdd(t, note) {   // one more marker at t (the service stores the list sorted)

@@ -71,14 +71,16 @@ function tmInit() {   // at boot: the canvases and the events of the rulers
 async function tmLoad() {   // with the project: the copy of its map, then the rulers and the grid as the settings say
   tmEditEnd(false); TM.sel = null; TM.grid = null; TM.mk = {};
   TM.map = null; TM.isDefault = true; TM.host = false;
+  const gone = answerGone();
   if (hostMode()) {   // #509: the host owns the tempo; the map comes from the host transport
     const host = B.hostTransport;
-    try { if (host && typeof host.tempoMap === "function") { const m = await host.tempoMap(); if (m) { TM.map = m; TM.isDefault = false; TM.host = true; } } }
+    try { if (host && typeof host.tempoMap === "function") { const m = await host.tempoMap(); if (await gone()) return; if (m) { TM.map = m; TM.isDefault = false; TM.host = true; } } }
     catch (e) { /* no map from the host: nothing is drawn */ }
   } else if (S.sid && B.tempoMapGet) {
-    try { const r = await B.tempoMapGet(S.sid); TM.map = r.map; TM.isDefault = !!r.default; } catch (e) { /* no map: nothing is drawn */ }
+    try { const r = await B.tempoMapGet(S.sid); if (await gone()) return; TM.map = r.map; TM.isDefault = !!r.default; } catch (e) { /* no map: nothing is drawn */ }
   }
   await mkLoad();   // P4-40g: the marker list (also without a map)
+  if (await gone()) return;
   tmApplyUi(true);
 }
 /* #644: the map of the host can come after the page loaded (the plugin shell installs its transport late) and can change while the page is open
@@ -525,11 +527,11 @@ function tmUndoWaits() {   // like hgUndoWaits: an undo while a change is stored
    The commit is one step, so one undo restores the tempo and bar 1 together. Hotfix 0.9.10: bar 1 is
    never before 0 s (a map with a negative bar 1 is refused, and the old tempo stayed). */
 async function tmCommitStartTempo(next) {
-  const b = next.bpm, was = next.bar1_s, sid0 = S.sid;
+  const b = next.bpm, was = next.bar1_s, sid0 = S.sid, gone = answerGone();
   if (next.steps.length) return tmCommit(next, `tempo ${tmBpmText(b)} BPM, bar 1 stays: the map has steps`);
   try {
     const r = await B.tempoMapRefitBar1(sid0, b);
-    if (sid0 !== S.sid) return false;
+    if (await gone()) return false;
     const at = Math.max(0, r.bar1_s);
     if (Math.abs(at - was) < 1e-9) return tmCommit(next, `tempo ${tmBpmText(b)} BPM, bar 1 stays at ${fmt(was, 3)} s`);
     next.bar1_s = at;
@@ -538,25 +540,25 @@ async function tmCommitStartTempo(next) {
 }
 function tmCommit(next, what) {
   if (tmHostLocked()) return Promise.resolve(false);   // #575: the net under every path above
-  const sid = S.sid;
+  const sid = S.sid, gone = answerGone();
   return tmQueue(async () => {
-    if (sid !== S.sid) return false;
+    if (await gone()) return false;
     try {
       const r = await B.tempoMapSet(sid, next);
-      if (sid !== S.sid) return false;
+      if (await gone()) return false;
       if (!r.changed) { setMsg(`${what}: no change`); return false; }
       pushUndo({ type: "tempo", sid, before: r.previous || {}, after: r.map, what });
-      await tmLoad(); setDirtyState(true); setMsg(what);
+      await tmLoad(); if (await gone()) return false; setDirtyState(true); setMsg(what);
       return true;
-    } catch (e) { setMsg(`${what} refused: ${errText(e)}`); return false; }
+    } catch (e) { if (!await gone()) setMsg(`${what} refused: ${errText(e)}`); return false; }
   });
 }
 function tmApplyOp(op, reverse) {   // undo and redo: the stored map goes back to the service
-  const sid = op.sid, map = reverse ? op.before : op.after;
+  const sid = op.sid, map = reverse ? op.before : op.after, gone = answerGone();
   tmQueue(async () => {
-    if (sid !== S.sid) return;
-    try { await B.tempoMapSet(sid, map); await tmLoad(); setDirtyState(true); setMsg(`${reverse ? "undo" : "redo"}: ${op.what}`); }
-    catch (e) { setMsg(`${reverse ? "undo" : "redo"} failed: ${errText(e)}`, "error"); }
+    if (sid !== S.sid || await gone()) return;
+    try { await B.tempoMapSet(sid, map); if (await gone()) return; await tmLoad(); if (await gone()) return; setDirtyState(true); setMsg(`${reverse ? "undo" : "redo"}: ${op.what}`); }
+    catch (e) { if (!await gone()) setMsg(`${reverse ? "undo" : "redo"} failed: ${errText(e)}`, "error"); }
   });
 }
 
@@ -564,19 +566,20 @@ function tmApplyOp(op, reverse) {   // undo and redo: the stored map goes back t
 async function importTempoMap() {
   if (hostMode()) { setMsg("the host owns the tempo"); return null; }   // #509: the tempo import is absent in host mode
   if (!needProject()) return null;
-  const path = await B.pickTempoFile();
+  const gone = answerGone(), path = await B.pickTempoFile();
+  if (await gone()) return null;
   if (!path) { setMsg("import cancelled"); return null; }
   const name = path.split("/").pop(), sid = S.sid;
   return tmQueue(async () => {
     try {
       const r = await B.tempoMapImportMidi(sid, path);
-      if (sid !== S.sid) return r;
+      if (await gone()) return r;
       if (!r.changed) { setMsg(`${name}: the tempo map is the same as before`); return r; }
       pushUndo({ type: "tempo", sid, before: r.previous || {}, after: r.map, what: "import tempo map" });
-      await tmLoad(); setDirtyState(true);
+      await tmLoad(); if (await gone()) return r; setDirtyState(true);
       setMsg(`imported ${r.tempo_events} tempo and ${r.meter_events} meter events from ${name}`);
       return r;
-    } catch (e) { setMsg(`tempo map import refused: ${errText(e)}`); return null; }
+    } catch (e) { if (!await gone()) setMsg(`tempo map import refused: ${errText(e)}`); return null; }
   });
 }
 
@@ -588,9 +591,11 @@ async function detectTempo() {
   if (!$("#tempoModal").classList.contains("hidden")) { setMsg("answer the Detect Tempo dialog first"); return null; }
   tmDetecting = true; setMsg("detecting the tempo from the kick and snare hits…");
   let d;
+  const gone = answerGone();
   try { d = await B.tempoMapDetect(S.sid); }
-  catch (e) { setMsg(`detect tempo failed: ${errText(e)}`, "error"); return null; }
+  catch (e) { if (!await gone()) setMsg(`detect tempo failed: ${errText(e)}`, "error"); return null; }
   finally { tmDetecting = false; }
+  if (await gone()) return null;
   setMsg("tempo detected: accept or cancel");
   return tmDetectDialog(d);
 }
