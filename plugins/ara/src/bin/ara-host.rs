@@ -514,20 +514,34 @@ unsafe extern "C" fn mu_source_changed(
     );
 }
 
+/// #908: a modification notice, a row of its own; `index` is the source index (the host ref the host gave the modification).
 unsafe extern "C" fn mu_other_changed(
     _ctl: ARAModelUpdateControllerHostRef,
-    _m: ARAAudioModificationHostRef,
-    _range: *const ARAContentTimeRange,
-    _flags: ARAContentUpdateFlags,
+    m: ARAAudioModificationHostRef,
+    range: *const ARAContentTimeRange,
+    flags: ARAContentUpdateFlags,
 ) {
+    println!(
+        "{{\"event\":\"host_modification_changed\",\"phase\":{:?},\"index\":{},\"flags\":{flags},\"range_null\":{}}}",
+        PHASE.lock().unwrap().as_str(),
+        m as usize,
+        range.is_null()
+    );
 }
 
+/// #908: a region notice; `index` is the number of the region (the host ref the host gave it).
 unsafe extern "C" fn mu_region_changed(
     _ctl: ARAModelUpdateControllerHostRef,
-    _r: ARAPlaybackRegionHostRef,
-    _range: *const ARAContentTimeRange,
-    _flags: ARAContentUpdateFlags,
+    r: ARAPlaybackRegionHostRef,
+    range: *const ARAContentTimeRange,
+    flags: ARAContentUpdateFlags,
 ) {
+    println!(
+        "{{\"event\":\"host_region_changed\",\"phase\":{:?},\"index\":{},\"flags\":{flags},\"range_null\":{}}}",
+        PHASE.lock().unwrap().as_str(),
+        r as usize,
+        range.is_null()
+    );
 }
 
 unsafe extern "C" fn ar_size(_ctl: ARAArchivingControllerHostRef, _reader: ARAArchiveReaderHostRef) -> ARASize {
@@ -1781,12 +1795,9 @@ unsafe fn add_regions(
             times: (*a, *d, *p),
         });
         let props = playback_props_for(&*state, (*state).regions.len(), *a, *d, *p);
-        let r = (dc.createPlaybackRegion.expect("createPlaybackRegion"))(
-            dc_ref,
-            modification,
-            std::ptr::null_mut(),
-            &props,
-        );
+        // #908: the region's host ref is its number, so a notice says which region it is
+        let number = (*state).regions.len() as ARAPlaybackRegionHostRef;
+        let r = (dc.createPlaybackRegion.expect("createPlaybackRegion"))(dc_ref, modification, number, &props);
         if r.is_null() {
             eprintln!("createPlaybackRegion failed");
         }

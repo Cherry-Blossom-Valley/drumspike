@@ -122,6 +122,10 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
   doc-restore-load-order  #697: the load order of LUNA (a restore per source, then the document data alone) brings the document data (fault: live-tracks-keep)
   doc-edit-notice  #693: an edit that changes no hit (mix, markers) reaches the host as a change notice (fault: it tells nobody)
   doc-mark-notice  #711: a confirmed hit (mark reviewed, no note change) reaches the host as a change notice for its source and the mark
+  content-notice-analysis  #908: a requested analysis of one source gives one source, one modification and one region notice
+                 (fault: DS_ARA_CONTENT_FAULT=no-first-notice, a host that asked is not told)
+  content-notice-edit  #908: a hit edit gives the three notices again (fault: =no-edit-objects, the source alone)
+  content-notice-restore  #908: a restore gives no content notice (fault: =notify-restore)
                  survives a store and a restore (fault: it tells nobody)
   doc-restore-guard  #693: a restored track never replaces a live track of another source, unsaved edits and a job of the
                  page stop a restore (unit tests; fault runs: same-name, force-close)
@@ -2036,7 +2040,10 @@ def check_tracks(label: str, cache: str, lines: list, files: list, ref: bytes) -
     same = second.get("events_json", "").encode() == ref
     differ, total = events_diff(second.get("events_json", ""), ref.decode())
     in_doc = bool(t2) and all(n in doc_tracks and doc_tracks[n].get("events") == json.loads(t2[n]) for n in t2)
-    expected = notes_changed(lines, "round-1", "final")
+    # #908: the sources of the second request get their first result in this round, and the host is told (also a host that asked)
+    changed = notes_changed(lines, "round-1", "final")
+    first = set(host_notes_of(lines, "final")) - set(host_notes_of(lines, "round-1"))
+    expected = changed | first
     told = notified(lines, "round-2")
     ok = (
         same
@@ -2045,7 +2052,8 @@ def check_tracks(label: str, cache: str, lines: list, files: list, ref: bytes) -
         and len(second.get("analysed") or []) == len(files)
         and events > 0
         and in_doc
-        and bool(expected)
+        and bool(changed)
+        and bool(first)
         and told == expected
         and services_row(label).get("rounds") == 2
     )
@@ -2053,7 +2061,8 @@ def check_tracks(label: str, cache: str, lines: list, files: list, ref: bytes) -
         f"{len(t2)} tracks and {events} events after the second request, byte for byte the reference of all four together: "
         f"{same} ({differ} of {total} events differ); round 2 analysed {len(second.get('analysed') or [])} tracks; "
         f"the document on disk has {len(doc_tracks)} tracks (events equal: {in_doc}); {services_row(label).get('rounds')} rounds; "
-        f"sources whose notes changed {sorted(Path(n).stem for n in expected)}, told to the host {sorted(Path(n).stem for n in told)}"
+        f"sources whose notes changed {sorted(Path(n).stem for n in changed)}, sources with their first result {sorted(Path(n).stem for n in first)}, "
+        f"told to the host {sorted(Path(n).stem for n in told)}"
     )
 
 
@@ -13076,6 +13085,118 @@ def stage_doc_mark_notice_fault() -> bool:
     return pass_fail("doc-mark-notice-fault", not good and "got no change notice" in ev, f"the fault run (a confirmed hit tells nobody) was seen by the check: {ev}")
 
 
+# ---- #908: the content notices of a source, of its audio modification and of its playback region
+
+NOTICE_EVENTS = {"source": "host_content_changed", "modification": "host_modification_changed", "region": "host_region_changed"}
+
+
+def notices(lines: list, phase: str | None = None) -> dict:
+    """The content notices the host got, by level (source, modification, region); `phase` None: all."""
+    return {
+        level: [r for r in lines if r.get("event") == event and (phase is None or r.get("phase") == phase)]
+        for level, event in NOTICE_EVENTS.items()
+    }
+
+
+def notice_edit_run(label: str, extra: dict | None = None) -> tuple[int, list, Path]:
+    """One source: the host asks for the analysis, then the plugin edits the hits as the page does (800 ms after the round)."""
+    pre, post = OUT / f"{label}-pre.araarchive", OUT / f"{label}-post.araarchive"
+    post.unlink(missing_ok=True)
+    rc, _t, lines = host_run(
+        label, CLAP, ["edit-notice", "--row", "hand_edit", "--files", *fixture_args(FILES[:1]), "--out-pre", str(pre), "--out-post", str(post), "--wait", HOST_WAIT],
+        f"cache-{label}", extra={"DS_ARA_SCENARIO": "hand-edit-late", **(extra or {})},
+    )
+    return rc, lines, post
+
+
+def notice_counts(got: dict) -> str:
+    return ", ".join(f"{len(rows)} {level}" for level, rows in got.items())
+
+
+def signal_kept_whole(got: dict) -> bool:
+    """The modification and region notices say: the sound is the same (flag 1) and the whole object changed (no range)."""
+    return all(r.get("flags") == 1 and r.get("range_null") for level in ("modification", "region") for r in got[level])
+
+
+def notice_analysis_parts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    rc, lines, _post = notice_edit_run(label, extra)
+    asked = event_rows(label, "request")
+    got = notices(lines, "analyse")
+    ok = rc == 0 and len(asked) == 1 and all(len(rows) == 1 and rows[0].get("index") == 0 for rows in got.values()) and signal_kept_whole(got)
+    return ok, (
+        f"the host asked for the analysis of one source ({len(asked)} request row(s), rc={rc}) and got {notice_counts(got)} notice(s), "
+        f"want 1 of each, sound unchanged and the whole object: {signal_kept_whole(got)}"
+    )
+
+
+def notice_edit_parts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    rc, lines, _post = notice_edit_run(label, extra)
+    edit = next((r for r in report_rows(label) if r.get("event") == "hand_edit"), {})
+    got = notices(lines, "edit")
+    counts = {len(rows) for rows in got.values()}
+    ok = (
+        rc == 0 and bool(edit.get("ok")) and len(counts) == 1 and 0 not in counts
+        and all(r.get("index") == 0 for rows in got.values() for r in rows) and signal_kept_whole(got)
+    )
+    return ok, (
+        f"after a hit edit (deleted, moved, added: {bool(edit.get('ok'))}, rc={rc}) the host got {notice_counts(got)} notice(s), "
+        f"want the same number of each and at least 1"
+    )
+
+
+def notice_restore_parts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """The archive of an edited document is restored into a new one; the host reads the audio and pumps the model updates."""
+    rc, _lines, archive = notice_edit_run(f"{label}-archive")
+    if rc != 0 or not archive.exists():
+        return False, f"the run that makes the archive did not complete: rc={rc} (out/host-{label}-archive.log)"
+    rc, _t, lines = host_run(
+        label, CLAP, ["restore", "--files", *fixture_args(FILES[:1]), "--archive", str(archive), "--enable-access"], f"cache-{label}", extra=extra,
+    )
+    got = notices(lines)
+    restored = event_rows(label, "doc_restored")
+    pumped = event_rows(label, "notify_model_updates")
+    ok = rc == 0 and len(restored) == 1 and len(pumped) == 1 and not any(got.values())
+    return ok, (
+        f"a restore into a new document (rc={rc}, {len(restored)} doc_restored row(s), the host asked for model updates: {bool(pumped)}) "
+        f"sent {notice_counts(got)} notice(s), want none"
+    )
+
+
+def notice_stage(name: str, parts, fault: str | None = None) -> bool:
+    stage = f"{name}-fault" if fault else name
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail(stage, False, "no host or no CLAP: run check.sh build first")
+    good, ev = parts(stage, {"DS_ARA_CONTENT_FAULT": fault} if fault else None)
+    if not fault:
+        return pass_fail(stage, good, ev)
+    # the run must have got as far as the count: a run that failed for another reason proves nothing
+    return pass_fail(stage, not good and "rc=0" in ev, f"the fault switch DS_ARA_CONTENT_FAULT={fault} and the check refused it: {ev}")
+
+
+def stage_content_notice_analysis() -> bool:
+    return notice_stage("content-notice-analysis", notice_analysis_parts)
+
+
+def stage_content_notice_analysis_fault() -> bool:
+    return notice_stage("content-notice-analysis", notice_analysis_parts, "no-first-notice")
+
+
+def stage_content_notice_edit() -> bool:
+    return notice_stage("content-notice-edit", notice_edit_parts)
+
+
+def stage_content_notice_edit_fault() -> bool:
+    return notice_stage("content-notice-edit", notice_edit_parts, "no-edit-objects")
+
+
+def stage_content_notice_restore() -> bool:
+    return notice_stage("content-notice-restore", notice_restore_parts)
+
+
+def stage_content_notice_restore_fault() -> bool:
+    return notice_stage("content-notice-restore", notice_restore_parts, "notify-restore")
+
+
 GUARD_TESTS = [
     "a_restored_track_with_the_name_of_a_live_track_of_another_source_never_replaces_it",
     "two_restored_tracks_of_one_name_get_two_names",
@@ -13916,6 +14037,12 @@ STAGES = {
     "doc-edit-notice-fault": stage_doc_edit_notice_fault,
     "doc-mark-notice": stage_doc_mark_notice,
     "doc-mark-notice-fault": stage_doc_mark_notice_fault,
+    "content-notice-analysis": stage_content_notice_analysis,
+    "content-notice-analysis-fault": stage_content_notice_analysis_fault,
+    "content-notice-edit": stage_content_notice_edit,
+    "content-notice-edit-fault": stage_content_notice_edit_fault,
+    "content-notice-restore": stage_content_notice_restore,
+    "content-notice-restore-fault": stage_content_notice_restore_fault,
     "doc-restore-guard": stage_doc_restore_guard,
     "doc-restore-guard-fault": stage_doc_restore_guard_fault,
     "doc-deletes-page": stage_doc_deletes_page,
@@ -14189,7 +14316,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "restore-read-in-flight", "restore-read-in-flight-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "content-notice-analysis", "content-notice-analysis-fault", "content-notice-edit", "content-notice-edit-fault", "content-notice-restore", "content-notice-restore-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
