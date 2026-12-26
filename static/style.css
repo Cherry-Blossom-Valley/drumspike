@@ -841,3 +841,30 @@ body.host .laneState svg { display: block; }
 body.host .laneState[data-state="ready"] { opacity: .35; }
 body.host .laneState[data-state="busy"] { color: var(--accent); }
 body.host .laneState[data-state="empty"] { color: var(--warn); }
+
+/* #943: the smallest editor window of a DAW (320 x 240, 480 x 300, 640 x 360). Host mode only: no label is cut and no control is
+   covered. The status bar wraps (a text that does not fit goes to the next row, a running job has its own row), and the two standing notes are an icon with
+   the sentence in the tooltip (the text stays in the page for a screen reader). Standalone rules are not touched. */
+@media (max-width: 700px) {
+  body.host #statusbar { flex-wrap: wrap; row-gap: 3px; column-gap: 8px; }
+  body.host #statusbar #hostOutsideNote, body.host #statusbar #hstLine .hstText { font-size: 0; flex: none; overflow: visible; cursor: help; }
+  body.host #statusbar #hostOutsideNote::after { content: "\2298"; font-size: 13px; }
+  body.host #statusbar #hstLine { flex: none; overflow: visible; }
+  body.host #statusbar #hstLine .hstText::after { content: "\2026"; font-size: 13px; font-weight: 700; }
+  body.host #statusbar #hstLine[data-state="done"] .hstText::after { content: "\2713"; }
+  body.host #statusbar #hstLine[data-state="attention"] .hstText::after, body.host #statusbar #hstLine[data-state="error"] .hstText::after { content: "\26A0\FE0E"; }
+  body.host #statusbar #infoLine { height: auto; min-height: 18px; }
+  body.host #statusbar #infoLine .ilFields { flex-wrap: wrap; row-gap: 3px; column-gap: 10px; }
+  body.host #statusbar #hostIntro { order: 1; margin-left: auto; }
+  body.host #statusbar #hostLearnNote, body.host #statusbar #stDet, body.host #statusbar #stMsg:not(:empty) {
+    order: 2; flex: 1 1 auto; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+  body.host #statusbar #progressWrap:not(.done) { order: 3; flex: 1 0 100%; max-width: 100%; }
+  body.host #statusbar #progressWrap #progressTrack { width: 48px; }
+  body.host #statusbar #progressCancel { position: static; }   /* shell.css pins it to the top right of the bar: there it covers the first row of a wrapped bar */
+  body.host #statusbar #progressWrap:not(.done) #progressText { flex: 1 1 0; white-space: normal; }
+  body.host #exportModal .exActions { flex-wrap: wrap; }
+}
+@media (max-width: 480px) { body.host { --thead-w: 150px; } }
+/* #943: under 260 px of height a small row holds the name, the role and the handle only side by side */
+body.host.hostStrip #lanesScroll[data-height="small"] .tdel { left: auto; right: 6px; }
+body.host.hostStrip #lanesScroll[data-height="small"] .thead :is(.tname, .tnote, .hostState) { margin-right: 36px; }
