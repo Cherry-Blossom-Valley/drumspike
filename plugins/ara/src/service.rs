@@ -1221,7 +1221,7 @@ pub(crate) mod busy_test {
             k.set(n.saturating_sub(1));
             n > 0
         }) {
-            return f();
+            return passed(f());
         }
         let busy = FORCE_BUSY.with(|b| {
             let n = b.get();
@@ -1233,11 +1233,24 @@ pub(crate) mod busy_test {
         if busy {
             return Err(drumspike_app::AppError::conflict("a job of the page is running"));
         }
-        f()
+        passed(f())
+    }
+
+    fn passed<T>(answer: Result<T, drumspike_app::AppError>) -> Result<T, drumspike_app::AppError> {
+        if answer.is_ok() {
+            AFTER.with_borrow(|a| a.iter().for_each(|a| a()));
+        }
+        answer
     }
 
     pub fn reset(force: u32) {
         reset_after(0, force);
+    }
+
+    thread_local! {
+        /// Runs after every call that passed: what a page command on another thread can meet there.
+        #[allow(clippy::type_complexity)]
+        pub static AFTER: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     }
 
     /// The first `skip` calls pass, then `force` calls answer 409.
@@ -2627,34 +2640,13 @@ impl DocService {
             let before = record["status"].as_str().unwrap_or("missing").to_string();
             let mut repointed = false;
             if before != "ok" {
-                let removed =
-                    call_busy(retry, || svc.tracks_remove(&sid, std::slice::from_ref(&name), true)).map_err(err)?;
-                let old_row = removed["snapshot"][0].clone();
-                let mut track = old_row["track"].clone();
-                let fresh = serde_json::to_value(track_layout(&s, &dir)).unwrap_or(Value::Null);
-                if let Some(obj) = track.as_object_mut() {
-                    for key in ["segments", "source"] {
-                        match fresh.get(key) {
-                            Some(v) => {
-                                obj.insert(key.to_string(), v.clone());
-                            }
-                            None => {
-                                obj.remove(key);
-                            }
-                        }
-                    }
-                }
-                let mut row = old_row.clone();
-                row["track"] = track;
-                if let Err(e) = svc.tracks_restore(&sid, &Value::Array(vec![row])) {
-                    return Err(match svc.tracks_restore(&sid, &Value::Array(vec![old_row])) {
-                        Ok(_) => format!("the new record of {name} was refused ({e}); the old record is back"),
-                        Err(e2) => {
-                            self.forget_track(&name, *seq);
-                            format!("the record of {name} could not be made again ({e}) nor put back ({e2}); the track left the plugin's list")
-                        }
-                    });
-                }
+                // one call that keeps the track in the project: a page command on the request thread takes no
+                // lock of this service and must never find the track gone
+                let fresh = track_layout(&s, &dir);
+                call_busy(retry, || {
+                    svc.tracks_repoint(&sid, &name, fresh.segments.clone(), fresh.source.clone())
+                })
+                .map_err(err)?;
                 repointed = true;
                 self.save_owed = true;
                 self.reload_owed = true;
@@ -4775,12 +4767,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_page_knows_the_track_between_every_two_calls_of_the_repair() {
+        // a page command runs on the request thread with no `DocService` lock: between two calls of the repair it must
+        // find the track (it was removed and restored: `events_get` answered 400 "unknown track" in between)
+        let (cache, mut doc, snap) = changed_restored_track("repair-known");
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen2 = std::rc::Rc::clone(&seen);
+        busy_test::reset(0);
+        busy_test::AFTER.set(Some(Box::new(move || {
+            seen2
+                .borrow_mut()
+                .push(svc.events_get(&sid, "kick").map(|_| ()).map_err(|e| e.message));
+        })));
+        let rows = doc.repoint_once(&[(0, snap.wav.clone())]);
+        busy_test::AFTER.set(None);
+        assert!(rows.unwrap()[0].repointed);
+        assert!(!seen.borrow().is_empty(), "the repair made no call");
+        assert_eq!(*seen.borrow(), vec![Ok(()); seen.borrow().len()]);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
     fn a_save_that_is_busy_after_the_repair_is_saved_and_announced_by_the_next_try() {
         // #586: the record is pointed, the save answers 409 (one try): the call fails with the code in front; the next
         // call finds the track ok, saves, and still reports the repoint so the page reads the project again
         let (cache, mut doc, snap) = changed_restored_track("repair-busy-save");
         let wavs = [(0, snap.wav.clone())];
-        // the first busy-aware call (the remove of the old record) passes, the second (the save) answers 409
+        // the first busy-aware call (the repoint of the record) passes, the second (the save) answers 409
         busy_test::reset_after(1, u32::MAX);
         let e = doc.repoint_once(&wavs).unwrap_err();
         assert!(e.starts_with("409"), "{e}");

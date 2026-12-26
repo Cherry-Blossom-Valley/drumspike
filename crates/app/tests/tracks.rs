@@ -1330,3 +1330,42 @@ fn track_set_role_reports_the_documented_skips_as_reanalyzed_false() {
     assert_eq!(r["reanalyzed"], json!(false), "no activations without the model");
     assert_eq!(svc.tracks_get(&sid).unwrap()["tracks"]["K"]["role"], json!("snare"));
 }
+
+// ---------- tracks_repoint (no command: the DAW plugin) ----------
+
+#[test]
+fn tracks_repoint_changes_the_audio_of_a_record_and_nothing_else() {
+    let (svc, sid, dir) = four_tracks("repoint");
+    let before = svc.tracks_get(&sid).unwrap();
+    let file = dir.join("moved.wav");
+    std::fs::write(&file, b"not audio").unwrap();
+    let source = drumspike_core::project::build_source(&file, &dir, "referenced").unwrap();
+    svc.tracks_repoint(&sid, "s top", None, Some(Some(source))).unwrap();
+    let after = svc.tracks_get(&sid).unwrap();
+    assert_eq!(after["order"], before["order"]);
+    assert_eq!(after["tracks"]["k sub"], before["tracks"]["k sub"]);
+    let (old, new) = (&before["tracks"]["s top"], &after["tracks"]["s top"]);
+    svc.project_save(&sid).unwrap();
+    let saved = load_project(&dir).unwrap();
+    let record = saved.doc.tracks().find(|(n, _)| *n == "s top").unwrap().1;
+    assert!(
+        record
+            .source_ref()
+            .unwrap()
+            .path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("moved.wav")),
+        "the record names the new file"
+    );
+    for key in ["role", "note", "params", "learn"] {
+        assert_eq!(new[key], old[key], "{key}");
+    }
+    assert_eq!(
+        svc.events_get(&sid, "s top").unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(svc.tracks_repoint(&sid, "nope", None, None).unwrap_err().code, 400);
+}
