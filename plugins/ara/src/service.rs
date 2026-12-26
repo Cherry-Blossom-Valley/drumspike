@@ -632,6 +632,8 @@ fn overlay_settings_report(base: &Value, settings: &Map<String, Value>) -> Optio
 /// What a restore produced.
 #[derive(Debug, Clone)]
 pub struct RestoreResult {
+    /// #930: a follower got its leader back: the events of the project are newer than `events`.
+    pub relinked: bool,
     /// The events of every track as the open project holds them.
     pub events: Map<String, Value>,
     /// The tracks of the project.
@@ -688,6 +690,9 @@ pub struct DocService {
     kept: HashMap<usize, Map<String, Value>>,
     /// #927: see [`DocService::fix_refs`].
     ref_fixes: Vec<RefFix>,
+    /// #930: the followers that lost their leader because the host removed a file: the persistent ID of the follower
+    /// to that of the leader. [`DocService::relink`] links them again when both files are back.
+    lost_follows: HashMap<String, String>,
     /// #678: the detected list of every track by the creation index of its source: the times of the hits the last
     /// round gave (before the deletes of the user were removed again) and the deletes it carried. A source without
     /// an entry has no known deletes: its next round is a plain round with keep-my-edits.
@@ -1294,6 +1299,7 @@ impl DocService {
             fail_restores: 0,
             kept: HashMap::new(),
             ref_fixes: Vec::new(),
+            lost_follows: HashMap::new(),
             detected: HashMap::new(),
             detected_on: HashMap::new(),
             new_audio: Vec::new(),
@@ -1785,6 +1791,7 @@ impl DocService {
             }
         }
         self.dirty = true; // until a round has run to its end
+        self.relink(); // #930: a leader can come back as a new source
         if switch("DS_ARA_SCENARIO").as_deref() == Some("slow-setup") {
             // the check's scenario: a slow setup, so a cancel arrives before the analysis starts
             std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -2123,8 +2130,26 @@ impl DocService {
             return Ok(self.track_names());
         };
         if let (Some(svc), Some(sid)) = (&self.svc, &self.sid) {
+            // #930: what this track follows, before it leaves the project
+            let leader = svc
+                .tracks_get(sid)
+                .ok()
+                .and_then(|all| all["tracks"][name.as_str()]["follows"].as_str().map(str::to_string));
             match retry_busy(|| svc.tracks_remove(sid, std::slice::from_ref(&name), false)) {
-                Ok(_) => {
+                Ok(out) => {
+                    let own = self.persistent_id_of(&name);
+                    let mut links: Vec<(Option<String>, Option<String>)> = out["unfollowed"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|f| (self.persistent_id_of(f), own.clone()))
+                        .collect();
+                    if let Some(leader) = leader {
+                        links.push((own.clone(), self.persistent_id_of(&leader)));
+                    }
+                    self.lost_follows
+                        .extend(links.into_iter().filter_map(|(f, l)| Some((f?, l?))));
                     svc.project_save(sid).map_err(err)?;
                 }
                 // R2: no such track: it is gone already (no retries for a ghost)
@@ -2139,6 +2164,54 @@ impl DocService {
         self.dirty = true;
         self.events.shift_remove(&name);
         Ok(self.track_names())
+    }
+
+    fn persistent_id_of(&self, name: &str) -> Option<String> {
+        let (_, seq) = self.tracks.iter().find(|(n, _)| n == name)?;
+        let id = &self.snaps.get(seq)?.persistent_id;
+        (!id.is_empty()).then(|| id.clone())
+    }
+
+    /// #930: a follower that lost its leader in a delete follows it again when both files are in the project (the
+    /// undo of the DAW). A follower that has a leader by now keeps that one; a link the service refuses now (no audio
+    /// of the follower yet) waits for the next call. True when a link came back.
+    fn relink(&mut self) -> bool {
+        if self.lost_follows.is_empty() {
+            return false;
+        }
+        let (Some(svc), Some(sid)) = (self.svc.clone(), self.sid.clone()) else {
+            return false;
+        };
+        let Ok(all) = svc.tracks_get(&sid) else { return false };
+        let track_of_id = |id: &str| {
+            self.tracks
+                .iter()
+                .find(|(_, seq)| self.snaps.get(seq).is_some_and(|s| s.persistent_id == id))
+                .cloned()
+        };
+        let mut done: Vec<String> = Vec::new();
+        let mut linked: Vec<usize> = Vec::new();
+        for (follower_id, leader_id) in &self.lost_follows {
+            let (Some((follower, seq)), Some((leader, _))) = (track_of_id(follower_id), track_of_id(leader_id)) else {
+                continue;
+            };
+            if all["tracks"][follower.as_str()]["follows"]
+                .as_str()
+                .is_some_and(|f| !f.is_empty())
+            {
+                done.push(follower_id.clone());
+            } else if retry_busy(|| svc.track_set_follow(&sid, &follower, Some(&leader))).is_ok() {
+                done.push(follower_id.clone());
+                linked.push(seq);
+            }
+        }
+        for id in done {
+            self.lost_follows.remove(&id);
+        }
+        for seq in &linked {
+            self.detected.remove(seq); // a follower has the hits of its leader and no list of its own
+        }
+        !linked.is_empty()
     }
 
     /// Restore: write the project document from the sources and the stored events, open it.
@@ -2172,6 +2245,7 @@ impl DocService {
                 events.insert(name.clone(), ev["events"].clone());
             }
             return Ok(RestoreResult {
+                relinked: false,
                 events,
                 project_tracks: self.track_names(),
                 decode_counts: svc.decode_counts(),
@@ -2403,7 +2477,10 @@ impl DocService {
         self.events = events.clone();
         self.dirty = false;
         self.role_redetect.extend(redetect.iter().copied());
+        // #930: after `events` is set, so the next sync of the page's edits sees the new hits of the follower
+        let relinked = self.relink();
         Ok(RestoreResult {
+            relinked,
             events,
             project_tracks: self.track_names(),
             decode_counts: svc.decode_counts(),
@@ -5485,6 +5562,60 @@ pub(crate) mod tests {
 
     fn snare_of(cache: &Path, id: &str) -> SourceSnapshot {
         snapshot_hits(cache, id, 1, "snare.wav", &[0.45, 1.05, 1.75, 2.35], 3.0)
+    }
+
+    /// #930: `snare` follows `kick`; the host removes the file of `kick` and brings it back (delete, undo), by a
+    /// restore call or by a new round: `snare` follows `kick` again.
+    fn follow_after_delete_and_undo(tag: &str, by_restore: bool) -> (Value, Value, Value) {
+        let (cache, id, mut doc, mut kick, _, _) = edited_kick(tag);
+        kick.persistent_id = "K".into();
+        let mut snare = snare_of(&cache, &id);
+        snare.persistent_id = "S".into();
+        let first = doc.analyse(&[kick.clone(), snare.clone()], false).unwrap();
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        svc.track_set_follow(&sid, "snare", Some("kick")).unwrap();
+        doc.sync_page_edits().unwrap();
+        let before = svc.events_get(&sid, "snare").unwrap()["events"].clone();
+        doc.remove(0).unwrap();
+        doc.analyse(std::slice::from_ref(&snare), false).unwrap();
+        let mut back = kick.clone();
+        back.seq = 2;
+        if by_restore {
+            back.ready = false;
+            let older = RestoredTrack {
+                snapshot: back,
+                track: "kick".into(),
+                events: first.events["kick"].clone(),
+                settings: Map::new(),
+            };
+            doc.restore_merge(std::slice::from_ref(&older)).unwrap();
+            doc.sync_page_edits().unwrap();
+        } else {
+            doc.analyse(&[snare, back], false).unwrap();
+        }
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let follows = svc.tracks_get(&sid).unwrap()["tracks"]["snare"]["follows"].clone();
+        let after = svc.events_get(&sid, "snare").unwrap()["events"].clone();
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+        (follows, before, after)
+    }
+
+    #[test]
+    fn a_leader_that_is_restored_after_a_delete_has_its_follower_again() {
+        let (follows, before, after) = follow_after_delete_and_undo("follow-undo-restore", true);
+        assert_eq!(follows, "kick");
+        assert_eq!(
+            times_of(after.as_array().unwrap()),
+            times_of(before.as_array().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_leader_that_comes_back_in_a_round_after_a_delete_has_its_follower_again() {
+        let (follows, _, after) = follow_after_delete_and_undo("follow-undo-round", false);
+        assert_eq!(follows, "kick");
+        assert!(!after.as_array().unwrap().is_empty());
     }
 
     /// #678: an edit of the user survives a round that the user did not ask for.
