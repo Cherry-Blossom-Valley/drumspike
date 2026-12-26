@@ -472,20 +472,48 @@ pub const SETTINGS: [&str; 14] = [
 /// [`SETTINGS`] that gets a track name is added here. `names` maps a name of the archive to the name of the project;
 /// each reference is mapped once (a new name that is also an old name does not chain).
 pub fn map_track_names(settings: &mut Map<String, Value>, names: &HashMap<String, String>) {
-    let map = |v: &mut Value| {
+    each_track_name(settings, |v| {
         if let Some(new) = v.as_str().and_then(|old| names.get(old)) {
             *v = Value::from(new.as_str());
         }
-    };
+    });
+}
+
+/// #927: the track names that the settings name (see [`map_track_names`]), each one once.
+#[must_use]
+pub fn track_name_refs(settings: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    each_track_name(&mut settings.clone(), |v| {
+        if let Some(name) = v.as_str().filter(|n| !n.is_empty()) {
+            if !out.iter().any(|o| o == name) {
+                out.push(name.to_string());
+            }
+        }
+    });
+    out
+}
+
+fn each_track_name(settings: &mut Map<String, Value>, mut f: impl FnMut(&mut Value)) {
     if let Some(leader) = settings.get_mut("follows") {
-        map(leader);
+        f(leader);
     }
     let row = settings.get_mut("learn").and_then(|l| l.get_mut("row"));
     for copy in row.and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(from) = copy.get_mut("from") {
-            map(from);
+            f(from);
         }
     }
+}
+
+/// #927: a source that an EARLIER restore call brought back names a leader that this call restores under another name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefFix {
+    /// The follower, by source creation index.
+    pub seq: usize,
+    /// The name its settings hold.
+    pub from: String,
+    /// The name of the leader now.
+    pub to: String,
 }
 
 /// The table of [`map_track_names`] for the tracks a restore of the service renamed ([`RestoreResult::renamed`]).
@@ -658,6 +686,8 @@ pub struct DocService {
     /// #577 (Q4): the settings that the archive holds for a source that has no result yet (F5). The first round makes the new
     /// record of that track and lays them over it, so the values of the session win over any start value.
     kept: HashMap<usize, Map<String, Value>>,
+    /// #927: see [`DocService::fix_refs`].
+    ref_fixes: Vec<RefFix>,
     /// #678: the detected list of every track by the creation index of its source: the times of the hits the last
     /// round gave (before the deletes of the user were removed again) and the deletes it carried. A source without
     /// an entry has no known deletes: its next round is a plain round with keep-my-edits.
@@ -1263,6 +1293,7 @@ impl DocService {
             page,
             fail_restores: 0,
             kept: HashMap::new(),
+            ref_fixes: Vec::new(),
             detected: HashMap::new(),
             detected_on: HashMap::new(),
             new_audio: Vec::new(),
@@ -1292,6 +1323,11 @@ impl DocService {
     /// A source that is not in the map (a new clip, a source that the DAW removed and made again) gets the user defaults.
     pub fn only_sources(&mut self, only: Option<Vec<usize>>) {
         self.only = only;
+    }
+
+    /// #927: the names to change in the tracks of earlier restore calls; the next restore does it.
+    pub fn fix_refs(&mut self, fixes: Vec<RefFix>) {
+        self.ref_fixes = fixes;
     }
 
     pub fn keep_settings(&mut self, kept: HashMap<usize, Map<String, Value>>) {
@@ -2126,7 +2162,7 @@ impl DocService {
         if self.tracks.is_empty() {
             return self.restore_with(tracks, false);
         }
-        if tracks.is_empty() {
+        if tracks.is_empty() && self.ref_fixes.iter().all(|f| f.from == f.to) {
             // nothing to write: the answer holds the events the open project has now (the page may have edited them)
             let sid = self.ensure_open()?;
             let svc = self.service()?;
@@ -2203,6 +2239,7 @@ impl DocService {
     fn restore_with(&mut self, tracks: &[RestoredTrack], merge: bool) -> Result<RestoreResult, String> {
         self.ready_to_close()?;
         self.close_project();
+        let ref_fixes = std::mem::take(&mut self.ref_fixes);
         // #693 (path 4): a restored track whose name a live track of ANOTHER source has gets a distinct name; it never
         // takes the place of the live track (the plugin keeps the source of a track: the name is only a label)
         let mut renamed: Vec<(usize, String, String)> = Vec::new();
@@ -2251,6 +2288,22 @@ impl DocService {
         // after this call (`restore_document_data`, `restore_export`)
         if !merge {
             carry_document_data(&mut doc, &document_path(&dir));
+        }
+        // #927: the followers of earlier calls; a leader that this call renamed once more counts with its last name
+        let last = renamed_names(&renamed);
+        for fix in ref_fixes.iter().filter(|_| merge) {
+            let to = last.get(&fix.to).unwrap_or(&fix.to).clone();
+            let Some((name, _)) = self.tracks.iter().find(|(_, s)| *s == fix.seq) else {
+                continue;
+            };
+            let Some(track) = doc.tracks_mut().get_mut(name) else {
+                continue;
+            };
+            let mut value = serde_json::to_value(&*track).map_err(err)?;
+            if let Some(settings) = value.as_object_mut() {
+                map_track_names(settings, &HashMap::from([(fix.from.clone(), to)]));
+            }
+            *track = serde_json::from_value(value).map_err(err)?;
         }
         let mut dropped_copies: Vec<String> = Vec::new();
         let mut redetect: Vec<usize> = Vec::new();
@@ -5696,6 +5749,34 @@ pub(crate) mod tests {
         ];
         let result = doc.restore_merge(&tracks).unwrap();
         assert_eq!(result.renamed, [(5, "kick".to_string(), "kick_2".to_string())]);
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let got = svc.tracks_get_full(&sid).unwrap()["tracks"]["sub"].clone();
+        assert_eq!(got["follows"], "kick_2");
+        assert_eq!(got["learn"]["row"][0]["from"], "kick_2");
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #927: a follower that an earlier restore call wrote into the project takes the new name of its leader.
+    #[test]
+    fn a_later_restore_renames_the_follow_of_a_track_in_the_project() {
+        let (cache, id, mut doc, _kick, _edited, _) = edited_kick("restore-rename-later");
+        let restored = |seq: usize, track: &str, settings: Value| RestoredTrack {
+            snapshot: stored_source(&cache, &id, seq, &format!("{track}_other.wav")),
+            track: track.into(),
+            events: json!([{"t": 0.3, "v": 90}]),
+            settings: settings.as_object().cloned().unwrap_or_default(),
+        };
+        let follower = json!({"role": "kick", "follows": "kick",
+            "learn": {"row": [{"id": "m1", "from": "kick", "kind": "not", "fps": [[0.5]], "atk": [1.0]}]}});
+        doc.restore_merge(&[restored(6, "sub", follower)]).unwrap();
+        // the second call brings no track with a result: the fix alone writes the project
+        doc.fix_refs(vec![RefFix {
+            seq: 6,
+            from: "kick".into(),
+            to: "kick_2".into(),
+        }]);
+        doc.restore_merge(&[]).unwrap();
         let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
         let got = svc.tracks_get_full(&sid).unwrap()["tracks"]["sub"].clone();
         assert_eq!(got["follows"], "kick_2");

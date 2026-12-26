@@ -28,8 +28,20 @@ It has no track until its first round, so a store finds nothing under a track na
 entry that the restore kept by source (`kept_seq`). The entry goes away with the first round that has a track
 for the file, as before.
 
+## Several restore calls (#927)
+
+A host can restore a follower and its leader in two calls, in each order. The document keeps a memory for this
+(`RestoreMemory`). It is not in the archive.
+
+- Leader first: a file that this call does not restore, but that has a name in the project, goes into the table
+  (the files are matched by persistent ID).
+- Follower first: the call keeps each name whose file no call has restored (`PendingRef`). The call that restores
+  that file changes the name, in the document and in the project (`DocService::fix_refs`).
+- A restored file with no result has no track. The memory keeps its track name, and a store writes it.
+
+A restore with no live track and no round starts a new memory.
+
 ## Limits
 
-The table holds only the files of one restore call. If a host restores a follower in one call and its renamed
-leader in a later call, the follow keeps the old name. Row heights are document data keyed by track name; this
+A name that the user sets between the two calls, and that is equal to a waiting name, changes too. Row heights are document data keyed by track name; this
 change does not map them.
