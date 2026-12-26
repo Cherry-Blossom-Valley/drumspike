@@ -66,6 +66,7 @@
     var r = el ? el.getBoundingClientRect() : null, tx = el ? el.querySelector(".noAraText") : null;
     post({ kind: "noara", found: !!el, text: tx ? tx.textContent : "", title: el ? el.title : "", icon: !!(el && el.querySelector("svg")),
       add: shown("addTracksBtn"), analyze: shown("analyzeAllBtn"), export: shown("exportAllBtn"),
+      handles: Array.prototype.filter.call(document.querySelectorAll(".dlvH, .dlvC"), function (e) { return e.getClientRects().length > 0; }).length,
       inside: !!r && r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight,
       clipped: !!tx && tx.scrollWidth > tx.clientWidth + 1, hostMode: typeof B !== "undefined" && !!B.hostMode,
       innerW: window.innerWidth, innerH: window.innerHeight, resources: resources(), violations: violations });

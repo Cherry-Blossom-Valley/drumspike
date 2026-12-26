@@ -116,7 +116,7 @@ def test_compare_says_why_it_does_nothing(host):
     btn = host.locator("#compareBtn")
     assert btn.is_disabled() and btn.get_attribute("title") == "Analyze once to compare"
     host.evaluate("() => CMP.apply({ available: true, on: false, tracks: 4, edits: 0, reason: 'busy' })")
-    assert btn.is_disabled() and btn.get_attribute("title") == "Compare: the plugin is analysing."
+    assert not btn.is_disabled() and btn.get_attribute("title") == "Compare: the plugin was analysing. Press to try again."
     # a press that the plugin answers with a reason says it in the status line, and Compare stays off
     host.evaluate("() => { CMP.apply({ available: true, on: false, tracks: 4, edits: 0, reason: '' }); B.hostCompare = async () => ({ available: true, on: false, tracks: 4, edits: 0, reason: 'busy' }); }")
     host.click("#compareBtn")
@@ -127,6 +127,22 @@ def test_compare_says_why_it_does_nothing(host):
     host.click("#compareBtn")
     host.wait_for_function("() => document.querySelector('#stMsg').textContent === 'Compare: no service'")
     assert not host.evaluate("() => CMP.busy")
+
+
+def test_a_busy_answer_does_not_keep_compare_disabled_when_the_round_ends(host):
+    """#940: the plugin sends no event when its round or job ends, so a stored "busy" must not dim the button."""
+    host.evaluate("""() => { CMP.apply({ available: true, on: false, tracks: 4, edits: 1, reason: '' });
+      const real = B.hostCompare;   // the round runs for the first press only, then it ends with no event
+      B.hostCompare = async () => { B.hostCompare = real; return { available: true, on: false, tracks: 4, edits: 1, reason: 'busy' }; }; }""")
+    btn = host.locator("#compareBtn")
+    btn.click()
+    host.wait_for_function("() => document.querySelector('#stMsg').textContent === 'Compare: the plugin is analysing'")
+    assert not btn.is_disabled(), "the button takes the next press"
+    assert btn.get_attribute("title") == "Compare: the plugin was analysing. Press to try again."
+    btn.click()
+    host.wait_for_function("() => document.body.classList.contains('cmpOn') && !FR.raf && FR.flags === 0")
+    btn.click()
+    host.wait_for_function("() => !document.body.classList.contains('cmpOn')")
 
 
 def test_the_plugin_ends_compare_by_itself_when_it_analyses_again(host):

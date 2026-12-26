@@ -347,9 +347,11 @@ HT.pull = function () {
   if (!hostMode() || typeof B === "undefined" || typeof B.hostRegions !== "function") return Promise.resolve(false);
   return B.hostRegions().then(p => HT.take(p), () => false);
 };
+HT.homes = () => HT.view.map(e => `${e.id}\n${e.home}`).join("\n");
 HT.take = function (p) {
-  const changed = HT.apply(p);
+  const was = HT.homes(), changed = HT.apply(p);
   HT.paint();
+  if (changed && HT.homes() !== was && typeof DLV !== "undefined" && DLV.on()) DLV.paint();   // #940: another DOM row draws a DAW track now: its drag handles move there
   if (hostMode() && typeof tmHostRefresh === "function") tmHostRefresh();   // #644: the bars of the DAW follow its tempo
   if (changed) { invalidate(F.SIZE | F.VIEW | F.GL); if (typeof updateStatus === "function") updateStatus(); }
   else HT.noteOutside();

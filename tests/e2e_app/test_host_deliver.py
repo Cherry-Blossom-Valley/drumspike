@@ -638,3 +638,47 @@ def test_layout_audit_with_and_without_the_drop_hint_and_after_a_move(host, widt
     arm(host)
     res = audit(host)
     assert res["checked"] >= 8 and res["findings"] == [], f"after the move: {describe(res)}"
+
+
+def handle_rows(page):
+    """The DOM rows that show handles: the track names, in page order."""
+    return page.evaluate("""() => [...document.querySelectorAll('#lanesScroll .track')]
+        .filter(r => !r.classList.contains('hostMerged') && r.querySelector('.tdel .dlvH')).map(r => r.dataset.name)""")
+
+
+def shared_rows(gen, second):
+    """Two DAW tracks: "Drums" holds the sources 1 and 2, "Toms" holds `second`. A source is the home of one DAW track only."""
+    clip = lambda n, s: {"src": n, "a": 0.0, "b": 3.0, "s": s, "k": 1.0}
+    a, b = FOUR[0][0], FOUR[1][0]
+    return {"gen": gen, "rows": [{"id": "q1", "name": "Drums", "srcs": [a, b], "clips": [clip(a, 0.0), clip(b, 4.0)]},
+                                 {"id": "q2", "name": "Toms", "srcs": second, "clips": [clip(n, 8.0 + 4 * i) for i, n in enumerate(second)]}]}
+
+
+def test_a_clip_copy_that_gives_a_daw_track_a_new_home_row_gives_that_row_the_handles(host):
+    """#940: the row ids stay, and the plugin sends only plugin-regions and plugin-deliver (no reload of the project)."""
+    a, b = FOUR[0][0], FOUR[1][0]
+
+    def files(gen, second):
+        p = payload(gen=gen)
+        p["rows"] = [{**p["rows"][0], "srcs": [a, b]}, {**p["rows"][1], "srcs": second}]
+        return p
+
+    host.evaluate("p => HT.take(p)", shared_rows(10, [a]))   # "Toms" holds only the home of "Drums": it has no row of its own
+    give(host, files(1, [a]))
+    assert b not in handle_rows(host) and a in handle_rows(host)
+    host.evaluate("p => HT.take(p)", shared_rows(11, [a, b]))   # a clip of source 2 is copied to "Toms": source 2 is its home
+    give(host, files(2, [a, b]))
+    assert [n for n in (a, b) if n in handle_rows(host)] == [a, b], "each of the two DAW tracks has its handles"
+    assert host.evaluate("n => DLV.rowFor(n).id", b) == "q2"
+
+
+def test_the_handles_follow_the_files_of_a_daw_track_when_the_page_has_no_song_rows(host):
+    """#940: the same row ids with other audio files are painted again."""
+    host.evaluate("() => { HT.rows = []; HT.rebuild(); HT.paint(); }")
+    a, b = FOUR[0][0], FOUR[1][0]
+    p = payload()
+    p["rows"] = [{**p["rows"][0], "srcs": [a]}]
+    give(host, p)
+    assert handle_rows(host) == [a]
+    give(host, {**p, "gen": 2, "rows": [{**p["rows"][0], "srcs": [b]}]})
+    assert handle_rows(host) == [b]
