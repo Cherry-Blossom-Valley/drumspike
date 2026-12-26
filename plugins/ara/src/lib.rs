@@ -958,6 +958,8 @@ struct DocShared {
     /// #577 (Q4): the settings of the sources that the archive holds with no result, by source creation index; they wait for the first round of
     /// the source. The whole map is replaced by each restore, and `run_job` hands the entries of live sources to the service.
     kept_seq: Mutex<HashMap<usize, serde_json::Map<String, Value>>>,
+    /// #927: what the restore calls of this document leave for later calls (not in the archive).
+    restore_memory: Mutex<RestoreMemory>,
     /// The editor's way to the service (it never takes the `svc` lock the worker holds).
     page: Arc<service::PageHandle>,
     /// The ARA playback controller of the host (M1b7), when the host gives one. Set in
@@ -1250,6 +1252,7 @@ impl DocShared {
             role_owed: AtomicBool::new(false),
             doc_refused: Mutex::new(DocRefused::default()),
             kept_seq: Mutex::new(HashMap::new()),
+            restore_memory: Mutex::new(RestoreMemory::default()),
             round_regions: Mutex::new(HashMap::new()),
             round_samples: Mutex::new(HashMap::new()),
             region_gen: AtomicU64::new(0),
@@ -2838,6 +2841,8 @@ enum Msg {
         /// #664: the temporary id the document had until the restore took the stored id (its folder is dealt with after the restore)
         old: Option<String>,
         tracks: Vec<service::RestoredTrack>,
+        /// #927: names to change in the tracks of earlier calls.
+        fixes: Vec<service::RefFix>,
         /// #686: the project has live tracks: the restore writes over the tracks it names and keeps every other one
         merge: bool,
         /// #693: how often the restore went back to the queue (a job of the page runs, or the project has edits it cannot save)
@@ -3934,11 +3939,12 @@ impl Session {
                 id,
                 old,
                 tracks,
+                fixes,
                 merge,
                 tries,
             } => {
                 st.retry.retain(|e| !Arc::ptr_eq(&e.doc, &doc));
-                self.restore_project(&doc, id, old, tracks, merge, tries);
+                self.restore_project(&doc, id, old, (tracks, fixes), merge, tries);
                 // a source that was queued by its read before the restore and has its result now
                 // (S3: access, then restore) leaves the queue: it is not analysed
                 drop_done(st, &doc);
@@ -4740,7 +4746,7 @@ impl Session {
         doc: &Arc<DocShared>,
         id: Option<String>,
         old: Option<String>,
-        tracks: Vec<service::RestoredTrack>,
+        (tracks, fixes): (Vec<service::RestoredTrack>, Vec<service::RefFix>),
         merge: bool,
         tries: u32,
     ) {
@@ -4751,7 +4757,7 @@ impl Session {
             }
         }
         let worker_doc = doc.clone();
-        let (run_id, run_tracks) = (id.clone(), tracks.clone());
+        let (run_id, run_tracks, run_fixes) = (id.clone(), tracks.clone(), fixes.clone());
         let outcome = guard("restore project", Err("the restore panicked".to_string()), move || {
             let (id, tracks) = (run_id, run_tracks);
             let mut svc = worker_doc.lock_svc();
@@ -4765,6 +4771,7 @@ impl Session {
             // #693: a round may have made tracks since the host called: the project that has tracks now takes the merge
             let ignore_round = crate::test_switch("DS_ARA_RESTORE_FAULT").as_deref() == Ok("ignore-round");
             let merge = merge || (!svc.track_names().is_empty() && !ignore_round);
+            svc.fix_refs(run_fixes);
             let result = svc.restore_after(&tracks, merge)?;
             // #678: the detected lists of the archive (the restore set them on the sources, on the calling thread)
             let members: Vec<Arc<SourceState>> = worker_doc
@@ -4920,6 +4927,7 @@ impl Session {
                     id,
                     old,
                     tracks,
+                    fixes,
                     merge,
                     tries: tries + 1,
                 });
@@ -7777,6 +7785,24 @@ unsafe extern "C" fn dc_destroyPlaybackRegion(c: ARADocumentControllerRef, r: AR
     })
 }
 
+/// #927: a host may restore the files of one document in several calls.
+#[derive(Default)]
+struct RestoreMemory {
+    /// The track name of a restored source with no result, by source creation index: it has no track until its first round.
+    no_result: HashMap<usize, String>,
+    /// The names in restored settings whose file no call has restored yet.
+    pending: Vec<PendingRef>,
+}
+
+struct PendingRef {
+    /// The source that holds the name, by creation index.
+    seq: usize,
+    /// The archive ID of the file that the name means.
+    leader_id: String,
+    /// The name in the settings of `seq`.
+    written: String,
+}
+
 /// #577 (round 3): the values the document holds for sources that have no track in the project yet, for one round.
 /// - `kept_seq` (the entries of the archive restore, by source) keeps an entry as long as its source EXISTS in the document (`live`: not removed), also
 ///   when the source takes no part in this round (a source with no result waits for its audio; a round of another source must not drop its values).
@@ -8061,21 +8087,45 @@ unsafe fn store_archive(
         // #922: a restored source with no result has no track: its settings are those the restore kept by source. They are
         // copied before the locks below (the order of a round is `kept_seq`, then `settings`)
         let kept = ctl.doc.kept_seq.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let waiting = ctl
+            .doc
+            .restore_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .no_result
+            .clone();
         // the events and the settings are read under both locks (the order everywhere: events, then
         // settings), so the archive never holds a new role with old hits
         let events_guard = ctl.doc.events.lock().unwrap_or_else(|e| e.into_inner());
         let settings_guard = ctl.doc.settings.lock().unwrap_or_else(|e| e.into_inner());
         let sources: Vec<state::ArchiveSource> = {
             let Ok(list) = ctl.sources.lock() else { return 0 };
+            let live: Vec<String> = list
+                .iter()
+                .filter_map(|x| x.track.lock().ok().and_then(|t| t.clone()))
+                .collect();
             list.iter()
                 .map(|src| {
                     let p = src.props();
+                    // #927: the name of a restored source with no result, unless it now means other hits or another source
+                    let waiting_name = || {
+                        waiting
+                            .get(&src.seq)
+                            .filter(|n| !events_guard.contains_key(*n) && !live.contains(n))
+                            .cloned()
+                    };
                     state::ArchiveSource {
                         persistent_id: p.persistent_id,
                         name: archive_name_of(&p.name),
                         sample_rate: p.sample_rate,
                         notes: src.notes.lock().map(|n| n.clone()).unwrap_or_default(),
-                        track: src.track.lock().ok().and_then(|t| t.clone()).unwrap_or_default(),
+                        track: src
+                            .track
+                            .lock()
+                            .ok()
+                            .and_then(|t| t.clone())
+                            .or_else(waiting_name)
+                            .unwrap_or_default(),
                         // F6 (#582): while the host's new samples wait for their round, the hits are those of the OLD audio:
                         // the archive says so (stale) and carries no hash, so a restore analyses the source again
                         stale: archive_marks(src).0,
@@ -8526,6 +8576,18 @@ unsafe fn restore_archive(
         let mut kept_live: Vec<String> = Vec::new();
         // #922: the track name of the archive to the track name in the project, for what the settings name
         let mut names: HashMap<String, String> = HashMap::new();
+        // #927: the same by archive ID, and the sources that this call restores (by creation index, with their track name)
+        let mut by_id: HashMap<String, String> = HashMap::new();
+        let mut brought: Vec<(usize, &state::ArchiveSource)> = Vec::new();
+        let mut waiting: HashMap<usize, String> = HashMap::new();
+        let mut earlier: Vec<(String, String)> = Vec::new();
+        let memory_names = ctl
+            .doc
+            .restore_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .no_result
+            .clone();
         if let Ok(list) = ctl.sources.lock() {
             for (done, src) in list.iter().enumerate() {
                 // one step per source, from 0.5 to 0.9
@@ -8544,6 +8606,21 @@ unsafe fn restore_archive(
                 } else {
                     find_archived(&st.sources, &p.persistent_id, &p.name, &used)
                 };
+                if found.is_none() {
+                    // #927: a file that this call does not restore but an earlier one did: it has its name of now
+                    let now = src
+                        .track
+                        .lock()
+                        .ok()
+                        .and_then(|t| t.clone())
+                        .or_else(|| memory_names.get(&src.seq).cloned());
+                    let archived = st.sources.iter().find(|x| x.persistent_id == p.persistent_id);
+                    if let (true, Some(now), Some(a)) = (busy, now, archived) {
+                        if !a.track.is_empty() && !p.persistent_id.is_empty() {
+                            earlier.push((a.track.clone(), now));
+                        }
+                    }
+                }
                 if let Some(a) = found {
                     if live_any && src.track.lock().is_ok_and(|t| t.is_some()) {
                         // #686: a live source of the project (it has a track: its hits are the work of the user or
@@ -8551,6 +8628,7 @@ unsafe fn restore_archive(
                         kept_live.push(p.name.clone());
                         if let Some(now) = src.track.lock().ok().and_then(|t| t.clone()) {
                             // a restored source of this name wins (it inserts)
+                            by_id.insert(a.persistent_id.clone(), now.clone());
                             names.entry(a.track.clone()).or_insert(now);
                         }
                         continue;
@@ -8590,6 +8668,12 @@ unsafe fn restore_archive(
                             .collect();
                         taken.extend(restored.iter().map(|t| t.track.clone()));
                         taken.extend(no_result.iter().map(|(t, _)| t.clone()));
+                        taken.extend(
+                            memory_names
+                                .iter()
+                                .filter(|(q, _)| **q != src.seq)
+                                .map(|(_, t)| t.clone()),
+                        );
                         let name = service::distinct_track_name(&track, &taken);
                         if name != track {
                             s.log(
@@ -8602,8 +8686,11 @@ unsafe fn restore_archive(
                         track
                     };
                     names.insert(stored.clone(), track.clone());
+                    by_id.insert(a.persistent_id.clone(), track.clone());
+                    brought.push((src.seq, a));
                     if fault != "result" && !has_entry {
                         s.log(json!({"event": "restore_no_result", "name": a.name, "track": track}).to_string());
+                        waiting.insert(src.seq, track.clone());
                         if !a.settings.is_empty() {
                             kept_seq.insert(src.seq, a.settings.clone());
                             no_result.push((track, a.settings.clone()));
@@ -8671,6 +8758,29 @@ unsafe fn restore_archive(
             }
         }
         // #922: only now is the table complete (a follower can come before its leader)
+        for (archived, now) in earlier {
+            names.entry(archived).or_insert(now);
+        }
+        // #927: a name with no file in this table waits for the call that restores its file
+        let mut pending: Vec<PendingRef> = Vec::new();
+        for (seq, a) in brought.iter().copied() {
+            for written in service::track_name_refs(&a.settings) {
+                if names.contains_key(&written) {
+                    continue;
+                }
+                if let Some(leader) = st
+                    .sources
+                    .iter()
+                    .find(|x| x.track == written && !x.persistent_id.is_empty())
+                {
+                    pending.push(PendingRef {
+                        seq,
+                        leader_id: leader.persistent_id.clone(),
+                        written,
+                    });
+                }
+            }
+        }
         for settings in restored
             .iter_mut()
             .map(|t| &mut t.settings)
@@ -8687,6 +8797,34 @@ unsafe fn restore_archive(
         );
         // #686: with live tracks the maps of the document keep their entries; the restored tracks are written over them
         let merge = busy;
+        // #927: the names that waited for a file of this call
+        let fixes: Vec<service::RefFix> = {
+            let mut memory = ctl.doc.restore_memory.lock().unwrap_or_else(|e| e.into_inner());
+            if !merge {
+                *memory = RestoreMemory::default();
+            }
+            let mut fixes = Vec::new();
+            memory.pending.retain(|p| {
+                if brought.iter().any(|(seq, _)| *seq == p.seq) {
+                    return false; // restored again: its settings are those of this call
+                }
+                let Some(now) = by_id.get(&p.leader_id) else {
+                    return true;
+                };
+                fixes.push(service::RefFix {
+                    seq: p.seq,
+                    from: p.written.clone(),
+                    to: now.clone(),
+                });
+                false
+            });
+            memory.pending.extend(pending);
+            for (seq, _) in &brought {
+                memory.no_result.remove(seq);
+            }
+            memory.no_result.extend(waiting);
+            fixes
+        };
         // the tracks in the order of the stored events
         let order: Vec<&String> = st.events.keys().collect();
         restored.sort_by_key(|t| order.iter().position(|k| **k == t.track).unwrap_or(usize::MAX));
@@ -8721,6 +8859,19 @@ unsafe fn restore_archive(
             for (track, settings) in &no_result {
                 m.insert(track.clone(), Value::Object(settings.clone()));
             }
+            // #927: the followers of earlier calls, for a store that comes before the worker
+            for fix in &fixes {
+                let track = ctl
+                    .sources
+                    .lock()
+                    .ok()
+                    .and_then(|l| l.iter().find(|x| x.seq == fix.seq).cloned())
+                    .and_then(|x| x.track.lock().ok().and_then(|t| t.clone()))
+                    .or_else(|| memory_names.get(&fix.seq).cloned());
+                if let Some(own) = track.and_then(|t| m.get_mut(&t)).and_then(Value::as_object_mut) {
+                    service::map_track_names(own, &HashMap::from([(fix.from.clone(), fix.to.clone())]));
+                }
+            }
             *settings = m;
         }
         {
@@ -8730,6 +8881,11 @@ unsafe fn restore_archive(
             } else {
                 *kept = kept_seq;
             }
+            for fix in &fixes {
+                if let Some(own) = kept.get_mut(&fix.seq) {
+                    service::map_track_names(own, &HashMap::from([(fix.from.clone(), fix.to.clone())]));
+                }
+            }
         }
         send(
             s,
@@ -8738,6 +8894,7 @@ unsafe fn restore_archive(
                 id,
                 old: old_id,
                 tracks: restored,
+                fixes,
                 merge,
                 tries: 0,
             },
@@ -10782,6 +10939,17 @@ mod tests {
     }
 
     fn restore_blob(ctl: &'static Controller, blob: &Blob, sources: Vec<state::ArchiveSource>, events: &[&str]) {
+        restore_blob_filtered(ctl, blob, sources, events, None);
+    }
+
+    /// As [`restore_blob`]; `only` is the filter of the host: the persistent IDs that the call restores.
+    fn restore_blob_filtered(
+        ctl: &'static Controller,
+        blob: &Blob,
+        sources: Vec<state::ArchiveSource>,
+        events: &[&str],
+        only: Option<&str>,
+    ) {
         *blob.lock().unwrap() = state::encode(&state::ArchiveState {
             version: state::ARCHIVE_VERSION,
             archive_id: ARCHIVE_ID.into(),
@@ -10797,7 +10965,14 @@ mod tests {
             tempo_map: None,
         });
         let c = ctl as *const Controller as ARADocumentControllerRef;
-        let ok = unsafe { restore_archive(c, std::ptr::null_mut(), std::ptr::null(), &std::cell::Cell::new(0)) };
+        let id = std::ffi::CString::new(only.unwrap_or_default()).unwrap();
+        let ids = [id.as_ptr()];
+        let mut filter: ARARestoreObjectsFilter = unsafe { std::mem::zeroed() };
+        filter.structSize = std::mem::size_of::<ARARestoreObjectsFilter>();
+        filter.audioSourceIDsCount = 1;
+        filter.audioSourceArchiveIDs = ids.as_ptr();
+        let filter = only.map_or(std::ptr::null(), |_| &filter as *const ARARestoreObjectsFilter);
+        let ok = unsafe { restore_archive(c, std::ptr::null_mut(), filter, &std::cell::Cell::new(0)) };
         assert_ne!(ok, 0, "the restore took the archive");
     }
 
@@ -10875,6 +11050,54 @@ mod tests {
         let again = store_blob(ctl, blob);
         let sub = again.sources.iter().find(|s| s.persistent_id == "B").unwrap();
         assert_eq!(Value::Object(sub.settings.clone()), follower_of("kick_2"));
+    }
+
+    /// #927: the host restores a follower and its leader in two calls, and the leader takes another name. In both
+    /// orders the follow and the Learn copies name the restored leader. A follower with no result does so too.
+    #[test]
+    fn a_follower_and_its_renamed_leader_restored_in_two_calls_stay_linked() {
+        for (calls, events) in [
+            (["B", "A"], &["kick", "sub"][..]),
+            (["A", "B"], &["kick", "sub"][..]),
+            (["B", "A"], &["kick"][..]),
+            (["A", "B"], &["kick"][..]),
+        ] {
+            let (ctl, blob) = archive_controller(&[
+                ("Z", "other.wav", Some("kick")),
+                ("A", "kick.wav", None),
+                ("B", "sub.wav", None),
+            ]);
+            for only in calls {
+                let sources = vec![
+                    stored("A", "kick", json!({"role": "kick"})),
+                    stored("B", "sub", follower_of("kick")),
+                ];
+                restore_blob_filtered(ctl, blob, sources, events, Some(only));
+            }
+            let st = ctl.doc.settings.lock().unwrap().clone();
+            assert_eq!(st["sub"], follower_of("kick_2"), "calls {calls:?}, events {events:?}");
+            let again = store_blob(ctl, blob);
+            let sub = again.sources.iter().find(|s| s.persistent_id == "B").unwrap();
+            assert_eq!(
+                Value::Object(sub.settings.clone()),
+                follower_of("kick_2"),
+                "calls {calls:?}, events {events:?}"
+            );
+        }
+    }
+
+    /// #927: a restored file with no result is stored with its track name.
+    #[test]
+    fn a_store_keeps_the_track_name_of_a_restored_file_with_no_result() {
+        let (ctl, blob) = archive_controller(&[("A", "kick.wav", None), ("B", "renamed.wav", None)]);
+        let sources = vec![
+            stored("A", "kick", json!({"role": "kick"})),
+            stored("B", "sub", follower_of("kick")),
+        ];
+        restore_blob(ctl, blob, sources, &["kick"]);
+        let again = store_blob(ctl, blob);
+        let sub = again.sources.iter().find(|s| s.persistent_id == "B").unwrap();
+        assert_eq!(sub.track, "sub");
     }
 
     /// A source with a track and `n` regions on region sequence `seq_id` (named in the document).
