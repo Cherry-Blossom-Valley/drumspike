@@ -9,9 +9,11 @@ and the plugin passed its (empty) input through. Since #640 the plugin renders t
   the audio of its source: `start_mod`, `dur_mod` (in the source), `start_play`, `dur_play` (in the song).
 - In `process` the song position of the block is the CLAP transport (`song_pos_seconds`, 2^31 per second). The
   transport must play and have a seconds timeline; else the output is silence.
-- Ratio 1.0: song sample `s` of a clip (clip start `cs = round(start_play * rate)`) plays source sample
-  `round(start_mod * source_rate) + (s - cs)`. The clip covers `min(dur_mod, dur_play)` seconds. A source with another
-  rate than the process reads the source at `start_mod + (s - cs) / rate` (nearest sample).
+- Ratio 1.0 (#937): with `d = round((start_play - start_mod) * rate)`, source sample `j` plays at song sample `j + d`,
+  the sample where the export puts a hit at `j`. The clip holds the samples with
+  `start_mod <= j / rate < start_mod + min(dur_mod, dur_play)`, as the export does. A source with another rate than the
+  process reads the source at `(s - d) / rate` (nearest sample). On an exact half sample offset the export alternates
+  (ties to even), so there a hit can be 1 sample from its audio.
 - Mono source to every output channel; with more channels, channel `c` to output channel `c`, nothing to a missing one.
   Overlapping clips are summed in the order the host added them.
 - An instance without the role passes its first input channels through, as before.

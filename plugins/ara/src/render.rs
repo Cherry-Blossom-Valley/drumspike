@@ -2,8 +2,10 @@
 //! clips at their song position. The design is in `docs/design/daw-plugin/m640-render.md`.
 //!
 //! - **Mapping (ratio 1.0 only).** A clip starts in the song at `start_play` and in its source at `start_mod`.
-//!   The source sample of song time `t` is `start_mod + (t - start_play)`. A clip whose song length differs from
-//!   its source length plays 1:1 from its start up to the shorter length: there is no stretch algorithm.
+//!   Source sample `j` plays at song sample `j + round((start_play - start_mod) * rate)`, the sample where the export
+//!   puts a hit at `j` (#937; on an exact half sample the export itself alternates, and the two can differ by 1).
+//!   A clip whose song length differs from its source length plays 1:1 from its start up to the shorter length:
+//!   there is no stretch algorithm.
 //! - **Real-time safety.** The audio thread reads one table through [`Published`]: two atomic counters and a
 //!   pointer, no lock, no allocation, no file read, no log. The control threads (the host's main thread, the
 //!   reader thread) build a new table and swap it in; the old one is freed when the audio thread is outside
@@ -112,25 +114,37 @@ pub fn add_channel_gain(table: &Table, rate: f64, pos_s: f64, channel: usize, ds
             continue;
         };
         let data = &a.channels[src_ch];
-        let cs = (clip.start_play * rate).round() as i64;
-        let len = (clip.dur_mod.min(clip.dur_play) * rate).round() as i64;
-        let lo = s0.max(cs);
-        let hi = end.min(cs + len);
+        // #937: the export's own terms. The clip holds the source samples `j` with `start_mod <= j / rate <
+        // start_mod + len`, and each plays at `j + d`
+        let d = ((clip.start_play - clip.start_mod) * rate).round_ties_even() as i64;
+        let first = first_at(clip.start_mod, rate);
+        let past = first_at(clip.start_mod + clip.dur_mod.min(clip.dur_play), rate);
+        let lo = s0.max(first.saturating_add(d));
+        let hi = end.min(past.saturating_add(d));
         if lo >= hi {
             continue;
         }
         let same_rate = (a.rate - rate).abs() < 1e-9;
-        let off = (clip.start_mod * a.rate).round() as i64;
         for s in lo..hi {
             let j = if same_rate {
-                off + (s - cs)
+                s - d
             } else {
-                ((clip.start_mod + (s - cs) as f64 / rate) * a.rate).round() as i64
+                ((s - d) as f64 / rate * a.rate).round() as i64
             } - shift;
             if j >= 0 && (j as usize) < data.len() {
                 dst[(s - s0) as usize] += data[j as usize] * gain;
             }
         }
+    }
+}
+
+/// The first sample `j` with `j / rate >= t` (the comparison of the export, so that `t` on a sample is that sample).
+fn first_at(t: f64, rate: f64) -> i64 {
+    let j = (t * rate).ceil() as i64;
+    if (j.saturating_sub(1)) as f64 / rate >= t {
+        j - 1
+    } else {
+        j
     }
 }
 
@@ -579,6 +593,62 @@ mod tests {
         let out = render(&t, 100.0, 0.0, 10, 10, 0);
         // song 0.03 s -> source 1.03 s -> sample 206 -> value 207
         assert_eq!(out[3], 207.0);
+    }
+
+    /// #937: for clip starts between samples, the sample where the export puts a hit (`to_song`, then the rounding of the
+    /// spike writers, ties to even) is the sample where the clip plays that hit.
+    #[test]
+    fn a_hit_plays_on_the_sample_the_export_puts_it_on() {
+        use drumspike_app::export_song::{to_song, SongRegion};
+        const LEN: usize = 40;
+        let fracs = [0.0, 0.1, 0.25, 0.3, 0.49, 0.5, 0.51, 0.7, 0.75, 0.9];
+        // on an exact half sample offset the export (ties to even) puts two neighbour samples on one song sample: no
+        // constant shift of the audio can follow it, so those cases only have to be within one sample
+        let (mut cases, mut differ, mut ties) = (0u64, 0u64, 0u64);
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            let a = audio(rate, 1200);
+            for song in [0.0, 1.0, 777.0, 480_000.0, 28_800_007.0] {
+                for src in [0.0, 1.0, 333.0, 1000.0] {
+                    for (f, g) in fracs.iter().flat_map(|f| fracs.iter().map(move |g| (*f, *g))) {
+                        let (sp, sm) = ((song + f) / rate, (src + g) / rate);
+                        let dur = (LEN as f64 + 0.4) / rate;
+                        let t = Table {
+                            sources: Vec::new(),
+                            clips: vec![clip(&a, sp, sm, dur, dur)],
+                        };
+                        let base = (song as i64 - 2).max(0);
+                        let out = render(&t, rate, base as f64 / rate, LEN + 8, LEN + 8, 0);
+                        let region = SongRegion {
+                            start_mod: sm,
+                            dur_mod: dur,
+                            start_play: sp,
+                            dur_play: dur,
+                        };
+                        for n in src as usize..src as usize + LEN + 3 {
+                            let hit = [serde_json::json!({"t": n as f64 / rate})];
+                            let Some(s) = to_song(&hit, &[region]).0.first().and_then(|e| e["t"].as_f64()) else {
+                                continue; // not in the region: the export leaves it out
+                            };
+                            let at = (s * rate).round_ties_even() as i64 - base;
+                            let v = Some(&(n as f32 + 1.0));
+                            if ((f - g).abs() - 0.5).abs() < 1e-9 {
+                                ties += 1;
+                                let near = (at - 1..=at + 1).any(|i| out.get(i as usize) == v);
+                                assert!(near, "rate {rate} song {song} src {src} f {f} g {g} n {n}");
+                            } else {
+                                cases += 1;
+                                differ += u64::from(out.get(at as usize) != v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases > 100_000 && ties > 0, "{cases} {ties}");
+        assert_eq!(
+            differ, 0,
+            "{differ} of {cases} hits play on another sample than the export says"
+        );
     }
 
     #[test]
