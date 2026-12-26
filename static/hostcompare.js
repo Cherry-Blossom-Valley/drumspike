@@ -15,6 +15,7 @@ const CMP_BASE = "Compare: show the hits as detected, without your edits. Press 
 const CMP_ON = "Compare is on: the lanes, the preview and the delivery show the hits as detected. Press to see your edits again. You cannot edit while it is on.";
 const CMP_NEEDS = "Analyze once to compare"; // the dim state with no detected copy (#767: the copy is in the archive, so a reopened project has it)
 const CMP_WHY = { busy: "the plugin is analysing" };
+const CMP_AGAIN = "Compare: the plugin was analysing. Press to try again."; // #940: no event follows the end of a round, so "busy" never dims the button
 const CMP_DELIVERED = {
   none: "Nothing delivered yet.",
   current: "Delivered: the DAW has the last result.",
@@ -47,7 +48,7 @@ CMP.make = function () {
 CMP.tip = function () {
   if (CMP.on) return CMP.edits ? `${CMP_ON} ${CMP.edits} track${CMP.edits === 1 ? " has" : "s have"} edits.` : CMP_ON;
   if (!CMP.available) return CMP.reason === "busy" ? `Compare: ${CMP_WHY.busy}.` : CMP_NEEDS;
-  if (CMP.reason && CMP_WHY[CMP.reason]) return `Compare: ${CMP_WHY[CMP.reason]}.`;
+  if (CMP.reason === "busy") return CMP_AGAIN;
   return CMP.edits ? `${CMP_BASE} ${CMP.edits} track${CMP.edits === 1 ? " has" : "s have"} edits.` : CMP_BASE;
 };
 
@@ -55,7 +56,7 @@ CMP.paint = function () {
   if (!CMP.btn) return;
   const b = CMP.btn;
   b.setAttribute("aria-pressed", CMP.on ? "true" : "false");
-  b.disabled = !CMP.on && (!CMP.available || CMP.reason === "busy" || CMP.busy);
+  b.disabled = !CMP.on && (!CMP.available || CMP.busy);
   b.title = CMP.tip();
   b.setAttribute("aria-label", CMP.on ? "Compare, on" : "Compare, off");
   document.body.classList.toggle("cmpOn", CMP.on);
