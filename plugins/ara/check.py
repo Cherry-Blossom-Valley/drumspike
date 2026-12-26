@@ -6748,7 +6748,7 @@ def fault_part(stage: str, parts: dict, name: str, what: str) -> bool:
 
 def noara_parts(rc: int, rows: list, logic: bool = False) -> dict:
     """#747: an editor with no ARA document says so at once: one short line with an icon, the how-to per DAW in the tooltip, and no
-    Add Tracks, Analyze or Export control."""
+    Add Tracks, Analyze or Export control and no drag handle."""
     reps = page_reports(rows, "noara")
     r = reps[0] if reps else {}
     howto = [d for d in ("LUNA", "Pro Tools", "Studio One", "Logic", "REAPER", "Cubase") if d in r.get("title", "")]
@@ -6767,6 +6767,8 @@ def noara_parts(rc: int, rows: list, logic: bool = False) -> dict:
             bad.append("the tooltip does not name Rosetta")
         if r.get("add") or r.get("analyze") or r.get("export"):
             bad.append(f"controls shown (add {r.get('add')}, analyze {r.get('analyze')}, export {r.get('export')})")
+        if r.get("handles") != 0:
+            bad.append(f"drag handles shown: {r.get('handles')}")
         if not r.get("inside") or r.get("clipped"):
             bad.append(f"line outside the window or cut (inside {r.get('inside')}, clipped {r.get('clipped')})")
     foreign = [x for x in r.get("resources", []) if not x.startswith("dspage://")]
@@ -6775,7 +6777,7 @@ def noara_parts(rc: int, rows: list, logic: bool = False) -> dict:
     return {"editor-no-ara-logic" if logic else "editor-no-ara": (
         rc == 0 and bool(reps) and not bad and bool(r.get("hostMode")),
         f"{len(reps)} report(s): the line {r.get('text')!r} with an icon and the how-to of {len(howto)} DAWs in the tooltip, "
-        f"Add Tracks, Analyze and Export hidden, the line inside the window ({r.get('innerW')} x {r.get('innerH')}); problems: {bad or 'none'}")}
+        f"Add Tracks, Analyze, Export and every drag handle hidden, the line inside the window ({r.get('innerW')} x {r.get('innerH')}); problems: {bad or 'none'}")}
 
 
 def stage_editor_no_ara() -> bool:

@@ -80,6 +80,27 @@ def test_a_states_answer_with_no_mode_shows_nothing_and_a_later_answer_without_i
     assert noara.locator("#noAraLine").count() == 0 and shown(noara, "#analyzeAllBtn")
 
 
+@pytest.mark.parametrize("size", [(1600, 800), (1000, 320)])
+def test_no_drag_handle_and_no_separator_of_it_show_without_ara(noara, size):
+    """#940: a plain insert has nothing to drag: the handle of the top bar, its menu button and its separator are hidden."""
+    from layout_audit import audit
+    noara.set_viewport_size({"width": size[0], "height": size[1]})
+    none = {"state": "none", "n": 0, "why": "no hits"}
+    noara.evaluate("p => { DLV.st = null; DLV.ready = false; DLV.init(); DLV.take(p); }", {"gen": 1, "rows": [], "merged": none})
+    noara.wait_for_selector("#dlvBar .dlvH")
+    wide = size[0] > 1500   # a narrower DAW panel has no separator lines at all (style.css)
+    assert shown(noara, "#dlvBar .dlvC") and shown(noara, "#dlvBar + .sep") == wide   # before the answer: the bar is there
+    noara.evaluate("p => HST.take(p)", states("no-ara"))
+    noara.wait_for_selector("#noAraLine")
+    assert noara.evaluate("() => [...document.querySelectorAll('.dlvH, .dlvC')].filter(e => e.getClientRects().length).length") == 0
+    assert not shown(noara, "#dlvBar + .sep")
+    res = audit(noara)
+    assert res["findings"] == [], res["findings"]
+    noara.evaluate("p => HST.take(p)", {**states(), "gen": 2})
+    assert shown(noara, "#dlvBar .dlvH") and shown(noara, "#dlvBar + .sep") == wide
+    noara.evaluate("() => { DLV.st = null; DLV.paint(); }")
+
+
 # #754: the commands that need tracks say the line instead of doing nothing
 GONE = ["analyze_all", "analyze_track", "reanalyze_selection", "export", "export_again", "learn_this", "learn_not", "learn_forget_this",
         "learn_filter", "learn_forget"]

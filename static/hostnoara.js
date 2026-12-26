@@ -2,7 +2,7 @@
    A DAW can load the plugin as a plain effect: no ARA document, no clip, nothing to analyse. The plugin knows this (the editor of an
    instance with no document answers plugin_host_states with mode "no-ara", plugins/ara/src/editor.rs unbound_states). This file only
    shows it: one short line with an icon in the empty area, the how-to per DAW in its tooltip, and no Add Tracks, Analyze or Export
-   control, which cannot work here. Nothing runs with the host mode off, and a states answer with no mode changes nothing: the standalone
+   control and no drag handle, which cannot work here. Nothing runs with the host mode off, and a states answer with no mode changes nothing: the standalone
    page has no new element, no new style and no new text. The CSS is in this file (one style element, made only in the mode). */
 "use strict";
 
@@ -29,7 +29,8 @@ const NOA_HOWTO = [
   "Pro Tools: not supported yet; use the Drum Spike app.",
 ].join("\n");
 const NOA_CSS = `
-body.noara #addTracksBtn, body.noara #analyzeAllBtn, body.noara #exportAllBtn, body.noara #exportAllBtn + .sep, body.noara #hstLine, body.noara #hostIntro,
+body.noara #addTracksBtn, body.noara #analyzeAllBtn, body.noara #exportAllBtn, body.noara #exportAllBtn + .sep, body.noara #dlvBar, body.noara #dlvBar + .sep,
+body.noara #hstLine, body.noara #hostIntro,
 body.noara #lanesScroll .empty-state.hostEmpty { display: none !important; }
 #noAraLine { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 28px 24px; box-sizing: border-box; max-width: 100%;
   color: var(--dim); font-size: 14px; line-height: 1.5; text-align: center; cursor: help; }
