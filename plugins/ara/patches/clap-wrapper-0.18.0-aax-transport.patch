@@ -1,8 +1,27 @@
 diff --git a/src/detail/aax/plugview.cpp b/src/detail/aax/plugview.cpp
-index 98c5798..9233f96 100644
+index 98c5798..d68aab3 100644
 --- a/src/detail/aax/plugview.cpp
 +++ b/src/detail/aax/plugview.cpp
-@@ -102,7 +102,8 @@ void Wrapped_AAX_GUI::DeleteViewContainer()
+@@ -54,7 +54,7 @@ void Wrapped_AAX_GUI::CreateEffectView(void *inSystemWindow)
+   auto params = this->GetEffectParameters();
+   _clap = dynamic_cast<ClapAsAAX *>(params);
+ 
+-  if (_clap)
++  if (_clap && _clap->_plugin)
+   {
+     // introduce this object to the associated wrapper instance
+     _clap->_aax_view = this;
+@@ -62,7 +62,8 @@ void Wrapped_AAX_GUI::CreateEffectView(void *inSystemWindow)
+     _gui = _clap->_plugin->_ext._gui;
+     _plugin = _clap->_plugin->_plugin;
+ 
+-    if (_gui->create(_plugin, _platformwindow.api, false))
++    // a plugin without the CLAP gui extension has no view
++    if (_gui && _gui->create(_plugin, _platformwindow.api, false))
+     {
+       _created = true;
+       _gui->set_parent(_plugin, &_platformwindow);
+@@ -102,7 +103,8 @@ void Wrapped_AAX_GUI::DeleteViewContainer()
  AAX_Result Wrapped_AAX_GUI::GetViewSize(AAX_Point *oEffectViewSize) const
  {
    uint32_t w, h;
@@ -13,16 +32,16 @@ index 98c5798..9233f96 100644
      // AAX wants the size in float, which is really awkward
      oEffectViewSize->horz = (float)w;
 diff --git a/src/detail/aax/process.cpp b/src/detail/aax/process.cpp
-index 9e41d45..72c327a 100644
+index 9e41d45..2c41b03 100644
 --- a/src/detail/aax/process.cpp
 +++ b/src/detail/aax/process.cpp
-@@ -245,14 +245,18 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+@@ -245,16 +245,29 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
    this->_events.clear();
    this->_eventindices.clear();
  
-+  // _transport is zeroed in setupProcessing only: clear the state flags on every block, so that
-+  // they are set below only if the host reports the state for this block
-+  _transport.flags &= ~(CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_IS_LOOP_ACTIVE);
++  // _transport is zeroed in setupProcessing only: clear all flags on every block. Below, each flag
++  // is set only if its host call succeeded for this block
++  _transport.flags = 0;
 +
    // check transport
    if (aax_transport)
@@ -36,9 +55,40 @@ index 9e41d45..72c327a 100644
 +    if (aax_transport->IsTransportPlaying(&playing) == AAX_SUCCESS && playing)
        _transport.flags |= CLAP_TRANSPORT_IS_PLAYING;
  
++    int32_t numerator = 4, denominator = 4;
++    const bool meter = aax_transport->GetCurrentMeter(&numerator, &denominator) == AAX_SUCCESS;
++    if (meter)
++    {
++      _transport.tsig_num = (uint16_t)numerator;
++      _transport.tsig_denom = (uint16_t)denominator;
++      _transport.flags |= CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
++    }
++
      {
-@@ -280,7 +284,7 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
-           _transport.flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+       int64_t samplelocation;
+       if (aax_transport->GetCurrentNativeSampleLocation(&samplelocation) == AAX_SUCCESS)
+@@ -264,23 +277,20 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+         _transport.flags |= CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+         int32_t bars, beats;
+         int64_t displayticks;
+-        if (aax_transport->GetBarBeatPosition(&bars, &beats, &displayticks, samplelocation) ==
+-            AAX_SUCCESS)
++        // the beat count needs the meter as well
++        if (meter && aax_transport->GetBarBeatPosition(&bars, &beats, &displayticks, samplelocation) ==
++                         AAX_SUCCESS)
+         {
+-          int32_t numerator = 4, denominator = 4;
+-          aax_transport->GetCurrentMeter(&numerator, &denominator);
+           // bars and beats from AAX are 1-based; convert to beat count from song start
+           double bar_start_beats = (double)(bars - 1) * numerator;
+           double song_pos_beats = bar_start_beats + (double)(beats - 1);
+           _transport.song_pos_beats = doubleToBeatTime(song_pos_beats);
+           _transport.bar_start = doubleToBeatTime(bar_start_beats);
+           _transport.bar_number = bars - 1;
+-          _transport.tsig_num = (uint16_t)numerator;
+-          _transport.tsig_denom = (uint16_t)denominator;
+-          _transport.flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
++          _transport.flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
          }
          // loop position
 -        bool loops;
