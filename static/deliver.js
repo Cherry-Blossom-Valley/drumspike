@@ -417,7 +417,7 @@ DLV.take = function (p) {
   if (!p || typeof p !== "object" || !Array.isArray(p.rows)) return false;
   if (DLV.st && Number.isFinite(p.gen) && p.gen < DLV.st.gen && p.gen !== 0) return false;
   const first = !DLV.st;
-  const sig = r => r.map(x => x.id).join("|");
+  const sig = r => r.map(x => `${x.id}:${x.srcs.join(",")}`).join("|");   // #940: the audio files of a row too (HT.take paints again for a new home row)
   const shape = !first && sig(DLV.st.rows) !== sig(p.rows);
   DLV.st = p;
   if (first || shape) DLV.paint(); else DLV.repaint();
