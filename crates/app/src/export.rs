@@ -32,7 +32,7 @@ use drumspike_core::velocity::{VelocityMap, velocity_map};
 use serde_json::{Value, json};
 
 use crate::error::AppError;
-use crate::export_song::{SongCounts, song_end, song_pairs, to_song};
+use crate::export_song::{SongCounts, on_samples, song_end, song_pairs, to_song};
 use crate::media::mix_mode;
 use crate::registry::{OpenProject, Shared, lock};
 use crate::reply::Channels;
@@ -1163,8 +1163,10 @@ impl Service {
                     .map_or_else(Vec::new, |a| uncut(a))
             });
             let host = song_time.as_ref().and_then(|t| t.track(&name));
+            let rate = track_rate(&g, &name);
             let (events, song) = match (events, &host) {
                 (Ok(ev), Some(h)) => {
+                    let regions = on_samples(&h.regions, rate);
                     let (mapped, counts) = if h.hide_all {
                         (
                             Vec::new(),
@@ -1174,12 +1176,12 @@ impl Service {
                             },
                         )
                     } else {
-                        to_song(&ev, &h.regions)
+                        to_song(&ev, &regions)
                     };
                     let pairs = if h.hide_all {
                         Vec::new()
                     } else {
-                        song_pairs(&ev, &h.regions)
+                        song_pairs(&ev, &regions)
                     };
                     (
                         Ok(mapped),
@@ -1212,7 +1214,7 @@ impl Service {
                 stem,
                 note,
                 map: map.clone(),
-                rate: track_rate(&g, &name),
+                rate,
                 midi: None,
                 name,
             });

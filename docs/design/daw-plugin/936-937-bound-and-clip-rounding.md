@@ -5,5 +5,6 @@
   `m1c3-one-drag.md`.
 - The estimate uses the bytes per sample of the source format, which the export writes.
 - #937: playback and export now use one position for a source sample: `j + round((start_play - start_mod) * rate)`.
-- Limit: when that offset is an exact half sample, the export (ties to even) puts two neighbour samples on one song
-  sample. A hit there can be 1 sample from its audio. A change needs the export code in `crates/`.
+- #939: the export takes the same shift (`export_song::on_samples`), also for an exact half sample offset. It
+  applies to regions that are not stretched, at the rate of the source file. Open: when the host runs at another rate
+  than the source, playback counts the shift at the host rate, and the two can differ by less than one sample.

@@ -3,7 +3,7 @@
 //!
 //! - **Mapping (ratio 1.0 only).** A clip starts in the song at `start_play` and in its source at `start_mod`.
 //!   Source sample `j` plays at song sample `j + round((start_play - start_mod) * rate)`, the sample where the export
-//!   puts a hit at `j` (#937; on an exact half sample the export itself alternates, and the two can differ by 1).
+//!   puts a hit at `j` (#937, #939).
 //!   A clip whose song length differs from its source length plays 1:1 from its start up to the shorter length:
 //!   there is no stretch algorithm.
 //! - **Real-time safety.** The audio thread reads one table through [`Published`]: two atomic counters and a
@@ -599,11 +599,10 @@ mod tests {
     /// spike writers, ties to even) is the sample where the clip plays that hit.
     #[test]
     fn a_hit_plays_on_the_sample_the_export_puts_it_on() {
-        use drumspike_app::export_song::{to_song, SongRegion};
+        use drumspike_app::export_song::{on_samples, to_song, SongRegion};
         const LEN: usize = 40;
         let fracs = [0.0, 0.1, 0.25, 0.3, 0.49, 0.5, 0.51, 0.7, 0.75, 0.9];
-        // on an exact half sample offset the export (ties to even) puts two neighbour samples on one song sample: no
-        // constant shift of the audio can follow it, so those cases only have to be within one sample
+        // #939: an exact half sample offset (`ties`) holds too, the export takes the playback shift
         let (mut cases, mut differ, mut ties) = (0u64, 0u64, 0u64);
         for rate in [44_100.0, 48_000.0, 96_000.0] {
             let a = audio(rate, 1200);
@@ -624,21 +623,17 @@ mod tests {
                             start_play: sp,
                             dur_play: dur,
                         };
+                        let regions = on_samples(&[region], rate as u32);
                         for n in src as usize..src as usize + LEN + 3 {
                             let hit = [serde_json::json!({"t": n as f64 / rate})];
-                            let Some(s) = to_song(&hit, &[region]).0.first().and_then(|e| e["t"].as_f64()) else {
+                            let Some(s) = to_song(&hit, &regions).0.first().and_then(|e| e["t"].as_f64()) else {
                                 continue; // not in the region: the export leaves it out
                             };
                             let at = (s * rate).round_ties_even() as i64 - base;
                             let v = Some(&(n as f32 + 1.0));
-                            if ((f - g).abs() - 0.5).abs() < 1e-9 {
-                                ties += 1;
-                                let near = (at - 1..=at + 1).any(|i| out.get(i as usize) == v);
-                                assert!(near, "rate {rate} song {song} src {src} f {f} g {g} n {n}");
-                            } else {
-                                cases += 1;
-                                differ += u64::from(out.get(at as usize) != v);
-                            }
+                            cases += 1;
+                            ties += u64::from(((f - g).abs() - 0.5).abs() < 1e-9);
+                            differ += u64::from(out.get(at as usize) != v);
                         }
                     }
                 }
