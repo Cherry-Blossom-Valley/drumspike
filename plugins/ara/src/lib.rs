@@ -184,6 +184,9 @@ struct SourceState {
     progress: Mutex<ProgressState>,
     /// A job covered this source (its content is available).
     has_events: AtomicBool,
+    /// #930: the sample rate (its bits) that the notes were made at, after the host changed it; 0: the rate of the
+    /// source. The notes are not served at another rate (see [`notes_hidden`]).
+    notes_rate: AtomicU64,
     /// The source takes part in the rounds once its audio is here: the host asked for its
     /// analysis, or the plugin took it as wanted (the host need not ask: LUNA does not).
     requested: AtomicBool,
@@ -4240,6 +4243,7 @@ impl Session {
             if let (Ok(mut t), Some(name)) = (s.track.lock(), result.tracks.iter().find(|(_, q)| q == seq)) {
                 *t = Some(name.0.clone());
             }
+            let mut shown_again = false;
             if failed {
                 if !stale {
                     s.has_events.store(false, Ordering::SeqCst);
@@ -4277,6 +4281,9 @@ impl Session {
                         audio_changed.push(key);
                     }
                 }
+                if fresh {
+                    shown_again = s.notes_rate.swap(0, Ordering::SeqCst) != 0;
+                }
                 if fresh || fault == "clear-stale" {
                     s.reanalyse.store(false, Ordering::SeqCst);
                     // T4: the track points to the new file now: the files of the older generations go
@@ -4299,7 +4306,7 @@ impl Session {
                 && !snap_gens
                     .get(seq)
                     .is_some_and(|(g, ready)| *ready && *g == s.audio_gen.load(Ordering::SeqCst));
-            let told = (was_complete && differs) || (was_failed && !failed && !on_old_audio) || first;
+            let told = (was_complete && differs) || (was_failed && !failed && !on_old_audio) || first || shown_again;
             if told && !s.removed.load(Ordering::SeqCst) {
                 if differs || !failed {
                     s.hits_changed.store(true, Ordering::SeqCst);
@@ -4994,6 +5001,9 @@ impl Session {
                     }
                 }
                 self.log(row.to_string());
+                if result.relinked {
+                    self.page_sync(doc); // #930: the notes and the archive take the hits of the follower
+                }
                 if let Some(old) = &old {
                     self.drop_temp_folder(doc, old, &id, None);
                 }
@@ -6298,6 +6308,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 detected: Mutex::new(None),
                 progress: Mutex::new(ProgressState::default()),
                 has_events: AtomicBool::new(false),
+                notes_rate: AtomicU64::new(0),
                 requested: AtomicBool::new(false),
                 hits_changed: AtomicBool::new(false),
                 analysis_failed: AtomicBool::new(false),
@@ -6346,7 +6357,9 @@ unsafe extern "C" fn dc_updateAudioSourceProperties(
         // #868: a new rate, length or channel count means other samples than the ones that were analysed: the hit times
         // are samples of the analysed audio, so the old cache file and the old events must not be served at the new rate.
         let mut audio_changed = false;
+        let (mut old_rate, mut new_rate) = (0.0, 0.0);
         if let Ok(mut p) = src.props.lock() {
+            (old_rate, new_rate) = (p.sample_rate, (*properties).sampleRate);
             audio_changed = p.sample_count != (*properties).sampleCount
                 || p.sample_rate != (*properties).sampleRate
                 || p.channels != (*properties).channelCount;
@@ -6356,6 +6369,17 @@ unsafe extern "C" fn dc_updateAudioSourceProperties(
             p.sample_rate = (*properties).sampleRate;
             p.channels = (*properties).channelCount;
         };
+        if old_rate != new_rate && old_rate > 0.0 && !src.removed.load(Ordering::SeqCst) {
+            // #930: the notes are sample positions of the old rate: hide them until the new analysis, and say so
+            let _ = src
+                .notes_rate
+                .compare_exchange(0, old_rate.to_bits(), Ordering::SeqCst, Ordering::SeqCst);
+            if src.has_events.load(Ordering::SeqCst) {
+                src.hits_changed.store(true, Ordering::SeqCst);
+                tell_host_of_failure(&src);
+                src.doc.states_changed();
+            }
+        }
         if audio_changed && !src.removed.load(Ordering::SeqCst) {
             // the new read ends in a round of its own (as after a content update): no round on the old samples now
             restart_audio(&src);
@@ -6442,6 +6466,12 @@ unsafe extern "C" fn dc_destroyAudioSource(c: ARADocumentControllerRef, audioSou
         src.0.removed.store(true, Ordering::SeqCst);
         src.0.life.retry_only.store(false, Ordering::SeqCst); // S4
         src.0.doc.region_gen.fetch_add(1, Ordering::SeqCst);
+        // #930: the restore memory of a destroyed source ends: its name is free for the source an undo makes
+        {
+            let mut memory = src.0.doc.restore_memory.lock().unwrap_or_else(|e| e.into_inner());
+            memory.no_result.remove(&src.0.seq);
+            memory.pending.retain(|p| p.seq != src.0.seq);
+        }
         // the source leaves the controller's list now; its track leaves the project on the
         // worker thread (the service does disk work, never the host's main thread)
         let ctl = controller_of(c);
@@ -7090,9 +7120,15 @@ fn tempo_content(
     (tempi, signatures)
 }
 
+/// #930: the notes are those of another sample rate than the source has now: their times would be wrong.
+fn notes_hidden(src: &SourceState) -> bool {
+    let bits = src.notes_rate.load(Ordering::SeqCst);
+    bits != 0 && f64::from_bits(bits) != src.props().sample_rate
+}
+
 /// #854: the tempo of a source, when the detection finds one in its notes.
 fn source_tempo(src: &SourceState) -> Option<TempoInfo> {
-    if !src.has_events.load(Ordering::SeqCst) {
+    if !src.has_events.load(Ordering::SeqCst) || notes_hidden(src) {
         return None;
     }
     let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
@@ -7130,7 +7166,7 @@ fn source_tempo(src: &SourceState) -> Option<TempoInfo> {
 /// #854: is a content type available for a source: the notes when it has a result, the tempo when the detection found one.
 fn content_available(src: &SourceState, t: ARAContentType) -> bool {
     if t == kARAContentTypeNotes as ARAContentType {
-        src.has_events.load(Ordering::SeqCst)
+        src.has_events.load(Ordering::SeqCst) && !notes_hidden(src)
     } else if is_tempo_type(t) {
         source_tempo(src).is_some()
     } else {
@@ -7254,6 +7290,9 @@ fn note_in_range(n: &ARAContentNote, range: Option<(f64, f64)>) -> bool {
 
 /// The notes of a source in source time, the ones that intersect `range` (source time).
 fn source_notes(src: &SourceState, range: Option<(f64, f64)>) -> Vec<ARAContentNote> {
+    if notes_hidden(src) {
+        return Vec::new();
+    }
     let rate = src.props().sample_rate;
     src.notes
         .lock()
@@ -7274,6 +7313,9 @@ fn region_notes_of(src: &SourceState, id: u64, range: Option<(f64, f64)>) -> Vec
     let Some((rec, play_len)) = region_rec_of(src, id) else {
         return Vec::new();
     };
+    if notes_hidden(src) {
+        return Vec::new();
+    }
     let rate = src.props().sample_rate;
     let source_time = crate::test_switch("DS_ARA_CONTENT_FAULT").as_deref() == Ok("source-time");
     let hits: Vec<[f64; 2]> = src.notes.lock().map(|n| n.clone()).unwrap_or_default();
@@ -8117,7 +8159,10 @@ unsafe fn store_archive(
                     state::ArchiveSource {
                         persistent_id: p.persistent_id,
                         name: archive_name_of(&p.name),
-                        sample_rate: p.sample_rate,
+                        sample_rate: match src.notes_rate.load(Ordering::SeqCst) {
+                            0 => p.sample_rate,
+                            bits => f64::from_bits(bits), // #930: the rate of the notes
+                        },
                         notes: src.notes.lock().map(|n| n.clone()).unwrap_or_default(),
                         track: src
                             .track
@@ -8495,6 +8540,18 @@ unsafe fn restore_archive(
                     .any(|x| !x.removed.load(Ordering::SeqCst) && x.life.in_round.load(Ordering::SeqCst))
             });
         let busy = live_any || round_running;
+        // #930: an earlier call of a restore in parts left a file with no result: it has no track, but its name and
+        // settings are in the document and must stay
+        let held = {
+            let memory = ctl.doc.restore_memory.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = ctl.doc.kept_seq.lock().unwrap_or_else(|e| e.into_inner());
+            ctl.sources.lock().is_ok_and(|l| {
+                l.iter().any(|x| {
+                    !x.removed.load(Ordering::SeqCst)
+                        && (memory.no_result.contains_key(&x.seq) || kept.contains_key(&x.seq))
+                })
+            })
+        };
         // The stored document id names the project folder again. It comes from a file the
         // user may have damaged or edited: only the form the plugin makes (16 lowercase hex
         // digits) is taken, anything else gets the fresh id the document already has, and
@@ -8615,7 +8672,7 @@ unsafe fn restore_archive(
                         .and_then(|t| t.clone())
                         .or_else(|| memory_names.get(&src.seq).cloned());
                     let archived = st.sources.iter().find(|x| x.persistent_id == p.persistent_id);
-                    if let (true, Some(now), Some(a)) = (busy, now, archived) {
+                    if let (true, Some(now), Some(a)) = (busy || held, now, archived) {
                         if !a.track.is_empty() && !p.persistent_id.is_empty() {
                             earlier.push((a.track.clone(), now));
                         }
@@ -8660,7 +8717,7 @@ unsafe fn restore_archive(
                     // stored events are found by the stored name, the project keeps the distinct one). (Fault `same-name`:
                     // the way before.)
                     let stored = track.clone();
-                    let track = if live_any && fault != "same-name" {
+                    let track = if (live_any || held) && fault != "same-name" {
                         let mut taken: Vec<String> = list
                             .iter()
                             .filter(|x| !Arc::ptr_eq(x, src))
@@ -8704,7 +8761,11 @@ unsafe fn restore_archive(
                     // a stale track needs a new analysis: the next round with audio takes it. So does a source
                     // whose sample count is not the one stored: its audio changed while the session was
                     // closed, and the stored hits and settings are those of other audio (R4; the hand edits stay)
-                    let stale = a.stale || audio_changed(a.sample_count, p.sample_count);
+                    // #930: so do notes of another rate, which also stay hidden until then
+                    let other_rate = a.sample_rate > 0.0 && a.sample_rate != p.sample_rate;
+                    src.notes_rate
+                        .store(if other_rate { a.sample_rate.to_bits() } else { 0 }, Ordering::SeqCst);
+                    let stale = a.stale || other_rate || audio_changed(a.sample_count, p.sample_count);
                     src.stale.store(stale, Ordering::SeqCst);
                     src.analysis_failed.store(stale, Ordering::SeqCst);
                     // F6 (#582): the hash of the stored audio, and the mark that the project record of this track has
@@ -8796,7 +8857,7 @@ unsafe fn restore_archive(
             .to_string(),
         );
         // #686: with live tracks the maps of the document keep their entries; the restored tracks are written over them
-        let merge = busy;
+        let merge = busy || held;
         // #927: the names that waited for a file of this call
         let fixes: Vec<service::RefFix> = {
             let mut memory = ctl.doc.restore_memory.lock().unwrap_or_else(|e| e.into_inner());
@@ -10822,6 +10883,7 @@ mod tests {
             detected: Mutex::new(None),
             progress: Mutex::new(ProgressState::default()),
             has_events: AtomicBool::new(false),
+            notes_rate: AtomicU64::new(0),
             requested: AtomicBool::new(true),
             hits_changed: AtomicBool::new(false),
             analysis_failed: AtomicBool::new(false),
@@ -10981,6 +11043,89 @@ mod tests {
         let ok = unsafe { store_archive(c, std::ptr::null_mut(), &std::cell::Cell::new(0)) };
         assert_ne!(ok, 0, "the store wrote the archive");
         state::decode(&blob.lock().unwrap()).unwrap()
+    }
+
+    /// The host destroys the source of `id`, as the DAW does for a deleted file.
+    fn destroy_source(ctl: &'static Controller, id: &str) {
+        let src = ctl
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.props().persistent_id == id)
+            .unwrap()
+            .clone();
+        let r = Box::into_raw(Box::new(SyncPtr(src))) as ARAAudioSourceRef;
+        unsafe { dc_destroyAudioSource(ctl as *const Controller as ARADocumentControllerRef, r) };
+    }
+
+    /// #930: a file with no result restored in a call of its own keeps its name and settings when the next call
+    /// restores another file.
+    #[test]
+    fn a_file_with_no_result_restored_first_keeps_its_name_and_settings() {
+        let (ctl, blob) = archive_controller(&[("A", "kick.wav", None), ("B", "sub.wav", None)]);
+        for only in ["A", "B"] {
+            let sources = vec![
+                stored("A", "kick", json!({"role": "kick"})),
+                stored("B", "sub", json!({"role": "snare"})),
+            ];
+            restore_blob_filtered(ctl, blob, sources, &["sub"], Some(only));
+        }
+        let again = store_blob(ctl, blob);
+        let a = again.sources.iter().find(|s| s.persistent_id == "A").unwrap();
+        assert_eq!(a.track, "kick");
+        assert_eq!(a.settings.get("role"), Some(&json!("kick")));
+    }
+
+    /// #930: delete and undo of a file with no result does not rename it.
+    #[test]
+    fn a_file_with_no_result_that_comes_back_after_a_delete_keeps_its_name() {
+        let (ctl, blob) = archive_controller(&[("Z", "o.wav", Some("z")), ("A", "kick.wav", None)]);
+        let sources = || vec![stored("A", "kick", json!({"role": "kick"}))];
+        restore_blob_filtered(ctl, blob, sources(), &[], Some("A"));
+        destroy_source(ctl, "A");
+        let again = bare_source(&ctl.doc, 7);
+        again.props.lock().unwrap().persistent_id = "A".into();
+        again.props.lock().unwrap().name = "kick.wav".into();
+        ctl.sources.lock().unwrap().push(again);
+        restore_blob_filtered(ctl, blob, sources(), &[], Some("A"));
+        let stored_now = store_blob(ctl, blob);
+        let a = stored_now.sources.iter().find(|s| s.persistent_id == "A").unwrap();
+        assert_eq!(a.track, "kick");
+    }
+
+    /// #930: after a new sample rate the hits of the old audio are not served at the new rate.
+    #[test]
+    fn a_new_sample_rate_hides_the_notes_until_the_new_analysis() {
+        let doc = DocShared::new();
+        let src = bare_source(&doc, 0);
+        *src.props.lock().unwrap() = SourceProps {
+            name: "k".into(),
+            persistent_id: "A".into(),
+            sample_count: 96_000,
+            sample_rate: 48_000.0,
+            channels: 1,
+        };
+        *src.notes.lock().unwrap() = vec![[48_000.0, 1.0]];
+        src.has_events.store(true, Ordering::SeqCst);
+        let r = Box::into_raw(Box::new(SyncPtr(src.clone()))) as ARAAudioSourceRef;
+        let (name, id) = (
+            std::ffi::CString::new("k").unwrap(),
+            std::ffi::CString::new("A").unwrap(),
+        );
+        let mut p: ARAAudioSourceProperties = unsafe { std::mem::zeroed() };
+        p.name = name.as_ptr();
+        p.persistentID = id.as_ptr();
+        p.sampleCount = 192_000;
+        p.sampleRate = 96_000.0;
+        p.channelCount = 1;
+        unsafe { dc_updateAudioSourceProperties(std::ptr::null_mut(), r, &p) };
+        assert!(!content_available(&src, kARAContentTypeNotes as ARAContentType));
+        assert!(source_notes(&src, None).is_empty(), "no hit at a wrong time");
+        assert!(
+            doc.pending.lock().unwrap().iter().any(|x| Arc::ptr_eq(x, &src)),
+            "the host is told that the content changed"
+        );
     }
 
     fn follower_of(leader: &str) -> Value {
