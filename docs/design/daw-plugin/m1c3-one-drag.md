@@ -192,10 +192,14 @@ Cost, with numbers from the code:
   set holds (an old set, a temporary file, the set of a row that is gone) inside `.prepared/` only. The folder itself stays until the user deletes it.
   #599 (the disk space): the prepared AUDIO sets (spike, audio spike) are removed when no editor of the document was open for the grace period (60 s) and at the unload; the MIDI sets and the
   merged file stay (see the note of M1c4, round 4). `Exports/Dragged/` is never cleaned: what was
-  delivered stays. Bound (ruling R11, S8): before a wav file is written the size is estimated (`ceil(song end x rate) x 4` bytes: float 32, one
-  channel) and the job is refused with `error: not enough room for the prepared files (limit 2 GiB)` when the estimate and the bytes already in `.prepared/`
-  (every file, temporary files too, minus the file it replaces) are over 2 GiB; the real size is checked again before the rename. Not bounded by the
-  2 GiB: `Exports/Dragged/` (it holds links, so no extra bytes until the prepared file is replaced; then the old bytes live on in the delivered file),
+  delivered stays. Bound (ruling R11, S8; changed by #936): before a wav file is written its size is estimated
+  (`ceil(song end x rate)` samples, one channel, the bytes per sample of the source format) and the job is refused when
+  the file is over 2 GiB (it is built in memory, and a WAV file ends at 4 GiB), when the files of `.prepared/` (every
+  file, temporary files too, minus the file it replaces) would be over 16 GiB, or when the file would leave less than
+  1 GiB free on the volume (`statvfs`). The first two give `error: prepared files too large (limit 2 GiB each, 16 GiB)`,
+  the last `error: disk full: free space for the prepared files`. The 16 GiB stop a runaway song length; a full kit of
+  12 rows, 10 minutes at 96 kHz, both wav kinds, is about 5.5 GB. The real size is checked again before the rename. Not
+  bounded by these: `Exports/Dragged/` (it holds links, so no extra bytes until the prepared file is replaced; then the old bytes live on in the delivered file),
   and the memory of the audio-spike sum of a row with several sources: it holds one float 32 buffer per source, refused above 1 GiB with `error: not enough
   memory for the audio spikes of this row`. `.prepared/` is a fixed child of the default folder written only by the plugin; no user path reaches it, and
   the exact-path rule for user destinations (#579) does not change. The name of a file is made by `file_stems` and `final_names` from the row name, so
