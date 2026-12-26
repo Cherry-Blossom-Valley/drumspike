@@ -2,8 +2,10 @@
 //! clips at their song position. The design is in `docs/design/daw-plugin/m640-render.md`.
 //!
 //! - **Mapping (ratio 1.0 only).** A clip starts in the song at `start_play` and in its source at `start_mod`.
-//!   The source sample of song time `t` is `start_mod + (t - start_play)`. A clip whose song length differs from
-//!   its source length plays 1:1 from its start up to the shorter length: there is no stretch algorithm.
+//!   Source sample `j` plays at song sample `j + round((start_play - start_mod) * rate)`, the sample where the export
+//!   puts a hit at `j` (#937; on an exact half sample the export itself alternates, and the two can differ by 1).
+//!   A clip whose song length differs from its source length plays 1:1 from its start up to the shorter length:
+//!   there is no stretch algorithm.
 //! - **Real-time safety.** The audio thread reads one table through [`Published`]: two atomic counters and a
 //!   pointer, no lock, no allocation, no file read, no log. The control threads (the host's main thread, the
 //!   reader thread) build a new table and swap it in; the old one is freed when the audio thread is outside
@@ -40,6 +42,8 @@ pub struct Clip {
 #[derive(Debug, Default)]
 pub struct Table {
     pub clips: Vec<Clip>,
+    /// #934: the keys of the audio sources whose regions the host added to the instance (with or without audio).
+    pub sources: Vec<u64>,
 }
 
 /// The fault switch `DS_ARA_RENDER_FAULT` (read once at `activate`, off the audio thread): 1 = `silent` (the
@@ -110,25 +114,37 @@ pub fn add_channel_gain(table: &Table, rate: f64, pos_s: f64, channel: usize, ds
             continue;
         };
         let data = &a.channels[src_ch];
-        let cs = (clip.start_play * rate).round() as i64;
-        let len = (clip.dur_mod.min(clip.dur_play) * rate).round() as i64;
-        let lo = s0.max(cs);
-        let hi = end.min(cs + len);
+        // #937: the export's own terms. The clip holds the source samples `j` with `start_mod <= j / rate <
+        // start_mod + len`, and each plays at `j + d`
+        let d = ((clip.start_play - clip.start_mod) * rate).round_ties_even() as i64;
+        let first = first_at(clip.start_mod, rate);
+        let past = first_at(clip.start_mod + clip.dur_mod.min(clip.dur_play), rate);
+        let lo = s0.max(first.saturating_add(d));
+        let hi = end.min(past.saturating_add(d));
         if lo >= hi {
             continue;
         }
         let same_rate = (a.rate - rate).abs() < 1e-9;
-        let off = (clip.start_mod * a.rate).round() as i64;
         for s in lo..hi {
             let j = if same_rate {
-                off + (s - cs)
+                s - d
             } else {
-                ((clip.start_mod + (s - cs) as f64 / rate) * a.rate).round() as i64
+                ((s - d) as f64 / rate * a.rate).round() as i64
             } - shift;
             if j >= 0 && (j as usize) < data.len() {
                 dst[(s - s0) as usize] += data[j as usize] * gain;
             }
         }
+    }
+}
+
+/// The first sample `j` with `j / rate >= t` (the comparison of the export, so that `t` on a sample is that sample).
+fn first_at(t: f64, rate: f64) -> i64 {
+    let j = (t * rate).ceil() as i64;
+    if (j.saturating_sub(1)) as f64 / rate >= t {
+        j - 1
+    } else {
+        j
     }
 }
 
@@ -139,13 +155,18 @@ pub fn add_channel_gain(table: &Table, rate: f64, pos_s: f64, channel: usize, ds
 /// frame is played frame 0), its end (`len`) and its gain. A new preview replaces the one that plays; the host playing
 /// ends it. The audio thread reads atomics and the table through [`Published`]: no lock, no allocation.
 ///
-/// Several plugin instances may call `process` (a renderer per DAW track): the first one that sees a new preview claims
-/// it (`claimed_by`), the others stay silent. A preview that no instance claims within [`PREVIEW_CLAIM_US`] is dropped, so
-/// it does not play late when a host starts to process much later.
+/// Several plugin instances may call `process` (a renderer per DAW track). The preview goes to an instance that holds the
+/// audio source of the hit (#934): the sound then goes through the fader, inserts, mute and solo of its own track. An
+/// instance without that source claims it only after it has processed [`PREVIEW_FALLBACK_S`] of samples with the preview
+/// still free. The claim is in `claimed_by`; the others stay silent. A preview that no instance claims within
+/// [`PREVIEW_CLAIM_US`] is dropped, so it does not play late when a host starts to process much later.
 pub struct Preview {
     table: Published,
     active: std::sync::atomic::AtomicBool,
     claimed_by: AtomicU64,
+    /// #934: the key of the source of the hit, and the number of the preview (1 for the first).
+    source: AtomicU64,
+    number: AtomicU64,
     played: AtomicU64,
     len: AtomicU64,
     gain_bits: AtomicU32,
@@ -156,6 +177,24 @@ pub struct Preview {
 
 /// How long a new preview waits for an instance that processes (microseconds).
 pub const PREVIEW_CLAIM_US: u64 = 1_000_000;
+
+/// #934: how long (seconds of samples that an instance processes) an instance without the source of the hit leaves a new
+/// preview to the instance that holds it.
+pub const PREVIEW_FALLBACK_S: f64 = 0.2;
+
+/// #934: how long one instance has left the preview `number` to another one (its own audio thread writes it).
+#[derive(Debug, Default)]
+pub struct ClaimWait {
+    number: AtomicU64,
+    frames: AtomicU64,
+}
+
+/// #934: what the instance brings to the claim of a preview: its own table and its own wait.
+#[derive(Clone, Copy)]
+pub struct Listener<'a> {
+    pub table: &'a Published,
+    pub wait: &'a ClaimWait,
+}
 
 static PREVIEW: std::sync::OnceLock<Preview> = std::sync::OnceLock::new();
 /// `DS_ARA_AUDITION_FAULT`: 1 = `no-voice` (a request is answered but no voice starts), 2 = `mix-while-playing`
@@ -220,6 +259,8 @@ impl Preview {
             table: Published::new(),
             active: std::sync::atomic::AtomicBool::new(false),
             claimed_by: AtomicU64::new(0),
+            source: AtomicU64::new(0),
+            number: AtomicU64::new(0),
             played: AtomicU64::new(0),
             len: AtomicU64::new(0),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
@@ -229,8 +270,9 @@ impl Preview {
     }
 
     /// Start a preview of `audio` (already at the process rate) with `gain`; it replaces the one that plays. The caller is
-    /// a control thread. `now_us` is the time of the request ([`crate::transport::now_us`]).
-    pub fn start(&self, audio: Arc<SourceAudio>, gain: f32, now_us: u64) {
+    /// a control thread. `now_us` is the time of the request ([`crate::transport::now_us`]), `source` the key of the source
+    /// of the audio (see [`Table::sources`]).
+    pub fn start(&self, audio: Arc<SourceAudio>, gain: f32, now_us: u64, source: u64) {
         let _one = self.control.lock().unwrap_or_else(|e| e.into_inner());
         self.active.store(false, Ordering::SeqCst);
         let len = audio.frames() as u64;
@@ -243,7 +285,10 @@ impl Preview {
                 dur_play: dur,
                 audio,
             }],
+            sources: Vec::new(),
         });
+        self.source.store(source, Ordering::SeqCst);
+        self.number.fetch_add(1, Ordering::SeqCst);
         self.len.store(len, Ordering::SeqCst);
         self.played.store(0, Ordering::SeqCst);
         self.gain_bits.store(gain.to_bits(), Ordering::SeqCst);
@@ -271,8 +316,17 @@ impl Preview {
 
     /// The audio thread, once per block before the channels: does instance `id` play the preview in this block? Ends the
     /// preview when the host plays (unless the fault run mixes it), drops one that nobody claimed in time, and lets the
-    /// first instance claim a new one. Atomics only.
-    pub fn begin_block(&self, id: u64, now_us: u64, daw_plays: bool) -> bool {
+    /// instance claim a new one: at once when it holds the source of the hit, else after [`PREVIEW_FALLBACK_S`] of its own
+    /// blocks (`frames` at `rate`). Atomics only.
+    pub fn begin_block(
+        &self,
+        id: u64,
+        now_us: u64,
+        daw_plays: bool,
+        own: Listener<'_>,
+        frames: usize,
+        rate: f64,
+    ) -> bool {
         if !self.active.load(Ordering::SeqCst) {
             return false;
         }
@@ -285,6 +339,17 @@ impl Preview {
             if now_us > self.expires_us.load(Ordering::SeqCst) {
                 self.active.store(false, Ordering::SeqCst);
                 return false;
+            }
+            let source = self.source.load(Ordering::SeqCst);
+            if !own.table.with(|t| t.sources.contains(&source)) {
+                let number = self.number.load(Ordering::SeqCst);
+                if own.wait.number.swap(number, Ordering::SeqCst) != number {
+                    own.wait.frames.store(0, Ordering::SeqCst);
+                }
+                let waited = own.wait.frames.fetch_add(frames as u64, Ordering::SeqCst);
+                if (waited as f64) < PREVIEW_FALLBACK_S * rate {
+                    return false;
+                }
             }
             return self
                 .claimed_by
@@ -429,6 +494,7 @@ mod tests {
         let a = audio(100.0, 1000);
         // source 2.0 s .. 3.0 s, placed at song 5.0 s
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 5.0, 2.0, 1.0, 1.0)],
         };
         let out = render(&t, 100.0, 4.0, 300, 7, 0);
@@ -442,6 +508,7 @@ mod tests {
     fn the_blocking_does_not_change_the_output() {
         let a = audio(48_000.0, 48_000);
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.25, 0.1, 0.3, 0.3), clip(&a, 0.4, 0.5, 0.2, 0.2)],
         };
         let whole = render(&t, 48_000.0, 0.0, 24_000, 24_000, 0);
@@ -455,6 +522,7 @@ mod tests {
     fn overlapping_clips_are_summed() {
         let a = audio(100.0, 1000);
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.0, 0.0, 1.0, 1.0), clip(&a, 0.5, 1.0, 1.0, 1.0)],
         };
         let out = render(&t, 100.0, 0.0, 150, 50, 0);
@@ -467,12 +535,14 @@ mod tests {
         let a = audio(100.0, 1000);
         // 1.0 s of source in 0.5 s of song, and 0.5 s of source in 1.0 s of song
         let short_song = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.0, 0.0, 1.0, 0.5)],
         };
         let out = render(&short_song, 100.0, 0.0, 120, 120, 0);
         assert_eq!(out[49], 50.0);
         assert_eq!(out[50], 0.0);
         let short_source = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.0, 0.0, 0.5, 1.0)],
         };
         let out = render(&short_source, 100.0, 0.0, 120, 120, 0);
@@ -484,6 +554,7 @@ mod tests {
     fn a_clip_ends_with_its_source() {
         let a = audio(100.0, 100);
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.0, 0.5, 2.0, 2.0)],
         };
         let out = render(&t, 100.0, 0.0, 100, 100, 0);
@@ -499,10 +570,12 @@ mod tests {
             channels: vec![vec![1.0; 100], vec![2.0; 100]],
         });
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&mono, 0.0, 0.0, 0.5, 0.5)],
         };
         assert_eq!(render(&t, 100.0, 0.0, 10, 10, 1)[3], 4.0);
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&stereo, 0.0, 0.0, 0.5, 0.5)],
         };
         assert_eq!(render(&t, 100.0, 0.0, 10, 10, 0)[3], 1.0);
@@ -514,11 +587,68 @@ mod tests {
     fn a_source_at_another_rate_is_read_at_the_song_time() {
         let a = audio(200.0, 1000);
         let t = Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.0, 1.0, 1.0, 1.0)],
         };
         let out = render(&t, 100.0, 0.0, 10, 10, 0);
         // song 0.03 s -> source 1.03 s -> sample 206 -> value 207
         assert_eq!(out[3], 207.0);
+    }
+
+    /// #937: for clip starts between samples, the sample where the export puts a hit (`to_song`, then the rounding of the
+    /// spike writers, ties to even) is the sample where the clip plays that hit.
+    #[test]
+    fn a_hit_plays_on_the_sample_the_export_puts_it_on() {
+        use drumspike_app::export_song::{to_song, SongRegion};
+        const LEN: usize = 40;
+        let fracs = [0.0, 0.1, 0.25, 0.3, 0.49, 0.5, 0.51, 0.7, 0.75, 0.9];
+        // on an exact half sample offset the export (ties to even) puts two neighbour samples on one song sample: no
+        // constant shift of the audio can follow it, so those cases only have to be within one sample
+        let (mut cases, mut differ, mut ties) = (0u64, 0u64, 0u64);
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            let a = audio(rate, 1200);
+            for song in [0.0, 1.0, 777.0, 480_000.0, 28_800_007.0] {
+                for src in [0.0, 1.0, 333.0, 1000.0] {
+                    for (f, g) in fracs.iter().flat_map(|f| fracs.iter().map(move |g| (*f, *g))) {
+                        let (sp, sm) = ((song + f) / rate, (src + g) / rate);
+                        let dur = (LEN as f64 + 0.4) / rate;
+                        let t = Table {
+                            sources: Vec::new(),
+                            clips: vec![clip(&a, sp, sm, dur, dur)],
+                        };
+                        let base = (song as i64 - 2).max(0);
+                        let out = render(&t, rate, base as f64 / rate, LEN + 8, LEN + 8, 0);
+                        let region = SongRegion {
+                            start_mod: sm,
+                            dur_mod: dur,
+                            start_play: sp,
+                            dur_play: dur,
+                        };
+                        for n in src as usize..src as usize + LEN + 3 {
+                            let hit = [serde_json::json!({"t": n as f64 / rate})];
+                            let Some(s) = to_song(&hit, &[region]).0.first().and_then(|e| e["t"].as_f64()) else {
+                                continue; // not in the region: the export leaves it out
+                            };
+                            let at = (s * rate).round_ties_even() as i64 - base;
+                            let v = Some(&(n as f32 + 1.0));
+                            if ((f - g).abs() - 0.5).abs() < 1e-9 {
+                                ties += 1;
+                                let near = (at - 1..=at + 1).any(|i| out.get(i as usize) == v);
+                                assert!(near, "rate {rate} song {song} src {src} f {f} g {g} n {n}");
+                            } else {
+                                cases += 1;
+                                differ += u64::from(out.get(at as usize) != v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases > 100_000 && ties > 0, "{cases} {ties}");
+        assert_eq!(
+            differ, 0,
+            "{differ} of {cases} hits play on another sample than the export says"
+        );
     }
 
     #[test]
@@ -527,6 +657,7 @@ mod tests {
         assert_eq!(p.clip_count(), 0);
         let a = audio(100.0, 10);
         p.publish(Table {
+            sources: Vec::new(),
             clips: vec![clip(&a, 0.0, 0.0, 0.1, 0.1)],
         });
         assert_eq!(p.clip_count(), 1);
@@ -558,6 +689,7 @@ mod tests {
         };
         for i in 0..2000 {
             p.publish(Table {
+                sources: Vec::new(),
                 clips: (0..i % 4).map(|_| clip(&a, 0.0, 0.0, 0.1, 0.1)).collect(),
             });
         }
@@ -565,12 +697,68 @@ mod tests {
         assert!(reader.join().unwrap() > 0);
     }
 
+    /// An instance for a preview: the table of its sources and its wait.
+    #[derive(Default)]
+    struct Instance {
+        table: Published,
+        wait: ClaimWait,
+    }
+
+    impl Instance {
+        fn holding(source: u64) -> Self {
+            let i = Instance::default();
+            i.table.publish(Table {
+                clips: Vec::new(),
+                sources: vec![source],
+            });
+            i
+        }
+
+        fn block(&self, pv: &Preview, id: u64, now_us: u64, frames: usize, daw_plays: bool) -> bool {
+            let own = Listener {
+                table: &self.table,
+                wait: &self.wait,
+            };
+            pv.begin_block(id, now_us, daw_plays, own, frames, 1000.0)
+        }
+    }
+
+    #[test]
+    fn the_instance_with_the_source_of_the_hit_claims_at_once() {
+        let a = audio(100.0, 1000);
+        let pv = Preview::new();
+        let (other, owner) = (Instance::holding(11), Instance::holding(22));
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0, 22);
+        // the other instance processes first
+        assert!(!other.block(&pv, 1, 0, 64, false), "not before the fallback time");
+        assert!(owner.block(&pv, 2, 0, 64, false), "the owner claims in its first block");
+        assert!(!other.block(&pv, 1, 0, 1000, false), "claimed: the other stays silent");
+    }
+
+    #[test]
+    fn an_instance_without_the_source_claims_after_the_fallback_time() {
+        let a = audio(100.0, 1000);
+        let pv = Preview::new();
+        let other = Instance::holding(11);
+        // 0.2 s at 1000 Hz: the first 200 frames leave the preview free
+        for _ in 0..2 {
+            pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0, 22);
+            assert!(!other.block(&pv, 1, 0, 100, false));
+            assert!(!other.block(&pv, 1, 0, 100, false));
+            assert!(
+                other.block(&pv, 1, 0, 100, false),
+                "nobody with the source: it claims (each preview counts anew)"
+            );
+        }
+    }
+
     /// #740: the blocks of one instance `id` while the host stops: what the preview adds, block by block.
     fn play_preview(pv: &Preview, id: u64, rate: f64, blocks: usize, block: usize, daw_plays: bool) -> Vec<f32> {
         let mut out = Vec::new();
+        let own = Instance::holding(0);
         for _ in 0..blocks {
             let mut buf = vec![0f32; block];
-            let on = pv.begin_block(id, 0, daw_plays);
+            let on = own.block(pv, id, 0, block, daw_plays);
             if on {
                 pv.add_channel(rate, 0, &mut buf);
                 pv.end_block(block);
@@ -586,7 +774,7 @@ mod tests {
         let cut = preview_audio(&a, 2.0, 2.5, 100.0).expect("a window");
         assert_eq!(cut.frames(), 50);
         let pv = Preview::new();
-        pv.start(cut, 1.0, 0);
+        pv.start(cut, 1.0, 0, 0);
         let out = play_preview(&pv, 7, 100.0, 12, 7, false);
         assert_eq!(
             out[0], 201.0,
@@ -602,10 +790,10 @@ mod tests {
     fn a_preview_takes_a_gain_and_a_new_preview_replaces_the_one_that_plays() {
         let a = audio(100.0, 1000);
         let pv = Preview::new();
-        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 0.5, 0);
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 0.5, 0, 0);
         let first = play_preview(&pv, 1, 100.0, 1, 10, false);
         assert_eq!(first[3], 2.0, "sample 4 at gain 0.5");
-        pv.start(preview_audio(&a, 5.0, 5.2, 100.0).unwrap(), 1.0, 0);
+        pv.start(preview_audio(&a, 5.0, 5.2, 100.0).unwrap(), 1.0, 0, 0);
         let second = play_preview(&pv, 1, 100.0, 3, 10, false);
         assert_eq!(second[0], 501.0, "the new preview starts at its own first frame");
         assert!(second[20..].iter().all(|v| *v == 0.0));
@@ -615,7 +803,7 @@ mod tests {
     fn the_host_playing_ends_the_preview_and_the_fault_mixes_it() {
         let a = audio(100.0, 1000);
         let pv = Preview::new();
-        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0, 0);
         let out = play_preview(&pv, 1, 100.0, 2, 10, true);
         assert!(out.iter().all(|v| *v == 0.0), "no preview while the host plays");
         assert!(!pv.is_active(), "the host playing ended it");
@@ -624,7 +812,7 @@ mod tests {
             "it does not come back"
         );
         AUDITION_FAULT.store(2, Ordering::Relaxed);
-        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0, 0);
         let mixed = play_preview(&pv, 1, 100.0, 1, 10, true);
         AUDITION_FAULT.store(0, Ordering::Relaxed);
         assert_eq!(mixed[0], 1.0, "the fault run mixes the preview while the host plays");
@@ -634,12 +822,16 @@ mod tests {
     fn one_instance_claims_a_preview_and_a_preview_nobody_claims_is_dropped() {
         let a = audio(100.0, 1000);
         let pv = Preview::new();
-        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
-        assert!(pv.begin_block(1, 10, false), "the first instance claims it");
-        assert!(!pv.begin_block(2, 10, false), "a second instance stays silent");
-        assert!(pv.begin_block(1, 20, false));
-        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0);
-        assert!(!pv.begin_block(3, PREVIEW_CLAIM_US + 1, false), "too late: dropped");
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0, 0);
+        let (one, two, three) = (Instance::holding(0), Instance::holding(0), Instance::holding(0));
+        assert!(one.block(&pv, 1, 10, 10, false), "the first instance claims it");
+        assert!(!two.block(&pv, 2, 10, 10, false), "a second instance stays silent");
+        assert!(one.block(&pv, 1, 20, 10, false));
+        pv.start(preview_audio(&a, 0.0, 0.5, 100.0).unwrap(), 1.0, 0, 0);
+        assert!(
+            !three.block(&pv, 3, PREVIEW_CLAIM_US + 1, 10, false),
+            "too late: dropped"
+        );
         assert!(!pv.is_active());
     }
 

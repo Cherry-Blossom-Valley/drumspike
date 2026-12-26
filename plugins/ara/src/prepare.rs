@@ -12,9 +12,9 @@
 use crate::rows::{Clip, Rows};
 use crate::service::PageHandle;
 use crate::tempo_ara::Answer;
-use drumspike_app::export::{uncut, write_audio_spike_file_song, write_spike_file_song, EXPORT_TEMPO};
+use drumspike_app::export::{spike_format, uncut, write_audio_spike_file_song, write_spike_file_song, EXPORT_TEMPO};
 use drumspike_app::export_song::{song_end, song_pairs, to_song, SongRegion};
-use drumspike_core::io::{read_wav_mono, write_wav, Bext, MixMode, WavFormat, WavSpec};
+use drumspike_core::io::{read_wav_mono, write_wav, Bext, MappedWav, MixMode, WavFormat, WavSpec};
 use drumspike_core::midi::{export_merged_midi, export_midi_map, export_multi_midi, export_ppq, MidiEvent, MidiTrack};
 use drumspike_core::tempo::TempoMap;
 use serde_json::{json, Value};
@@ -30,8 +30,12 @@ pub const PREPARED_DIR: &str = ".prepared";
 pub const MAX_DRAG_FILES: usize = 512;
 /// How long a handle may stay `preparing` for one state of the events before it says so (the 30 s limit of the dialog).
 pub const WATCHDOG: Duration = Duration::from_secs(30);
-/// The bound of `.prepared/` (ruling R11): a set that would take the folder over it fails with a reason.
-pub const CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// S8, the upper sanity bound of the files of `.prepared/` together (#936; a full kit at 96 kHz needs about 6 GB).
+pub const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// S8, the bound of one prepared wav file: it is built in memory, and a WAV file ends at 4 GiB.
+pub const FILE_CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// S8, the free space that a prepared wav file leaves on the volume of `.prepared/`.
+pub const DISK_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 /// The fixed plugin-owned folder below `Exports/` that a take hard-links its files into (round 2: the worker never writes in `Exports/`).
 pub const DRAGGED_DIR: &str = "Dragged";
 /// What the sum of several audio-spike parts may hold in memory (round 2, S8).
@@ -532,13 +536,25 @@ fn home_wav(row: &RowIn) -> Result<&Path, String> {
         .ok_or_else(|| format!("no audio for {}", row.name))
 }
 
-/// The bytes a spike or audio-spike file of the row will take (float 32, one channel, the length of the row in the song): the check of the
-/// bound of `.prepared/` runs before anything is written (S8).
+/// The frames of a spike or audio-spike file of the row (the length of the row in the song).
+fn row_frames(row: &RowIn) -> u64 {
+    let rate = first_used(row).map_or(48_000, |s| s.rate);
+    row_end(row).map_or(0.0, |e| (e * f64::from(rate)).ceil().max(0.0)) as u64
+}
+
+/// The bytes a spike or audio-spike file of the row will take (one channel, the sample format of the source as the
+/// export writes it; float 32 when no source can be read): the check of the bound of `.prepared/` runs before anything
+/// is written (S8).
 #[must_use]
 pub fn estimate_bytes(row: &RowIn) -> u64 {
-    let rate = first_used(row).map_or(48_000, |s| s.rate);
-    let frames = row_end(row).map_or(0.0, |e| (e * f64::from(rate)).ceil().max(0.0));
-    (frames as u64).saturating_mul(4)
+    let width = row
+        .srcs
+        .iter()
+        .filter_map(|s| MappedWav::open(s.wav.as_deref()?).ok())
+        .map(|w| spike_format(w.info.sample_format, w.info.bytes_per_sample).bytes_per_sample() as u64)
+        .max()
+        .unwrap_or(4);
+    row_frames(row).saturating_mul(width)
 }
 
 /// The synthetic spike file of one row: the times of every source, the rate and format of the first source.
@@ -588,7 +604,7 @@ pub fn write_audio_row(row: &RowIn, out: &Path) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| e.message);
     }
-    if (used.len() as u64).saturating_mul(estimate_bytes(row)) > MEM_CAP_BYTES {
+    if (used.len() as u64).saturating_mul(row_frames(row).saturating_mul(4)) > MEM_CAP_BYTES {
         return Err("not enough memory for the audio spikes of this row".into());
     }
     let mut parts = Vec::new();
@@ -2282,10 +2298,32 @@ pub fn left_out(row: &RowIn) -> (usize, usize) {
     })
 }
 
-/// True when a new file of `size` bytes would take `.prepared/` (holding `others` bytes besides the file it replaces) over [`CAP_BYTES`].
+/// True when a new file of `size` bytes is over [`FILE_CAP_BYTES`], or would take `.prepared/` (holding `others` bytes
+/// besides the file it replaces) over [`CAP_BYTES`].
 #[must_use]
 pub fn over_cap(others: u64, size: u64) -> bool {
-    others.saturating_add(size) > CAP_BYTES
+    size > FILE_CAP_BYTES || others.saturating_add(size) > CAP_BYTES
+}
+
+const TOO_LARGE: &str = "prepared files too large (limit 2 GiB each, 16 GiB)";
+const DISK_FULL: &str = "disk full: free space for the prepared files";
+
+/// The bytes this user can still write on the volume of `dir`; no answer of the system: no limit (the write then fails
+/// with the error of the system).
+fn free_bytes(dir: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return u64::MAX;
+    };
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a C string and room for one `statvfs`, which a return of 0 has filled.
+    unsafe {
+        if libc::statvfs(path.as_ptr(), st.as_mut_ptr()) != 0 {
+            return u64::MAX;
+        }
+        let st = st.assume_init();
+        u64::from(st.f_bavail).saturating_mul(st.f_frsize)
+    }
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -2460,6 +2498,17 @@ fn plant_user_file(exports: &Path, g: &Gathered) {
 /// Make the set of `key` in `.prepared/` and nowhere else: written under a temporary name, then renamed, so a file that was delivered (linked
 /// into `Exports/Dragged/`) keeps its content. Returns the prepared paths.
 fn make(g: &Gathered, key: &Key, exports: &Path, prepared: &Path) -> Result<Vec<PathBuf>, String> {
+    make_with(g, key, exports, prepared, &free_bytes)
+}
+
+/// [`make`] with the answer of the free space given.
+fn make_with(
+    g: &Gathered,
+    key: &Key,
+    exports: &Path,
+    prepared: &Path,
+    free: &dyn Fn(&Path) -> u64,
+) -> Result<Vec<PathBuf>, String> {
     checkpoint()?;
     std::fs::create_dir_all(prepared).map_err(|e| format!("{}: {e}", prepared.display()))?;
     let row = g.rows.iter().find(|r| r.id == key.0);
@@ -2480,8 +2529,12 @@ fn make(g: &Gathered, key: &Key, exports: &Path, prepared: &Path) -> Result<Vec<
     }
     let others = dir_size(prepared).saturating_sub(std::fs::metadata(&out).map_or(0, |m| m.len()));
     if let (true, Some(r)) = (key.1.is_wav(), row) {
-        if over_cap(others, estimate_bytes(r)) {
-            return Err("not enough room for the prepared files (limit 2 GiB)".into());
+        let need = estimate_bytes(r);
+        if over_cap(others, need) {
+            return Err(TOO_LARGE.into());
+        }
+        if need > free(prepared).saturating_sub(DISK_RESERVE_BYTES) {
+            return Err(DISK_FULL.into());
         }
     }
     match (key.1, row) {
@@ -2494,7 +2547,7 @@ fn make(g: &Gathered, key: &Key, exports: &Path, prepared: &Path) -> Result<Vec<
     let size = std::fs::metadata(&tmp).map_or(0, |m| m.len());
     if over_cap(others, size) {
         let _ = std::fs::remove_file(&tmp);
-        return Err("not enough room for the prepared files (limit 2 GiB)".into());
+        return Err(TOO_LARGE.into());
     }
     std::fs::rename(&tmp, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     if has("link-exports") {
@@ -2947,9 +3000,11 @@ mod tests {
     }
 
     #[test]
-    fn the_prepared_folder_is_bounded_at_two_gibibytes() {
+    fn the_prepared_folder_and_each_of_its_files_are_bounded() {
         assert!(!over_cap(CAP_BYTES - 10, 10));
         assert!(over_cap(CAP_BYTES - 10, 11));
+        assert!(!over_cap(0, FILE_CAP_BYTES));
+        assert!(over_cap(0, FILE_CAP_BYTES + 1));
         assert!(over_cap(u64::MAX, 1), "no overflow");
     }
 
@@ -4407,6 +4462,85 @@ mod tests {
         assert!(!out.exists());
     }
 
+    fn kit_row(secs: f64, wav: Option<PathBuf>) -> RowIn {
+        let mut s = src("x", &[0.5], 96_000);
+        s.wav = wav;
+        row("q1", "Kit", vec![clip("x", 0.0, secs, 0.0, 1.0)], vec![s])
+    }
+
+    /// A folder with `others` bytes in one sparse file (counted by the bound, not written), and the set of the spike
+    /// file of `r` to make in it.
+    fn filled(tag: &str, others: u64, r: RowIn) -> (PathBuf, Gathered, Key) {
+        let d = std::env::temp_dir().join(format!("ds-prep-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(PREPARED_DIR)).unwrap();
+        let f = std::fs::File::create(d.join(PREPARED_DIR).join("others.wav")).unwrap();
+        f.set_len(others).unwrap();
+        let key = ("q1".to_string(), Kind::Spike);
+        let g = Gathered {
+            rows: vec![r],
+            map: TempoMap::default(),
+            tempo_key: String::new(),
+            stems: HashMap::from([("q1".to_string(), "Kit".to_string())]),
+            names: HashMap::from([(key.clone(), "Kit_spike.wav".to_string())]),
+        };
+        (d, g, key)
+    }
+
+    /// #936: 12 rows of 10 minutes at 96 kHz, spikes and audio spikes, pass the bound of the folder (sizes counted).
+    #[test]
+    fn a_full_kit_fits_in_the_prepared_folder() {
+        let one = estimate_bytes(&kit_row(600.0, None));
+        let mut total = 0u64;
+        for n in 0..24 {
+            assert!(!over_cap(total, one), "file {n} of 24 is refused at {total} bytes");
+            total += one;
+        }
+        // the last file of that kit through the real `make`, the other 23 as a sparse file
+        let wav = std::env::temp_dir().join(format!("ds-prep-kit-{}.wav", std::process::id()));
+        flat_wav(&wav);
+        let (d, g, key) = filled("kit", 23 * one, kit_row(1.0, Some(wav.clone())));
+        let r = make(&g, &key, &d, &d.join(PREPARED_DIR));
+        assert!(r.is_ok(), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    /// #936: a volume with no room past the reserve, and a folder at its upper bound, still give an error; nothing is
+    /// written.
+    #[test]
+    fn a_full_disk_and_a_full_folder_are_still_errors() {
+        let (d, g, key) = filled("full", 0, kit_row(600.0, None));
+        let need = estimate_bytes(&g.rows[0]);
+        let out = d.join(PREPARED_DIR);
+        let r = make_with(&g, &key, &d, &out, &|_| DISK_RESERVE_BYTES + need - 1);
+        assert_eq!(r, Err(DISK_FULL.to_string()));
+        assert!(!out.join("Kit_spike.wav.tmp").exists() && !out.join("Kit_spike.wav").exists());
+        assert!(
+            free_bytes(&out) < u64::MAX && free_bytes(&out) > 0,
+            "the system answers"
+        );
+        let (d, g, key) = filled("full", CAP_BYTES - need + 1, kit_row(600.0, None));
+        assert_eq!(make(&g, &key, &d, &d.join(PREPARED_DIR)), Err(TOO_LARGE.to_string()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #936: the estimate counts the bytes per sample of the file that is written (the format of the source).
+    #[test]
+    fn the_estimate_uses_the_sample_format_that_is_written() {
+        let wav = std::env::temp_dir().join(format!("ds-prep-24-{}.wav", std::process::id()));
+        let spec = WavSpec {
+            sample_rate: 96_000,
+            channels: 1,
+            format: WavFormat::Pcm24,
+            extensible: false,
+            channel_mask: 0,
+        };
+        write_wav(&wav, &spec, &[0.0; 16], None).unwrap();
+        assert_eq!(estimate_bytes(&kit_row(600.0, Some(wav.clone()))), 600 * 96_000 * 3);
+        let _ = std::fs::remove_file(&wav);
+    }
+
     #[test]
     fn the_size_is_estimated_before_anything_is_written_and_a_set_over_the_bound_is_refused() {
         let long = row(
@@ -4436,10 +4570,7 @@ mod tests {
             names: HashMap::from([(key.clone(), "Huge_spike.wav".to_string())]),
         };
         let r = make(&g, &key, &d, &d.join(PREPARED_DIR));
-        assert_eq!(
-            r,
-            Err("not enough room for the prepared files (limit 2 GiB)".to_string())
-        );
+        assert_eq!(r, Err(TOO_LARGE.to_string()));
         assert!(
             !d.join(PREPARED_DIR).join("Huge_spike.wav.tmp").exists(),
             "nothing was written"

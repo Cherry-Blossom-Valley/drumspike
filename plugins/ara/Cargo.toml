@@ -20,6 +20,7 @@ clap-sys = "0.5"
 # the workspace members take)
 drumspike-app = { path = "../../crates/app" }
 drumspike-core = { path = "../../crates/core" }
+libc = "=0.2.190"
 serde = { version = "=1.0.229", features = ["derive"] }
 # float_roundtrip + preserve_order: the event lists go out byte for byte as the service
 # wrote them (the same features the app pins)

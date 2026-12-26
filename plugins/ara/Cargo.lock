@@ -653,6 +653,7 @@ dependencies = [
  "drumspike-app",
  "drumspike-core",
  "indexmap",
+ "libc",
  "libloading",
  "objc2",
  "objc2-app-kit",

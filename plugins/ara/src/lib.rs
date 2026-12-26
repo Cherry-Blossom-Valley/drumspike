@@ -161,8 +161,10 @@ struct SourceState {
     host_ref: SyncPtr<ARAAudioSourceHostRef>,
     /// The audio reader, created and destroyed on the main thread (the ARA rule).
     reader: Mutex<SyncPtr<ARAAudioReaderHostRef>>,
-    /// The reader thread.
+    /// The reader thread. Nobody waits for another lock or thread while this lock is held (#933).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// #933: the reads whose handle was taken and whose join has not returned: they still count as running.
+    joining: AtomicUsize,
     /// Set between `enableAudioSourceSamplesAccess(false)` and the join of the reader.
     cancel: AtomicBool,
     /// The cached WAV, set by the reader thread when the write committed.
@@ -756,6 +758,11 @@ struct PlaybackRegion {
 /// #666: a source audio, the rate bits it was converted to, and the converted copy.
 type ConvertedSource = (Arc<render::SourceAudio>, u64, Arc<render::SourceAudio>);
 
+/// #934: the key of a source on the audio thread: which instance holds the source of a preview.
+fn preview_key(src: &Arc<SourceState>) -> u64 {
+    Arc::as_ptr(src) as u64
+}
+
 /// #640: the playback renderer of one plugin instance: the clips the host added to it, and the table the audio
 /// thread plays (see `render.rs`).
 #[derive(Default)]
@@ -763,6 +770,8 @@ struct RenderInstance {
     /// The clips added to this renderer: the region id and its source. Held while a new table is built and swapped in.
     members: Mutex<Vec<(u64, Arc<SourceState>)>>,
     published: render::Published,
+    /// #934: how long this instance has left a new preview to the instance with its source.
+    preview_wait: render::ClaimWait,
     /// #666: the sources converted to the process rate, by the source audio and the rate (kept while a member uses
     /// them; built on the control thread that builds the table).
     converted: Mutex<Vec<ConvertedSource>>,
@@ -826,7 +835,8 @@ impl RenderInstance {
         }
         *cache = used; // a source no member holds any more is freed with the old table
         drop(cache);
-        self.published.publish(render::Table { clips });
+        let sources = members.iter().map(|(_, src)| preview_key(src)).collect();
+        self.published.publish(render::Table { clips, sources });
     }
 }
 
@@ -1239,7 +1249,11 @@ impl DocShared {
     }
 
     fn new() -> Arc<DocShared> {
-        let cache = session().cache.clone();
+        DocShared::new_in(session().cache.clone())
+    }
+
+    /// A new document with its folders under `cache` (a test gives its own).
+    fn new_in(cache: PathBuf) -> Arc<DocShared> {
         transport::reset_tempo(); // M1c1: a new document does not take the tempo of an earlier one
         let id = fresh_id();
         let svc = service::DocService::new(cache.clone(), id.clone());
@@ -1354,34 +1368,33 @@ impl DocShared {
         if transport::daw_plays() && !render::audition_fault_mixes() {
             return Err("daw-playing");
         }
+        let (audio, key) = self.audition_source(track)?;
+        let rate = f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed));
+        let cut = render::preview_audio(&audio, start, end, rate).ok_or("no-audio")?;
+        let secs = cut.frames() as f64 / cut.rate;
+        if crate::test_switch("DS_ARA_AUDITION_FAULT").as_deref() != Ok("no-voice") {
+            render::preview().start(cut, gain, transport::now_us(), key);
+        }
+        Ok(secs)
+    }
+
+    /// The source an audition of `track` reads: its audio and its key (#934), or why there is none.
+    fn audition_source(&self, track: &str) -> Result<(Arc<render::SourceAudio>, u64), &'static str> {
         let members: Vec<Arc<SourceState>> = self
             .members
             .lock()
             .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
             .unwrap_or_default();
         let mut found = false;
-        let mut audio = None;
         for s in members.iter().filter(|s| !s.removed.load(Ordering::SeqCst)) {
             if s.track.lock().map(|t| t.as_deref() == Some(track)).unwrap_or(false) {
                 found = true;
                 if let Some(a) = s.audio.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                    audio = Some(a);
-                    break;
+                    return Ok((a, preview_key(s)));
                 }
             }
         }
-        if !found {
-            return Err("no-source");
-        }
-        let rate = f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed));
-        let cut = audio
-            .and_then(|a| render::preview_audio(&a, start, end, rate))
-            .ok_or("no-audio")?;
-        let secs = cut.frames() as f64 / cut.rate;
-        if crate::test_switch("DS_ARA_AUDITION_FAULT").as_deref() != Ok("no-voice") {
-            render::preview().start(cut, gain, transport::now_us());
-        }
-        Ok(secs)
+        Err(if found { "no-audio" } else { "no-source" })
     }
 
     /// The calls of the page to the host's playback controller (M1b7). The caller is on the host's
@@ -5076,9 +5089,12 @@ impl Session {
         // set before the scan: a read that ends meanwhile finds the mark and calls this again
         *doc.temp_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(old.to_string());
         for src in &members {
+            // #933: asked BEFORE the audio-file lock: a read waits for that lock to commit. In this order a read that
+            // ends between the two steps has its file in `wav` (it is never seen as ended and without a file).
+            let running = !skip.is_some_and(|k| Arc::ptr_eq(k, src)) && reader_running(src);
             let mut w = src.wav.lock().unwrap_or_else(|e| e.into_inner());
             let Some(p) = w.clone() else {
-                if !skip.is_some_and(|k| Arc::ptr_eq(k, src)) && reader_running(src) {
+                if running {
                     reads_running += 1;
                 }
                 continue;
@@ -5341,7 +5357,9 @@ fn unload_worker() {
     }
     let ended = !WORKER_RUNNING.load(Ordering::SeqCst);
     if ended {
-        if let Some(h) = s.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        // the lock is released before the join (#933)
+        let handle = s.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = handle {
             let _ = h.join();
         }
     }
@@ -6299,6 +6317,7 @@ unsafe extern "C" fn dc_createAudioSource(
                 host_ref: SyncPtr(hostRef),
                 reader: Mutex::new(SyncPtr(std::ptr::null_mut())),
                 worker: Mutex::new(None),
+                joining: AtomicUsize::new(0),
                 cancel: AtomicBool::new(false),
                 wav: Mutex::new(None),
                 failed: AtomicBool::new(false),
@@ -6427,12 +6446,21 @@ unsafe fn state_of(audioSourceRef: ARAAudioSourceRef) -> Option<Arc<SourceState>
 /// ARA rule: a reader is created and destroyed on the host's main thread. Only the reads
 /// run elsewhere.
 unsafe fn stop_worker(src: &Arc<SourceState>) {
-    if let Ok(mut w) = src.worker.lock() {
-        if let Some(h) = w.take() {
-            src.cancel.store(true, Ordering::SeqCst);
-            let _ = h.join();
-            src.cancel.store(false, Ordering::SeqCst);
+    // #933: the handle is taken and the lock released BEFORE the join: the reader may wait for a thread that asks
+    // `reader_running` for this source. The count rises under the lock, so the read is never seen as ended too early.
+    let handle = {
+        let mut w = src.worker.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = w.take();
+        if handle.is_some() {
+            src.joining.fetch_add(1, Ordering::SeqCst);
         }
+        handle
+    };
+    if let Some(h) = handle {
+        src.cancel.store(true, Ordering::SeqCst);
+        let _ = h.join();
+        src.cancel.store(false, Ordering::SeqCst);
+        src.joining.fetch_sub(1, Ordering::SeqCst);
     }
     destroy_reader(src);
 }
@@ -6513,12 +6541,11 @@ unsafe extern "C" fn dc_enableAudioSourceSamplesAccess(
     })
 }
 
-/// A read of this source is running now (its thread has not ended).
+/// A read of this source is running now (its thread has not ended, or its join has not returned).
+/// Never call it with the source's audio-file lock held (#933).
 fn reader_running(src: &Arc<SourceState>) -> bool {
-    src.worker
-        .lock()
-        .map(|w| w.as_ref().is_some_and(|h| !h.is_finished()))
-        .unwrap_or(false)
+    let w = src.worker.lock().unwrap_or_else(|e| e.into_inner());
+    w.as_ref().is_some_and(|h| !h.is_finished()) || src.joining.load(Ordering::SeqCst) > 0
 }
 
 /// The sources whose retry of a failed read is due (T2). A time that is due is taken; one whose
@@ -9730,7 +9757,14 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
         let daw_plays =
             !pr.transport.is_null() && (*pr.transport).flags & clap_sys::events::CLAP_TRANSPORT_IS_PLAYING != 0;
         let preview = match (renderer, render::preview_if_made()) {
-            (Some(_), Some(pv)) if pv.begin_block(p as u64, transport::now_us(), daw_plays) => Some(pv),
+            (Some(r), Some(pv)) => {
+                let own = render::Listener {
+                    table: &r.published,
+                    wait: &r.preview_wait,
+                };
+                pv.begin_block(p as u64, transport::now_us(), daw_plays, own, frames, rate)
+                    .then_some(pv)
+            }
             _ => None,
         };
         if pr.audio_outputs_count > 0 {
@@ -10874,6 +10908,7 @@ mod tests {
             host_ref: SyncPtr(std::ptr::null_mut()),
             reader: Mutex::new(SyncPtr(std::ptr::null_mut())),
             worker: Mutex::new(None),
+            joining: AtomicUsize::new(0),
             cancel: AtomicBool::new(false),
             wav: Mutex::new(None),
             failed: AtomicBool::new(false),
@@ -10912,6 +10947,161 @@ mod tests {
             alias: std::sync::atomic::AtomicUsize::new(0),
             life: Life::new(),
         })
+    }
+
+    // ---------------------------------------------------------- #933: the joins of the readers and the locks
+
+    /// Wait (at most 5 s) until `done` answers true.
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(std::time::Instant::now() < until, "timed out: {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_read_that_is_joined_counts_as_running_and_its_lock_is_free() {
+        let doc = DocShared::new();
+        let a = bare_source(&doc, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let me = a.clone();
+        let reader = std::thread::spawn(move || {
+            wait_for("the cancel", || me.cancel.load(Ordering::SeqCst));
+            // a try lock: the old code holds the worker lock here, `reader_running` would hang
+            let free = me.worker.try_lock().is_ok();
+            tx.send((free, free && reader_running(&me))).unwrap();
+        });
+        *a.worker.lock().unwrap() = Some(reader);
+        unsafe { stop_worker(&a) };
+        let (free, running) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(free, "the worker lock is held across the join");
+        assert!(running, "a read that is joined still runs");
+        assert!(!reader_running(&a), "after the join it has ended");
+    }
+
+    /// Three threads: the main thread joins the reader of A, the reader of B scans the folder of the temporary id,
+    /// the reader of A commits its file.
+    #[test]
+    fn a_join_a_folder_scan_and_a_commit_do_not_wait_on_each_other() {
+        use std::sync::mpsc::channel;
+        let cache = std::env::temp_dir().join(format!("ds-933-{}", std::process::id()));
+        let doc = DocShared::new_in(cache.clone());
+        let a = bare_source(&doc, 0);
+        let b = bare_source(&doc, 1);
+        *doc.members.lock().unwrap() = vec![Arc::downgrade(&a), Arc::downgrade(&b)];
+        let old = fresh_id();
+        release_id(&old); // the id of a folder that no document holds any more: else the scan keeps it at once
+        let folder = service::folder_of(&cache, &old);
+        std::fs::create_dir_all(service::audio_dir_of(&cache, &old)).unwrap();
+
+        let (scan_go_tx, scan_go) = channel::<()>();
+        let (scanned_tx, scanned) = channel::<()>();
+        let (scan_done_tx, scan_done) = channel::<()>();
+        let (d, o, me) = (doc.clone(), old.clone(), b.clone());
+        std::thread::spawn(move || {
+            scan_go.recv().unwrap();
+            session().drop_temp_folder(&d, &o, &d.id(), Some(&me));
+            let _ = scanned_tx.send(()); // the reader of A may have gone on already
+            scan_done_tx.send(()).unwrap();
+        });
+        let me = a.clone();
+        let reader = std::thread::spawn(move || {
+            wait_for("the cancel", || me.cancel.load(Ordering::SeqCst));
+            scan_go_tx.send(()).unwrap();
+            // until the scan has ended, or (the old code) holds our audio-file lock while it waits
+            wait_for("the scan", || {
+                scanned.try_recv().is_ok() || matches!(me.wav.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+            });
+            drop(me.wav.lock().unwrap()); // the commit
+        });
+        *a.worker.lock().unwrap() = Some(reader);
+        let (joined_tx, joined) = channel::<()>();
+        let me = a.clone();
+        std::thread::spawn(move || {
+            unsafe { stop_worker(&me) };
+            joined_tx.send(()).unwrap();
+        });
+        let limit = std::time::Duration::from_secs(5);
+        joined
+            .recv_timeout(limit)
+            .expect("deadlock: the join of reader A did not return");
+        scan_done
+            .recv_timeout(limit)
+            .expect("deadlock: the folder scan did not return");
+        assert!(
+            folder.is_dir(),
+            "the folder went while the read of A was still being joined"
+        );
+        assert_eq!(
+            doc.temp_pending.lock().unwrap().as_deref(),
+            Some(old.as_str()),
+            "the scan ran and deferred the folder"
+        );
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_folder_scan_that_waits_for_the_worker_lock_holds_no_audio_file_lock() {
+        let cache = std::env::temp_dir().join(format!("ds-933-scan-{}", std::process::id()));
+        let doc = DocShared::new_in(cache.clone());
+        let a = bare_source(&doc, 0);
+        *doc.members.lock().unwrap() = vec![Arc::downgrade(&a)];
+        let old = fresh_id();
+        release_id(&old);
+        std::fs::create_dir_all(service::audio_dir_of(&cache, &old)).unwrap();
+        let held = a.worker.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (d, o) = (doc.clone(), old.clone());
+        std::thread::spawn(move || {
+            session().drop_temp_folder(&d, &o, &d.id(), None);
+            tx.send(()).unwrap();
+        });
+        wait_for("the scan starts", || doc.temp_pending.lock().unwrap().is_some());
+        // the scan stands at the worker lock of A now or in a moment; A's file lock must stay free all the while
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < until {
+            assert!(a.wav.try_lock().is_ok(), "the scan holds the audio-file lock of A");
+            std::thread::yield_now();
+        }
+        drop(held);
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the scan did not return");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // ---------------------------------------------------------- #934: which instance plays an audition
+
+    #[test]
+    fn an_audition_goes_to_the_renderer_that_holds_the_source_of_the_hit() {
+        let doc = DocShared::new();
+        let (kick, snare) = (bare_source(&doc, 0), bare_source(&doc, 1));
+        *kick.track.lock().unwrap() = Some("Kick".to_string());
+        *snare.track.lock().unwrap() = Some("Snare".to_string());
+        *snare.audio.lock().unwrap() = Some(Arc::new(render::SourceAudio {
+            rate: 1000.0,
+            channels: vec![vec![0.5; 1000]],
+        }));
+        *doc.members.lock().unwrap() = vec![Arc::downgrade(&kick), Arc::downgrade(&snare)];
+        let (first, second) = (RenderInstance::default(), RenderInstance::default());
+        first.members.lock().unwrap().push((1, kick.clone()));
+        second.members.lock().unwrap().push((2, snare.clone()));
+        first.rebuild();
+        second.rebuild();
+        let (audio, key) = doc.audition_source("Snare").expect("the snare");
+        assert_eq!(doc.audition_source("Kick").err(), Some("no-audio"));
+        assert_eq!(doc.audition_source("Tom").err(), Some("no-source"));
+        let pv = render::Preview::new();
+        pv.start(audio, 1.0, 0, key);
+        let block = |r: &RenderInstance, id: u64| {
+            let own = render::Listener {
+                table: &r.published,
+                wait: &r.preview_wait,
+            };
+            pv.begin_block(id, 0, false, own, 64, 48_000.0)
+        };
+        assert!(!block(&first, 1), "the kick instance processes first and waits");
+        assert!(block(&second, 2), "the snare instance claims at once");
     }
 
     // ---------------------------------------------------------- #922: the names a restore gives
