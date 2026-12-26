@@ -13,7 +13,7 @@ use crate::rows::{Clip, Rows};
 use crate::service::PageHandle;
 use crate::tempo_ara::Answer;
 use drumspike_app::export::{spike_format, uncut, write_audio_spike_file_song, write_spike_file_song, EXPORT_TEMPO};
-use drumspike_app::export_song::{song_end, song_pairs, to_song, SongRegion};
+use drumspike_app::export_song::{on_samples, song_end, song_pairs, to_song, SongRegion};
 use drumspike_core::io::{read_wav_mono, write_wav, Bext, MappedWav, MixMode, WavFormat, WavSpec};
 use drumspike_core::midi::{export_merged_midi, export_midi_map, export_multi_midi, export_ppq, MidiEvent, MidiTrack};
 use drumspike_core::tempo::TempoMap;
@@ -303,7 +303,7 @@ pub fn mapped_events(row: &RowIn) -> Vec<Value> {
         if regions.is_empty() {
             continue;
         }
-        out.extend(to_song(&s.events, &regions).0);
+        out.extend(to_song(&s.events, &on_samples(&regions, s.rate)).0);
     }
     out.sort_by(|a, b| {
         let (x, y) = (a["t"].as_f64().unwrap_or(0.0), b["t"].as_f64().unwrap_or(0.0));
@@ -337,7 +337,7 @@ fn audio_pairs(row: &RowIn) -> Vec<Vec<(f64, f64)>> {
         .iter()
         .filter(|s| !regions_of(row, &s.key).is_empty())
         .map(|s| {
-            let mut pairs = song_pairs(&s.events, &regions_of(row, &s.key));
+            let mut pairs = song_pairs(&s.events, &on_samples(&regions_of(row, &s.key), s.rate));
             keep_first_on_sample(&mut pairs, rate, &mut taken, |p| Some(p.1));
             pairs
         })
@@ -2293,7 +2293,7 @@ pub fn left_out(row: &RowIn) -> (usize, usize) {
         if regions.is_empty() {
             return (a, b);
         }
-        let c = to_song(&s.events, &regions).1;
+        let c = to_song(&s.events, &on_samples(&regions, s.rate)).1;
         (a + c.no_region, b + c.before_start)
     })
 }

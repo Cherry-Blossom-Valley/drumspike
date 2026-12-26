@@ -663,3 +663,67 @@ fn without_a_host_the_one_track_export_keeps_the_stored_map_and_the_track_name()
     }
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// #939: a clip start between two samples (half a sample) is one constant shift for every hit, the shift of the plugin
+/// playback: source sample `j` sits at `j + round_ties_even((start_play - start_mod) * rate)`, for even and odd `j`.
+#[test]
+fn a_half_sample_clip_offset_puts_every_hit_on_the_sample_that_playback_renders() {
+    use drumspike_core::io::{MappedWav, MixMode};
+    const RATE: f64 = 48_000.0;
+    let hits: [i64; 3] = [24_000, 48_001, 96_003];
+    for start_play in [480_000.5 / RATE, 480_001.5 / RATE] {
+        let (svc, sid, _dir, root) = opened("song_half");
+        let events: Vec<Value> = hits.iter().map(|&j| json!({"t": j as f64 / RATE, "v": 90})).collect();
+        svc.events_set(&sid, "Kick_In", &Value::from(events)).unwrap();
+        svc.set_export_time(Some(Arc::new(Fixed {
+            tracks: vec![(
+                "Kick_In".into(),
+                SongTrack {
+                    regions: vec![SongRegion {
+                        start_mod: 0.0,
+                        dur_mod: 4.0,
+                        start_play,
+                        dur_play: 4.0,
+                    }],
+                    stem: None,
+                    hide_all: false,
+                },
+            )],
+            map: None,
+        })));
+        let out = root.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let o = ExportOpts::from_args(&json!({
+            "dest": out.to_str().unwrap(), "formats": ["spikes", "audio"], "tracks": ["Kick_In"]
+        }))
+        .unwrap();
+        let r = svc.export_all_opts(&sid, &o, None).unwrap();
+        assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+        let d = (start_play * RATE).round_ties_even() as i64;
+        let want: Vec<usize> = hits.iter().map(|&j| (j + d) as usize).collect();
+        let read = |n: &str| {
+            MappedWav::open(&out.join(n))
+                .unwrap()
+                .decode_mono(MixMode::Ffmpeg)
+                .unwrap()
+        };
+        let spikes = read("Kick_In_spike.wav");
+        let at: Vec<usize> = (0..spikes.len()).filter(|&i| spikes[i] > 0.99).collect();
+        assert_eq!(at, want, "spike file, offset {d}");
+        // the audio-spike snippet is the source audio of the hit on the same samples
+        let src = MappedWav::open(&root.join("daw").join("Kick_In.wav"))
+            .unwrap()
+            .decode_mono(MixMode::Ffmpeg)
+            .unwrap();
+        let audio = read("Kick_In_audio_spike.wav");
+        for (&j, &w) in hits.iter().zip(&want) {
+            for k in 0..48 {
+                assert!(
+                    (audio[w + k] - src[j as usize + k]).abs() < 1e-6,
+                    "audio spike of the hit at {j}: sample {k}, offset {d}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

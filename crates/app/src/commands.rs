@@ -652,9 +652,11 @@ impl Service {
         // #622: in host mode (an `ExportTime` object is installed) the hits go out in song time like the per-track
         // export of Export All: the file is named after the host's track and the sampler offset is not applied
         let host = self.export_time().and_then(|t| t.track(name));
+        let audio = crate::export::audio_length(&op, name);
+        let rate = audio.map_or(48_000, |(sr, _)| sr);
         let uncut = match &host {
             Some(h) if h.hide_all => Vec::new(),
-            Some(h) => crate::export_song::to_song(&uncut, &h.regions).0,
+            Some(h) => crate::export_song::to_song(&uncut, &crate::export_song::on_samples(&h.regions, rate)).0,
             None => uncut,
         };
         let compensate = compensate && host.is_none();
@@ -671,8 +673,6 @@ impl Service {
         // #441: the note-ons anchor at the track's source rate (48,000 when it is unknown); an
         // explicit `ppq` decides the grid, a call without one takes the rule's value (the one
         // Export All writes at this rate and map)
-        let audio = crate::export::audio_length(&op, name);
-        let rate = audio.map_or(48_000, |(sr, _)| sr);
         let ppq = ppq.unwrap_or_else(|| drumspike_core::midi::export_ppq(rate, &map, tempo));
         write_midi(&ev, note, &out, ppq, &map, tempo, rate)?;
         let size = std::fs::metadata(&out).map_or(0, |m| m.len());

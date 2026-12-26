@@ -62,6 +62,29 @@ pub fn song_end(regions: &[SongRegion]) -> Option<f64> {
     regions.iter().map(|r| r.start_play + r.dur_play).reduce(f64::max)
 }
 
+/// The regions as an export at `rate` uses them (#939): the shift of a region that is not stretched is a whole number
+/// of samples, `round_ties_even((start_play - start_mod) * rate)`, the rule of the plugin playback. Without it, an
+/// exact half sample offset lets the writers round two neighbour source samples onto one song sample. A stretched
+/// region stays as it is. Use the answer for [`to_song`] and [`song_pairs`].
+#[must_use]
+pub fn on_samples(regions: &[SongRegion], rate: u32) -> Vec<SongRegion> {
+    let rate = f64::from(rate);
+    regions
+        .iter()
+        .map(|r| {
+            if (r.dur_play - r.dur_mod).abs() * rate >= 0.5 {
+                return *r;
+            }
+            let d = ((r.start_play - r.start_mod) * rate).round_ties_even();
+            SongRegion {
+                start_play: r.start_mod + d / rate,
+                dur_play: r.dur_mod,
+                ..*r
+            }
+        })
+        .collect()
+}
+
 /// Map the events of a track (source time) to song time: one copy of an event per region that holds it, its `t`
 /// replaced by `start_play + (t - start_mod)`. A hit in no region, or with a song time below 0, is left out
 /// and counted. No region: the events as they are (identity). Every other key of an event stays.
