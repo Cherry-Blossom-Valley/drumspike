@@ -57,7 +57,9 @@ seal covers the page. A real identity and the notarization are part of M2.
 SDK 2.3.0 API headers, the ARA examples (with `ARA_Library` and the CLAP 1.1.9 and
 VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent conformance
 host), clap-wrapper 0.18.0 (pinned by commit, one local patch,
-`patches/clap-wrapper-0.18.0-aax-transport.patch`: AAX files only, #923), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
+`patches/clap-wrapper-0.18.0-aax-transport.patch`: AAX files only, #923 and #927: every
+transport flag is cleared on each block and set only if its host call succeeded (the beat position
+also needs the meter), and a plugin without a GUI gets no view), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
 and clap-validator 0.4.1, and both macOS Rust targets. Heavy: run it under the host lock.
 
 ### The three warnings of `auval` (#805)
