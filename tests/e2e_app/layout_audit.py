@@ -358,7 +358,50 @@ def audit(page, root=None, allow=None, one_line=None):
     """Run the audit in the page: {checked, findings, viewport}. `root`: a selector to audit one subtree (the dialog).
     `allow`: [{sel, kinds, reason}], default the module's ALLOW."""
     entries = [{"sel": s, "kinds": k, "reason": r} for s, k, r in (ALLOW if allow is None else allow)]
-    return page.evaluate(AUDIT_JS, {"root": root, "allow": entries, "oneLine": [s for s, _ in (ONE_LINE if one_line is None else one_line)]})
+    if one_line is None:
+        one_line = ONE_LINE
+        if page.evaluate("() => document.body.classList.contains('host') && innerWidth <= 700"):   # #943: there the status bar wraps, it cuts no text
+            one_line = [r for r in one_line if r[0] != "#statusbar"]
+    return page.evaluate(AUDIT_JS, {"root": root, "allow": entries, "oneLine": [s for s, _ in one_line]})
+
+
+REACH_JS = r"""
+(roots) => {
+  const out = [], W = document.documentElement.clientWidth, H = document.documentElement.clientHeight;
+  const shown = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[hidden]');
+  const name = e => e.id ? '#' + e.id : (e.parentElement && e.parentElement.id ? '#' + e.parentElement.id + ' ' : '') + '.' + [...e.classList].join('.');
+  const rows = document.getElementById('lanesScroll').getBoundingClientRect();
+  for (const root of roots.flatMap(s => [...document.querySelectorAll(s)])) {
+    for (const e of [root, ...root.querySelectorAll('*')]) {
+      if (!shown(e) || e.closest('svg')) continue;
+      const r = e.getBoundingClientRect(), c = getComputedStyle(e);
+      if (r.width <= 1.5 && r.height <= 1.5) continue;   // a text for a screen reader only
+      if (e.closest('#lanesScroll') && (r.top >= rows.bottom || r.bottom <= rows.top)) continue;   // a row that the lanes scroll to
+      const text = [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue.trim()).join(' ').trim();
+      if (text && c.overflowX !== 'visible' && parseFloat(c.fontSize) > 0 && e.scrollWidth > e.clientWidth + 1)
+        out.push({ kind: 'cut', path: name(e), text, rects: [e.scrollWidth, e.clientWidth] });
+      if (!e.matches('button, input, select, a[href], [role="button"]')) continue;
+      const x0 = r.left, x1 = r.right, y0 = r.top, y1 = r.bottom;
+      if (e.closest('#lanesScroll') && (y0 < rows.top - 1 || y1 > rows.bottom + 1)) continue;   // half scrolled out: the scroll shows it
+      const pts = [[.5, .5], [.2, .5], [.8, .5], [.5, .25], [.5, .75]].map(([fx, fy]) => [x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy]);
+      const bad = pts.filter(([x, y]) => {
+        if (x < 0 || y < 0 || x >= W || y >= H) return true;
+        const t = document.elementFromPoint(x, y); return !(t && (t === e || e.contains(t) || t.contains(e)));
+      });
+      if (x0 < -1 || x1 > W + 1 || bad.length) out.push({ kind: 'covered', path: name(e), text: text || e.title.slice(0, 40), rects: [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)] });
+    }
+  }
+  if (document.documentElement.scrollWidth > W) out.push({ kind: 'hscroll', path: 'page', text: '', rects: [document.documentElement.scrollWidth, W] });
+  return out;
+}
+"""
+
+
+def reach(page, roots):
+    """What audit() does not see in a small window: audit() skips an element that is clipped away or covered, and it accepts an
+    ellipsis with a tooltip. Under `roots`: no text is shortened (a tooltip is no excuse), every control is inside the window and
+    not covered at five points, and the page does not scroll sideways."""
+    return page.evaluate(REACH_JS, list(roots))
 
 
 def arm(page):

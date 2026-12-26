@@ -772,8 +772,8 @@ def test_host_the_dense_hits_checks_can_fire(host_app, make_project, tmp_path):
     assert audit(host_app)["findings"] == [], "clean before the planting"
     clip = " { max-width: 24px !important; overflow: hidden !important; text-overflow: clip !important; white-space: nowrap !important; display: inline-block !important; }"
     fires(host_app, "info line", "cut", css="#infoLine, #infoLine *" + clip)
-    fires(host_app, "review counter", "overlap", css="#stReview { position: relative; left: -60px; }")
-    fires(host_app, "status note", "cut", css="#hostOutsideNote" + clip)
+    fires(host_app, "review counter", "overlap", css="#stReview { position: relative; left: 60px; }")   # #943: onto the next control: the note before it is an icon at 640 px
+    fires(host_app, "status note", "cut", css="#hostOutsideNote" + clip + " body #statusbar #hostOutsideNote { font-size: 11px !important; }")   # #943: an icon at 640 px, so the plant shows its text
     strike(host_app)
     res = audit(host_app)
     assert any(f["kind"] == "canvas-line" for f in res["findings"]), describe(res)
