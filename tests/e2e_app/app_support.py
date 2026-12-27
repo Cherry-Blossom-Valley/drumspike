@@ -113,6 +113,10 @@ def open_project(page, folder):
         got = page.evaluate("async () => S.sid ? (await B.projectGet(S.sid).catch(() => null))?.folder ?? null : null")
         if got and os.path.realpath(got) == want:
             break
+        # the clean check above can be older than the page's own check: a write that settled between the two
+        # brings the "unsaved changes" prompt although `dirty` was false (CI 52115281281). Answer it here too.
+        page.evaluate("""() => { const b = [...document.querySelectorAll('#confirmModal:not(.hidden) #confirmActions button')]
+            .find(b => b.dataset.act === 'skip'); if (b) b.click(); }""")
         time.sleep(0.1)
     else:
         diag = page.evaluate("() => ({sid: S.sid, seen: DSShell.log.seen, results: DSShell.log.results, "
