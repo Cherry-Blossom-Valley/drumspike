@@ -4264,7 +4264,12 @@ impl Session {
                 s.stale.store(stale, Ordering::SeqCst);
                 s.analysis_failed.store(true, Ordering::SeqCst);
                 set_fail(s, firstopen::Fail::Round);
-            } else if result.analysed.iter().any(|n| seq_of(n) == Some(*seq)) {
+            } else if result
+                .analysed
+                .iter()
+                .chain(&result.reused)
+                .any(|n| seq_of(n) == Some(*seq))
+            {
                 // R1: only a round that really analysed the audio of the live generation ends the
                 // new analysis: a snapshot that was not ready was analysed on the OLD audio (the
                 // service keeps the old snapshot), the new read has still to come or has failed
@@ -4419,7 +4424,7 @@ impl Session {
         for f in old_files {
             let _ = std::fs::remove_file(f);
         }
-        if result.analysed.is_empty() && usable.is_empty() && !result.regions_only {
+        if result.analysed.is_empty() && result.reused.is_empty() && usable.is_empty() && !result.regions_only {
             // a removal that left nothing to analyse (#840: a change of the clips alone is a round of its own)
             self.log(
                 json!({"event": "round_end", "doc": id, "outcome": "idle", "unix_ns": now_ns().to_string()})
@@ -4468,6 +4473,7 @@ impl Session {
                 "added": result.added,
                 "role_audio": result.role_audio.iter().map(|(t, b, r)| json!({"track": t, "bytes": b, "role": r})).collect::<Vec<_>>(),
                 "analysed": result.analysed,
+                "reused": result.reused,
                 "skipped": skipped,
                 "errors": errors,
                 "stale": result.stale,

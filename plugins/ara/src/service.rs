@@ -299,6 +299,8 @@ pub struct JobResult {
     pub added: Vec<String>,
     /// The tracks the round analysed (together: every track whose audio is here).
     pub analysed: Vec<String>,
+    /// #953: the tracks whose stored analysis the round kept: an analysis would give the same hits.
+    pub reused: Vec<String>,
     /// #840: the round took new clip ranges only (a trim, a split, a tempo change of the host) and analysed no track;
     /// it is still a round of its own (a job row with the new clips), not an idle one.
     pub regions_only: bool,
@@ -356,6 +358,7 @@ impl JobResult {
             track_of: HashMap::new(),
             added: Vec::new(),
             analysed: Vec::new(),
+            reused: Vec::new(),
             regions_only: false,
             project_tracks,
             earlier_changed: 0,
@@ -376,6 +379,11 @@ impl JobResult {
 
 /// #678: two times closer than this (seconds) are the same hit time: far below one sample of any rate.
 const SAME_TIME: f64 = 1e-6;
+
+/// Whether two lists of hit times name the same hits.
+fn same_times(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < SAME_TIME)
+}
 
 /// The times of the hits of an event list.
 #[must_use]
@@ -699,6 +707,9 @@ pub struct DocService {
     detected: HashMap<usize, Vec<f64>>,
     /// #692: the hash of the audio each detected list was made on (a source that has no entry has an unknown one).
     detected_on: HashMap<usize, u64>,
+    /// #953: per source, the key of its track record as the last round left it ([`Service::reusable_analysis`]); a
+    /// round that fails leaves the map empty.
+    analysis_keys: HashMap<usize, String>,
     /// #678: the sources whose hits are those of other audio or of a failed round (the caller names them before a
     /// round): their detected list ends.
     new_audio: Vec<usize>,
@@ -1315,6 +1326,7 @@ impl DocService {
             lost_follows: HashMap::new(),
             detected: HashMap::new(),
             detected_on: HashMap::new(),
+            analysis_keys: HashMap::new(),
             new_audio: Vec::new(),
         }
     }
@@ -1500,7 +1512,7 @@ impl DocService {
     /// part in an analysis, with a fresh snapshot): a source without a track gets one (a
     /// source is one track for its life, keyed by its creation index, so a retry never makes
     /// a second track), a source whose regions or properties changed gets its track record
-    /// made again, then ALL tracks whose audio is here are analysed together, the events of
+    /// made again, then the tracks whose audio is here are analysed together, the events of
     /// every track are read and the project is saved.
     ///
     /// The rule: whenever the set of analysed tracks of a document changes, the result of all
@@ -1508,6 +1520,8 @@ impl DocService {
     /// reference). The session steps of the service (cross bleed, ghost gate, tom bleed,
     /// flam) run over the tracks of one job only, so a job over the new tracks alone would
     /// never let a track see the other microphones. The decode is cached by the service.
+    /// #953: a track that no session step can change, and that is as the last round left it, is
+    /// not analysed again (`reused`): its analysis would give the same hits.
     ///
     /// A track whose audio is not here (a track restored from the archive whose source the
     /// host has not delivered again, or a WAV that is not the one the reader wrote) is left
@@ -1612,6 +1626,8 @@ impl DocService {
                 self.detected.remove(seq);
             }
         }
+        // #953: taken here, so a round that does not run to its end leaves no key
+        let keys_before = std::mem::take(&mut self.analysis_keys);
         let sid = self.ensure_open()?;
         let svc = self.service()?;
         if switch("DS_ARA_TRACKS_FAULT").as_deref() == Some("forget") && !self.tracks.is_empty() {
@@ -1811,7 +1827,16 @@ impl DocService {
         // back the M1a way: the new tracks only)
         let only_new = switch("DS_ARA_ROUND_FAULT").as_deref() == Some("new-only");
         let mut analysed: Vec<String> = Vec::new();
+        let mut reused: Vec<String> = Vec::new();
         let mut skipped: Vec<(String, String)> = Vec::new();
+        // the fault runs of the trim and of the cut segments analyse all tracks
+        let keys_now = if switch("DS_ARA_TRIM_FAULT").as_deref() == Some("analyse")
+            || switch("DS_ARA_CUT_FAULT").as_deref() == Some("segments")
+        {
+            HashMap::new()
+        } else {
+            svc.reusable_analysis(&sid).map_err(err)?
+        };
         for (name, seq) in self.tracks.iter().filter(|_| !regions_only) {
             if only_new && !names.contains(name) {
                 continue;
@@ -1820,7 +1845,25 @@ impl DocService {
                 continue;
             }
             match self.snaps.get(seq).map(SourceSnapshot::audio_problem) {
-                Some(None) => analysed.push(name.clone()),
+                Some(None) => {
+                    let same = !new_audio.contains(seq)
+                        && !redo.contains(seq)
+                        && !changed.iter().any(|s| s.seq == *seq)
+                        && keys_now.get(name).is_some_and(|k| keys_before.get(seq) == Some(k))
+                        // no delete and no other hand on the hits: they are the detected ones
+                        && match self.detected.get(seq) {
+                            Some(d) => {
+                                let ev = svc.events_get(&sid, name).map_err(err)?;
+                                same_times(d, &times_of(ev["events"].as_array().map_or(&[][..], Vec::as_slice)))
+                            }
+                            None => false,
+                        };
+                    if same {
+                        reused.push(name.clone());
+                    } else {
+                        analysed.push(name.clone());
+                    }
+                }
                 Some(Some(why)) => skipped.push((name.clone(), why.to_string())),
                 None => skipped.push((name.clone(), "no source".to_string())),
             }
@@ -1948,6 +1991,22 @@ impl DocService {
         self.events = all.clone();
         svc.project_save(&sid).map_err(err)?;
         self.dirty = false;
+        if regions_only {
+            self.analysis_keys = keys_before;
+        } else {
+            let mut keys = svc.reusable_analysis(&sid).map_err(err)?;
+            self.analysis_keys = self
+                .tracks
+                .iter()
+                .filter(|(n, _)| (analysed.contains(n) || reused.contains(n)) && !errors.iter().any(|(e, _)| e == n))
+                // a kept track keeps its old key: a page edit inside this round is seen by the next one
+                .filter_map(|(n, seq)| {
+                    let now = keys.remove(n)?;
+                    let kept = keys_before.get(seq).filter(|_| reused.contains(n));
+                    Some((*seq, kept.cloned().unwrap_or(now)))
+                })
+                .collect();
+        }
         let analysis_ms = started.elapsed().as_millis() as u64;
         // A track with an error that had events before keeps them (the service leaves them in
         // the document) and so do its notes: they are STALE, from an earlier round, and the
@@ -1970,6 +2029,7 @@ impl DocService {
             track_of,
             added: names,
             analysed,
+            reused,
             regions_only,
             project_tracks: self.track_names(),
             earlier_changed,
@@ -3822,7 +3882,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_later_round_analyses_all_tracks_together_and_a_removal_analyses_the_rest_again() {
+    fn a_later_round_gives_the_result_of_all_tracks_together_and_a_removal_analyses_the_rest_again() {
         let cache = scratch("rounds");
         let id = new_doc_id();
         let mut doc = DocService::new(cache.clone(), id.clone());
@@ -3839,9 +3899,10 @@ pub(crate) mod tests {
         assert_eq!(second.project_tracks, ["kick", "snare"]);
         assert_eq!(
             second.analysed,
-            ["kick", "snare"],
-            "the earlier track is analysed with the new one"
+            ["snare"],
+            "no step changes the kick: its analysis is kept"
         );
+        assert_eq!(second.reused, ["kick"]);
         assert_eq!(second.earlier_changed, 0);
         assert!(second.notes.contains_key(&0) && second.notes.contains_key(&1));
         // the result of the two rounds is the result of one analysis of both together
@@ -5075,6 +5136,63 @@ pub(crate) mod tests {
         assert!(doc.analyse(std::slice::from_ref(&kick), false).is_err());
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #953: the host asks for one source after the other. A round must not analyse a track again that no session step
+    /// can change.
+    #[test]
+    fn sources_requested_one_after_the_other_are_analysed_once_each() {
+        let cache = scratch("once");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let names = ["kick.wav", "hat.wav", "kick2.wav", "hat2.wav", "kick3.wav", "hat3.wav"];
+        let mut snaps = Vec::new();
+        let mut analysed = 0;
+        for (i, name) in names.iter().enumerate() {
+            snaps.push(snapshot_of(&cache, &id, i, name));
+            let round = doc.analyse(&snaps, true).unwrap();
+            analysed += round.analysed.len();
+            assert_eq!(round.events.len(), i + 1, "every track is in the result");
+        }
+        assert_eq!(analysed, names.len(), "tracks analysed in all rounds");
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// #953: one request after the other, in any order, gives the hits of one round with all sources.
+    #[test]
+    fn the_hits_do_not_depend_on_the_order_of_the_requests() {
+        const SOURCES: [(&str, &[f64]); 5] = [
+            ("kick.wav", &[0.2, 0.9, 1.5, 2.1]),
+            ("snare.wav", &[0.45, 1.05, 1.75, 2.35]),
+            ("tom1.wav", &[0.3, 0.452, 1.2, 1.752]),
+            ("tom2.wav", &[0.6, 1.052, 1.9, 2.352]),
+            ("hat.wav", &[0.1, 0.7, 1.3, 2.0]),
+        ];
+        let snap = |cache: &Path, id: &str, i: usize| snapshot_hits(cache, id, i, SOURCES[i].0, SOURCES[i].1, 3.0);
+        let cache = scratch("order-ref");
+        let id = new_doc_id();
+        let mut one = DocService::new(cache.clone(), id.clone());
+        let all: Vec<SourceSnapshot> = (0..SOURCES.len()).map(|i| snap(&cache, &id, i)).collect();
+        let reference = serde_json::to_string(&one.analyse(&all, true).unwrap().events).unwrap();
+        one.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 4, 0, 3, 1], [1, 0, 4, 2, 3]] {
+            let cache = scratch("order");
+            let id = new_doc_id();
+            let mut doc = DocService::new(cache.clone(), id.clone());
+            let mut have: Vec<usize> = Vec::new();
+            let mut last = String::new();
+            for i in order {
+                have.push(i);
+                have.sort_unstable();
+                let snaps: Vec<SourceSnapshot> = have.iter().map(|&i| snap(&cache, &id, i)).collect();
+                last = serde_json::to_string(&doc.analyse(&snaps, true).unwrap().events).unwrap();
+            }
+            assert_eq!(last, reference, "byte for byte, order {order:?}");
+            doc.shutdown();
+            let _ = std::fs::remove_dir_all(&cache);
+        }
     }
 
     fn together_reference(names: &[&str]) -> String {
