@@ -2792,19 +2792,20 @@ HOME_FILES = FILES[:2]
 
 def check_home(label: str, home: Path, cache: Path) -> tuple[bool, str]:
     """The files written below `home` outside `cache`: 0. The files inside the cache and
-    the service home inside it (with its recent list) make the check non-vacuous."""
+    the service home inside it make the check non-vacuous. #959: the plugin's service
+    writes no recent list."""
     below = [p for p in home.rglob("*") if p.is_file()] if home.is_dir() else []
     allowed = home / "Library" / "Application Support" / "DrumSpike ARA"   # #577: the one other folder the plugin may write (the first Save only)
     outside = [p for p in below if cache not in p.parents and allowed not in p.parents]
     inside = [p for p in below if cache in p.parents]
     jobs = job_rows(label)
     svc_home = Path(jobs[-1].get("service_home", "")) if jobs else Path("")
-    home_in_cache = bool(jobs) and cache in svc_home.parents and (svc_home / "recent.json").is_file()
+    home_in_cache = bool(jobs) and cache in svc_home.parents and not (svc_home / "recent.json").exists()
     ok = not outside and len(inside) > 0 and home_in_cache
     listed = [str(p.relative_to(home)) for p in outside[:3]]
     return ok, (
         f"{len(outside)} file(s) written below the user's home outside the cache folder{': ' + str(listed) if listed else ''}, "
-        f"{len(inside)} inside it; the service home is inside the cache folder with its recent list: {home_in_cache}"
+        f"{len(inside)} inside it; the service home is inside the cache folder and holds no recent list: {home_in_cache}"
     )
 
 

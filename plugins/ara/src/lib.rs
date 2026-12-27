@@ -6910,9 +6910,10 @@ unsafe extern "C" fn dc_requestAudioSourceContentAnalysis(
         // not run on it (finding 4 of the review)
         let name = state_of(audioSourceRef).map(|src| src.props().name).unwrap_or_default();
         s.log(format!(
-            "{{\"event\":\"request\",\"name\":{:?},\"thread\":\"{:?}\"}}",
+            "{{\"event\":\"request\",\"name\":{:?},\"thread\":\"{:?}\",\"unix_ns\":\"{}\"}}",
             name,
-            std::thread::current().id()
+            std::thread::current().id(),
+            now_ns()
         ));
         let Some(src) = state_of(audioSourceRef) else { return };
         src.requested.store(true, Ordering::SeqCst);

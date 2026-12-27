@@ -242,3 +242,21 @@ fn project_recent_clear_empties_the_stored_list_and_a_new_open_starts_it_again()
     assert_eq!(recent[0]["name"], "Song 3");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// #959: a service writes the recent list by default; a service that stopped it (the DAW plugin) writes nothing.
+#[test]
+fn recent_list_is_written_by_default_and_not_after_stop_recording_recent() {
+    let root = std::env::temp_dir().join(format!("ds_life_norecent_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = new_project(&root, "Song").unwrap().dir;
+    let svc = service_with_home(&root);
+    svc.project_open(&dir.display().to_string()).unwrap();
+    assert_eq!(read_recent(&root.join("home/recent.json")).len(), 1);
+    let off = Service::new(crate::ServiceConfig::default());
+    off.set_home(root.join("off"));
+    off.stop_recording_recent();
+    off.project_open(&dir.display().to_string()).unwrap();
+    off.touch_recent(&dir, "Song");
+    assert!(!root.join("off/recent.json").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}

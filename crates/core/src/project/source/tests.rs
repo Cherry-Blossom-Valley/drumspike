@@ -46,6 +46,41 @@ fn head_cache_answers_an_unchanged_file_and_hashes_a_changed_one_again() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// #959: in a memo scope a new file is hashed once per state; a change and the end of the scope hash it again.
+#[test]
+fn head_memo_scope_hashes_a_new_file_once_per_state() {
+    let d = tmp("headmemo");
+    let a = d.join("a.bin");
+    // a rare file system time without a part below one microsecond is not kept: write again
+    let write = |byte: u8| {
+        for _ in 0..100 {
+            std::fs::write(&a, vec![byte; 4000]).unwrap();
+            if fine_times(&stat_key(&a).unwrap()) {
+                return;
+            }
+        }
+        panic!("the temporary folder has coarse file times");
+    };
+    let settle = std::time::Duration::from_secs(3600); // the file stays new for the head cache
+    let hash = || head_sha1_checked(&a, settle).unwrap();
+    write(b'x');
+    assert!(!hash().1 && !hash().1, "without a scope a new file is read every time");
+    let outer = head_memo_scope();
+    let inner = head_memo_scope();
+    let (h1, kept) = hash();
+    assert!(!kept);
+    drop(inner);
+    assert_eq!(hash(), (h1.clone(), true), "the outer scope still holds the hash");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write(b'y'); // the same size: the times change the key
+    let (h2, kept) = hash();
+    assert!(!kept && h2 != h1);
+    assert_eq!(h2, hash_head_now(&a).unwrap());
+    drop(outer);
+    assert!(!hash().1, "the memo is empty after the last scope");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn head_cache_counts_grow_with_every_hash() {
     let d = tmp("headcounts");

@@ -40,10 +40,10 @@ pub use save::{
     save_project_report, write_document,
 };
 pub use source::{
-    CacheKey, CopyCtl, CopyOutcome, HEAD_CACHE_SETTLE, HeadCacheCounts, SearchHit, SearchReport, SearchResult,
-    SearchTarget, SourceStatus, bext_origination, build_source, cache_key, consolidate, copy_into_project,
-    copy_into_project_ctl, head_cache_counts, head_sha1, relink_search, relinked_source, resolve_source,
-    source_matches,
+    CacheKey, CopyCtl, CopyOutcome, HEAD_CACHE_SETTLE, HeadCacheCounts, HeadMemoScope, SearchHit, SearchReport,
+    SearchResult, SearchTarget, SourceStatus, bext_origination, build_source, cache_key, consolidate,
+    copy_into_project, copy_into_project_ctl, head_cache_counts, head_memo_scope, head_sha1, relink_search,
+    relinked_source, resolve_source, source_matches,
 };
 
 /// Document file extension.
