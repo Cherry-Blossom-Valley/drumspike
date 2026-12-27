@@ -10,7 +10,7 @@
 //! ```text
 //! <cache>/documents/<id>/audio/<seq>-<stem>.wav   the source audio of this document
 //! <cache>/documents/<id>/project/                 the project folder (the document, the Analysis cache)
-//! <cache>/documents/<id>/service/                 the home folder of the service (its recent list)
+//! <cache>/documents/<id>/service/                 the home folder of the service
 //! ```
 //!
 //! `<id>` is made by the plugin once per document and stored in the ARA archive, so a
@@ -1113,6 +1113,7 @@ pub fn unbound_page(cache: &Path) -> std::sync::Arc<PageHandle> {
     let page = std::sync::Arc::new(PageHandle::default());
     let svc = Service::new(ServiceConfig::from_env(Path::new("/")));
     let home = cache.join("editor-unbound");
+    svc.stop_recording_recent(); // #959: nothing in the plugin needs the recent list; its write costs a full fsync
     svc.set_home(home.join("service"));
     svc.set_projects_dir(home.join("projects"));
     let log = std::sync::Arc::clone(&page.log);
@@ -1128,6 +1129,7 @@ pub fn unbound_page(cache: &Path) -> std::sync::Arc<PageHandle> {
 fn make_service(cache: &Path, id: &str, page: &PageHandle) -> Service {
     let svc = Service::new(ServiceConfig::from_env(Path::new("/")));
     SERVICES_MADE.fetch_add(1, Ordering::SeqCst);
+    svc.stop_recording_recent(); // #959: nothing in the plugin needs the recent list; its write costs a full fsync
     point_service(&svc, cache, id);
     let log = std::sync::Arc::clone(&page.log);
     svc.set_emitter(std::sync::Arc::new(move |name: &str, payload: Value| {
@@ -1137,7 +1139,7 @@ fn make_service(cache: &Path, id: &str, page: &PageHandle) -> Service {
     svc
 }
 
-/// Point the service at the folder of the document: its home (the recent list) and the
+/// Point the service at the folder of the document: its home (the app data of the service) and the
 /// default folder of new projects (never used: the plugin writes the document itself).
 fn point_service(svc: &Service, cache: &Path, id: &str) {
     svc.set_home(home_of(cache, id));
@@ -1536,6 +1538,9 @@ impl DocService {
     /// refuses the analysis or the analysis is cancelled. The tracks stay; the next round
     /// takes them again.
     pub fn analyse(&mut self, snaps: &[SourceSnapshot], force: bool) -> Result<JobResult, String> {
+        // #959: the service verifies every source several times in one round; a file that is younger than the settle time of
+        // the head cache is hashed once per round
+        let _memo = drumspike_core::project::head_memo_scope();
         let started = std::time::Instant::now();
         // #745: a round reads the hits of the user from the service and publishes them, so the Compare view ends first: the hits of the
         // user are back in the service, and a Compare switch of the page waits until the round is over

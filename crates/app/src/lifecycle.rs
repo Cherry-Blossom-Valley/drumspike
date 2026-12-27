@@ -25,7 +25,7 @@
 //! folder the list stays empty and nothing is written.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -80,6 +80,8 @@ pub struct State {
     /// Save, Save As and the autosave write one at a time.
     pub(crate) io: Mutex<()>,
     recent: Mutex<()>,
+    /// #959: this service does not write `recent.json` (set by the DAW plugin only).
+    no_recent: AtomicBool,
     /// The state of the lane preparation jobs (`lanes.rs`).
     pub(crate) lanes: LaneJobs,
 }
@@ -97,6 +99,7 @@ impl State {
             autosave_ms: AtomicU64::new(autosave::interval_from(secs.as_deref()).as_millis() as u64),
             io: Mutex::new(()),
             recent: Mutex::new(()),
+            no_recent: AtomicBool::new(false),
             lanes: LaneJobs::default(),
         }
     }
@@ -187,9 +190,17 @@ impl Service {
         self.inner.registry.emitter.set(f);
     }
 
+    /// #959: stop `touch_recent` of this service: nothing is written to the recent list. A service writes it by default.
+    pub fn stop_recording_recent(&self) {
+        self.inner.life.no_recent.store(true, Ordering::Relaxed);
+    }
+
     /// `touch_recent`: put a project folder at the top of `recent.json` (no duplicates, ten at
     /// most). Does nothing without a home folder; a failed write is not an error of the command.
     pub fn touch_recent(&self, folder: &Path, name: &str) {
+        if self.inner.life.no_recent.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(home) = self.home() else { return };
         let _g = lock(&self.inner.life.recent);
         let path = home.join("recent.json");

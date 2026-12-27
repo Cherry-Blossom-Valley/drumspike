@@ -72,6 +72,66 @@ pub const HEAD_CACHE_SETTLE: std::time::Duration = std::time::Duration::from_sec
 /// The most entries the head-hash cache keeps; it is emptied when it is full.
 pub(crate) const HEAD_CACHE_MAX: usize = 4096;
 
+thread_local! {
+    /// #959: the open [`HeadMemoScope`]s of this thread and the hashes they keep.
+    static HEAD_MEMO: std::cell::RefCell<(u32, std::collections::HashMap<HeadKey, String>)> =
+        std::cell::RefCell::default();
+}
+
+/// While one lives, [`source_matches`] on this thread hashes a file that is too new for the
+/// head cache once per state of the file. See [`head_memo_scope`].
+pub struct HeadMemoScope(std::marker::PhantomData<*const ()>);
+
+/// #959: open a memo for one chain of calls on this thread (a round of the DAW plugin, which
+/// verifies the same new sources many times). The memo is empty again when the last scope
+/// ends. It serves the check of a record only, never [`build_source`], so no hash from the
+/// memo gets into a project. It keeps a hash only when the file system gives fine times
+/// ([`fine_times`]): then another write gives another key. On a file system with coarse
+/// times a new file is hashed every time, as without a scope.
+#[must_use]
+pub fn head_memo_scope() -> HeadMemoScope {
+    HEAD_MEMO.with_borrow_mut(|m| m.0 += 1);
+    HeadMemoScope(std::marker::PhantomData)
+}
+
+impl Drop for HeadMemoScope {
+    fn drop(&mut self) {
+        HEAD_MEMO.with_borrow_mut(|m| {
+            m.0 -= 1;
+            if m.0 == 0 {
+                m.1.clear();
+            }
+        });
+    }
+}
+
+/// Both times have a part below one microsecond. HFS+ (1 s), FAT (2 s) and exFAT (10 ms) never do.
+fn fine_times(k: &HeadKey) -> bool {
+    k.mtime_ns % 1000 != 0 && k.ctime_ns % 1000 != 0
+}
+
+/// The head hash for the check of a record: [`head_sha1`], with the memo of an open
+/// [`HeadMemoScope`]. The flag is true when the hash was not computed now.
+fn head_sha1_checked(path: &Path, settle: std::time::Duration) -> Result<(String, bool), ProjectError> {
+    let key = if HEAD_MEMO.with_borrow(|m| m.0 > 0) {
+        stat_key(path).filter(fine_times)
+    } else {
+        None
+    };
+    if let Some(k) = key
+        && let Some(h) = HEAD_MEMO.with_borrow(|m| m.1.get(&k).cloned())
+    {
+        with_head_cache(|c| c.counts.hits += 1);
+        return Ok((h, true));
+    }
+    let out = head_sha1_settled(path, settle)?;
+    // kept only when the file did not change during the read
+    if let Some(k) = key.filter(|k| stat_key(path) == Some(*k)) {
+        HEAD_MEMO.with_borrow_mut(|m| m.1.insert(k, out.0.clone()));
+    }
+    Ok(out)
+}
+
 /// What identifies an unchanged file: device, inode, size, `mtime` and `ctime` (ns).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct HeadKey {
@@ -84,8 +144,18 @@ struct HeadKey {
 
 /// The cache key of `path`, or `None` when the file cannot be read or changed less than
 /// `settle` ago (the key is not trusted then).
-#[cfg(unix)]
 fn head_key(path: &Path, settle: std::time::Duration) -> Option<HeadKey> {
+    let key = stat_key(path)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let limit = now.as_nanos() as i128 - settle.as_nanos() as i128;
+    (key.mtime_ns <= limit && key.ctime_ns <= limit).then_some(key)
+}
+
+/// The key of the state of `path` now, new or old.
+#[cfg(unix)]
+fn stat_key(path: &Path) -> Option<HeadKey> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
     let ns = |s: i64, n: i64| i128::from(s) * 1_000_000_000 + i128::from(n);
@@ -96,15 +166,11 @@ fn head_key(path: &Path, settle: std::time::Duration) -> Option<HeadKey> {
         mtime_ns: ns(m.mtime(), m.mtime_nsec()),
         ctime_ns: ns(m.ctime(), m.ctime_nsec()),
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    let limit = now.as_nanos() as i128 - settle.as_nanos() as i128;
-    (key.mtime_ns <= limit && key.ctime_ns <= limit).then_some(key)
+    Some(key)
 }
 
 #[cfg(not(unix))]
-fn head_key(_path: &Path, _settle: std::time::Duration) -> Option<HeadKey> {
+fn stat_key(_path: &Path) -> Option<HeadKey> {
     None
 }
 
@@ -257,7 +323,7 @@ pub fn source_matches(record: &Source, path: &Path) -> bool {
     if record.size != Some(size) {
         return false;
     }
-    match head_sha1(path) {
+    match head_sha1_checked(path, HEAD_CACHE_SETTLE).map(|(h, _)| h) {
         Ok(h) => record.head_sha1.as_deref() == Some(h.as_str()),
         Err(_) => false,
     }
