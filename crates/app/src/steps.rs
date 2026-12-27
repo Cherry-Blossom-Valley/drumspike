@@ -10,11 +10,16 @@
 //! This list is for the analysis job only. The re-pick (`histogram.rs`) runs its own explicit tom bleed and flam
 //! calls with the recorded versions, and Reanalyze selection runs no session step.
 
+use std::collections::HashMap;
+
+use drumspike_core::detect::tom_bleed::SourceKind;
 use drumspike_core::refine::RefineRule;
+use drumspike_core::rules::KickOutRule;
 use serde_json::{Value, json};
 
+use crate::error::AppError;
 use crate::flam::FlamTarget;
-use crate::registry::Shared;
+use crate::registry::{Shared, lock};
 use crate::{Service, ServiceConfig};
 
 /// A step over track names (`run_step` of the cross-track bleed rule and the ghost gate).
@@ -143,9 +148,60 @@ pub(crate) const ANALYSIS_STEPS: [AnalysisStep; 5] = [
     },
 ];
 
+/// Whether a session step of [`ANALYSIS_STEPS`] may change the hits of a track with this name and role. A new step
+/// must name its targets here.
+fn step_may_change(cfg: &ServiceConfig, name: &str, role: Option<&str>) -> bool {
+    crate::tom_bleed::is_tom_close_mic(name, role)
+        || crate::flam::is_snare_close_mic(name, role)
+        || (cfg.rules.kick_out == KickOutRule::Doubt
+            && crate::tom_bleed::source_kind(name, role) == Some(SourceKind::Kick))
+}
+
+impl Service {
+    /// The tracks whose stored analysis a later job over other tracks of the project may keep, each with a key of its
+    /// stored record. While the key and the source audio are the same, a job that analyses this track again gives the
+    /// same hits: its detection reads its own audio and no session step changes it. A track that a step may change,
+    /// that has no hits yet, or that carries data of the user (Learn, a placed or confirmed hit) is not in the map.
+    /// With a follower in the project the map is empty.
+    ///
+    /// # Errors
+    ///
+    /// 404 when `sid` is not an open project.
+    pub fn reusable_analysis(&self, sid: &str) -> Result<HashMap<String, String>, AppError> {
+        let op = self.inner.registry.get(sid)?;
+        let g = lock(&op);
+        if g.project.doc.tracks().any(|(_, t)| t.follows.is_some()) {
+            return Ok(HashMap::new());
+        }
+        Ok(g.project
+            .doc
+            .tracks()
+            .filter(|(name, t)| {
+                !g.offline(name)
+                    && t.events.is_some()
+                    && !t.extra.contains_key("learn")
+                    && !t
+                        .events()
+                        .iter()
+                        .any(|e| crate::tom_bleed::edited(e) || e.extra.get("reviewed") == Some(&Value::Bool(true)))
+                    && !step_may_change(&self.inner.config, name, t.role.as_deref())
+            })
+            .filter_map(|(name, t)| Some((name.clone(), serde_json::to_string(&(name, t)).ok()?)))
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tracks_a_step_may_change_are_the_toms_and_the_snares() {
+        let cfg = ServiceConfig::default();
+        let may = |name, role| step_may_change(&cfg, name, Some(role));
+        assert!(may("tom1", "tom") && may("snare top", "snare"));
+        assert!(!may("kick in", "kick") && !may("hat", "hat") && !may("oh", "cymbal") && !may("room", "other"));
+    }
 
     /// The job answer keeps its shape per step: the order of the steps and the keys of a track's entry.
     #[test]

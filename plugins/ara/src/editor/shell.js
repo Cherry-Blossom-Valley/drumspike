@@ -39,6 +39,7 @@
   };
   async function invoke(cmd, args) {
     args = args || {};
+    if (cmd === "app_ready") pageLoaded();
     var chans = Object.values(args).filter(function (v) { return v instanceof Channel; });
     chans.forEach(function (v) { v.poll(); });
     var r;
@@ -96,10 +97,20 @@
     return out;
   }
   var reloading = false, again = false, pendingAudio = [];
+  /* #952: the events are polled before the page scripts have loaded. A reload in that time would find no functions of the page: it is
+     held, with its `audio` list, until the page says app_ready (the last step of its boot, after its own first load of the project).
+     That first load may have read the current project already: one reload more is harmless, a lost one is not. */
+  var pageReady = false, heldReload = false;
+  function pageLoaded() {
+    if (pageReady) return;
+    pageReady = true;
+    if (heldReload) { heldReload = false; reloadProject(); resendPosition(); }
+  }
   /* #575: a round that read new audio of the DAW names the tracks (`audio`, their keys) in its event; once the page has loaded the
      project again, hostAudioChanged() says on the status line what happened. A burst of events is one reload and one message. */
   async function reloadProject(audio) {
     if (Array.isArray(audio)) pendingAudio = pendingAudio.concat(audio);
+    if (!pageReady) { heldReload = true; return; }
     if (reloading) { again = true; return; }
     reloading = true;
     try {
@@ -338,14 +349,15 @@
     }
   }
   // after a reload of the project the page may have lost the position: the last message goes again
-  listeners["plugin-reload"].push(function () {
+  function resendPosition() {
     var seen = tstate.delivered;
     setTimeout(function () {
       var m = tstate.last;
       if (tstate.delivered !== seen) return;   // a newer message came in: it is the truth, no re-send
       if (m && !m.playing) deliverTransport({ epoch: m.epoch, t_ns: m.t_ns, pos: m.pos, playing: false });
     }, 1500);
-  });
+  }
+  listeners["plugin-reload"].push(resendPosition);
   document.addEventListener("DOMContentLoaded", installTransport);
   (function installLoop(n) { if (!installTransport() && n < 400) setTimeout(function () { installLoop(n + 1); }, 50); })(0);
   /* M1b13 (#562): the selection of the host. The plugin sends a page event for every change; this asks for the state once, when the page
