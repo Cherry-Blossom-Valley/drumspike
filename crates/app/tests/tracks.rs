@@ -1369,3 +1369,21 @@ fn tracks_repoint_changes_the_audio_of_a_record_and_nothing_else() {
     );
     assert_eq!(svc.tracks_repoint(&sid, "nope", None, None).unwrap_err().code, 400);
 }
+
+#[test]
+fn tracks_rewrite_changes_the_record_in_its_place() {
+    let (svc, sid, _dir) = four_tracks("rewrite");
+    let before = svc.tracks_get(&sid).unwrap();
+    svc.tracks_rewrite(&sid, "s top", |obj| {
+        obj.insert("note".into(), json!(40));
+    })
+    .unwrap();
+    let after = svc.tracks_get(&sid).unwrap();
+    assert_eq!(after["order"], before["order"]);
+    assert_eq!(after["tracks"]["s top"]["note"], json!(40));
+    for key in ["role", "params", "learn", "follows"] {
+        assert_eq!(after["tracks"]["s top"][key], before["tracks"]["s top"][key], "{key}");
+    }
+    assert_eq!(after["tracks"]["k sub"], before["tracks"]["k sub"]);
+    assert_eq!(svc.tracks_rewrite(&sid, "nope", |_| {}).unwrap_err().code, 400);
+}

@@ -1004,6 +1004,43 @@ impl Service {
         Ok(())
     }
 
+    /// Change the record of a track where it is: `change` gets the record as JSON, and what it leaves is the new
+    /// record. The read and the write are under one lock of the project, so no call of another thread sees the
+    /// project without the track or loses an edit. The place in the list and in `order` and the followers stay.
+    /// No command: the DAW plugin uses it. Refused like a removal while a job of the project runs. Resolves the
+    /// sources and builds the peak cache of the track.
+    ///
+    /// # Errors
+    /// 400 for an unknown track or a changed record that cannot be parsed (the old one stays); 404 when `sid` is
+    /// not an open project; 409 when the project is read-only or an analysis, a lane build or a copy job runs;
+    /// 500 when the track record cannot be serialized.
+    pub fn tracks_rewrite(
+        &self,
+        sid: &str,
+        name: &str,
+        change: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> Result<(), AppError> {
+        let op = self.inner.registry.get_writable(sid)?;
+        {
+            let mut g = lock(&op);
+            let mut record =
+                serde_json::to_value(g.track(name)?).map_err(|e| AppError::internal(format!("{name}: {e}")))?;
+            self.refuse_while_a_job_runs(sid, "change the track")?;
+            if let Some(obj) = record.as_object_mut() {
+                change(obj);
+            }
+            let new: Track = serde_json::from_value(record)
+                .map_err(|e| AppError::bad(format!("{name}: the track record is bad: {e}")))?;
+            if let Some(track) = g.project.doc.track_mut(name) {
+                *track = new;
+            }
+            g.mark_dirty();
+        }
+        crate::registry::resolve_shared(&op);
+        self.prebuild_peaks(&op, &[name.to_string()], |_, _| {});
+        Ok(())
+    }
+
     /// 409 while a job reads the tracks of the project.
     fn refuse_while_a_job_runs(&self, sid: &str, then: &str) -> Result<(), AppError> {
         for (what, state) in [

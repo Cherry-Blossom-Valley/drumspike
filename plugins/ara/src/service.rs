@@ -683,8 +683,8 @@ pub struct DocService {
     canceller: Canceller,
     /// The editor's way to the service (see [`PageHandle`]).
     page: std::sync::Arc<PageHandle>,
-    /// A test aid: the next calls of `tracks_restore` in a round fail (R2).
-    pub fail_restores: usize,
+    /// A test aid: the next record changes of a changed source in a round fail (R2).
+    pub fail_rewrites: usize,
     /// #577 (Q4): the settings that the archive holds for a source that has no result yet (F5). The first round makes the new
     /// record of that track and lays them over it, so the values of the session win over any start value.
     kept: HashMap<usize, Map<String, Value>>,
@@ -1309,7 +1309,7 @@ impl DocService {
             only: None,
             canceller: Canceller::default(),
             page,
-            fail_restores: 0,
+            fail_rewrites: 0,
             kept: HashMap::new(),
             ref_fixes: Vec::new(),
             lost_follows: HashMap::new(),
@@ -1654,31 +1654,20 @@ impl DocService {
             }
             let name = self.tracks[at].0.clone();
             // M1: the track record is made again with the new segments, and EVERYTHING the user
-            // set on the track goes with it: the removal answers the whole old record (hits, role,
-            // note, mix, params, Learn data, layer, follow, every other key), and only its
-            // `segments` and `source` are replaced by the new ones. Hits that now lie outside the
-            // new regions stay in the event list (as the app keeps them); the notes leave them out.
-            let removed = match retry_busy(|| svc.tracks_remove(&sid, std::slice::from_ref(&name), true)) {
-                Ok(v) => v,
-                Err(e) if is_missing_track(&e) => {
-                    // R2: the project has no such track (it went behind the plugin's back): the
-                    // source is a new track at the next round
-                    self.forget_track(&name, s.seq);
-                    return Err(format!(
-                        "the track {name} is not in the project any more; it is made again at the next round"
-                    ));
-                }
-                Err(e) => return Err(err(e)),
-            };
-            // the snapshot row of the app as a whole (name, index, order_index, track, followers):
-            // only the track changes, so a new field of the app's snapshot is carried too (R1)
-            let old_row = removed["snapshot"][0].clone();
-            let mut track = old_row["track"].clone();
+            // set on the track stays: the record is changed where it is (hits, role, note, mix,
+            // params, Learn data, layer, follow, every other key), and only its `segments` and
+            // `source` are replaced by the new ones. Hits that now lie outside the new regions
+            // stay in the event list (as the app keeps them); the notes leave them out.
+            // One call that keeps the track in the project: a page command on the request thread
+            // takes no lock of this service and must never find the track gone.
             let fresh = serde_json::to_value(track_layout(s, &dir)).unwrap_or(Value::Null);
             let drop_data = switch("DS_ARA_EDITOR_FAULT").as_deref() == Some("drop-track-data");
-            if drop_data {
-                track = fresh; // the fault run: the old behaviour, the hand data are gone
-            } else if let Some(obj) = track.as_object_mut() {
+            let change = |obj: &mut Map<String, Value>| {
+                if drop_data {
+                    // the fault run: the old behaviour, the hand data are gone
+                    *obj = fresh.as_object().cloned().unwrap_or_default();
+                    return;
+                }
                 // what the analysis of this round writes again (the audio may have changed)
                 for key in ["sr", "n_samples", "duration"] {
                     obj.remove(key);
@@ -1698,35 +1687,31 @@ impl DocService {
                 // the role is guessed again, with its default note when the note is still the
                 // default note of the old role
                 apply_label_role(obj, s);
-            }
-            let mut row = if drop_data {
-                json!({"name": name, "index": at, "order_index": at})
-            } else {
-                old_row.clone()
             };
-            row["track"] = track;
-            let restored = if self.fail_restores > 0 {
-                self.fail_restores -= 1;
-                Err(drumspike_app::AppError::internal("test: the restore fails"))
+            let changed_record = if self.fail_rewrites > 0 {
+                self.fail_rewrites -= 1;
+                Err(drumspike_app::AppError::internal("test: the record is refused"))
             } else {
-                svc.tracks_restore(&sid, &Value::Array(vec![row]))
+                retry_busy(|| svc.tracks_rewrite(&sid, &name, change))
             };
-            if let Err(e) = restored {
-                // R2: the track is out of the project: the OLD record goes back; when that fails
-                // too, the track leaves the plugin's list, so that later rounds work
-                let back = if self.fail_restores > 0 {
-                    self.fail_restores -= 1;
-                    Err(drumspike_app::AppError::internal("test: the restore fails"))
-                } else {
-                    svc.tracks_restore(&sid, &Value::Array(vec![old_row]))
-                };
-                return Err(match back {
-                    Ok(_) => format!("the new record of {name} was refused ({e}); the old record is back"),
-                    Err(e2) => {
-                        self.forget_track(&name, s.seq);
-                        format!("the record of {name} could not be made again ({e}) nor put back ({e2}); the track left the plugin's list")
-                    }
-                });
+            match changed_record {
+                Ok(()) => {}
+                Err(e) if is_missing_track(&e) => {
+                    // R2: the project has no such track (it went behind the plugin's back): the
+                    // source is a new track at the next round
+                    self.forget_track(&name, s.seq);
+                    return Err(format!(
+                        "the track {name} is not in the project any more; it is made again at the next round"
+                    ));
+                }
+                // a busy service: the code stays in front, the round is deferred
+                Err(e) if e.code == 409 => return Err(err(e)),
+                // R2: the old record stays, and the next round sees the change again
+                Err(e) => {
+                    return Err(format!(
+                        "the new record of {name} was refused ({e}); the old record stays"
+                    ))
+                }
             }
             if drop_data {
                 self.events.shift_remove(&name);
@@ -3898,11 +3883,11 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&cache2);
     }
 
-    /// R2: the removal of a changed source's track succeeded and the restore of the new record is
-    /// refused: the OLD record is put back, the round reports it, and the next round works.
+    /// R2: the new record of a changed source is refused: the OLD record stays, the round reports it,
+    /// and the next round works.
     #[test]
-    fn a_refused_restore_puts_the_old_record_back_and_the_next_round_works() {
-        let cache = scratch("restore-once");
+    fn a_refused_record_keeps_the_old_one_and_the_next_round_works() {
+        let cache = scratch("record-refused");
         let id = new_doc_id();
         let mut doc = DocService::new(cache.clone(), id.clone());
         let mut kick = snapshot_of(&cache, &id, 0, "kick.wav");
@@ -3914,9 +3899,9 @@ pub(crate) mod tests {
             start_play: 0.0,
         }];
         kick.audio_gen += 1; // #840: other audio (a change of the regions alone makes no new record)
-        doc.fail_restores = 1;
+        doc.fail_rewrites = 1;
         let e = doc.analyse(std::slice::from_ref(&kick), false).unwrap_err();
-        assert!(e.contains("the old record is back"), "{e}");
+        assert!(e.contains("the old record stays"), "{e}");
         assert_eq!(doc.track_names(), vec!["kick".to_string()]);
         let again = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
         assert!(
@@ -3924,39 +3909,6 @@ pub(crate) mod tests {
             "the change is still seen: the next round makes the new record"
         );
         assert!(again.events["kick"].as_array().unwrap().len() >= hits - 1);
-        doc.shutdown();
-        let _ = std::fs::remove_dir_all(&cache);
-    }
-
-    /// R2: when the old record cannot be put back either, the track leaves the plugin's list, so
-    /// that later rounds do not fail with a 404 for ever; the source is a new track then.
-    #[test]
-    fn a_track_that_cannot_be_put_back_leaves_the_list_and_later_rounds_work() {
-        let cache = scratch("restore-twice");
-        let id = new_doc_id();
-        let mut doc = DocService::new(cache.clone(), id.clone());
-        let mut kick = snapshot_of(&cache, &id, 0, "kick.wav");
-        doc.analyse(std::slice::from_ref(&kick), false).unwrap();
-        kick.regions = vec![RegionRec {
-            start_mod: 0.0,
-            dur_mod: 2.0,
-            start_play: 0.0,
-        }];
-        kick.audio_gen += 1; // #840: other audio (a change of the regions alone makes no new record)
-        doc.fail_restores = 2;
-        let e = doc.analyse(std::slice::from_ref(&kick), false).unwrap_err();
-        assert!(
-            e.contains("left the plugin's list") || e.contains("old record is back"),
-            "{e}"
-        );
-        let later = doc.analyse(std::slice::from_ref(&kick), false).unwrap();
-        assert!(later.ran);
-        assert_eq!(
-            later.project_tracks.len(),
-            1,
-            "one track for the source, no ghost: {:?}",
-            later.project_tracks
-        );
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
     }
@@ -4784,6 +4736,33 @@ pub(crate) mod tests {
         busy_test::AFTER.set(None);
         assert!(rows.unwrap()[0].repointed);
         assert!(!seen.borrow().is_empty(), "the repair made no call");
+        assert_eq!(*seen.borrow(), vec![Ok(()); seen.borrow().len()]);
+        doc.shutdown();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn the_page_knows_the_track_between_every_two_calls_of_a_round_with_a_changed_source() {
+        // the same page command as above, in a round that makes the record of a changed source again
+        let cache = scratch("changed-known");
+        let id = new_doc_id();
+        let mut doc = DocService::new(cache.clone(), id.clone());
+        let mut kick = snapshot_of(&cache, &id, 0, "kick.wav");
+        doc.analyse(std::slice::from_ref(&kick), false).unwrap();
+        kick.audio_gen += 1; // other audio: the record is made again
+        let (svc, sid) = (doc.svc.clone().unwrap(), doc.sid.clone().unwrap());
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen2 = std::rc::Rc::clone(&seen);
+        busy_test::reset(0);
+        busy_test::AFTER.set(Some(Box::new(move || {
+            seen2
+                .borrow_mut()
+                .push(svc.events_get(&sid, "kick").map(|_| ()).map_err(|e| e.message));
+        })));
+        let round = doc.analyse(std::slice::from_ref(&kick), false);
+        busy_test::AFTER.set(None);
+        assert!(round.unwrap().ran);
+        assert!(!seen.borrow().is_empty(), "the round made no call");
         assert_eq!(*seen.borrow(), vec![Ok(()); seen.borrow().len()]);
         doc.shutdown();
         let _ = std::fs::remove_dir_all(&cache);
