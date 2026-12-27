@@ -556,7 +556,7 @@ One line for each command of the agent surface, with the text of the registry (`
 <command>` prints the arguments and the result.
 
 - `app_info`: Core version, detector and chain (main is model-free)
-- `transport_status`: Playback state
+- `track_set_role`: Set the role of a track (Inspector 0.9.1); a change re-analyzes it (a stored re-pick); `events` restores the hits (the undo)
 - `track_set_mix`: Set a track's volume and pan (stored in the project)
 - `project_open`: Open a project folder or .drumspike file
 - `project_get`: Summary of an open project: tracks, order, settings, dirty flag
