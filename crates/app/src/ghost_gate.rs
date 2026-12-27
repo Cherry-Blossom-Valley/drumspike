@@ -137,8 +137,12 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[String]) -> Option
         (busy, ohs, snares)
     };
     let mut tracks = Map::new();
-    for (name, mix) in &snares {
-        if let Some(out) = run_one(svc, op, name, mix, &busy, &ohs) {
+    // #959: a snare writes its own track only, so the snares run side by side
+    let outs = crate::steps::in_order(snares.len(), |i| {
+        run_one(svc, op, &snares[i].0, &snares[i].1, &busy, &ohs)
+    });
+    for ((name, _), out) in snares.iter().zip(outs) {
+        if let Some(out) = out {
             tracks.insert(name.clone(), out);
         }
     }

@@ -244,19 +244,11 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[String]) -> Option
     // could never count two qualifying targets for a source).
     let session = session_alignment(svc, &mics, &p);
     let mut tracks = Map::new();
-    for &a in &tgt {
-        if let Some(out) = run_one(
-            svc,
-            op,
-            &mics,
-            a,
-            &p,
-            Switches {
-                rule: rule_on,
-                tmpl: tmpl_on,
-            },
-            &session,
-        ) {
+    // #959: a target writes its own track only and reads the mics captured above, so the
+    // targets run side by side
+    let outs = crate::steps::in_order(tgt.len(), |k| run_one(svc, op, &mics, tgt[k], &p, sw, &session));
+    for (&a, out) in tgt.iter().zip(outs) {
+        if let Some(out) = out {
             tracks.insert(mics[a].name.clone(), out);
         }
     }
@@ -273,10 +265,9 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[String]) -> Option
 /// with the source and how many of those measured aligned. A mic that cannot be decoded (or
 /// whose rate excludes the pair) counts no target, so it cannot establish an alignment.
 fn session_alignment(svc: &Service, mics: &[Mic], p: &CrossBleedParams) -> Vec<(usize, usize)> {
-    let decs: Vec<Option<Arc<Decoded>>> = mics
-        .iter()
-        .map(|m| m.audio.decode(&svc.inner.media, mix_mode(&m.mix)).ok())
-        .collect();
+    let decs: Vec<Option<Arc<Decoded>>> = crate::steps::in_order(mics.len(), |i| {
+        mics[i].audio.decode(&svc.inner.media, mix_mode(&mics[i].mix)).ok()
+    });
     session_alignment_decs(mics, &decs, p)
 }
 
@@ -683,11 +674,12 @@ fn redetect(t: &Target, pass1: &Pass1) -> Result<usize, Value> {
         let cfg = &svc.inner.config;
         let p_on = OnsetParams::for_role_with(Role::Tom, &cfg.research);
         // the exclusion: candidates that coincide with a louder hit of another close mic
-        let Ok((_, cands_a, _)) = onset::detect_onsets_and_cands(&dec_x.samples, sr, &p_on, &cfg.rules, &cfg.research)
-        else {
-            return Err(json!({"removed": removed, "redetected": redetected}));
-        };
         let exclude: Vec<usize> = if t.sw.tmpl {
+            let Ok((_, cands_a, _)) =
+                onset::detect_onsets_and_cands(&dec_x.samples, sr, &p_on, &cfg.rules, &cfg.research)
+            else {
+                return Err(json!({"removed": removed, "redetected": redetected}));
+            };
             template_exclude(t, &cands_a)
         } else {
             Vec::new()

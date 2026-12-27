@@ -774,6 +774,7 @@ fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progr
         }
     };
     let _one_at_a_time = lock(&jobs.run);
+    let _job_span = crate::trace::stage("analyze:job");
     emit(jobs.update(sid, token, |j| j["state"] = Value::from("running")));
     let op = svc.inner.registry.get(sid);
     // The detector is loaded once here (the first track loaded it before); a load error is
@@ -825,7 +826,10 @@ fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progr
     if mode != Store::CandidatesOnly
         && let Ok(op) = op.as_ref()
     {
+        // #959: the steps share one decode of each file
+        let _hold = svc.inner.media.hold();
         for step in &crate::steps::ANALYSIS_STEPS {
+            let _span = crate::trace::stage(&format!("analyze:step:{}", step.id));
             if let Some(out) = step.run(svc, op, &analysed) {
                 emit(jobs.update(sid, token, |j| step.emit(j, &out)));
             }
@@ -1002,11 +1006,13 @@ fn finish_one(
         );
     }
     let _span = crate::trace::stage("analyze:detect");
+    let compute = crate::trace::stage("analyze:compute");
     let (analysis, det, _act, dsp) = svc
         .inner
         .detector
         .analyze_kept(&svc.inner.config, &dec.samples, dec.sr, &role, &parsed, None)
         .map_err(|e| e.message)?;
+    drop(compute);
     // #387: a first use of a plugin records its licence acceptance in the project (the
     // design section 5) — the page asks before the select takes effect; a run without the
     // acceptance (the agent surface) records it here, with the same fields.
@@ -1040,6 +1046,7 @@ fn finish_one(
     if let Some(dsp) = &dsp {
         // A4: kept for the detection histogram and the re-pick; a failed write costs only those.
         let key = crate::candidates::candidates_key(&source_key, &mix, &det["model"]);
+        let _span = crate::trace::stage("analyze:candidates");
         if let Err(e) = crate::candidates::write_candidates(&dir, &dsp.cands, &dsp.params, dsp.weak_limit, &key) {
             eprintln!("candidates not kept for {name}: {e}");
         }
@@ -1058,6 +1065,7 @@ fn finish_one(
                 Vec::new()
             };
             let key = json!({"source": source_key, "mix": mix});
+            let _span = crate::trace::stage("analyze:learn");
             crate::learn_filter::stored_learn_events(
                 op,
                 name,
@@ -1073,6 +1081,7 @@ fn finish_one(
         }
         None => None,
     };
+    let _store = crate::trace::stage("analyze:store");
     store_analysis(svc, op, name, (analysis, weak), &det, &dec, true, keep, learned)
 }
 

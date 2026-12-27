@@ -231,20 +231,27 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[(String, FlamTarge
     let p = FlamParams::default();
     // the sources' envelopes, once for every target (only when a target runs the rule)
     let run_any = tgt.iter().any(|t| t.version >= 1 && t.on);
-    let mut src_env: Vec<(String, u32, Vec<f64>)> = Vec::new();
-    if run_any {
-        for m in &srcs {
-            if let Ok(d) = m.audio.decode(&svc.inner.media, mix_mode(&m.mix)) {
-                src_env.push((m.name.clone(), d.sr, attack_env(&d.samples, d.sr, &p).0));
-            }
-        }
-    }
+    let src_env: Vec<(String, u32, Vec<f64>)> = if run_any {
+        crate::steps::in_order(srcs.len(), |i| {
+            let m = &srcs[i];
+            let d = m.audio.decode(&svc.inner.media, mix_mode(&m.mix)).ok()?;
+            Some((m.name.clone(), d.sr, attack_env(&d.samples, d.sr, &p).0))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    } else {
+        Vec::new()
+    };
     let mut tracks = Map::new();
     let mut used_all: Vec<String> = Vec::new();
     let mut changed = Vec::new();
-    for t in &tgt {
+    // #959: a target's outcome reads its own audio, the envelopes above and the hits captured
+    // above, so the targets run side by side; the results are stored in track order below
+    let outs = crate::steps::in_order(tgt.len(), |i| -> (Option<Vec<Event>>, Value) {
+        let t = &tgt[i];
         // the outcome of this target: new events and the record, or the reason it is off
-        let (events, rec): (Option<Vec<Event>>, Value) = if t.version == 0 {
+        if t.version == 0 {
             (None, Value::Null)
         } else if !t.on {
             let kept: Vec<Event> = t.events.iter().filter(|e| !is_flam(e) || edited(e)).cloned().collect();
@@ -320,11 +327,6 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[(String, FlamTarge
                         // #445: the strokes the span bound placed with the version 1 walk (the
                         // rule's answer was outside the re-rise block)
                         let fallback = found.iter().filter(|s| s.fallback).count();
-                        for nm in &names {
-                            if !used_all.contains(nm) {
-                                used_all.push(nm.clone());
-                            }
-                        }
                         (
                             Some(events),
                             json!({"on": true, "reason": Value::Null, "late_peak_db": late, "late_share": share,
@@ -334,7 +336,15 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[(String, FlamTarge
                     }
                 }
             }
-        };
+        }
+    });
+    for (t, (events, rec)) in tgt.iter().zip(outs) {
+        for nm in rec.get("sources").and_then(Value::as_array).into_iter().flatten() {
+            let Some(nm) = nm.as_str() else { continue };
+            if !used_all.iter().any(|u| u == nm) {
+                used_all.push(nm.to_string());
+            }
+        }
         let mut g = lock(op);
         let Ok(tr) = g.track_mut(&t.mic.name) else { continue };
         let same = tr.events().len() == t.events.len() && tr.events().iter().zip(&t.events).all(|(a, b)| a.t == b.t);
