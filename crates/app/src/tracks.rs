@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use drumspike_core::SourceStatus;
 use drumspike_core::io::{MappedWav, MixMode};
-use drumspike_core::project::{AUDIO_DIR, Track, add_track, build_source, check_track_name, copy_into_project_ctl};
+use drumspike_core::project::{
+    AUDIO_DIR, Segment, Source, Track, add_track, build_source, check_track_name, copy_into_project_ctl,
+};
 use serde_json::{Value, json};
 
 use crate::command_policy::opt_i64;
@@ -829,17 +831,7 @@ impl Service {
         for n in &want {
             g.track(n)?;
         }
-        for (what, state) in [
-            ("an analysis", self.inner.jobs.status(sid)["state"].clone()),
-            ("a lane build", self.inner.life.lanes.status(sid)["state"].clone()),
-            ("a copy job", self.inner.copyjobs.status(sid)["state"].clone()),
-        ] {
-            if state == "queued" || state == "running" {
-                return Err(AppError::conflict(format!(
-                    "{what} of this project runs: remove the track after it"
-                )));
-            }
-        }
+        self.refuse_while_a_job_runs(sid, "remove the track")?;
         // the places and the snapshots before anything changes: a restore puts the tracks back in increasing order
         let order_before = g.project.doc.track_order();
         let mut rows = Vec::new();
@@ -977,6 +969,55 @@ impl Service {
         crate::registry::resolve_shared(&op);
         self.prebuild_peaks(&op, &restored, |_, _| {});
         Ok(json!({"restored": restored, "order": order}))
+    }
+
+    /// Point the record of a track at other audio: only `segments` and `source` change, under one lock of the
+    /// project. The track is never out of the project (`tracks_remove` then `tracks_restore` leaves a time in
+    /// which a call of another thread gets "unknown track"). No command: the DAW plugin uses it. Refused like
+    /// a removal while a job of the project runs. Resolves the sources and builds the peak cache of the track.
+    ///
+    /// # Errors
+    /// 400 for an unknown track; 404 when `sid` is not an open project; 409 when the project is read-only or
+    /// an analysis, a lane build or a copy job runs.
+    pub fn tracks_repoint(
+        &self,
+        sid: &str,
+        name: &str,
+        segments: Option<Vec<Segment>>,
+        source: Option<Option<Source>>,
+    ) -> Result<(), AppError> {
+        let op = self.inner.registry.get_writable(sid)?;
+        {
+            let mut g = lock(&op);
+            g.track(name)?;
+            self.refuse_while_a_job_runs(sid, "change the track")?;
+            if let Some(track) = g.project.doc.track_mut(name) {
+                track.extra.remove("segments");
+                track.extra.remove("source");
+                track.segments = segments;
+                track.source = source;
+            }
+            g.mark_dirty();
+        }
+        crate::registry::resolve_shared(&op);
+        self.prebuild_peaks(&op, &[name.to_string()], |_, _| {});
+        Ok(())
+    }
+
+    /// 409 while a job reads the tracks of the project.
+    fn refuse_while_a_job_runs(&self, sid: &str, then: &str) -> Result<(), AppError> {
+        for (what, state) in [
+            ("an analysis", self.inner.jobs.status(sid)["state"].clone()),
+            ("a lane build", self.inner.life.lanes.status(sid)["state"].clone()),
+            ("a copy job", self.inner.copyjobs.status(sid)["state"].clone()),
+        ] {
+            if state == "queued" || state == "running" {
+                return Err(AppError::conflict(format!(
+                    "{what} of this project runs: {then} after it"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
