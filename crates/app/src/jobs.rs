@@ -826,8 +826,17 @@ fn run_job(svc: &Service, sid: &str, targets: &[String], token: &JobToken, progr
     if mode != Store::CandidatesOnly
         && let Ok(op) = op.as_ref()
     {
-        // #959: the steps share one decode of each file
-        let _hold = svc.inner.media.hold();
+        // #959: with a tom close mic among the analysed tracks the cross-track bleed rule holds every close mic
+        // at once anyway, so the steps then share one decode of each file. Without one, the steps keep the small
+        // cache (20 tracks of 5 minutes at 96 kHz: a hold took the peak from 1.1 to 3.2 GB).
+        let has_tom = {
+            let g = lock(op);
+            g.project
+                .doc
+                .tracks()
+                .any(|(n, t)| analysed.contains(n) && crate::tom_bleed::is_tom_close_mic(n, t.role.as_deref()))
+        };
+        let _hold = has_tom.then(|| svc.inner.media.hold());
         for step in &crate::steps::ANALYSIS_STEPS {
             let _span = crate::trace::stage(&format!("analyze:step:{}", step.id));
             if let Some(out) = step.run(svc, op, &analysed) {

@@ -33,9 +33,10 @@ pub const DECODE_CACHE_BUDGET_BYTES: usize = 512 * 1024 * 1024;
 /// The env var that overrides [`DECODE_CACHE_BUDGET_BYTES`].
 pub const DECODE_CACHE_BUDGET_ENV: &str = "DRUMSPIKE_DECODE_CACHE_BUDGET";
 
-/// The byte budget of the decode cache while a [`DecodeHold`] lives (#959): every session step
-/// of an analysis job reads every close mic, so each file is decoded once for all steps. It is
-/// the memory the cross-track bleed rule already held on its own (all close mics at once).
+/// The byte budget of the decode cache while a [`DecodeHold`] lives (#959): the session steps
+/// of an analysis job with a tom close mic read every close mic, so each file is decoded once
+/// for all steps. It is the memory the cross-track bleed rule already holds on its own (all
+/// close mics at once); a job without a tom takes no hold.
 pub const HELD_CACHE_BUDGET_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 /// How many opened sources the window reader keeps: header, downmix plan and the open file,
