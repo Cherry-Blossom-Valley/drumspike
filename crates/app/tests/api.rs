@@ -466,6 +466,26 @@ fn every_agent_row_has_a_cli_subcommand_and_an_mcp_tool() {
     );
 }
 
+/// #954: the reference names every command of the agent surface, with the registry's current text.
+#[test]
+fn every_agent_command_is_in_the_agent_api_document() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agent-api.md");
+    let doc = std::fs::read_to_string(path).unwrap();
+    let section = doc
+        .split_once("\n## All commands\n")
+        .expect("the section `All commands`")
+        .1;
+    let missing: Vec<String> = drumspike_app::api::agent_commands()
+        .map(|c| format!("- `{}`: {}", c.name, c.about))
+        .filter(|line| !section.lines().any(|l| l == line))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add or correct in docs/agent-api.md:\n{}",
+        missing.join("\n")
+    );
+}
+
 struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 impl std::io::Write for SharedBuf {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {

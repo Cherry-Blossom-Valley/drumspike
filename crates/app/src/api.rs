@@ -23,8 +23,10 @@ pub enum Effect {
     /// The open project's document in memory (dirty until `project_save`).
     Doc,
     /// Files: the project folder (document, `Exports/`, `Analysis/`, peak cache), or other files
-    /// the caller names. May change the document too.
+    /// the caller names. May change the document too, and saves it where it does.
     Files,
+    /// Files too, and the open project's document in memory stays unsaved until `project_save`.
+    DocFiles,
     /// The app, not a project: settings, kit presets, the playback state.
     App,
 }
@@ -137,7 +139,7 @@ impl CommandSpec {
     /// True when the command changes the project (its document or its folder).
     #[must_use]
     pub fn writes_project(&self) -> bool {
-        matches!(self.effect, Effect::Doc | Effect::Files)
+        matches!(self.effect, Effect::Doc | Effect::Files | Effect::DocFiles)
     }
 
     /// True when the call takes a `progress` channel: the Tauri wrapper has the parameter, the
@@ -503,7 +505,7 @@ const fn cmd(
     }
 }
 
-use Effect::{App, Doc, Files, Read};
+use Effect::{App, Doc, DocFiles, Files, Read};
 use Run::{Poll, Progress, Quick};
 use Surface::{Agent, Selftest, Window};
 
@@ -859,7 +861,7 @@ pub static REGISTRY: &[CommandSpec] = &[
             ),
         ],
         r#"{"type":"object","required":["started"]}"#,
-        Files,
+        DocFiles,
         Agent,
         Poll("analyze_status"),
     ),
@@ -887,7 +889,7 @@ pub static REGISTRY: &[CommandSpec] = &[
             ),
         ],
         r#"{"type":"object","required":["track","t0","t1","replaced","n_new","events","info"]}"#,
-        Files,
+        DocFiles,
         Agent,
         Quick,
     ),
@@ -1414,7 +1416,7 @@ pub static REGISTRY: &[CommandSpec] = &[
             opt("copy", Ty::Bool, "Copy the audio into the project"),
         ],
         r#"{"type":"object","required":["added","tracks","rejected"]}"#,
-        Files,
+        DocFiles,
         Agent,
         Progress,
     ),
@@ -1427,11 +1429,11 @@ pub static REGISTRY: &[CommandSpec] = &[
             opt(
                 "snapshot",
                 Ty::Bool,
-                "Also answer the removed tracks as JSON (the input of tracks_restore)",
+                "Also answer the removed tracks as JSON. It is for the window's undo: tracks_restore is a window command, so an agent cannot put them back with it",
             ),
         ],
         r#"{"type":"object","required":["removed","unfollowed","order","tracks"]}"#,
-        Files,
+        DocFiles,
         Agent,
         Quick,
     ),
@@ -1440,7 +1442,7 @@ pub static REGISTRY: &[CommandSpec] = &[
         "Put removed tracks back (the undo of tracks_remove) from its snapshot",
         &[SID, req("tracks", Ty::Any, "The snapshot of tracks_remove")],
         r#"{"type":"object","required":["restored","order"]}"#,
-        Files,
+        DocFiles,
         Window,
         Quick,
     ),
@@ -1477,7 +1479,7 @@ pub static REGISTRY: &[CommandSpec] = &[
         "Copy the referenced audio into the project folder",
         &[SID],
         r#"{"type":"object","required":["job"]}"#,
-        Files,
+        DocFiles,
         Agent,
         Progress,
     ),

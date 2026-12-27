@@ -252,7 +252,9 @@ fn print_json(io: &mut Io, v: &Value, pretty: bool) {
 /// A 404 [`AppError`] when `command` names no command of the agent surface.
 pub fn help_text(command: Option<&str>) -> Result<String, AppError> {
     let Some(name) = command else {
-        let mut s = String::from("drumspike <command> [--name value]... [--project <path>] [--no-save] [--pretty]\n\n");
+        let mut s = String::from(
+            "drumspike <command> [--name value]... [--project <path> | --sid <id>] [--args <json>|-] [--no-save] [--pretty]\n\n",
+        );
         let w = api::agent_commands().map(|c| c.name.len()).max().unwrap_or(0);
         for c in api::agent_commands() {
             s.push_str(&format!("  {:w$}  {}\n", c.name, c.about));

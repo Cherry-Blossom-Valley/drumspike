@@ -529,6 +529,18 @@
       }
       return { saved: !S.dirty };
     },
+    /* #954: the window's Export All, without the dialog. The window holds the project lock, so the MCP tool export_all
+       cannot run on this project. `opts` as export_all: {dest, midi_mode, tracks, formats, compensate}, all optional.
+       It asks no question (a project with no tempo map exports at 120 BPM) and answers the export's result. */
+    async exportAll(opts) {
+      if (!S.sid) throw new Error("no project is open");
+      if (EX.open) throw new Error("the Export dialog is open: close it first");
+      if (EX.busy || exAgainBusy) throw new Error("an export is still running");
+      EX.busy = true;
+      try { return await exportNow(opts || {}); }
+      catch (e) { hideProgress(); setMsg(`Export failed: ${errText(e)}`, "error"); throw e; }
+      finally { EX.busy = false; EX.done++; }
+    },
     /* #409: the backups of the project, named the way the save names them: a backup named <time> holds the state
        as it was just BEFORE the save at <time> (the time of the save that replaced it). `before` names the backup
        that holds the state before this session - the one this session's first save wrote; null until then. */

@@ -53,8 +53,8 @@ the page with the bridge.
    stands above the detector's departure band and leads into the stroke belongs to the stroke. A bump, dip or
    ripple under the detector's departure band is not the stroke's first motion: the hit stays at the foot of the
    main stroke. Only a departure the detector's rule recognises moves a hit.
-   `null` or `stands` is not a verdict: when the judge answers `null` or `stands`, look at the hit yourself
-   (`DSAgent.look`) and decide. Move the hit when the verdict is `late`, by `judge.foot_off` samples (a whole
+   A `null` `suggest` and the verdicts `at_foot` (the hit stands) and `no_quiet_line` are not a verdict to trust
+   alone: look at the hit yourself (`DSAgent.look`) and decide. Move the hit when the verdict is `late`, by `judge.foot_off` samples (a whole
    number; negative is earlier). A hit whose foot lies more than 12 samples before or 6 after it has no
    suggestion (`suggest` is `null`): such a hit is a look and a listing, never a move by that number. A late hit
    can carry a `null` `suggest` when its foot is far from the hit:
@@ -94,8 +94,10 @@ the page with the bridge.
     `DSAgent.look` on that hit - and the candidates of `DSAgent.scan` (the strokes without a hit, listed as
     step 9 says: the `kept` ones and the `+10` and `+30` bands with their times, `+50` and `more` as counts
     only), then a total row.
-12. Then ask the user one question: export now (MIDI and spike files through the MCP tools, `export_all` and
-    `job_get` until `done`) or leave it.
+12. Then ask the user one question: export now (MIDI and spike files with `DSAgent.exportAll()`, in the window or
+    on the page; the MCP tool `export_all` cannot run on a project that the window holds) or leave it. Give a long
+    song a longer `timeout_ms`, for example 600000. The helper asks no question: a project with no tempo map
+    exports at 120 BPM, so say this in the report. Name the files that failed (`errors`).
 
 ## Guardrails
 

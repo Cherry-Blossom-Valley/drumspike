@@ -24,12 +24,16 @@ fn headless_ignores_other_arguments_and_reports_app_info() {
 #[test]
 fn headless_answers_help_and_version_and_refuses_unknown_flags() {
     let a = |s: &[&str]| s.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
-    for flag in ["--help", "-h", "help", "--version"] {
+    for flag in ["--help", "-h", "help", "--version", "-V"] {
         assert_eq!(headless_as("", &a(&[flag])), Some(0), "{flag}");
     }
     assert_eq!(headless_as("", &a(&["--bogus"])), Some(2));
     // the tool name keeps the agent modes: there `help` is the `cli help` text, not the modes
     assert_eq!(headless_as("/usr/local/bin/drumspike", &a(&["help"])), Some(0));
+    // #954: the version answers through the link too
+    for flag in ["--version", "-V"] {
+        assert_eq!(headless_as("/usr/local/bin/drumspike", &a(&[flag])), Some(0), "{flag}");
+    }
     assert_eq!(headless_as("", &[]), None);
     // macOS hands a Finder launch of a downloaded app a process serial number: not a mode,
     // the window starts, the same as with no argument.

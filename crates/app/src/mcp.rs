@@ -39,7 +39,8 @@ const INSTRUCTIONS: &str = "Drum Spike: close-mic drum hit detection with sample
 project_open (or project_new, tracks_add), track_params_set, analyze_start then poll analyze_status until state is done, \
 track_velocity_set (it recomputes every velocity and stores them with the cut, so do it before single-hit edits), \
 events_get and events_edit, project_save, export_all then poll job_get. A project the Drum Spike app has open for \
-writing is locked: open it with read_only to read it. Changes stay in memory until project_save.";
+writing is locked: open it with read_only to read it. For the project the window has open, use agent_call: it runs in \
+the window, also to export (fn exportAll). Changes stay in memory until project_save.";
 
 type Out = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -102,7 +103,7 @@ impl Jobs {
 
 /// True when the tool changes the project in memory only (the agent must call `project_save`).
 fn needs_save(c: &CommandSpec) -> bool {
-    c.effect == api::Effect::Doc || matches!(c.name, "analyze_start" | "tracks_add")
+    matches!(c.effect, api::Effect::Doc | api::Effect::DocFiles)
 }
 
 /// The description of a tool: the row's line plus what the agent must know.
@@ -152,15 +153,23 @@ pub fn tool(c: &CommandSpec) -> Value {
     t
 }
 
+/// The text of the `agent_call` tool. The helper names come from the list the endpoint checks, so they cannot drift.
+fn agent_call_description() -> String {
+    format!(
+        "Call a page helper of the Drum Spike window that is open now (#388): the user watches the edit there, no browser \
+         and no quit needed. fn is one of the helpers ({}), args its arguments as a list; answers the helper's value. \
+         exportAll runs the window's Export All (give timeout_ms 600000 for a long song). Without an open window it \
+         answers an error: then start the bridge with a browser tool.",
+        crate::window_relay::FUNCTIONS.join(", ")
+    )
+}
+
 /// Every tool: the `Agent` rows and `job_get`.
 pub fn tools() -> Vec<Value> {
     let mut v: Vec<Value> = api::agent_commands().map(tool).collect();
     v.push(json!({
         "name": AGENT_CALL,
-        "description": "Call a page helper of the Drum Spike window that is open now (#388): the user watches the edit there, \
-                        no browser and no quit needed. fn is one of the helpers (project, hits, look, wide, move, confirm, undo, \
-                        plan, audit, scan, apply, save, status, statusLine, setTraining), args its arguments as a list; answers the helper's \
-                        value. Without an open window it answers an error: then start the bridge with a browser tool.",
+        "description": agent_call_description(),
         "inputSchema": {"type": "object", "properties": {
             "fn": {"type": "string", "enum": crate::window_relay::FUNCTIONS, "description": "The helper of window.DSAgent"},
             "args": {"type": "array", "description": "The helper's arguments, in order (default none)"},
