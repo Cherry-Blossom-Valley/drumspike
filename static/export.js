@@ -536,7 +536,6 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
   const o = { formats: last.formats, midi_mode: last.midi_mode === "single" ? "single" : "per_track", compensate: last.compensate !== false };
   if (last.scope === "selected" && last.track) o.tracks = [last.track];   // the track of the last export, not the selection of now
   if (last.dest) o.dest = last.dest;
-  const n = (o.tracks || S.order).length;
   /* #151: Export Again asks the same notice before it writes (the dialog path sets EX.tempoAck the same way) */
   if ((o.formats || []).includes("midi") && !EX.tempoAck) {
     const a = await askDefaultTempo();
@@ -544,20 +543,26 @@ async function exportAgain() {   // P4-31: File > Export Again: the last export 
     EX.tempoAck = true;
   }
   exAgainBusy = true;
-  try {
-    await flushEvents();   // the service writes from its own copy of the events
-    showProgress(0, `Exporting 0/${n}`);
-    let live = true;   // a message that arrives after the answer (the test bridge polls) must not override the result
-    const r = await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }, o);
-    live = false;
-    const bad = r.errors || [];
-    showProgress(100, bad.length ? `export done: ${countOf(bad.length, "problem")}` : "export done");
-    setTimeout(hideProgress, bad.length ? 8000 : 1500);
-    setMsg(exSummary(r));
-    setMsgDetail(exFileTip(r));
-    exportedFollowers(r);
-  } catch (e) { hideProgress(); setMsg(`Export failed: ${e.message}`, "error"); }
+  try { await exportNow(o); }
+  catch (e) { hideProgress(); setMsg(`Export failed: ${e.message}`, "error"); }
   finally { exAgainBusy = false; EX.done++; }   // #172: done is the export-finished event
+}
+/* The window's Export All without the dialog, with its progress line and status message: File > Export Again and the agent
+   helper DSAgent.exportAll (#954). The caller holds the busy flag and shows a failure. */
+async function exportNow(o) {
+  const n = (o.tracks || S.order).length;
+  await flushEvents();   // the service writes from its own copy of the events
+  showProgress(0, `Exporting 0/${n}`);
+  let live = true;   // a message that arrives after the answer (the test bridge polls) must not override the result
+  const r = await B.exportAll(S.sid, p => { if (live && p.state === "running") showProgress(Math.round(100 * p.done / Math.max(1, p.total)), `Exporting ${p.done}/${p.total} — ${trackLabel(p.track)}`); }, o);
+  live = false;
+  const bad = r.errors || [];
+  showProgress(100, bad.length ? `export done: ${countOf(bad.length, "problem")}` : "export done");
+  setTimeout(hideProgress, bad.length ? 8000 : 1500);
+  setMsg(exSummary(r));
+  setMsgDetail(exFileTip(r));
+  exportedFollowers(r);
+  return r;
 }
 function setupExport() {
   $("#exScopeAll").onchange = () => { EX.scope = "all"; exChanged(); exRecord(); };   // P4-31: every choice is recorded at once

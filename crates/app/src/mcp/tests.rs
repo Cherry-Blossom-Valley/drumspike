@@ -190,3 +190,39 @@ fn the_analyze_start_schema_names_the_detector_flag() {
     assert!(props.contains_key("detector"), "{props:?}");
     assert!(props["detector"]["description"].as_str().unwrap().contains("builtin"));
 }
+
+/// #954: the description is built from the list the endpoint checks, so it names every helper.
+#[test]
+fn the_agent_call_description_names_every_helper() {
+    let all = tools();
+    let d = all.iter().find(|t| t["name"] == AGENT_CALL).unwrap()["description"]
+        .as_str()
+        .unwrap();
+    let listed: Vec<&str> = d
+        .split_once("helpers (")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(list, _)| list.split(", ").collect())
+        .unwrap();
+    assert_eq!(listed, crate::window_relay::FUNCTIONS);
+}
+
+/// #954: a command that leaves the project unsaved says that `project_save` is needed.
+#[test]
+fn every_command_that_leaves_the_project_unsaved_says_so() {
+    for name in [
+        "analyze_start",
+        "reanalyze_selection",
+        "tracks_add",
+        "tracks_remove",
+        "project_consolidate",
+        "events_edit",
+    ] {
+        assert!(describe(api::find(name).unwrap()).contains("project_save"), "{name}");
+    }
+    for name in ["export_all", "project_save_as", "project_new"] {
+        assert!(
+            !describe(api::find(name).unwrap()).contains("call project_save"),
+            "{name}"
+        );
+    }
+}

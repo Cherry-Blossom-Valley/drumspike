@@ -109,7 +109,7 @@ fn traced(
 /// - `--analyze <project_dir>...`: the output of `service_tool analyze` (one JSON line per
 ///   folder), for a check of the built app; exit 0, or 1 on an error.
 ///
-/// #383: `--help`, `-h` and `help` print [`USAGE`] and exit 0, `--version` prints the version.
+/// #383: `--help`, `-h` and `help` print [`USAGE`] and exit 0, `--version` and `-V` print the version.
 /// Any other first argument prints the usage to stderr and exits 2: the window starts only with
 /// no argument at all, with a macOS `-psn_` process serial argument, or with `--self-test ...`,
 /// which the window parses itself (`selftest::parse_args`).
@@ -125,6 +125,11 @@ pub fn headless_as(program: &str, args: &[String]) -> Option<i32> {
     // `drumspike` (then every other argument belongs to the command line).
     if args.first().is_some_and(|a| a == "bridge") {
         return Some(page_entry(&args[1..]));
+    }
+    // #954: the version also under the link name `drumspike`, where every other argument is the command line.
+    if args.first().is_some_and(|a| a == "--version" || a == "-V") {
+        println!("{}", version_line());
+        return Some(0);
     }
     let by_name = Path::new(program)
         .file_name()
@@ -144,10 +149,6 @@ pub fn headless_as(program: &str, args: &[String]) -> Option<i32> {
         // `--help` and a second app instance opened).
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
-            Some(0)
-        }
-        "--version" => {
-            println!("{}", version_line());
             Some(0)
         }
         "--app-info" => {
@@ -193,7 +194,8 @@ drumspike-desktop <mode>
   --app-info  the detector and the chain as one JSON line
   --analyze <project_dir>...  one JSON line per folder, for a check of the built app
 
-  help, -h, --help  this usage;  --version  the version
+  help, -h, --help  this usage;  --version, -V  the version
+  --app-info and --analyze work under the binary name only, not through a link named drumspike
 ";
 
 /// The `--version` line (#383).

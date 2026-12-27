@@ -55,10 +55,11 @@ saved unless a step is `project_save`.
 
 ## What the agent cannot do
 
-Play back (the transport needs the window and a sound device), draw the waveform tiles, and
-undo. A process that opens a project for writing holds a lock; a second writer gets an
-error that names the holder. Close the project without saving to undo, or use
-`project_save_as` as a snapshot.
+Without a window it cannot play back (the transport needs the window and a sound device),
+draw the waveform tiles, or undo. Close the project without saving to undo, or use
+`project_save_as` as a snapshot. With the window open, `agent_call` can undo an edit while
+Training Mode is on, draw a picture of a hit and export. A process that opens a project for
+writing holds a lock; a second writer gets an error that names the holder.
 
 The binary itself answers `--help`, `-h`, `help` and `--version` without a project and
 exits; an unknown flag prints the usage and never opens the window.

@@ -19,7 +19,8 @@ ln -s "/Applications/Drum Spike.app/Contents/MacOS/drumspike-desktop" /usr/local
 Without the link use the binary itself: `"/Applications/Drum Spike.app/Contents/MacOS/drumspike-desktop" cli <command> ...` and
 `... drumspike-desktop mcp`. The binary answers without a window: `drumspike-desktop --help` (also
 `-h` or `help`) prints the modes `bridge`, `cli`, `mcp`, `--app-info` and `--analyze`, and
-`--version` prints the version. Any other flag prints the usage to stderr and exits 2; an
+`--version` (also `-V`) prints the version, also through the link `drumspike`. `--app-info` and `--analyze` work
+under the binary name only. Any other flag prints the usage to stderr and exits 2; an
 unknown flag never opens the window.
 
 ## Claude Code
@@ -29,14 +30,15 @@ claude mcp add --scope user drumspike -- drumspike mcp
 ```
 
 Then ask: "Open ~/Music/Sessions/Song, analyse it, fix the kick, save, and export all." The server lists one tool per command.
-Typical order of the calls: `project_open` (or `project_import`, `project_new` and `tracks_add`), `analyze_start` and
-`analyze_status` until `state` is `done`, `track_params_set` and `track_velocity_set` (it recomputes every velocity and stores
+Typical order of the calls: `project_open` (or `project_import`, `project_new` and `tracks_add`), `track_params_set`,
+`analyze_start` and `analyze_status` until `state` is `done`, `track_velocity_set` (it recomputes every velocity and stores
 them with the cut, so call it before single-hit edits), `events_get`, `events_edit`, `project_save`, `export_all` and `job_get`
 until `done`.
 `project_clean_check {sid}` clears the dirty flag when the open document equals the one saved last (the window calls it after an undo back to the saved state) and answers `{dirty}`; it changes nothing else.
 `tracks_remove {sid, names}` removes tracks from the project (their hits, Learn examples, layer and the `Analysis/<name>/` folder; the audio
 files stay; a track that followed a removed track detects on its own); `project_save` keeps the result. With `snapshot: true` the answer
-also holds the removed records, which the window's undo gives back to `tracks_restore`.
+also holds the removed records. The snapshot is for the window's undo, which gives it back to `tracks_restore`. That is a
+window command: an agent cannot restore tracks with it.
 
 ## Command line
 
@@ -441,7 +443,7 @@ can call.
 
 - `POST http://127.0.0.1:<port>/call` with `Authorization: Bearer <token>` and the body `{"fn": "move", "args": ["Kick In", 1, 3],
   "timeout_ms": 60000?}`. `fn` is one of `project`, `hits`, `look`, `wide`, `render`, `move`, `confirm`, `undo`, `plan`,
-  `audit`, `scan`, `handPlaced`, `apply`, `save`, `backups`, `status`, `statusLine`, `setTraining`; any other name is refused with 400 before it
+  `audit`, `scan`, `handPlaced`, `apply`, `save`, `exportAll`, `backups`, `status`, `statusLine`, `setTraining`; any other name is refused with 400 before it
   reaches the page. The answer is `{"ok": true, "value": <what the helper returned>}`.
 - Errors: 401 without the token (or a wrong one); 409 when no page listens or the helper refused (its message is the page's,
   for example "Training Mode is off"); 504 when the page did not answer within `timeout_ms` (default 60 s, at most 600 s).
@@ -456,6 +458,11 @@ can call.
   `<home>/window-endpoint.json`, post the call and answer the helper's value. With no window open (no file, or a dead port)
   they answer a 409 "no Drum Spike window is open" (exit code 4 on the command line): then start the bridge with a browser tool.
 - `project()` answers the project the window has open (its summary and the track names).
+- `exportAll(opts?)` runs the window's Export All without the dialog and answers the result of `export_all`. `opts` are the
+  arguments of `export_all` without `sid` (`dest`, `midi_mode`, `tracks`, `formats`, `compensate`). Use it for the project that
+  the window holds: the window has the lock, so `export_all` from another process cannot open it for writing. It asks no question
+  (a project with no tempo map exports at 120 BPM). It refuses while the Export dialog is open or an export runs. For a long
+  song give `timeout_ms` 600000.
 - The page polls the commands `window_call_next` and `window_call_result` (window surface only). A newer page ends the poll of
   an older one, so a closed window never swallows a call. `DRUMSPIKE_WINDOW_ENDPOINT=1` opens the same endpoint in the test
   bridge (`ds-bridge`), with the file in `DRUMSPIKE_HOME`.
@@ -504,7 +511,7 @@ For a visual pass (hit by hit at sample zoom in the app's own page), the shipped
 the invoke API on localhost:
 
 ```bash
-"/Applications/Drum Spike.app/Contents/MacOS/drumspike bridge"          # or: drumspike bridge
+"/Applications/Drum Spike.app/Contents/MacOS/drumspike-desktop" bridge   # or: drumspike bridge
 drumspike bridge --port 7777 --home ~/Library/Application\ Support/com.cbv.drumspike
 ```
 
@@ -538,5 +545,99 @@ drumspike bridge: http://127.0.0.1:<port>/
 
 ## What the agent cannot do
 
-Play back (the transport needs the window and a sound device), draw or read waveform tiles, undo (close the project without
-saving and open it again, or use `project_save_as` as a snapshot), and use the app's view settings.
+Without a window: play back (the transport needs the window and a sound device), draw or read waveform tiles, undo (close
+the project without saving and open it again, or use `project_save_as` as a snapshot), and use the app's view settings.
+With the window open, `agent_call` can also undo an edit (`undo`, while Training Mode is on) and draw a picture of a hit
+(`render`). It still cannot play back.
+
+## All commands
+
+One line for each command of the agent surface, with the text of the registry (`crates/app/src/api.rs`). `drumspike help
+<command>` prints the arguments and the result.
+
+- `app_info`: Core version, detector and chain (main is model-free)
+- `transport_status`: Playback state
+- `track_set_mix`: Set a track's volume and pan (stored in the project)
+- `project_open`: Open a project folder or .drumspike file
+- `project_get`: Summary of an open project: tracks, order, settings, dirty flag
+- `project_list`: List the open projects
+- `tracks_get`: The tracks of a project with role, note, params, hit counts and follows
+- `events_get`: The hits of a track: [{t seconds, v velocity, ...}]
+- `events_set`: Replace all hits of a track (use events_edit for single hits)
+- `analyze_start`: Detect the hits of some or all tracks; poll analyze_status
+- `analyze_status`: State of the analysis job: idle, queued, running, done
+- `reanalyze_selection`: Re-analyze only the hits of a time range [t0, t1] on one track (#265)
+- `export_midi`: Write Exports/<name>_spike.mid (note and hits default to the track's)
+- `export_spikes`: Write Exports/<name>_spike.wav
+- `export_all`: Write MIDI and spike files into Exports/ or dest; midi_mode single: one multi-track .mid
+- `velocities_recompute`: Hits with velocities from the track's audio and its floor and ceiling
+- `project_new`: Create a project folder and open it
+- `project_save`: Write the project document; 409 when the file changed on disk since it was read, unless force
+- `project_clean_check`: Clear the dirty flag when the open document equals the saved one (after an undo back to the saved state)
+- `project_save_as`: Save into a new folder; with copy_audio the audio is copied
+- `project_close`: Close a project; 409 while it is dirty unless force
+- `project_rename`: Rename the project
+- `tracks_reorder`: Set the display order of the tracks
+- `track_set_note`: Set the MIDI note of a track
+- `track_set_follow`: Make a track take the hits of another track, or its own detection
+- `track_rename`: Rename a track
+- `app_settings_get`: The app settings
+- `app_settings_set`: Write one app setting
+- `project_recent`: The recent projects
+- `project_recent_clear`: Empty the recent projects
+- `peaks_build_start`: Build the waveform caches; poll peaks_build_status
+- `peaks_build_status`: State of the waveform cache build
+- `export_existing`: The files that export_all with the same options would replace; checks dest
+- `export_dest_set`: Keep a folder as the export folder of the project (a document field); none goes back to Exports/
+- `export_markers_set`: Keep the Export dialog's Markers-in-MIDI checkbox for the project (a document field); the exported MIDI writes marker events
+- `export_compensate_set`: Keep the Export dialog's Compensate checkbox for the project (a document field); export_all without compensate uses it
+- `export_last_get`: The export shape of the project (what the Export dialog shows again and Export again repeats); none before the first export
+- `export_last_set`: Keep the export shape of the project (a document field): the dialog's choices recorded at once and what an export ran with
+- `legacy_list`: List the sessions of the old server in a folder
+- `project_import`: Open an old session folder as a new project
+- `tracks_scan`: Guess role and note for audio files or folders (headers only; a file without a name role gets the audio's suggestion)
+- `tracks_add`: Add one track per audio file
+- `tracks_remove`: Remove tracks: hits, Learn, layer, Analysis folder; a follower becomes a normal track
+- `kit_presets_list`: List the kit presets
+- `kit_preset_save`: Save a kit preset (name rules for roles)
+- `kit_preset_load`: Read a kit preset
+- `project_consolidate`: Copy the referenced audio into the project folder
+- `job_status`: State of the copy or relink job of a project
+- `job_cancel`: Cancel the copy or relink job of a project
+- `project_relink`: Point an offline track at a file
+- `relink_search`: Find the audio of offline tracks under a folder and relink them
+- `track_histograms`: Candidate hits by sensitivity, peak levels, the largest gap
+- `track_repick`: Pick the hits again from the kept activations at other params (no model run)
+- `track_velocity_set`: Set the velocity floor, ceiling and cut; stores the new velocities (apply)
+- `track_params_set`: Store a track's detection params (a sensitivity gives the thresholds); merges, replace: true stores the sent object (#442)
+- `events_edit`: Add, delete, move, set the velocity of or restore single hits
+- `track_shift_set`: Shift all hits of a track by samples (the Hitpoint shift); stored for the next analysis
+- `track_learn_mark`: Mark examples of a track for Learn: a range or a hit, kind this or not (a follower marks its source)
+- `track_learn_remove`: Remove a Learn mark, or with at one example of it
+- `track_learn_forget_at`: Remove the Learn examples at one hit or inside a range (Forget This; no example there changes nothing)
+- `track_learn_flip`: Change a Learn mark from this to not or back
+- `track_learn_forget`: Remove every Learn mark of a track (the settings stay)
+- `track_learn_set`: Store the whole learn object of a track (the undo of a Learn step)
+- `track_learn_adopt`: Copy the Learn marks of one audio file to another audio file of the same DAW track (the rule then acts on both)
+- `track_learn_scores`: Score the detection candidates of a track against its Learn examples (writes only the Analysis cache)
+- `tempo_map_get`: The tempo and meter map of the project (the default map when none is set)
+- `tempo_map_set`: Replace the whole tempo and meter map (one step; the answer has the previous map for undo)
+- `tempo_map_detect`: Suggest a tempo map (tempo, bar 1, meter, steps) from the kick and snare hits; read only, accept with tempo_map_set
+- `tempo_map_refit_bar1`: The beat phase of `bpm` that the kick and snare hits support, as the new bar 1; commit it with tempo_map_set (one undo step)
+- `tempo_map_import_midi`: Replace the map with the tempo and time-signature events of a MIDI file (a DAW export)
+- `markers_get`: The review markers of the project: [{t seconds, note?}]
+- `markers_set`: Replace the whole marker list (an empty list clears it); the answer carries the `previous` list, so one more call undoes it
+- `row_heights_get`: The per-track lane-height factors: {track: factor}; the row's wave lane is the global wave height times the factor
+- `row_heights_set`: Replace the whole per-track lane-height map (an empty map clears it); each factor divides the lane by the global height
+- `track_confidence`: The confidence of each hit (0..1), doubtful under 0.5: [{c, doubt, why in plain words, why_technical in training}]
+- `training_status`: The Training Mode state of the project: {on, records, path}; on (bool) sets the state the service reports
+- `training_hand_placed`: The hits the project's training log names as placed by a person: [{track, op, id, sample}] plus path; track (str) limits the list
+- `agent_skill_install`: Install the bundled drumspike-finetune skill for an agent, replacing an older copy: {installed, files, version}
+- `agent_skill_status`: Whether the drumspike-finetune skill is installed, its version, the MCP line: {installed, path, version, mcp_command, ...}
+- `track_layer_set`: Set, change or remove the one-shot layer of a track (a WAV or AIFF file played and rendered at every hit)
+- `track_layer_get`: The one-shot layer of a track, the state of its file and its onset
+- `track_layer_align`: Align the layer's one-shot to the close mic at every hit: lag (samples), match 0 to 1, polarity by majority
+- `export_layer`: Write Exports/<name>_layer.wav (or `path`): the one-shot at every hit, the source's rate, length and bext time reference
+- `sampler_calibration_midi`: Write <track>_calibration.mid: one note on bar 2; import it at the session start, bounce the sampler, load the bounce
+- `track_sampler_get`: The sampler calibration of a track: offset of the transient after the note, polarity of the bounce
+- `track_sampler_set`: Load the calibration bounce: measure the sampler offset and polarity; MIDI exports then place notes minus the offset

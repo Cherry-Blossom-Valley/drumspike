@@ -401,3 +401,23 @@ def test_demo_kick_length_is_the_measured_value():
               "explainer-05-audio-spike.md").read_text(encoding="utf-8")
     assert f"measures {ms} ms" in script, (
         f"explainer-05 script does not say the measured demo kick length {ms} ms")
+
+
+def test_finetune_skill_names_only_helpers_and_commands_that_exist():
+    """#954: every page helper the skill names is in the endpoint's list (window_relay.rs), and every
+    command it names is an agent command of the registry or an MCP tool."""
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "skills" / "drumspike-finetune" / "SKILL.md").read_text(encoding="utf-8")
+    relay = (root / "crates" / "app" / "src" / "window_relay.rs").read_text(encoding="utf-8")
+    block = relay.split("pub const FUNCTIONS", 1)[1].split("= [", 1)[1].split("];", 1)[0]
+    helpers = set(re.findall(r'"(\w+)"', block))
+    api = (root / "crates" / "app" / "src" / "api.rs").read_text(encoding="utf-8")
+    agent = set(re.findall(r'\n    cmd\(\s*"(\w+)",(?:(?!\n    \),).)*?\bAgent,', api, re.S))
+    assert len(helpers) > 10 and len(agent) > 50, "the parse of the two lists found too little"
+
+    named_helpers = set(re.findall(r"DSAgent\.(\w+)", text)) - {"x"}
+    assert named_helpers and named_helpers <= helpers, f"no such helper: {named_helpers - helpers}"
+    # words in backticks that look like a command but are fields of an answer or of an argument
+    fields = {"at_foot", "by_need", "no_quiet_line", "queue_doubt", "timeout_ms"}
+    named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", text)) - fields
+    assert named and named <= agent | {"agent_call", "job_get"}, f"no such command: {named - agent}"

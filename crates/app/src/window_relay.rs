@@ -23,7 +23,7 @@ use crate::bridge::{HttpReply, HttpRequest, IDLE_READ_TIMEOUT, MAX_BODY, read_bo
 use crate::{AppError, Service};
 
 /// The helpers of `window.DSAgent` that the endpoint passes on; any other name is refused before it reaches the page.
-pub const FUNCTIONS: [&str; 18] = [
+pub const FUNCTIONS: [&str; 19] = [
     "project",
     "hits",
     "look",
@@ -38,6 +38,7 @@ pub const FUNCTIONS: [&str; 18] = [
     "handPlaced",
     "apply",
     "save",
+    "exportAll",
     "backups",
     "status",
     "statusLine",
