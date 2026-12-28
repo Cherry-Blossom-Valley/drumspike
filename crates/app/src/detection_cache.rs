@@ -67,12 +67,13 @@ pub(crate) fn input(samples: &[f32], sr: u32, texts: &[&str]) -> Key {
     h.finalize().into()
 }
 
-/// The key of a detection: [`input`], the parameters as the detector gets them (with the refine rule) and the rules
-/// of the service.
+/// The key of a detection: [`input`], the parameters as the detector gets them (with the refine rule) and the
+/// configuration of the service.
 pub(crate) fn key(input: &Key, params: &AnalyzeParams, cfg: &ServiceConfig) -> Key {
     let mut h = Sha256::new();
     h.update(input);
-    h.update(format!("{params:?}|{:?}|{:?}", cfg.rules, cfg.research).as_bytes());
+    // the whole configuration, also the pins that only a session step reads: a new field is in the key at once
+    h.update(format!("{params:?}|{cfg:?}").as_bytes());
     h.finalize().into()
 }
 
