@@ -3468,6 +3468,10 @@ impl Session {
                 return false;
             }
             st.quiet = self.pace().quiet(st.requested.len());
+            // the fault run of doc-serial: a serial requester waits the default too
+            if crate::test_switch("DS_ARA_PACE_FAULT").as_deref() == Ok("long") {
+                st.quiet = pace::QUIET;
+            }
             match rx.recv_timeout(st.quiet.min(left)) {
                 Ok(msg) => {
                     if self.absorb(msg, st) {
