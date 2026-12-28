@@ -99,7 +99,7 @@
     if (T.mode === "names") { try { await namesRun(); } catch (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); } }
     if (T.mode === "refuse") await refuse(names);
     if (T.mode === "shell") { try { await shell(names); } catch (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); } }
-    if (T.mode === "analyse" || T.mode === "analyse-race") await analyse(names);
+    if (T.mode === "analyse" || T.mode === "analyse-race") await analyse(names, T.mode === "analyse-race");
     if (T.mode === "bigpost") await bigpost(names);
     if (T.mode === "transport") transportRun();
     if (T.mode === "hit") hitRun(names).catch(function (e) { post({ kind: "js_error", message: String(e && e.message || e), stack: String(e && e.stack) }); });
@@ -1354,12 +1354,15 @@
     try { n = JSON.parse(back.text).events.length; } catch (e) { /* no */ }
     post({ kind: "bigpost", bytes: body.length, sent: evs.length, stored: n, error: err });
   }
-  async function analyse(names) {   // an analysis started from the page
+  async function analyse(names, fresh) {   // an analysis started from the page
+    // #959: a race run needs a job that takes its time. An unchanged track keeps its detection, so the page sends a changed param: every track is detected again
+    var params = null;
+    if (fresh) { params = {}; names.forEach(function (n) { params[n] = { min_gap_ms: 21 }; }); }
     var ch = new window.__TAURI__.core.Channel(), msgs = 0;
     ch.onmessage = function () { msgs++; };
     var t0 = performance.now(), st = null, err = null;
     try {
-      await window.__TAURI__.core.invoke("analyze_start", { sid: S.sid, tracks: names, params: null, replace: true, keep_edited: false, progress: ch });
+      await window.__TAURI__.core.invoke("analyze_start", { sid: S.sid, tracks: names, params: params, replace: !fresh, keep_edited: false, progress: ch });
       post({ kind: "analyse-started" });
       for (;;) {
         st = await window.__TAURI__.core.invoke("analyze_status", { sid: S.sid });

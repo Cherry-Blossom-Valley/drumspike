@@ -242,6 +242,7 @@ fn a_stale_worker_commits_no_events() {
             head_sha1: None,
         },
         mix: "ffmpeg".into(),
+        input: None,
     };
     // the project is closed while the track of the old worker runs in its model step
     let token = svc.inner.jobs.queue(&sid, &["kick".to_string()]);
@@ -294,6 +295,7 @@ fn a_job_of_candidates_only_stores_no_event_and_no_record() {
             head_sha1: None,
         },
         mix: "ffmpeg".into(),
+        input: None,
     };
     let token = svc.inner.jobs.queue(&sid, &["kick".to_string()]);
     let entry = finish_one(&svc, &op, "kick", prepared, Store::CandidatesOnly, &sid, &token).unwrap();

@@ -22,6 +22,7 @@ pub mod commands;
 pub mod confidence;
 pub mod copyjob;
 pub mod cross_bleed;
+mod detection_cache;
 pub mod doubt_text;
 pub mod edit;
 pub mod error;
@@ -164,6 +165,8 @@ pub(crate) struct Inner {
     pub(crate) registry: registry::Registry,
     pub(crate) jobs: jobs::Jobs,
     pub(crate) detector: jobs::DetectorSlot,
+    /// #959: the detections of the earlier analysis jobs, for the tracks that did not change.
+    pub(crate) detections: detection_cache::DetectionCache,
     pub(crate) media: media::Media,
     pub(crate) life: lifecycle::State,
     pub(crate) copyjobs: copyjob::CopyJobs,
@@ -199,6 +202,7 @@ impl Service {
             registry: registry::Registry::new(),
             jobs: jobs::Jobs::default(),
             detector: jobs::DetectorSlot,
+            detections: detection_cache::DetectionCache::default(),
             media: media::Media::new(),
             life: lifecycle::State::from_env(),
             copyjobs: copyjob::CopyJobs::default(),
