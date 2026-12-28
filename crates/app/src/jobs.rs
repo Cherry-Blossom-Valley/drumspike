@@ -458,6 +458,7 @@ pub enum Kind {
 /// `track_repick` (the model path keeps activations instead). `params` are the detection's
 /// role parameters and `weak_limit` its weak-flux limit; a re-pick re-judges the gates
 /// from these.
+#[derive(Clone)]
 pub struct DspKept {
     /// Every peak-picked candidate with its gate verdict at the detection's parameters.
     pub cands: Vec<drumspike_core::detect::onset::Candidate>,
@@ -875,6 +876,9 @@ struct Prepared {
     /// P4-3: the source's cache key and the downmix name, for the key of the activations.
     source_key: CacheKey,
     mix: String,
+    /// #959: the preparation's part of the key of a kept detection ([`crate::detection_cache`]); `None`: the track is
+    /// detected in every job (a follower or a detector plugin).
+    input: Option<crate::detection_cache::Key>,
 }
 
 /// The retry goes on to the next step while the hit count grows by more than this share
@@ -920,7 +924,7 @@ pub fn retry_without_hits(
 /// and downmix, and for the model detector the resample and the features. Runs on the
 /// preparation pool. The error is the text the page shows.
 fn prepare_one(op: &Shared, media: &crate::media::Media, name: &str, _kind: Option<Kind>) -> Result<Prepared, String> {
-    let (audio, role, mix, params, follows, dir, source_key, mix_name) = {
+    let (audio, role, mix, params, follows, dir, source_key, mix_name, learn) = {
         let g = lock(op);
         if g.offline(name) {
             return Err(format!("track is offline ({}): relink it first", g.status_str(name)));
@@ -936,6 +940,7 @@ fn prepare_one(op: &Shared, media: &crate::media::Media, name: &str, _kind: Opti
             g.project.subdir(ANALYSIS_DIR).join(name),
             cache_key(tr),
             tr.mix_mode_or_default().to_string(),
+            tr.extra.get("learn").map(Value::to_string).unwrap_or_default(),
         )
     };
     let parsed = parse_params(params.as_ref())?;
@@ -956,6 +961,12 @@ fn prepare_one(op: &Shared, media: &crate::media::Media, name: &str, _kind: Opti
         }
     };
     drop(span);
+    // #959: hashed here, on the preparation pool, so the model step does not wait for it
+    let input = (follows.is_none() && parsed.detector.is_none() && parsed.thresholds_error.is_none()).then(|| {
+        let _span = crate::trace::stage("analyze:hash");
+        let raw = serde_json::to_string(&parsed.raw).unwrap_or_default();
+        crate::detection_cache::input(&dec.samples, dec.sr, &[&role, &mix_name, &raw, &learn])
+    });
     Ok(Prepared {
         dec,
         role,
@@ -964,6 +975,7 @@ fn prepare_one(op: &Shared, media: &crate::media::Media, name: &str, _kind: Opti
         dir,
         source_key,
         mix: mix_name,
+        input,
     })
 }
 
@@ -994,6 +1006,7 @@ fn finish_one(
         dir,
         source_key,
         mix,
+        input,
     } = p;
     // P4-12: a new analysis runs the current refinement rule (or the configuration's pin)
     parsed.params.rule = analysis_rule(&svc.inner.config);
@@ -1015,13 +1028,27 @@ fn finish_one(
         );
     }
     let _span = crate::trace::stage("analyze:detect");
-    let compute = crate::trace::stage("analyze:compute");
-    let (analysis, det, _act, dsp) = svc
-        .inner
-        .detector
-        .analyze_kept(&svc.inner.config, &dec.samples, dec.sr, &role, &parsed, None)
-        .map_err(|e| e.message)?;
-    drop(compute);
+    // #959: an unchanged track of an earlier job is not detected again
+    let key = input.map(|i| crate::detection_cache::key(&i, &parsed.params, &svc.inner.config));
+    let (analysis, det, dsp) = if let Some(d) = key.and_then(|k| svc.inner.detections.get(&k)) {
+        (d.analysis, d.record, Some(d.dsp))
+    } else {
+        let _compute = crate::trace::stage("analyze:compute");
+        let (analysis, det, _act, dsp) = svc
+            .inner
+            .detector
+            .analyze_kept(&svc.inner.config, &dec.samples, dec.sr, &role, &parsed, None)
+            .map_err(|e| e.message)?;
+        if let (Some(key), Some(dsp)) = (key, &dsp) {
+            let kept = crate::detection_cache::Detection {
+                analysis: analysis.clone(),
+                record: det.clone(),
+                dsp: dsp.clone(),
+            };
+            svc.inner.detections.put(key, kept);
+        }
+        (analysis, det, dsp)
+    };
     // #387: a first use of a plugin records its licence acceptance in the project (the
     // design section 5) — the page asks before the select takes effect; a run without the
     // acceptance (the agent surface) records it here, with the same fields.
