@@ -63,8 +63,19 @@ def test_a_status_call_that_always_fails_rejects_the_build_and_shows_an_error(ap
     assert app.evaluate("() => window.__r") == "rejected: 409: status lost"
     assert len(calls) == 3, "a small fixed number of tries"
     # the page: the lane build reports the error, not the done state
-    app.evaluate("() => { setMsg(''); prepareLanes(S.sid); }")
+    app.evaluate("() => { setMsg(''); prepareLanes(S.sid, loadGen()); }")
     expect(app.locator("#stMsg")).to_contain_text("Waveform build failed: status lost")
+    assert app.evaluate("() => document.querySelector('#progressWrap').classList.contains('hidden')") is True
+
+
+def test_a_failed_build_of_a_replaced_load_shows_no_error(app, make_project, tmp_path):
+    # #965: a newer load replaced this one (a DAW removed every track and added them again); its error is not the page's state
+    open_project(app, project(make_project, tmp_path))
+    calls = stub_build(app, lambda n: None)
+    app.evaluate("() => { setMsg(''); window.__s = 'pending'; prepareLanes(S.sid, loadGen() - 1).then(() => { window.__s = 'end'; }); }")
+    app.wait_for_function("() => window.__s === 'end'", timeout=10000)
+    assert len(calls) == 3, "the build was tried and failed"
+    assert app.evaluate("() => document.querySelector('#stMsg').textContent") == ""
     assert app.evaluate("() => document.querySelector('#progressWrap').classList.contains('hidden')") is True
 
 
