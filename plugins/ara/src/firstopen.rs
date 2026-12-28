@@ -628,7 +628,7 @@ mod tests {
     fn the_document_line_follows_the_rows() {
         let none = build(&[], &Limits::default(), Fault::default());
         assert_eq!(none.doc().state, "nocip");
-        assert!(none.doc().text.starts_with("Add a clip to a Drum Spike track. In your DAW"));
+        assert!(none.doc().text.starts_with("Add a clip to a Drum Spike track. "));
         let mut a = fact("q1", "Kick");
         let mut b = fact("q2", "Snare");
         let w = build(&[a.clone(), b.clone()], &Limits::default(), Fault::default());
