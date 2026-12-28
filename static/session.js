@@ -175,7 +175,7 @@ async function loadProject() {
   const t1max = Math.max(10, ...S.order.map(n => S.tracks[n].duration));
   S.view = { t0: 0, t1: t1max };   // open projects at Full zoom level
   buildTrackDOM();
-  if (B.prepareLanes) { await prepareLanes(S.sid); if (gen !== _gen) return; }   // P3-4a: progress while peaks.bin is built
+  if (B.prepareLanes) { await prepareLanes(S.sid, gen); if (gen !== _gen) return; }   // P3-4a: progress while peaks.bin is built
   const eng = B.peaksRaw ? glEngine() : null;   // P3-6b: in the app the tile bytes go to the engine, the page keeps no arrays
   for (let i = 0; i < S.order.length; i += 8) {   // 8 tracks at a time (P3-6b: 30 tracks one after the other took 2 s)
     await Promise.all(S.order.slice(i, i + 8).map(async n => {
@@ -221,7 +221,7 @@ async function loadPeaks(n, eng) {   // P3-6b: the tiles of a track to the engin
 }
 /* The first open of a project builds peaks.bin for every track (about 1 s per track of 350 s). The
    service builds them as a job; the progress bar shows track n of m while it runs (P3-4a). */
-async function prepareLanes(sid) {
+async function prepareLanes(sid, gen) {
   let live = true, shown = false;
   try {
     await B.prepareLanes(sid, job => {
@@ -233,6 +233,6 @@ async function prepareLanes(sid) {
       showProgress(Math.round(100 * finished / Math.max(1, ts.length)),
         `building waveforms: ${Math.min(finished + 1, ts.length)} of ${ts.length}${cur ? ` (${cur[0]})` : ""}`);
     });
-  } catch (e) { setMsg(`Waveform build failed: ${errText(e)}`, "error"); }   // the lanes below show the error of each track
+  } catch (e) { if (gen === _gen) setMsg(`Waveform build failed: ${errText(e)}`, "error"); }   // the lanes below show the error of each track; a load that a newer load replaced says nothing: its project can be gone (a DAW removed every track and added them again)
   finally { live = false; if (shown) hideProgress(); }
 }
