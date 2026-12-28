@@ -254,3 +254,30 @@ fn on_peak_workers_runs_every_index_once_and_in_parallel() {
     assert!(most <= PEAK_WORKERS);
     on_peak_workers(0, |_| panic!("no work"));
 }
+
+/// #959: while a hold lives the session steps decode each file once; after it the cache is
+/// back at its normal size.
+#[test]
+fn a_hold_keeps_every_decode_and_its_end_trims_the_cache() {
+    let d = tmp("cache_hold");
+    let m = Media::new();
+    let files: Vec<PathBuf> = (0..5).map(|k| d.join(format!("{k}.wav"))).collect();
+    for f in &files {
+        write(f, 44_100, 500);
+    }
+    let outer = m.hold();
+    let inner = m.hold();
+    let first: Vec<_> = files
+        .iter()
+        .map(|f| m.decode_cached(f, MixMode::Ffmpeg).unwrap())
+        .collect();
+    drop(inner);
+    for (f, a) in files.iter().zip(&first) {
+        let b = m.decode_cached(f, MixMode::Ffmpeg).unwrap();
+        assert!(Arc::ptr_eq(a, &b), "held, one hold still lives");
+    }
+    assert_eq!(m.decode_runs(), files.len());
+    drop(outer);
+    assert_eq!(lock(&m.decoded).len(), DECODE_CACHE_LEN);
+    std::fs::remove_dir_all(&d).unwrap();
+}

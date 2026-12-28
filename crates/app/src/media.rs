@@ -33,6 +33,12 @@ pub const DECODE_CACHE_BUDGET_BYTES: usize = 512 * 1024 * 1024;
 /// The env var that overrides [`DECODE_CACHE_BUDGET_BYTES`].
 pub const DECODE_CACHE_BUDGET_ENV: &str = "DRUMSPIKE_DECODE_CACHE_BUDGET";
 
+/// The byte budget of the decode cache while a [`DecodeHold`] lives (#959): the session steps
+/// of an analysis job with a tom close mic read every close mic, so each file is decoded once
+/// for all steps. It is the memory the cross-track bleed rule already holds on its own (all
+/// close mics at once); a job without a tom takes no hold.
+pub const HELD_CACHE_BUDGET_BYTES: usize = 4 * 1024 * 1024 * 1024;
+
 /// How many opened sources the window reader keeps: header, downmix plan and the open file,
 /// no samples (P3-15d).
 pub const WINDOW_SOURCES_LEN: usize = 64;
@@ -382,6 +388,22 @@ pub struct Media {
     timelines: Mutex<Vec<(TimelineKey, Arc<Decoded>)>>,
     /// The byte budget of the decode cache; `None` reads the env var, else the const.
     budget: Option<usize>,
+    /// The living [`DecodeHold`]s.
+    holds: AtomicUsize,
+}
+
+/// While one lives, the decode caches have no length limit and the byte budget
+/// [`HELD_CACHE_BUDGET_BYTES`]. The last one to end trims them to the normal limits.
+#[must_use = "the cache holds only while this value lives"]
+pub struct DecodeHold<'a>(&'a Media);
+
+impl Drop for DecodeHold<'_> {
+    fn drop(&mut self) {
+        if self.0.holds.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.trim(&mut lock(&self.0.decoded));
+            self.0.trim(&mut lock(&self.0.timelines));
+        }
+    }
 }
 
 impl Media {
@@ -403,8 +425,31 @@ impl Media {
         }
     }
 
-    fn budget(&self) -> usize {
-        self.budget.unwrap_or(DECODE_CACHE_BUDGET_BYTES)
+    /// The byte budget and the length limit of a decode cache now. A budget set explicitly
+    /// (the env var, [`Media::with_budget`]) also bounds a held cache.
+    fn limits(&self) -> (usize, usize) {
+        if self.holds.load(Ordering::SeqCst) > 0 {
+            (self.budget.unwrap_or(HELD_CACHE_BUDGET_BYTES), usize::MAX)
+        } else {
+            (self.budget.unwrap_or(DECODE_CACHE_BUDGET_BYTES), DECODE_CACHE_LEN)
+        }
+    }
+
+    /// Keep every decode until the returned value is dropped (see [`DecodeHold`]).
+    pub fn hold(&self) -> DecodeHold<'_> {
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        DecodeHold(self)
+    }
+
+    /// Evict least-recently-used entries until `cache` is within [`Media::limits`]; the
+    /// newest entry stays.
+    fn trim<K>(&self, cache: &mut Vec<(K, Arc<Decoded>)>) {
+        let (budget, len) = self.limits();
+        let mut held: usize = cache.iter().map(|(_, d)| decode_bytes(d)).sum();
+        while (held > budget || cache.len() > len) && cache.len() > 1 {
+            let (_, old) = cache.remove(0);
+            held -= decode_bytes(&old);
+        }
     }
 
     /// The decode of `path` from the cache, else read it. Concurrent requests for one
@@ -491,18 +536,13 @@ impl Media {
     /// Keep `d` under `key`, evicting least-recently-used decodes until the held bytes
     /// are within the budget. A decode larger than the budget is not kept.
     fn decoded_insert(&self, key: DecodeKey, d: Arc<Decoded>) {
-        let budget = self.budget();
-        if decode_bytes(&d) > budget {
+        if decode_bytes(&d) > self.limits().0 {
             return;
         }
         let mut cache = lock(&self.decoded);
         cache.retain(|(k, _)| *k != key);
         cache.push((key, d));
-        let mut held: usize = cache.iter().map(|(_, d)| decode_bytes(d)).sum();
-        while (held > budget || cache.len() > DECODE_CACHE_LEN) && cache.len() > 1 {
-            let (_, old) = cache.remove(0);
-            held -= decode_bytes(&old);
-        }
+        self.trim(&mut cache);
     }
 
     /// How many decodes ran to the end since the start (for the tests).
@@ -579,15 +619,10 @@ impl Media {
             files.push((s.path.clone(), d));
         }
         let assembled = Arc::new(assemble_timeline(segs, &files, sr)?);
-        let budget = self.budget();
-        if decode_bytes(&assembled) <= budget {
+        if decode_bytes(&assembled) <= self.limits().0 {
             let mut cache = lock(&self.timelines);
             cache.push((key, Arc::clone(&assembled)));
-            let mut held: usize = cache.iter().map(|(_, d)| decode_bytes(d)).sum();
-            while (held > budget || cache.len() > DECODE_CACHE_LEN) && cache.len() > 1 {
-                let (_, old) = cache.remove(0);
-                held -= decode_bytes(&old);
-            }
+            self.trim(&mut cache);
         }
         Ok(assembled)
     }

@@ -48,6 +48,7 @@ pub mod firstopen;
 pub mod keys;
 pub mod musical;
 pub mod names;
+mod pace;
 pub mod playback;
 pub mod prepare;
 pub mod render;
@@ -2886,6 +2887,8 @@ struct Session {
     rows: Mutex<Vec<String>>,
     /// The last service row (rewritten by every job and by a restore; the last line).
     service_row: Mutex<Option<String>>,
+    /// #959: the history of requests and rounds that sets the quiet time of the worker.
+    pace: Mutex<pace::Pace>,
     /// To the worker.
     tx: Mutex<Option<Sender<Msg>>>,
     /// The worker thread (the unload of the library waits for it, a short time).
@@ -2925,6 +2928,7 @@ fn session() -> &'static Session {
         out_lock: Mutex::new(()),
         rows: Mutex::new(Vec::new()),
         service_row: Mutex::new(None),
+        pace: Mutex::new(pace::Pace::default()),
         tx: Mutex::new(None),
         worker: Mutex::new(None),
         fault_ran: AtomicBool::new(false),
@@ -2951,9 +2955,8 @@ static ROWS_DIRTY: AtomicBool = AtomicBool::new(false);
 /// arrive close together are one round).
 static ROUNDS: AtomicUsize = AtomicUsize::new(0);
 
-/// How long the worker waits for another request before it starts a round (a DAW sets the
-/// plugin on one track after the other), and the longest it keeps collecting.
-const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+/// The longest the worker keeps collecting requests before it starts a round (a DAW sets the
+/// plugin on one track after the other). How long it waits for the next one: [`pace`].
 const SETTLE_MAX: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A round or a removal that waits for a job of the page is looked at again after this time, at
@@ -3008,6 +3011,8 @@ struct WorkerState {
     /// The sources of the round that runs now (a panic in the worker ends them as failed,
     /// so the host never waits for ever).
     current: Vec<Arc<SourceState>>,
+    /// #959: the quiet time of the last settle, for the `round_start` row.
+    quiet: std::time::Duration,
 }
 
 /// The automatic retry of a failed round (M1b4): a host that never requests would leave a track
@@ -3234,6 +3239,10 @@ fn ready_documents(st: &WorkerState) -> Vec<(Arc<DocShared>, Vec<Arc<SourceState
 }
 
 impl Session {
+    fn pace(&self) -> std::sync::MutexGuard<'_, pace::Pace> {
+        self.pace.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn log(&self, line: String) {
         if let Ok(mut rows) = self.rows.lock() {
             // without a report file nobody reads the rows: keep a small ring, not all of them
@@ -3394,6 +3403,7 @@ impl Session {
                             t.life.deferred.store(true, Ordering::SeqCst); // #593: Retry is refused while the round waits
                         }
                         st.job_waited.insert(doc.id());
+                        self.pace().reset();
                         defer_msg(Msg::Defer {
                             doc: doc.clone(),
                             targets: targets.clone(),
@@ -3410,7 +3420,11 @@ impl Session {
                     }
                     let allow = since.elapsed() < std::time::Duration::from_secs(600)
                         && crate::test_switch("DS_ARA_ROUND_FAULT").as_deref() != Ok("no-page-wait");
-                    if self.run_job(&doc, &targets, why, force, allow) {
+                    self.pace().round_start(targets.len());
+                    let busy = self.run_job(&doc, &targets, why, force, allow, st.quiet);
+                    self.pace().round_done(std::time::Instant::now());
+                    if busy {
+                        self.pace().reset();
                         // R4: the 409 after the short retry goes back to the queue like a job of the page
                         for t in &targets {
                             t.life.deferred.store(true, Ordering::SeqCst); // #593
@@ -3438,10 +3452,12 @@ impl Session {
         }
     }
 
-    /// Wait until no message came for [`SETTLE_QUIET`] (at most [`SETTLE_MAX`] in all).
+    /// Wait until no message came for the quiet time of [`pace`] (at most [`SETTLE_MAX`] in all).
+    /// The quiet time is asked again after every message, so a burst makes it long at once.
     /// True when the worker must end (the channel is closed, or `Msg::Quit` came).
     fn settle(&'static self, rx: &Receiver<Msg>, st: &mut WorkerState) -> bool {
         // the fault run: no settle time, every request starts a round of its own
+        st.quiet = std::time::Duration::ZERO;
         if crate::test_switch("DS_ARA_SETTLE_FAULT").as_deref() == Ok("none") {
             return false;
         }
@@ -3451,7 +3467,8 @@ impl Session {
             if left.is_zero() {
                 return false;
             }
-            match rx.recv_timeout(SETTLE_QUIET.min(left)) {
+            st.quiet = self.pace().quiet(st.requested.len());
+            match rx.recv_timeout(st.quiet.min(left)) {
                 Ok(msg) => {
                     if self.absorb(msg, st) {
                         return true;
@@ -3989,6 +4006,7 @@ impl Session {
         reason: &'static str,
         force: bool,
         allow_defer: bool,
+        quiet: std::time::Duration,
     ) -> bool {
         // a target whose read failed has no audio: its analysis ended without a result (the
         // host does not wait for it; a new request reads it again)
@@ -4028,7 +4046,7 @@ impl Session {
         let _in_round = RoundFlag::set(members.iter().filter(|s| takes_part(s)).cloned().collect(), retry_round);
         let id_before = doc.id();
         self.log(
-            json!({"event": "round_start", "doc": id_before, "reason": reason, "tracks": snaps.len(), "unix_ns": now_ns().to_string()})
+            json!({"event": "round_start", "doc": id_before, "reason": reason, "tracks": snaps.len(), "quiet_ms": quiet.as_millis() as u64, "unix_ns": now_ns().to_string()})
                 .to_string(),
         );
         self.write_out();
@@ -4212,6 +4230,8 @@ impl Session {
             (Some(svc), Some(sid)) => read_export(&svc, &sid),
             _ => None,
         };
+        // #959: from here the host can see the result, so a request that comes now is one that waited
+        self.pace().round_done(std::time::Instant::now());
         let mut published = if events_late {
             None
         } else {
@@ -5211,7 +5231,7 @@ impl Session {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        self.run_job(&doc, &targets, "request", false, false);
+        self.run_job(&doc, &targets, "request", false, false, std::time::Duration::ZERO);
     }
 }
 
@@ -6925,6 +6945,10 @@ unsafe extern "C" fn dc_requestAudioSourceContentAnalysis(
         }
         if s.fault {
             return; // the fault switch runs the job inside process instead
+        }
+        // #959: on the caller's thread, so that a request that comes while a round runs is seen as one
+        if needs_analysis(&src) {
+            s.pace().request(std::time::Instant::now());
         }
         send(s, Msg::Request(src));
     })

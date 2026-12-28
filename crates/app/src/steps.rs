@@ -11,6 +11,7 @@
 //! calls with the recorded versions, and Reanalyze selection runs no session step.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use drumspike_core::detect::tom_bleed::SourceKind;
 use drumspike_core::refine::RefineRule;
@@ -21,6 +22,40 @@ use crate::error::AppError;
 use crate::flam::FlamTarget;
 use crate::registry::{Shared, lock};
 use crate::{Service, ServiceConfig};
+
+/// The most tracks a session step works on at one time (#959): each one holds the resampled
+/// signal and the features of its track next to the held decodes of the job, so the memory bounds
+/// it (30 tracks of 5 minutes at 96 kHz: each more worker added about 0.3 GB to the peak).
+const STEP_WORKERS: usize = 2;
+
+/// `work(i)` for every `i` in `0..n` on up to [`STEP_WORKERS`] threads, the results in index
+/// order. For work whose items share no state: a step then folds the results in the order of
+/// its tracks, so the outcome does not depend on the threads.
+pub(crate) fn in_order<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let mut out: Vec<(usize, R)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..n.min(STEP_WORKERS))
+            .map(|_| {
+                s.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= n {
+                            break done;
+                        }
+                        done.push((i, work(i)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    out.sort_by_key(|&(i, _)| i);
+    out.into_iter().map(|(_, r)| r).collect()
+}
 
 /// A step over track names (`run_step` of the cross-track bleed rule and the ghost gate).
 type RunNames = fn(&Service, &Shared, &[String]) -> Option<Value>;
@@ -194,6 +229,17 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_on_threads_answers_in_index_order() {
+        // later items finish first: the order of the answer is the index order anyway
+        let out = in_order(9, |i| {
+            std::thread::sleep(std::time::Duration::from_millis(9 - i as u64));
+            i * 10
+        });
+        assert_eq!(out, (0..9).map(|i| i * 10).collect::<Vec<_>>());
+        assert_eq!(in_order(0, |i| i), Vec::<usize>::new());
+    }
 
     #[test]
     fn the_tracks_a_step_may_change_are_the_toms_and_the_snares() {

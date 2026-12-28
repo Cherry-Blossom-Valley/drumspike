@@ -944,7 +944,8 @@
         answers2 = [await inv("plugin_host_retry", { rows: [pressed] })];
       }
       if (mode === "flow" && st && st.doc && st.doc.state === "done" && d.tracks >= st.rows.length && d.hits > 0 && d.line === st.doc.text) finished = true;
-      if ((mode === "offline" || mode === "stale" || mode === "limit") && pressed && st && st.doc && st.doc.state === "done") finished = true;
+      // these runs are judged by the last line of the PAGE: the plugin is ahead of the page by a poll, so a run ends when the page shows the text of the plugin
+      if ((mode === "offline" || mode === "stale" || mode === "limit") && pressed && st && st.doc && st.doc.state === "done" && d.line === st.doc.text) finished = true;
       if (mode === "failed" && pressed && performance.now() - t0 - pressAt > 9000) finished = true;
       if (!finished) await new Promise(function (r) { setTimeout(r, 100); });
     }
