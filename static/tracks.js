@@ -9,7 +9,7 @@
 /* ---------------- track DOM ---------------- */
 /* #539: the empty state of host mode. No button works there (the host owns the files and the track set), so the text says
    what to do in the DAW; while the first analysis runs it says that it runs. */
-const HOST_EMPTY = "No drum tracks yet. In your DAW, put the Drum Spike plugin on a drum track.";
+const HOST_EMPTY = "Put Drum Spike on a drum track. In your DAW, choose the Drum Spike plugin for each drum track.";
 const HOST_EMPTY_BUSY = "Analyzing the drum tracks. The hits appear here when it is done.";
 function hostEmptyText() {
   if (typeof HST !== "undefined" && HST.ready && !HST.absent) return HST.error || HST.docText() || "Checking the tracks of your DAW…";   // #578: the plugin says what happens and what to do

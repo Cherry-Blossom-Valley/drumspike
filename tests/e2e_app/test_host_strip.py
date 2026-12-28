@@ -98,12 +98,12 @@ def test_the_standalone_page_keeps_the_same_controls(app, make_project):
 def test_with_no_track_exactly_one_text_is_visible(host_app, make_project):
     host_app.set_viewport_size({"width": 900, "height": 180})
     host_open(host_app, make_project(tracks=(), seconds=6.0))
-    text = "No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin."
+    text = "Add a clip to a Drum Spike track. In your DAW, the audio clip must be on a track that has the Drum Spike plugin."
     host_app.evaluate("() => { B.hostStates = async () => window.__answer || null; HST.init(); }")
     host_app.evaluate("p => HST.take(p)", payload([], "nocip", text))
     settle(host_app)
     got = host_app.evaluate(TEXTS)
-    assert len(got) == 1 and got[0].endswith(": No audio yet."), got   # #688: the first sentence; the rest is the tooltip
+    assert len(got) == 1 and got[0].endswith(": Add a clip to a Drum Spike track."), got   # #688: the first sentence; the rest is the tooltip
     assert "no selection" not in " ".join(got) and "No hit selected" not in " ".join(got)
     shoot(host_app, "strip-900x180-empty.png")
     host_app.set_viewport_size({"width": 1600, "height": 800})

@@ -98,7 +98,7 @@ read began in the limit); failed = a read or round began and ended with an error
 
 | State | When | Text |
 |---|---|---|
-| no clip | no live source, or every source has no clip in the DAW (`gone` or no region) | `No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin.` |
+| no clip | no live source, or every source has no clip in the DAW (`gone` or no region) | `Add a clip to a Drum Spike track. In your DAW, the audio clip must be on a track that has the Drum Spike plugin.` |
 | waiting | at least one row waiting, none reading | `Waiting for the audio from your DAW (m tracks).` |
 | reading | any row reading | `Reading the audio: n of m tracks.` |
 | analysing | any row analysing | `Analysing: n of m tracks.` (n = rows done) |
