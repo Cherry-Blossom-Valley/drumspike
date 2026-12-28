@@ -46,6 +46,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  earlier source whose notes changed (faults: the second request forgets the
                  earlier tracks; only the new tracks are analysed)
   doc-rounds     requests 40 ms apart are one round (fault: no settle time)
+  doc-serial     (#959) a host that requests one source after the result of the other: one
+                 round per source, quiet_ms 250 in rounds 1 and 2 and 25 after them, the
+                 hits of one round with all sources (fault: the wait stays 250 ms)
   doc-close      the destroy of a controller while its analysis runs: the call returns in
                  under 1 s, the round was running at the destroy (a round_start row before
                  it), it ends as cancelled within a stated time and writes no job row,
@@ -2145,6 +2148,56 @@ def stage_doc_rounds_fault() -> bool:
     )
     ok, evidence = check_rounds("doc-rounds-fault", (OUT / "events-reference.json").read_bytes())
     return pass_fail("doc-rounds-fault", rc == 0 and not ok, f"the fault switch gave every request its own round and the check refused it: {evidence}")
+
+
+# ---- gate line 2c (#959): a host that requests one source after the result of the other
+
+SERIAL_QUIET_MS = [250, 250, 25, 25]  # pace.rs: two serial rounds with the default wait, then the short one
+
+
+def serial_run(label: str, extra: dict | None = None) -> int:
+    """`grow --batch 1` without `--gap-ms`: the host adds and requests one source, waits until its analysis is complete, then takes the next."""
+    rc, _text, _lines = host_run(
+        label, CLAP, ["grow", "--files", *fixture_args(FILES), "--batch", "1", "--wait", HOST_WAIT], f"cache-{label}", extra=extra,
+    )
+    return rc
+
+
+def check_serial(label: str, ref: bytes) -> tuple[dict, str]:
+    starts, jobs = event_rows(label, "round_start"), job_rows(label)
+    quiet = [r.get("quiet_ms") for r in starts]
+    shape = [(r.get("reason"), r.get("tracks")) for r in starts]
+    added = [len(j.get("added") or []) for j in jobs]
+    one_each = shape == [("request", i + 1) for i in range(len(FILES))] and added == [1] * len(FILES)
+    same = bool(jobs) and jobs[-1].get("events_json", "").encode() == ref
+    short = quiet == SERIAL_QUIET_MS
+    evidence = (
+        f"{len(FILES)} sources one after the other: {len(starts)} round_start row(s), {len(jobs)} job row(s), one round per source: {one_each} "
+        f"(sources added per round {added}); quiet_ms per round {quiet} (want {SERIAL_QUIET_MS}); "
+        f"events byte for byte the reference of all together: {same}"
+    )
+    return {"rounds": len(starts) > 0 and one_each, "quiet": short, "hits": same}, evidence
+
+
+def stage_doc_serial() -> bool:
+    if not HOST.exists() or not CLAP.exists() or not (OUT / "events-reference.json").exists():
+        return pass_fail("doc-serial", False, "no host, no CLAP or no reference events: run check.sh build and the reference stage first")
+    rc = serial_run("doc-serial")
+    if rc != 0:
+        return pass_fail("doc-serial", False, f"ara-host grow rc={rc} (out/host-doc-serial.log)")
+    parts, evidence = check_serial("doc-serial", (OUT / "events-reference.json").read_bytes())
+    return pass_fail("doc-serial", all(parts.values()), evidence)
+
+
+def stage_doc_serial_fault() -> bool:
+    """The fault run: the quiet time stays 250 ms. Only the quiet time may be refused."""
+    if not HOST.exists() or not CLAP.exists() or not (OUT / "events-reference.json").exists():
+        return pass_fail("doc-serial-fault", False, "no host, no CLAP or no reference events")
+    rc = serial_run("doc-serial-fault", extra={"DS_ARA_PACE_FAULT": "long"})
+    parts, evidence = check_serial("doc-serial-fault", (OUT / "events-reference.json").read_bytes())
+    quiet = [r.get("quiet_ms") for r in event_rows("doc-serial-fault", "round_start")]
+    ok = rc == 0 and parts == {"rounds": True, "quiet": False, "hits": True} and quiet == [250] * len(FILES)
+    return pass_fail("doc-serial-fault", ok, f"the fault switch kept the long wait and the check refused it (rc={rc}): {evidence}")
 
 
 # ---- gate line 3: two documents in one process
@@ -14060,6 +14113,8 @@ STAGES = {
     "doc-tracks-fault": stage_doc_tracks_fault,
     "doc-rounds": stage_doc_rounds,
     "doc-rounds-fault": stage_doc_rounds_fault,
+    "doc-serial": stage_doc_serial,
+    "doc-serial-fault": stage_doc_serial_fault,
     "doc-two": stage_doc_two,
     "doc-two-fault": stage_doc_two_fault,
     "doc-archive": stage_doc_archive,
@@ -14381,7 +14436,7 @@ STAGES = {
 ORDER = [
     "fixture", "reference", "tables", "tables-fault", "identity-clap", "identity-vst3", "regions", "content-region", "content-region-fault", "content-tempo", "content-tempo-fault", "preserving", "preserving-fault", "progress", "progress-fault", "source-rate-change", "source-rate-change-fault", "modification-clone", "modification-clone-fault", "region-split", "region-split-fault", "region-resize", "region-resize-fault", "region-alias", "region-alias-fault", "region-alias-move", "region-alias-move-fault", "region-stretch", "region-stretch-fault", "archive",
     "archive-paths-fault", "archive-restore-pathname",
-    "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-two", "doc-two-fault",
+    "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-serial", "doc-serial-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
     "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
