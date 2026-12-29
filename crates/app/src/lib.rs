@@ -63,6 +63,7 @@ pub mod rowheights;
 pub mod sampler;
 pub mod sensitivity;
 pub mod shell;
+mod step_memo;
 // R2: the fixed session steps of the analysis job.
 pub(crate) mod steps;
 pub mod tempo;
@@ -167,6 +168,8 @@ pub(crate) struct Inner {
     pub(crate) detector: jobs::DetectorSlot,
     /// #959: the detections of the earlier analysis jobs, for the tracks that did not change.
     pub(crate) detections: detection_cache::DetectionCache,
+    /// #959: the slow passes of the session steps of the earlier jobs ([`step_memo`]).
+    pub(crate) step_memo: step_memo::StepMemo,
     pub(crate) media: media::Media,
     pub(crate) life: lifecycle::State,
     pub(crate) copyjobs: copyjob::CopyJobs,
@@ -203,6 +206,7 @@ impl Service {
             jobs: jobs::Jobs::default(),
             detector: jobs::DetectorSlot,
             detections: detection_cache::DetectionCache::default(),
+            step_memo: step_memo::StepMemo::default(),
             media: media::Media::new(),
             life: lifecycle::State::from_env(),
             copyjobs: copyjob::CopyJobs::default(),

@@ -74,6 +74,7 @@ The module paths are the API (`drumspike_core::refine::refine_sr`). An item no c
 | `policy` | Event marks and their precedence: `Mark` with `is_marked`, `mark` and `clear`, and `is_manual`. Every mark read or write goes through `Mark`. |
 | `jobs`, `copyjob` | The analysis job over all tracks, and copy jobs. |
 | `detection_cache` | The detection results of earlier analysis jobs of a service, keyed by everything the detector reads. |
+| `step_memo` | The slow core passes of the session steps kept between jobs (re-detections, tom bleed measures), keyed by every argument. |
 | `steps` | `AnalysisStep` and the fixed list of session steps the analysis job runs (not the re-pick or Reanalyze selection). |
 | `cross_bleed`, `ghost_gate`, `tom_bleed`, `kick_out`, `flam` | Session steps: gather the microphones, call core, apply marks. |
 | `histogram`, `reanalyze`, `learn*` | Re-pick after a sensitivity change, reanalyze a selection, Learn This and Forget This. |

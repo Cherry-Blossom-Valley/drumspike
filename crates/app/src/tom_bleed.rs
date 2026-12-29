@@ -40,9 +40,7 @@
 //! keeps all 42 and unmarks no bleed merge. The guard applies to a mic from version 4: a recorded version 3 re-pick
 //! next to a version 4 target runs the version 3 pair rule on its hits.
 
-use drumspike_core::detect::tom_bleed::{
-    Off, PairMic, RULE_VERSION, SourceKind, SourceMic, TomBleedParams, TomMic, tom_bleed_with, tom_pairs,
-};
+use drumspike_core::detect::tom_bleed::{Off, PairMic, RULE_VERSION, SourceKind, SourceMic, TomBleedParams, TomMic};
 use drumspike_core::detect::tom_pair::{DoubtMic, pair_doubts};
 use drumspike_core::rules::TomPairRule;
 use serde_json::{Map, Value, json};
@@ -582,20 +580,23 @@ fn pair_rule(
                 .collect()
         })
         .collect();
-    let input: Vec<PairMic> = mics
+    let input: Vec<_> = mics
         .iter()
         .zip(&decoded)
         .enumerate()
-        .map(|(i, (m, d))| PairMic {
-            drum: m.drum.as_deref().expect("checked above"),
-            signal: &d.samples,
-            times: &m.times,
-            output: &output[i],
-            target: &target[i],
-            guarded: versions[i] >= GUARD_FROM,
+        .map(|(i, (m, d))| {
+            let mic = PairMic {
+                drum: m.drum.as_deref().expect("checked above"),
+                signal: &d.samples,
+                times: &m.times,
+                output: &output[i],
+                target: &target[i],
+                guarded: versions[i] >= GUARD_FROM,
+            };
+            (mic, d)
         })
         .collect();
-    Ok(tom_pairs(&input, sr, &TomBleedParams::default()))
+    Ok(svc.inner.step_memo.tom_pairs(&input, sr, &TomBleedParams::default()))
 }
 
 /// #777 part A: the tom pair doubt rule ([`drumspike_core::detect::tom_pair::pair_doubts`]) over the shared pairs
@@ -729,13 +730,16 @@ fn rule_marks(
     if decoded.iter().any(|d| d.sr != sr) {
         return Err(OffRule::plain("the tom tracks have different sample rates".into()));
     }
-    let input: Vec<TomMic> = mics
+    let input: Vec<_> = mics
         .iter()
         .zip(&decoded)
-        .map(|(m, d)| TomMic {
-            drum: m.drum.clone().expect("checked above"),
-            signal: &d.samples,
-            hits: m.times.iter().map(|t| (t * f64::from(sr)).round() as i64).collect(),
+        .map(|(m, d)| {
+            let mic = TomMic {
+                drum: m.drum.clone().expect("checked above"),
+                signal: &d.samples,
+                hits: m.times.iter().map(|t| (t * f64::from(sr)).round() as i64).collect(),
+            };
+            (mic, d)
         })
         .collect();
     // version 2: a source that cannot be read or has another rate is left out
@@ -747,17 +751,23 @@ fn rule_marks(
             src_dec.push((m, d));
         }
     }
-    let sources: Vec<SourceMic> = src_dec
+    let sources: Vec<_> = src_dec
         .iter()
-        .map(|(m, d)| SourceMic {
-            kind: m.kind.expect("a source"),
-            signal: &d.samples,
-            hits: m.times.iter().map(|t| (t * f64::from(sr)).round() as i64).collect(),
+        .map(|(m, d)| {
+            let mic = SourceMic {
+                kind: m.kind.expect("a source"),
+                signal: &d.samples,
+                hits: m.times.iter().map(|t| (t * f64::from(sr)).round() as i64).collect(),
+            };
+            (mic, d)
         })
         .collect();
     used.extend(src_dec.iter().map(|(m, _)| m.name.clone()));
-    let r =
-        tom_bleed_with(&input, &sources, sr, &TomBleedParams::default()).map_err(|e| OffRule::plain(e.to_string()))?;
+    let r = svc
+        .inner
+        .step_memo
+        .tom_bleed(&input, &sources, sr, &TomBleedParams::default())
+        .map_err(|e| OffRule::plain(e.to_string()))?;
     merged.extend(r.merged.iter().copied());
     shared.extend(
         r.merged

@@ -685,7 +685,9 @@ fn redetect(t: &Target, pass1: &Pass1) -> Result<usize, Value> {
             Vec::new()
         };
         let Ok((hits, mut cands, weak2)) =
-            onset::detect_onsets_and_cands_excluding(&dec_x.samples, sr, &p_on, &exclude, &cfg.rules, &cfg.research)
+            svc.inner
+                .step_memo
+                .onsets(false, dec_x, &p_on, &exclude, &cfg.rules, &cfg.research)
         else {
             return Err(json!({"removed": removed, "redetected": redetected}));
         };
