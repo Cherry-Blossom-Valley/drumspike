@@ -209,9 +209,9 @@ fn run_one(svc: &Service, op: &Shared, name: &str, mix: &str, busy: &[f64], ohs:
     if peaks.is_empty() {
         return None;
     }
-    let Ok((hits, mut cands, weak)) = onset::detect_onsets_and_cands_soft_excluding(
-        &dec.samples,
-        dec.sr,
+    let Ok((hits, mut cands, weak)) = svc.inner.step_memo.onsets(
+        true,
+        &dec,
         &params,
         &peaks,
         &svc.inner.config.rules,
