@@ -732,6 +732,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_PACE_FAULT` | fault | long | (#959) the quiet time of the worker is always 250 ms, also for a host that requests one source after the other (the stage doc-serial must refuse it) |
 | `DS_ARA_CLOSE_FAULT` | fault | wait, nocancel | the destroy of a controller waits for the round, or does not cancel it |
 | `DS_ARA_ID_FAULT` | fault | trust | the plugin trusts the document id and the track names of an archive, and the names of the host sources |
+| `DS_ARA_LOCK_FAULT` | fault | off | (#935) no OS lock on the document folder: two DAW processes may work in one folder |
 | `DS_ARA_REGISTRY_FAULT` | fault | off | no registry of the document ids in use: two live documents may share one |
 | `DS_ARA_ERRORS_FAULT` | fault | swallow | the error of a single track is not read |
 | `DS_ARA_RETRY_FAULT` | fault | duplicate | a retried source makes a second track |

@@ -266,9 +266,23 @@ HST.paintShared = function () {
   }
 };
 
+/* #935: another DAW process holds the cache of this project, so the plugin works on a copy of its own (`copy` of the states
+   answer). One short note in the status bar; the tooltip says what it means. */
+const HST_COPY_TEXT = "Separate copy: open in another DAW";
+const HST_COPY_TIP = "Another DAW process has this project open. This window works on a separate copy, so neither one changes or deletes the audio files of the other.";
+HST.paintCopy = function () {
+  let el = document.getElementById("hostCopyNote");
+  const bar = document.getElementById("statusbar");
+  if (!bar || !(HST.st && HST.st.copy)) { if (el) el.remove(); return; }
+  if (el) return;
+  el = document.createElement("span"); el.id = "hostCopyNote"; el.setAttribute("role", "status");
+  el.textContent = HST_COPY_TEXT; el.title = HST_COPY_TIP;
+  bar.insertBefore(el, bar.querySelector("#infoLine"));
+};
+
 HST.paint = function () {
   if (!hostMode() || !HST.ready) return;
-  HST.paintLine(); HST.paintRows(); HST.paintShared();
+  HST.paintLine(); HST.paintCopy(); HST.paintRows(); HST.paintShared();
   const e = document.querySelector("#lanesScroll .empty-state.hostEmpty");
   if (e) hostEmptyRefresh();
 };

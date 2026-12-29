@@ -843,6 +843,9 @@ body.host .laneState[data-state="ready"] { opacity: .35; }
 body.host .laneState[data-state="busy"] { color: var(--accent); }
 body.host .laneState[data-state="empty"] { color: var(--warn); }
 
+/* #935: another DAW process has the project open, this window works on a copy */
+body.host #statusbar #hostCopyNote { flex: none; white-space: nowrap; color: var(--warn); cursor: help; }
+
 /* #943: the smallest editor window of a DAW (320 x 240, 480 x 300, 640 x 360). Host mode only: no label is cut and no control is
    covered. The status bar wraps (a text that does not fit goes to the next row, a running job has its own row), and the two standing notes are an icon with
    the sentence in the tooltip (the text stays in the page for a screen reader). Standalone rules are not touched. */
@@ -850,6 +853,8 @@ body.host .laneState[data-state="empty"] { color: var(--warn); }
   body.host #statusbar { flex-wrap: wrap; row-gap: 3px; column-gap: 8px; }
   body.host #statusbar #hostOutsideNote, body.host #statusbar #hstLine .hstText { font-size: 0; flex: none; overflow: visible; cursor: help; }
   body.host #statusbar #hostOutsideNote::after { content: "\2298"; font-size: 13px; }
+  body.host #statusbar #hostCopyNote { font-size: 0; }
+  body.host #statusbar #hostCopyNote::after { content: "\29C9"; font-size: 13px; }
   body.host #statusbar #hstLine { flex: none; overflow: visible; }
   body.host #statusbar #hstLine .hstText::after { content: "\2026"; font-size: 13px; font-weight: 700; }
   body.host #statusbar #hstLine[data-state="done"] .hstText::after { content: "\2713"; }

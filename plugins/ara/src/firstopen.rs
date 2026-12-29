@@ -370,6 +370,8 @@ pub struct Doc {
 pub struct States {
     pub rows: Vec<Row>,
     pub fault_no_reason: bool,
+    /// #935: another process holds the ID of the archive: the document works as a copy of its own.
+    pub separate_copy: bool,
 }
 
 /// The sources of the document grouped to rows, each with its state.
@@ -415,6 +417,7 @@ pub fn build(facts: &[SrcFact], lim: &Limits, fault: Fault) -> States {
     States {
         rows,
         fault_no_reason: fault.no_reason,
+        separate_copy: false,
     }
 }
 
@@ -483,7 +486,7 @@ impl States {
     pub fn to_json(&self, gen: u64, doc_id: &str) -> Value {
         let d = self.doc();
         let f = self.fault();
-        json!({
+        let mut answer = json!({
             "gen": gen,
             "doc_id": doc_id,
             "doc": {"state": d.state, "text": d.text, "n": d.n, "m": d.m, "hits": d.hits, "attention": d.attention},
@@ -498,7 +501,12 @@ impl States {
                 }
                 row
             }).collect::<Vec<_>>(),
-        })
+        });
+        // #935: sent only when set, so the answer of every other document is as before
+        if self.separate_copy {
+            answer["copy"] = json!(true);
+        }
+        answer
     }
 
     /// The state of a row by id.
