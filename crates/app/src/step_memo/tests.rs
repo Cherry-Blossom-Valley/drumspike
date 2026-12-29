@@ -335,3 +335,147 @@ fn a_job_after_a_removed_hat_reuses_the_step_passes_with_the_same_result() {
     assert_eq!(none, 0);
     assert_eq!(kept, fresh);
 }
+
+#[test]
+fn a_flam_measure_is_kept_for_the_same_arguments_only() {
+    let x = dec(drum(0.25, 190.0, 0.7), SR);
+    let mut other = x.samples.clone();
+    other[100] += 1e-3;
+    let other = dec(other, SR);
+    let rate = dec(x.samples.clone(), 44_100);
+    let p = FlamParams::default();
+    let p2 = FlamParams {
+        rise_db: p.rise_db + 1.0,
+        ..p
+    };
+    let pass = FlamPass {
+        late_db: Some(-6.0),
+        share: Some(0.0),
+        strokes: Vec::new(),
+    };
+    let rule = RefineRule::CURRENT;
+    // the pass is kept on a miss, as the step does
+    let run = |m: &StepMemo, d: &Arc<Decoded>, hits: &[f64], p: &FlamParams, version, rule| {
+        let key = m.flam_key(d, hits, p, version, rule);
+        if m.flam_pass(&key).is_none() {
+            m.keep_flam_pass(key, &pass);
+        }
+    };
+    check_keys(
+        |m| run(m, &x, &[0.25], &p, 2, rule),
+        &[
+            ("a sample", &|m| run(m, &other, &[0.25], &p, 2, rule)),
+            ("the rate", &|m| run(m, &rate, &[0.25], &p, 2, rule)),
+            ("a hit", &|m| run(m, &x, &[0.250_000_1], &p, 2, rule)),
+            ("a removed hit", &|m| run(m, &x, &[], &p, 2, rule)),
+            ("a parameter", &|m| run(m, &x, &[0.25], &p2, 2, rule)),
+            ("the version", &|m| run(m, &x, &[0.25], &p, 1, rule)),
+            ("the refine rule", &|m| {
+                run(m, &x, &[0.25], &p, 2, RefineRule::Reference);
+            }),
+        ],
+    );
+    let kept = FlamSource {
+        gain: Some(-20.0),
+        bleed: vec![true],
+    };
+    let source = |m: &StepMemo, hits: &[f64], src: &Arc<Decoded>| {
+        let key = m.flam_source_key(&m.flam_key(&x, hits, &p, 2, rule), src);
+        if m.flam_source(&key).is_none() {
+            m.keep_flam_source(key, &kept);
+        }
+    };
+    check_keys(
+        |m| source(m, &[0.25], &other),
+        &[
+            ("the source's signal", &|m| source(m, &[0.25], &x)),
+            ("the source's rate", &|m| source(m, &[0.25], &rate)),
+            ("the target's pass", &|m| source(m, &[0.26], &other)),
+        ],
+    );
+}
+
+/// A drum stroke at `at` seconds: a tone of `hz` (40 ms decay) and noise (`decay` s), at `db`.
+fn stroke(x: &mut [f32], seed: &mut u64, at: f64, hz: f64, decay: f64, db: f64) {
+    let i0 = (at * f64::from(SR)).round() as usize;
+    let g = 10f64.powf(db / 20.0);
+    for k in 0..SR as usize / 4 {
+        let mut uniform = || {
+            *seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((*seed >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let (u, v) = (uniform(), uniform());
+        let noise = (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos() * 0.6;
+        let t = k as f64 / f64::from(SR);
+        let body = (std::f64::consts::TAU * hz * t).sin() * (-t / 0.04).exp();
+        if let Some(out) = x.get_mut(i0 + k) {
+            *out += (g * (body + noise * (-t / decay).exp()) / 1.6) as f32;
+        }
+    }
+}
+
+/// The snare's flam hits and record after a job, the hat removed and a second job; with the count of kept results.
+fn flam_removal(tag: &str, off: bool) -> (Value, usize) {
+    let root = std::env::temp_dir().join(format!("ds_stepmemo_flam_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let svc = Service::new(ServiceConfig::default());
+    let mut p = new_project(&root, "Kit").unwrap();
+    save_project(&mut p).unwrap();
+    let op = svc.inner.registry.register(p);
+    let sid = lock(&op).sid.clone();
+    let mut seed = 3;
+    let mut snare = vec![0.0f32; 12 * SR as usize];
+    for i in 0..10 {
+        let t = 1.0 + f64::from(i);
+        if i % 3 == 2 {
+            // a close pair: the model keeps the first stroke only
+            stroke(&mut snare, &mut seed, t, 190.0, 0.008, -8.0);
+            stroke(&mut snare, &mut seed, t + 0.03, 190.0, 0.06, -6.0);
+        } else {
+            stroke(&mut snare, &mut seed, t, 190.0, 0.06, -6.0);
+        }
+    }
+    let mut kick = vec![0.0f32; 12 * SR as usize];
+    let mut hat = vec![0.0f32; 12 * SR as usize];
+    for i in 0..20 {
+        stroke(&mut kick, &mut seed, 1.25 + 0.5 * f64::from(i), 60.0, 0.02, -6.0);
+        stroke(&mut hat, &mut seed, 1.4 + 0.5 * f64::from(i), 7000.0, 0.01, -10.0);
+    }
+    for (name, role, x) in [
+        ("kick", "kick", kick),
+        ("snare top", "snare", snare),
+        ("hat", "hat", hat),
+    ] {
+        let wav: PathBuf = root.join(format!("{name}.wav"));
+        write(&wav, &x);
+        let mut g = lock(&op);
+        let rec = build_source(&wav, &g.project.dir, "referenced").unwrap();
+        add_track(&mut g.project, name, Some(rec), role, 36, Some("average")).unwrap();
+        g.paths.insert(name.into(), Some(wav));
+        g.status.insert(name.into(), drumspike_core::project::SourceStatus::Ok);
+        g.mark_dirty();
+    }
+    svc.inner.step_memo.off.store(off, Ordering::SeqCst);
+    analyse(&svc, &sid);
+    svc.tracks_remove(&sid, &["hat".into()], false).unwrap();
+    analyse(&svc, &sid);
+    let events = svc.events_get(&sid, "snare top").unwrap()["events"].clone();
+    let record = lock(&op).track("snare top").unwrap().extra.get("detector").cloned();
+    let n = reused(&svc.inner.step_memo);
+    std::fs::remove_dir_all(&root).unwrap();
+    (json!({"events": events, "detector": record}), n)
+}
+
+#[test]
+fn a_job_after_a_removed_source_finds_the_same_flams_from_the_kept_measures() {
+    let (kept, reused) = flam_removal("kept", false);
+    let (fresh, none) = flam_removal("fresh", true);
+    assert_eq!(none, 0);
+    assert!(kept["detector"]["flam"]["added"].as_u64().unwrap() > 0, "{kept}");
+    // the pass of the snare and what the kick says of it
+    assert!(reused >= 2, "{reused}");
+    assert_eq!(kept, fresh);
+}

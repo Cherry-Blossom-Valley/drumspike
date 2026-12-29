@@ -1174,3 +1174,33 @@ fn the_second_stroke_follows_the_rule_of_the_track() {
         assert_eq!((a.t * srf).round() as i64, (b.t * srf).round() as i64);
     }
 }
+
+/// #959: the analysis measures the sources one at a time and keeps what each says; together they say what one pass
+/// with all of them says.
+#[test]
+fn the_sources_measured_one_at_a_time_mark_the_same_strokes() {
+    let (x, src, hits) = bleed_fixture();
+    let p = FlamParams::default();
+    let placement = || Placement {
+        version: FLAM_RULE_VERSION,
+        rule: RefineRule::CURRENT,
+    };
+    let (env, hop) = attack_env(&x, SR, &p);
+    let silent = vec![0.0; env.len()];
+    let loud = attack_env(&src, SR, &p).0;
+    let alone = second_onsets(&x, SR, &hits, &p, &env, &[], placement());
+    for sources in [vec![&loud], vec![&silent], vec![&silent, &loud]] {
+        let gains: Vec<(&[f64], f64)> = sources.iter().map(|e| (e.as_slice(), -20.0)).collect();
+        let together = second_onsets(&x, SR, &hits, &p, &env, &gains, placement());
+        let mut one_at_a_time = alone.clone();
+        for e in &sources {
+            for (s, b) in one_at_a_time.iter_mut().zip(bleed_flags(&env, &alone, e, -20.0, &p)) {
+                s.bleed |= b;
+            }
+        }
+        assert_eq!(one_at_a_time, together);
+    }
+    assert!(hop > 0 && !alone.is_empty());
+    assert!(bleed_flags(&env, &alone, &loud, -20.0, &p).iter().all(|&b| b));
+    assert!(bleed_flags(&env, &alone, &silent, -20.0, &p).iter().all(|&b| !b));
+}
