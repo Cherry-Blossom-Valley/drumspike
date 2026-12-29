@@ -1,0 +1,158 @@
+diff --git a/src/detail/aax/process.cpp b/src/detail/aax/process.cpp
+index 2c41b03..64e310b 100644
+--- a/src/detail/aax/process.cpp
++++ b/src/detail/aax/process.cpp
+@@ -239,7 +239,7 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+   // capture the MIDI output node for this cycle. enqueueOutputEvent() posts to
+   // it directly while the plugin is inside _plugin->process() (the CLAP event
+   // buffers are only guaranteed valid during that call). Reset afterwards.
+-  _outputNode = context->mOutputNode;
++  _outputNode = _hasMIDIOutput ? context->mOutputNode : nullptr;
+ 
+   // this clears the vectors (which do not resize to smaller)
+   this->_events.clear();
+@@ -330,7 +330,7 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+   }
+ 
+   // check MIDI IN
+-  if (context->mInputNode)
++  if (_hasMIDIInput && context->mInputNode)
+   {
+     auto midiInputStream = context->mInputNode->GetNodeBuffer();
+     const AAX_CMidiPacket *midiInPacketPtr = midiInputStream->mBuffer;
+@@ -464,7 +464,8 @@ void AAXProcessAdapter::process(SAAX_Wrapper_AlgorithmicContext *context)
+ 
+ void AAXProcessAdapter::flush()
+ {
+-  this->_ext_param->flush(_plugin, &_in_events, &_out_events);
++  // the CLAP params extension is optional
++  if (this->_ext_param) this->_ext_param->flush(_plugin, &_in_events, &_out_events);
+ }
+ 
+ void AAXProcessAdapter::sortEventIndices()
+diff --git a/src/detail/aax/wrapper.cpp b/src/detail/aax/wrapper.cpp
+index 124fd31..6957882 100644
+--- a/src/detail/aax/wrapper.cpp
++++ b/src/detail/aax/wrapper.cpp
+@@ -564,6 +564,18 @@ AAX_Result ClapAsAAX::EffectInit()
+   _library = CLAPAAX::guarantee_clap();
+   _plugin = Clap::Plugin::createInstance(_library->_pluginFactory, m.StdString(), this);
+ 
++  // which MIDI nodes the description declared - the same source DescribeAlgorithmComponent used
++  for (uint32_t i = 0; i < (uint32_t)_library->plugins.size(); ++i)
++  {
++    if (m.StdString() == _library->plugins[i]->id)
++    {
++      const auto businfo = CLAPAAX::getAvailableBusConfigs(_library, i);
++      _has_midi_in = businfo.has_midi_in;
++      _has_midi_out = businfo.has_midi_out;
++      break;
++    }
++  }
++
+   if (_plugin)
+   {
+     if (_plugin->initialize())
+@@ -859,7 +871,7 @@ AAX_Result ClapAsAAX::GetChunkSize(AAX_CTypeID iChunkID, uint32_t *oSize) const
+   // The chunk provided in GetChunk() must have the same size as the size provided by GetChunkSize().
+ 
+   _state.clear();
+-  if (_plugin->_ext._state->save(_plugin->_plugin, _state))
++  if (_plugin && _plugin->_ext._state && _plugin->_ext._state->save(_plugin->_plugin, _state))
+   {
+     *oSize = static_cast<uint32_t>(_state.size());
+     return AAX_SUCCESS;
+@@ -898,7 +910,7 @@ AAX_Result ClapAsAAX::SetChunk(AAX_CTypeID iChunkID, const AAX_SPlugInChunk *iCh
+ 
+   auto data = (const uint8_t *)(iChunk->fData);
+   _state.setData(data, iChunk->fSize);
+-  if (_plugin->_ext._state->load(_plugin->_plugin, _state))
++  if (_plugin && _plugin->_ext._state && _plugin->_ext._state->load(_plugin->_plugin, _state))
+   {
+     return AAX_SUCCESS;
+   }
+@@ -1107,6 +1119,7 @@ bool ClapAsAAX::gui_request_hide()
+ 
+ void ClapAsAAX::latency_changed()
+ {
++  if (!_plugin || !_plugin->_ext._latency) return;
+   _aax_ctrl->SetSignalLatency(_plugin->_ext._latency->get(_plugin->_plugin));
+   // will be signalled from the host with a latency notification
+   // see AAX_eNotificationEvent_SignalLatencyChanged
+@@ -1237,6 +1250,9 @@ void ClapAsAAX::onIdle()
+ 
+ bool ClapAsAAX::activatePlugin()
+ {
++  // EffectInit leaves no plugin behind when the CLAP instance could not be made
++  if (!_plugin) return false;
++
+   if (!_activated)
+   {
+     _gesturedparameters.reserve(8192);
+@@ -1263,6 +1279,7 @@ bool ClapAsAAX::activatePlugin()
+                                      _plugin->_ext._audioports, this, _gesturedparameters,
+                                      _paramsToProcess, _midi_first_portid, _midi_prefer_mididialect,
+                                      placeholderInChannels, placeholderOutChannels);
++    _processAdapter->setMIDINodes(_has_midi_in, _has_midi_out);
+ 
+     // Latch on the plugin's answer, not ahead of it: CLAP forbids deactivate()
+     // on a plugin that never activated, and _activated is what deactivatePlugin()
+@@ -1277,13 +1294,16 @@ bool ClapAsAAX::activatePlugin()
+       return false;
+     }
+ 
+-    // pass latency when activated
+-    auto scope = _plugin->AlwaysMainThread();
+-    auto newlatency = _plugin->_ext._latency->get(_plugin->_plugin);
+-    if (newlatency != _latency)
++    // pass latency when activated - the CLAP latency extension is optional
++    if (_plugin->_ext._latency)
+     {
+-      _latency = newlatency;
+-      _aax_ctrl->SetSignalLatency(_latency);
++      auto scope = _plugin->AlwaysMainThread();
++      auto newlatency = _plugin->_ext._latency->get(_plugin->_plugin);
++      if (newlatency != _latency)
++      {
++        _latency = newlatency;
++        _aax_ctrl->SetSignalLatency(_latency);
++      }
+     }
+   }
+   return _activated;
+diff --git a/src/detail/aax/wrapper.h b/src/detail/aax/wrapper.h
+index 1f16774..933f88a 100644
+--- a/src/detail/aax/wrapper.h
++++ b/src/detail/aax/wrapper.h
+@@ -84,6 +84,13 @@ class AAXProcessAdapter
+                        Clap::IAutomation *automation, std::vector<clap_id> &gesturedParameters,
+                        ParamChangeQueue &inqueue, uint32_t midiportid, bool preferMIDI,
+                        uint32_t placeholderInChannels, uint32_t placeholderOutChannels);
++  // Which MIDI nodes the description declared. An undeclared node field of the
++  // context points at placeholder private data and must not be called.
++  void setMIDINodes(bool input, bool output)
++  {
++    _hasMIDIInput = input;
++    _hasMIDIOutput = output;
++  }
+   void process(SAAX_Wrapper_AlgorithmicContext *context);
+   // Zero every output channel of this render context. Used in place of
+   // process() when CLAP does not allow the plugin to be rendered.
+@@ -159,6 +166,8 @@ class AAXProcessAdapter
+   // AAX algorithm context. Only valid for the duration of process(); reset to
+   // nullptr afterwards so a stale node can never be posted to.
+   AAX_IMIDINode *_outputNode = nullptr;
++  bool _hasMIDIInput = false;
++  bool _hasMIDIOutput = false;
+ 
+   // Placeholder-stem passthrough: a pure-MIDI CLAP (no audio ports) is wrapped
+   // as an AAX MIDI-effect component that still carries a Mono/Stereo audio bus.
+@@ -318,6 +327,8 @@ class ClapAsAAX : public AAX_CEffectParameters,
+ 
+   uint32_t _midi_first_portid = 0;
+   bool _midi_prefer_mididialect = true;
++  bool _has_midi_in = false;
++  bool _has_midi_out = false;
+ 
+   ParamChangeQueue _paramsToProcess;
+ 
