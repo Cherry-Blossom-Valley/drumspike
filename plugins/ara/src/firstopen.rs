@@ -437,7 +437,7 @@ impl States {
         let (state, text, n) = if m == 0 {
             (
                 "nocip",
-                "No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin.".to_string(),
+                "Add a clip to a Drum Spike track. In your DAW, the audio clip must be on a track that has the Drum Spike plugin.".to_string(),
                 0,
             )
         } else if attention > 0 {
@@ -628,7 +628,7 @@ mod tests {
     fn the_document_line_follows_the_rows() {
         let none = build(&[], &Limits::default(), Fault::default());
         assert_eq!(none.doc().state, "nocip");
-        assert!(none.doc().text.starts_with("No audio yet. In your DAW"));
+        assert!(none.doc().text.starts_with("Add a clip to a Drum Spike track. "));
         let mut a = fact("q1", "Kick");
         let mut b = fact("q2", "Snare");
         let w = build(&[a.clone(), b.clone()], &Limits::default(), Fault::default());

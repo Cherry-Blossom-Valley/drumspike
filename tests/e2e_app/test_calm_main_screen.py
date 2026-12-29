@@ -61,9 +61,9 @@ def test_every_empty_state_has_at_most_eight_words(app):
         assert 0 < words(text.replace("⬆", "")) <= 8, text
     assert words(no_project) <= 8
     # the host texts: the first sentence, at most 8 words; the plugin's whole sentence is the tooltip
-    got = app.evaluate("""() => ["No audio yet. In your DAW, add an audio clip on a track that has the Drum Spike plugin.",
+    got = app.evaluate("""() => ["Add a clip to a Drum Spike track. In your DAW, the audio clip must be on a track that has the Drum Spike plugin.",
         "Checking the tracks of your DAW and waiting for the plugin to answer about all of them now"].map(t => shortEmpty(t))""")
-    assert got[0] == "No audio yet." and words(got[1].rstrip("…")) <= 8 and got[1].endswith("…"), got
+    assert got[0] == "Add a clip to a Drum Spike track." and words(got[1].rstrip("…")) <= 8 and got[1].endswith("…"), got
     # the check fires: a text of nine words is found
     assert words("one two three four five six seven eight nine") > 8
 
