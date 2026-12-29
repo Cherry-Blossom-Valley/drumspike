@@ -2787,7 +2787,9 @@ def check_close(
 
 
 def close_run(label: str, extra: dict | None = None, early: bool = False, deinit: bool = True) -> tuple[int, list, str]:
-    args = ["close-busy", "--files", *CLOSE_FILES, "--lead-ms", "900", "--after-ms", str(CLOSE_AFTER_MS)]
+    # #969: the lead counts from the `round_start` row (the host waits for it), not from the requests: on a loaded
+    # machine the round started after a fixed 900 ms, and the destroy met no round
+    args = ["close-busy", "--files", *CLOSE_FILES, "--wait-round", "--lead-ms", "400", "--after-ms", str(CLOSE_AFTER_MS)]
     if early:
         args = ["close-busy", "--files", *CLOSE_FILES[:3], "--lead-ms", "1300", "--after-ms", "3000"]
     if deinit:

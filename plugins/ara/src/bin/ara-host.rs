@@ -23,7 +23,7 @@
 //!                             [--gap-ms G]: no wait between the batches, G ms between the
 //!                             requests, one wait for all at the end (a DAW sets the plugin
 //!                             on one track after the other)
-//! ara-host <bundle> close-busy --files synth:<secs>... [--lead-ms N]  destroy the controller
+//! ara-host <bundle> close-busy --files synth:<secs>... [--lead-ms N] [--wait-round]  destroy the controller
 //!                             while its analysis runs; prints the time of the destroy call
 //! ara-host <bundle> docs     --files <wav>... --files2 <wav>...   two document controllers
 //!                             in one process: the first document works, then the second
@@ -3920,11 +3920,19 @@ fn run_close_busy(bundle: &str, files: &[String], rest: &[String]) -> i32 {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     let deinit = rest.iter().any(|a| a == "--deinit");
+    let wait_round = rest.iter().any(|a| a == "--wait-round");
     let result = (|| -> Result<f64, String> {
         unsafe {
             let loaded = load(bundle)?;
             let mut doc = HostDoc::new(&loaded)?;
             let (_pairs, _base) = doc.add_and_request(files, "busy")?;
+            if wait_round {
+                // #969: on a loaded machine the round starts late; the lead counts from its start (bounded wait)
+                let w = Instant::now();
+                while !report_has_row("round_start") && w.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             std::thread::sleep(Duration::from_millis(lead));
             let t0 = Instant::now();
             let at = unix_ns();
