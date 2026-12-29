@@ -69,6 +69,7 @@ use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{clap_process, clap_process_status, CLAP_PROCESS_CONTINUE};
 use clap_sys::version::CLAP_VERSION;
+use drumspike_app::lock::ProjectLock;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -958,6 +959,9 @@ struct DocShared {
     /// #805: the temporary document id whose folder still waits for a read that was running when the restore took the stored id
     /// (`drop_temp_folder` leaves the folder; the read moves its file to the new folder at its end and takes the folder away).
     temp_pending: Mutex<Option<String>>,
+    /// #935: the folder locks of this document, and whether another process holds the ID its archive names.
+    folder_locks: Mutex<Vec<Arc<ProjectLock>>>,
+    separate_copy: AtomicBool,
     /// #797: a restored track took the role of its label and its hits are not found again yet: the next round with its audio does it (a
     /// source whose audio is read later asks for that round when its repair ends).
     role_owed: AtomicBool,
@@ -1125,6 +1129,60 @@ fn release_id(id: &str) {
     IDS_IN_USE.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| u != id);
 }
 
+/// #935: the OS locks (`flock`) on the document folders that this process holds. A second DAW process that restores the
+/// same document ID (the same session, or a copy of it) finds the lock and keeps its fresh ID. The documents of one
+/// process share a lock (the ids in use keep them apart). The kernel releases a lock when the process ends.
+static FOLDER_LOCKS: Mutex<Vec<std::sync::Weak<ProjectLock>>> = Mutex::new(Vec::new());
+
+impl DocShared {
+    /// Hold the lock of the folder of `id` until the document closes; false when another process holds it. A cache
+    /// that cannot hold a lock refuses nothing. (`DS_ARA_LOCK_FAULT=off`, the fault run: no lock.)
+    fn hold_folder(&self, id: &str) -> bool {
+        if crate::test_switch("DS_ARA_LOCK_FAULT").as_deref() == Ok("off") {
+            return true;
+        }
+        let dir = service::folder_of(&self.cache, id);
+        let mut all = FOLDER_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|w| w.strong_count() > 0);
+        let shared = all
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .find(|l| l.path().parent() == Some(dir.as_path()));
+        let lock = match shared {
+            Some(l) => l,
+            None => {
+                let _ = std::fs::create_dir_all(&dir);
+                match ProjectLock::acquire(&dir, "ara").map(drumspike_app::lock::Lock::into_held) {
+                    Err(_) => return false,
+                    Ok(None) => return true,
+                    Ok(Some(l)) => {
+                        let l = Arc::new(l);
+                        all.push(Arc::downgrade(&l));
+                        l
+                    }
+                }
+            }
+        };
+        let mut mine = self.folder_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if !mine.iter().any(|m| Arc::ptr_eq(m, &lock)) {
+            mine.push(lock);
+        }
+        true
+    }
+
+    /// The document closed, or its folder of `id` went (`None`: every folder): the locks end.
+    fn release_folders(&self, id: Option<&str>) {
+        let dir = id.map(|id| service::folder_of(&self.cache, id));
+        // under the lock of the list: no other document finds a lock that is half released
+        let mut all = FOLDER_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        self.folder_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|l| dir.as_deref().is_some_and(|d| l.path().parent() != Some(d)));
+        all.retain(|w| w.strong_count() > 0);
+    }
+}
+
 /// The unix time in nanoseconds (report rows that the check orders against the host's clock).
 fn now_ns() -> u128 {
     std::time::SystemTime::now()
@@ -1267,6 +1325,8 @@ impl DocShared {
             tempo_map: Mutex::new(None),
             restore_pending: AtomicUsize::new(0),
             temp_pending: Mutex::new(None),
+            folder_locks: Mutex::new(Vec::new()),
+            separate_copy: AtomicBool::new(false),
             role_owed: AtomicBool::new(false),
             doc_refused: Mutex::new(DocRefused::default()),
             kept_seq: Mutex::new(HashMap::new()),
@@ -2128,7 +2188,9 @@ impl DocShared {
     /// M1d4: the states of the first open (one per DAW track row, one for the document).
     fn states_value(&self) -> firstopen::States {
         let facts: Vec<firstopen::SrcFact> = self.state_facts().into_iter().map(|(f, _)| f).collect();
-        firstopen::build(&facts, &firstopen::Limits::read(), firstopen::Fault::read())
+        let mut states = firstopen::build(&facts, &firstopen::Limits::read(), firstopen::Fault::read());
+        states.separate_copy = self.separate_copy.load(Ordering::SeqCst);
+        states
     }
 
     /// M1d4 (R12): the answer of `plugin_host_states`. A panic in the state path never blanks the page: the last good answer
@@ -2920,7 +2982,14 @@ fn session() -> &'static Session {
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(cache_default),
+            // #935: a test without its own folder never writes into the cache of the user
+            .unwrap_or_else(|| {
+                if cfg!(test) {
+                    std::env::temp_dir().join(format!("drumspike-ara-test-cache-{}", std::process::id()))
+                } else {
+                    cache_default()
+                }
+            }),
         out: std::env::var("DS_ARA_OUT")
             .ok()
             .filter(|s| !s.is_empty())
@@ -5151,6 +5220,7 @@ impl Session {
         *doc.temp_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let left = std::fs::read_dir(&old_audio).map(|d| d.count()).unwrap_or(0);
         let removed = std::fs::remove_dir_all(&folder);
+        doc.release_folders(Some(old)); // #935: its lock file went with it
         self.log(
             json!({"event": "temp_folder_removed", "doc": old, "new_doc": new,
                 "folder": folder.display().to_string(), "files_moved": moved, "files_removed": left, "reads_running": reads_running,
@@ -5208,6 +5278,7 @@ impl Session {
     fn close_document(&'static self, doc: &Arc<DocShared>) {
         let worker_doc = doc.clone();
         guard("close document", (), move || worker_doc.lock_svc().shutdown());
+        doc.release_folders(None); // #935: after the last save
         self.log(json!({"event": "doc_closed", "doc": doc.id(), "unix_ns": now_ns().to_string()}).to_string());
         self.write_out();
     }
@@ -5576,6 +5647,7 @@ unsafe extern "C" fn dc_destroyDocumentController(controllerRef: ARADocumentCont
         } else {
             // no worker: nothing runs, the document closes here
             ctl.doc.lock_svc().shutdown();
+            ctl.doc.release_folders(None);
             s.write_out();
         }
         // the id is free again (a document that restores it later may take it)
@@ -8259,6 +8331,8 @@ unsafe fn store_archive(
         drop(settings_guard);
         drop(events_guard);
         archive_progress(_c, false, 0.25);
+        // #935: the archive takes the id out of this process: its folder is locked from now on
+        ctl.doc.hold_folder(&ctl.doc.id());
         // #568: the document data are read after the events and the settings (the order of the locks)
         let blob = state::encode(&state::ArchiveState {
             version: state::ARCHIVE_VERSION,
@@ -8630,7 +8704,16 @@ unsafe fn restore_archive(
                 s.log(json!({"event": "doc_id_refused", "value": st.doc_id}).to_string());
             } else if !claim_id(&ctl.doc.id(), &st.doc_id) {
                 s.log(json!({"event": "doc_id_taken", "value": st.doc_id}).to_string());
+            } else if !ctl.doc.hold_folder(&st.doc_id) {
+                // #935: another process works in this folder: this document stays a copy of its own, under its fresh id
+                claim_id(&st.doc_id, &ctl.doc.id());
+                s.log(json!({"event": "doc_id_elsewhere", "value": st.doc_id}).to_string());
+                ctl.doc.separate_copy.store(true, Ordering::SeqCst);
+                ctl.doc.states_changed();
             } else {
+                if ctl.doc.separate_copy.swap(false, Ordering::SeqCst) {
+                    ctl.doc.states_changed();
+                }
                 let before = ctl.doc.id();
                 *ctl.doc.id.lock().unwrap_or_else(|e| e.into_inner()) = st.doc_id.clone();
                 id = Some(st.doc_id.clone());
@@ -10930,6 +11013,171 @@ mod tests {
         release_id(&a);
         assert!(claim_id(&b, &a));
         release_id(&a);
+    }
+
+    // ---------------------------------------------------------- #935: two DAW processes, one document id
+
+    const LOCK_DIR: &str = "DS_TEST_LOCK_DIR";
+    /// The source file of both processes: its cache file has the same name in one folder.
+    const LOCK_WAV: &str = "kick.wav";
+
+    /// Every file below `root` with its bytes.
+    fn files_below(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    todo.push(e.path());
+                } else {
+                    out.insert(e.path(), std::fs::read(e.path()).unwrap_or_default());
+                }
+            }
+        }
+        out
+    }
+
+    /// This test binary again, as a process of its own that runs one ignored test.
+    fn lock_process(test: &str, dir: &std::path::Path) -> std::process::Command {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([&format!("tests::{test}"), "--exact", "--ignored", "--test-threads=1"])
+            .env("DS_ARA_CACHE", dir.join("cache"))
+            .env(LOCK_DIR, dir);
+        c
+    }
+
+    /// The first process: it takes a document id (by a store, or by the restore of a stored id), writes its audio file
+    /// and project, and keeps the document open until it is killed.
+    #[test]
+    #[ignore = "a process of two_daw_processes_never_share_a_document_folder"]
+    fn lock_process_first() {
+        let Ok(dir) = std::env::var(LOCK_DIR).map(PathBuf::from) else {
+            return;
+        };
+        let (ctl, blob) = archive_controller(&[("A", LOCK_WAV, None)]);
+        if let Ok(stored_before) = std::fs::read(dir.join("restore-first")) {
+            *blob.lock().unwrap() = stored_before;
+            let c = ctl as *const Controller as ARADocumentControllerRef;
+            let ok = unsafe { restore_archive(c, std::ptr::null_mut(), std::ptr::null(), &std::cell::Cell::new(0)) };
+            assert_ne!(ok, 0);
+        } else {
+            store_blob(ctl, blob);
+        }
+        let wav = ctl.doc.wav_path(0, LOCK_WAV, 0);
+        std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
+        std::fs::write(&wav, b"audio of the first process").unwrap();
+        let project = service::folder_of(&ctl.doc.cache, &ctl.doc.id()).join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("project.drumspike"), b"project of the first process").unwrap();
+        std::fs::write(dir.join("archive"), blob.lock().unwrap().as_slice()).unwrap();
+        std::fs::write(dir.join("ready"), ctl.doc.id()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// The second process: it restores the archive, caches its audio and loses the source again, with the worker.
+    #[test]
+    #[ignore = "a process of two_daw_processes_never_share_a_document_folder"]
+    fn lock_process_second() {
+        let Ok(dir) = std::env::var(LOCK_DIR).map(PathBuf::from) else {
+            return;
+        };
+        start_worker(session());
+        let (ctl, blob) = archive_controller(&[("A", LOCK_WAV, None)]);
+        *blob.lock().unwrap() = std::fs::read(dir.join("archive")).unwrap();
+        let c = ctl as *const Controller as ARADocumentControllerRef;
+        let ok = unsafe { restore_archive(c, std::ptr::null_mut(), std::ptr::null(), &std::cell::Cell::new(0)) };
+        assert_ne!(ok, 0);
+        let copy = ctl.doc.states_now()["copy"] == true;
+        std::fs::write(dir.join("second"), format!("{} {copy}", ctl.doc.id())).unwrap();
+        let src = ctl.sources.lock().unwrap()[0].clone();
+        let wav = ctl.doc.wav_path(0, LOCK_WAV, 0);
+        std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
+        std::fs::write(&wav, b"audio of the second process").unwrap();
+        *src.wav.lock().unwrap() = Some(wav.clone());
+        destroy_source(ctl, "A"); // the removal deletes the audio file of the source
+        let (ack, done) = channel::<()>();
+        assert!(send(
+            session(),
+            Msg::Close {
+                doc: ctl.doc.clone(),
+                ack
+            }
+        ));
+        done.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(!wav.exists(), "the removal ran");
+    }
+
+    #[test]
+    fn two_daw_processes_never_share_a_document_folder() {
+        struct First(std::process::Child);
+        impl Drop for First {
+            fn drop(&mut self) {
+                let _ = self.0.kill(); // the process this test started, by its handle
+                let _ = self.0.wait();
+            }
+        }
+        // the first process holds its id because it stored it, or because it restored it
+        for held_by in ["store", "restore"] {
+            let dir = std::env::temp_dir().join(format!("ds-935-{held_by}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if held_by == "restore" {
+                let (ctl, blob) = archive_controller(&[("A", LOCK_WAV, None)]);
+                store_blob(ctl, blob); // an id that no process holds: its folder is in another cache
+                std::fs::write(dir.join("restore-first"), blob.lock().unwrap().as_slice()).unwrap();
+            }
+            let mut first = First(lock_process("lock_process_first", &dir).spawn().unwrap());
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !std::fs::read_to_string(dir.join("ready")).is_ok_and(|s| s.len() == 16) {
+                assert!(first.0.try_wait().unwrap().is_none(), "the first process ended");
+                assert!(std::time::Instant::now() < until, "the first process is not ready");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let id = std::fs::read_to_string(dir.join("ready")).unwrap();
+            let folder = service::folder_of(&dir.join("cache"), &id);
+            let before = files_below(&folder);
+            assert!(before.len() >= 2, "{before:?}");
+            let second = |fault: bool| {
+                let mut c = lock_process("lock_process_second", &dir);
+                if fault {
+                    c.env("DS_ARA_LOCK_FAULT", "off");
+                }
+                assert!(c.status().unwrap().success(), "{held_by}: the second process failed");
+                let said = std::fs::read_to_string(dir.join("second")).unwrap();
+                let (id, copy) = said.split_once(' ').unwrap();
+                (id.to_string(), copy == "true")
+            };
+
+            let (other, copy) = second(false);
+            assert_ne!(other, id, "{held_by}: the second process keeps a fresh id");
+            assert!(copy, "{held_by}: the page is told");
+            assert_eq!(
+                files_below(&folder),
+                before,
+                "{held_by}: a file of the first process changed"
+            );
+
+            // the fault run (only a build with the switches reads it): without the lock the first one loses files
+            #[cfg(feature = "test-switches")]
+            {
+                let (taken, _) = second(true);
+                assert_eq!(taken, id);
+                let audio = folder.join("audio").join("000-kick.wav");
+                assert!(
+                    !audio.exists(),
+                    "{held_by}: the fault run left the audio of the first process"
+                );
+            }
+
+            drop(first); // killed, no clean-up of its own: the kernel releases its lock
+            let (taken, copy) = second(false);
+            assert_eq!(
+                (taken, copy),
+                (id, false),
+                "{held_by}: the lock of a dead process is free"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     fn bare_source(doc: &Arc<DocShared>, seq: usize) -> Arc<SourceState> {
