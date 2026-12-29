@@ -279,40 +279,77 @@ HT.infoTip = function () {
 /* #652 finding 4: in a DAW the rows share the free height of the panel. The wave lane of a row is as high as the Track Height says (the minimum), or higher
    when the rows are fewer than the panel holds, up to HT_FILL_MAX px (400). A row with its own height (S.rowH: the drag of its border, the Zoom Toggle) is a choice of
    the user: with any such row the fill is off. The part of a row that is not the wave lane (the spike lane, the velocity lane) is measured, not assumed.
-   Called after every measure of the geometry (a resize of the panel, rows that come or go, a new Track Height); true when the height changed. */
+   #974: at the small height, when the rows do not fit, both lanes get lower (down to the strip lanes, STRIP_LANES) so that as many rows as
+   possible are whole; the row headers then take the one-line form of the strip (#689, the class hostLowRows of the list).
+   Called after every measure of the geometry (a resize of the panel, rows that come or go, a new Track Height); true when the heights changed. */
 const HT_FILL_MAX = 400;
 HT.waveFill = 0;   // 0 = no fill: the lanes are as high as the Track Height says
+HT.low = null;     // #974: {spike, wave} while the rows are lower than the small height
+/* #974: the lane heights that make the most rows whole, or null when the small height does it as well. A row is as high as its lanes or, when that
+   is more (a state strip), as its header. The answer depends on the free height and the height of the headers only, never on the lane heights of now: a lowered row cannot raise itself again. */
+HT.lowFit = function (sc, rows, free) {
+  const nom = baseHeights("small"), floor = STRIP_LANES.wave + STRIP_LANES.spike, full = nom.wave + nom.spike;
+  if (full <= floor) return null;   // the strip window: the lanes are at the floor already
+  sc.classList.add("hostLowRows");   // the headers are measured in the form that the lowered rows give them
+  let chrome = 0;   // the border of a row and its velocity lane
+  const heads = rows.map(r => {   // the height that the header of each row needs
+    const vel = r.querySelector(".velWrap"), th = r.querySelector(".thead"), pad = parseFloat(getComputedStyle(th).paddingBottom) || 0;
+    chrome = Math.max(chrome, r.offsetHeight - r.querySelector(".track-row").offsetHeight + (vel ? vel.offsetHeight : 0));
+    return Math.ceil(Math.max(0, ...[...th.children].filter(c => c.offsetHeight && getComputedStyle(c).position !== "absolute").map(c => c.offsetTop + c.offsetHeight + pad)));
+  });
+  const fit = lanes => { let sum = 0, n = 0; for (const h of heads) { sum += Math.max(lanes, h) + chrome; if (sum > free) break; n++; } return n; };   // whole rows from the top
+  const whole = fit(floor);
+  if (whole <= fit(full)) return null;
+  let lanes = full - 1;
+  while (lanes > floor && fit(lanes) < whole) lanes--;
+  const spike = STRIP_LANES.spike + Math.floor((nom.spike - STRIP_LANES.spike) * Math.max(0, lanes - floor) / (full - floor));
+  return { spike, wave: lanes - spike };
+};
 HT.fill = function () {
   if (!hostMode()) return false;
   const sc = document.getElementById("lanesScroll");
   if (!sc) return false;
-  const nominal = baseHeights(S.trackHeight).wave;
-  let want = 0;
+  const base = baseHeights(S.trackHeight), nominal = base.wave;
+  let want = 0, low = null;
   if (!Object.keys(S.rowH || {}).length) {
     const rows = [...sc.querySelectorAll(".track")].filter(r => !r.classList.contains("hostHidden") && !r.classList.contains("hostMerged"));
     if (rows.length) {
+      let free = sc.clientHeight - (parseFloat(getComputedStyle(sc).paddingBottom) || 0);   // #655: the room below the last row is not for the rows
+      for (const c of sc.children) if (!c.classList.contains("track")) free -= c.offsetHeight;   // the state cards of the first open
+      if (S.trackHeight === "small") low = HT.lowFit(sc, rows, free);
       let extra = 0, headDriven = false;   // headDriven: a header taller than its lanes sets the height of the row (the fill would not show)
       for (const r of rows) {
         const w = r.querySelector("canvas.wave"), tl = r.querySelector(".tlanes");
-        extra += r.offsetHeight - w.clientHeight;   // not header driven: the row is its lanes (and its border)
+        extra += r.offsetHeight - w.clientHeight + base.spike - r.querySelector("canvas.spike").offsetHeight;   // not header driven: the row is its lanes (and its border); the spike lane as the Track Height says (#974)
         if (r.offsetHeight > tl.offsetHeight + 1) headDriven = true;
       }
-      let free = sc.clientHeight - (parseFloat(getComputedStyle(sc).paddingBottom) || 0);   // #655: the room below the last row is not for the rows
-      for (const c of sc.children) if (!c.classList.contains("track")) free -= c.offsetHeight;   // the state cards of the first open
       const share = Math.floor((free - extra) / rows.length);
-      if (!headDriven && share > nominal) want = Math.min(share, HT_FILL_MAX);
+      if (!low && !headDriven && share > nominal) want = Math.min(share, HT_FILL_MAX);
     }
   }
-  if (want === HT.waveFill) return false;
-  HT.waveFill = want;
-  document.documentElement.style.setProperty("--wave-h", `${want || nominal}px`);
+  if (sc.classList.contains("hostLowRows") !== !!low) sc.classList.toggle("hostLowRows", !!low);
+  const was = HT.low;
+  if (want === HT.waveFill && (low ? !!was && low.wave === was.wave && low.spike === was.spike : !was)) return false;
+  HT.waveFill = want; HT.low = low;
+  HT.setLanes(low ? low.spike : base.spike, low ? low.wave : want || nominal);
   invalidate(F.SIZE | F.GL | F.NEAR);
   return true;
 };
+HT.setLanes = function (spike, wave) {
+  const st = document.documentElement.style;
+  st.setProperty("--spike-h", `${spike}px`); st.setProperty("--wave-h", `${wave}px`);
+};
 HT.fillOff = function () {   // a row gets its own height: its factor is a factor of the Track Height, not of the fill
-  if (!HT.waveFill) return;
+  if (!HT.waveFill && !HT.low) return;
+  HT.fillReset();
+  const h = baseHeights(S.trackHeight);
+  HT.setLanes(h.spike, h.wave);
+};
+HT.fillReset = function () {   // neither filled nor lowered; the caller sets the lane heights
   HT.waveFill = 0;
-  document.documentElement.style.setProperty("--wave-h", `${baseHeights(S.trackHeight).wave}px`);
+  if (!HT.low) return;
+  HT.low = null;
+  document.getElementById("lanesScroll").classList.remove("hostLowRows");
 };
 /* #725: the colour of the DAW track as a small mark at the left of the name in the header of its row (the role colour stays in the strip at the edge).
    No text; a row of a DAW that gave no colour has no mark, and the standalone page never gets one. */
