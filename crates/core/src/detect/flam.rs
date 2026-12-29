@@ -386,6 +386,34 @@ pub struct Placement {
     pub rule: RefineRule,
 }
 
+/// The stroke's peak P2: the largest block of the own envelope in the peak window from the re-rise block `c`.
+fn stroke_peak(env: &[f64], c: i64, p: &FlamParams) -> f64 {
+    max_of(&env[c as usize..(c + blocks(p.peak_s)).min(env.len() as i64) as usize])
+}
+
+/// A source's level as a factor: its transfer gain plus the margin of the bleed gate.
+fn gate_factor(gain_db: f64, p: &FlamParams) -> f64 {
+    10f64.powf((gain_db + p.margin_db) / 20.0)
+}
+
+/// The bleed gate of one source for the stroke at block `c` with the peak `p2`.
+fn explains(env_b: &[f64], gk: f64, c: i64, p2: f64) -> bool {
+    let lo = (c - blocks(0.002)).max(0);
+    let hi = (c + blocks(0.001) + 1).min(env_b.len() as i64);
+    hi > lo && max_of(&env_b[lo as usize..hi as usize]) * gk >= p2
+}
+
+/// Per stroke of `found` (from [`second_onsets`] with the own envelope `env`): the bleed gate of one source with its
+/// envelope and gain. A stroke is bleed when one source says so, so the sources can be measured one at a time.
+#[must_use]
+pub fn bleed_flags(env: &[f64], found: &[Second], env_b: &[f64], gain_db: f64, p: &FlamParams) -> Vec<bool> {
+    let gk = gate_factor(gain_db, p);
+    found
+        .iter()
+        .map(|s| explains(env_b, gk, s.rise_block, stroke_peak(env, s.rise_block, p)))
+        .collect()
+}
+
 /// The second strokes inside the lobes of the output hits `hits` (s) of the own mic `x` (`tools/flam_pairs.py`
 /// `second_onsets`). `env`: the own [`attack_env`]; `gains`: the sources' envelopes with their gains (sources without
 /// a gain left out). `placement`: the [`Placement`] that runs (its `version` 1: the version 3 walk, as main placed; 2
@@ -414,14 +442,11 @@ pub fn second_onsets(
         blocks(p.guard_s),
     );
     let (g_b, l_b) = (blocks(p.hold_s + 0.00025), blocks(p.look_s));
-    let (f50, f2, b2, b1) = (blocks(0.050), blocks(0.002), blocks(0.002), blocks(0.001));
+    let (f50, f2) = (blocks(0.050), blocks(0.002));
     let rise_k = 10f64.powf(p.rise_db / 20.0);
     let level_k = 10f64.powf(-p.level_db / 20.0);
     let floor_k = 10f64.powf(p.floor_db / 20.0);
-    let gate_k: Vec<f64> = gains
-        .iter()
-        .map(|&(_, g)| 10f64.powf((g + p.margin_db) / 20.0))
-        .collect();
+    let gate_k: Vec<f64> = gains.iter().map(|&(_, g)| gate_factor(g, p)).collect();
     let mut out = Vec::new();
     // #789: the baseline of versions 11 and 12 is a property of the track, estimated once and not for every candidate
     // (version 1 places with the walk and never reads the rule: no estimate for it)
@@ -464,7 +489,7 @@ pub fn second_onsets(
         let Some(c) = found else { continue };
         let d0 = ipk.max(c - rise_b);
         let d = d0 + argmin(&env[d0 as usize..c as usize]) as i64;
-        let p2 = max_of(&env[c as usize..(c + peak_b).min(nb) as usize]);
+        let p2 = stroke_peak(env, c, p);
         let sc = c * hop;
         // Version 1 places as main did: the version 3 walk from c, the dip as its bound (the walk
         // never passes the block after the dip; an old clamp to one block before it was dead).
@@ -495,11 +520,10 @@ pub fn second_onsets(
                 (foot as f64 / srf, true)
             }
         };
-        let bleed = gains.iter().zip(&gate_k).any(|(&(env_b, _), &gk)| {
-            let lo_b = (c - b2).max(0);
-            let hi_b = (c + b1 + 1).min(env_b.len() as i64);
-            hi_b > lo_b && max_of(&env_b[lo_b as usize..hi_b as usize]) * gk >= p2
-        });
+        let bleed = gains
+            .iter()
+            .zip(&gate_k)
+            .any(|(&(env_b, _), &gk)| explains(env_b, gk, c, p2));
         out.push(Second {
             t: ts,
             first: t,

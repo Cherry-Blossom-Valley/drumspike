@@ -29,19 +29,22 @@
 //! (`0`: no rule). The track param `flam_split` (`false`: the Inspector's "Split flams" off) turns the rule off for one
 //! track; it applies on the next re-analyze or re-pick.
 
+use std::sync::Arc;
+
 use drumspike_core::detect::flam::{
-    FLAM_RULE_VERSION, FlamParams, Placement, Second, applies, attack_env, late_peak_db, late_peaking, late_share,
-    second_onsets, transfer_gains,
+    FLAM_RULE_VERSION, FlamParams, Placement, Second, applies, attack_env, bleed_flags, late_peak_db, late_peaking,
+    late_share, second_onsets, transfer_gains,
 };
 use drumspike_core::project::Event;
 use drumspike_core::refine::RefineRule;
 use drumspike_core::velocity::{peak_db, velocity_of_db};
 use serde_json::{Map, Value, json};
 
-use crate::media::mix_mode;
+use crate::media::{Decoded, mix_mode};
 use crate::policy::{Mark, is_marked, mark};
 use crate::registry::{Shared, lock};
 use crate::roles::is_sample_name;
+use crate::step_memo::{FlamPass, FlamSource, Key};
 use crate::{Service, ServiceConfig};
 
 /// One target of [`run_step`]: the flam version the track runs and the refine rule its
@@ -184,6 +187,230 @@ struct Target {
     params: Option<Map<String, Value>>,
 }
 
+/// A target's outcome: its new events (`None`: they stay) and the `flam` record (`null`: version 0).
+type Outcome = (Option<Vec<Event>>, Value);
+
+/// A target that runs the rule, with what earlier jobs kept of it.
+struct Ready {
+    dec: Arc<Decoded>,
+    /// The hits the rule looks at (s, in the audio).
+    hits: Vec<f64>,
+    key: Key,
+    pass: Option<FlamPass>,
+    /// The sources at the target's rate (indices of the decoded sources), each with its key and kept result.
+    sources: Vec<(usize, Key, Option<FlamSource>)>,
+}
+
+impl Ready {
+    fn late(&self) -> bool {
+        self.pass.as_ref().is_some_and(|p| late_peaking(p.late_db, p.share))
+    }
+
+    /// The sources that are still to measure (none on a late-peaking mic).
+    fn missing(&self) -> impl Iterator<Item = usize> + '_ {
+        let late = self.late();
+        self.sources
+            .iter()
+            .filter(move |(_, _, kept)| !late && kept.is_none())
+            .map(|&(i, _, _)| i)
+    }
+
+    fn needs_envelope(&self) -> bool {
+        self.pass.is_none() || self.missing().next().is_some()
+    }
+}
+
+enum Prepared {
+    Done(Outcome),
+    Run(Ready),
+}
+
+fn kept_events(t: &Target) -> Vec<Event> {
+    t.events.iter().filter(|e| !is_flam(e) || edited(e)).cloned().collect()
+}
+
+fn prepare(svc: &Service, p: &FlamParams, t: &Target, srcs: &[(String, Arc<Decoded>)]) -> Prepared {
+    if t.version == 0 {
+        return Prepared::Done((None, Value::Null));
+    }
+    if !t.on {
+        return Prepared::Done((
+            Some(kept_events(t)),
+            json!({"on": false, "reason": "Split flams is off for this track", "added": 0, "gated": 0}),
+        ));
+    }
+    let dec = match t.mic.audio.decode(&svc.inner.media, mix_mode(&t.mic.mix)) {
+        Ok(d) => d,
+        Err(e) => {
+            return Prepared::Done((
+                None,
+                json!({"on": false, "reason": format!("{} cannot be read: {}", t.mic.name, e.message),
+                       "added": 0, "gated": 0}),
+            ));
+        }
+    };
+    // #438: the stored events carry the Hitpoint shift, the audio does not — the detector sees
+    // positions in the audio, so the shift comes off
+    let shift_s = t
+        .params
+        .as_ref()
+        .and_then(|m| m.get("shift_samples"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        / f64::from(dec.sr);
+    let hits: Vec<f64> = t
+        .events
+        .iter()
+        .filter(|e| (!is_flam(e) || edited(e)) && !out_of_output(e))
+        .map(|e| e.t - shift_s)
+        .collect();
+    let memo = &svc.inner.step_memo;
+    let key = memo.flam_key(&dec, &hits, p, t.version, t.rule);
+    let sources = srcs
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, d))| d.sr == dec.sr)
+        .map(|(i, (_, d))| {
+            let k = memo.flam_source_key(&key, d);
+            (i, k, memo.flam_source(&k))
+        })
+        .collect();
+    let pass = memo.flam_pass(&key);
+    Prepared::Run(Ready {
+        dec,
+        hits,
+        key,
+        pass,
+        sources,
+    })
+}
+
+/// The rule on one prepared target; `env` and `source_env` hold the envelopes that [`Ready`] still needs.
+fn finish(
+    svc: &Service,
+    p: &FlamParams,
+    t: &Target,
+    ready: &Ready,
+    env: Option<&(Vec<f64>, usize)>,
+    source_env: &[Option<Vec<f64>>],
+    srcs: &[(String, Arc<Decoded>)],
+) -> Outcome {
+    let d = &ready.dec;
+    let memo = &svc.inner.step_memo;
+    let pass = ready.pass.clone().unwrap_or_else(|| {
+        let (env, hop) = env.expect("measured: no kept pass");
+        // the late-peak gate: a snare bottom mic peaks after the first stroke's window
+        let late_db = late_peak_db(env, &ready.hits, d.sr, *hop, p);
+        let share = late_share(env, &ready.hits, d.sr, *hop, p);
+        let strokes = if late_peaking(late_db, share) {
+            Vec::new()
+        } else {
+            let placement = Placement {
+                version: t.version,
+                rule: t.rule,
+            };
+            second_onsets(&d.samples, d.sr, &ready.hits, p, env, &[], placement)
+        };
+        let pass = FlamPass {
+            late_db,
+            share,
+            strokes,
+        };
+        memo.keep_flam_pass(ready.key, &pass);
+        pass
+    });
+    let (late, share) = (pass.late_db, pass.share);
+    if late_peaking(late, share) {
+        return (
+            Some(kept_events(t)),
+            json!({"on": false, "reason": LATE_REASON, "late_peak_db": late,
+                   "late_share": share, "added": 0, "gated": 0}),
+        );
+    }
+    let mut found = pass.strokes;
+    // the sources with a gain (the others took no part in the gate)
+    let mut names: Vec<String> = Vec::new();
+    for (i, key, kept) in &ready.sources {
+        let source = kept.clone().unwrap_or_else(|| {
+            let (env, hop) = env.expect("measured: a source is missing");
+            let other = source_env[*i].as_deref().expect("measured: a source is missing");
+            let gain = transfer_gains(env, &[other], &ready.hits, d.sr, *hop)[0];
+            let bleed = match gain {
+                Some(g) => bleed_flags(env, &found, &other[..other.len().min(env.len())], g, p),
+                None => vec![false; found.len()],
+            };
+            let source = FlamSource { gain, bleed };
+            memo.keep_flam_source(*key, &source);
+            source
+        });
+        if source.gain.is_some() {
+            names.push(srcs[*i].0.clone());
+        }
+        for (s, b) in found.iter_mut().zip(source.bleed) {
+            s.bleed |= b;
+        }
+    }
+    let (events, n) = with_flams(&t.events, &found, &d.samples, d.sr, t.params.as_ref(), p.guard_s);
+    let gated = found.iter().filter(|s| s.bleed).count();
+    // #445: the strokes the span bound placed with the version 1 walk (the rule's answer was outside the re-rise block)
+    let fallback = found.iter().filter(|s| s.fallback).count();
+    (
+        Some(events),
+        json!({"on": true, "reason": Value::Null, "late_peak_db": late, "late_share": share,
+               "added": n, "fallback": fallback,
+               "gated": gated, "sources": names}),
+    )
+}
+
+/// Per target its outcome. #959: the attack envelopes are computed only for what no earlier job kept ([`Ready`]);
+/// the targets read their own audio, so they run side by side, and the results are stored in track order.
+fn outcomes(svc: &Service, p: &FlamParams, tgt: &[Target], srcs: &[Mic]) -> Vec<Outcome> {
+    // the sources' audio, once for every target (only when a target runs the rule)
+    let decoded: Vec<(String, Arc<Decoded>)> = if tgt.iter().any(|t| t.version >= 1 && t.on) {
+        crate::steps::in_order(srcs.len(), |i| {
+            let m = &srcs[i];
+            let d = m.audio.decode(&svc.inner.media, mix_mode(&m.mix)).ok()?;
+            Some((m.name.clone(), d))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let prepared = crate::steps::in_order(tgt.len(), |i| prepare(svc, p, &tgt[i], &decoded));
+    // every envelope that is still needed, targets first, then sources
+    let mut wanted: Vec<&Arc<Decoded>> = Vec::new();
+    let mut target_at = vec![None; tgt.len()];
+    let mut source_at = vec![None; decoded.len()];
+    for (i, one) in prepared.iter().enumerate() {
+        let Prepared::Run(ready) = one else { continue };
+        if ready.needs_envelope() {
+            target_at[i] = Some(wanted.len());
+            wanted.push(&ready.dec);
+        }
+        for s in ready.missing() {
+            if source_at[s].is_none() {
+                source_at[s] = Some(wanted.len());
+                wanted.push(&decoded[s].1);
+            }
+        }
+    }
+    let mut envs: Vec<Option<(Vec<f64>, usize)>> =
+        crate::steps::in_order(wanted.len(), |i| Some(attack_env(&wanted[i].samples, wanted[i].sr, p)));
+    let source_env: Vec<Option<Vec<f64>>> = source_at
+        .iter()
+        .map(|at| at.and_then(|k| envs[k].take()).map(|(e, _)| e))
+        .collect();
+    crate::steps::in_order(tgt.len(), |i| match &prepared[i] {
+        Prepared::Done(outcome) => outcome.clone(),
+        Prepared::Run(ready) => {
+            let env = target_at[i].and_then(|k| envs[k].as_ref());
+            finish(svc, p, &tgt[i], ready, env, &source_env, &decoded)
+        }
+    })
+}
+
 /// Run the rule after an analysis: `targets` are the analysed tracks with the flam version and the refine rule each
 /// gets (the job: the analysis version and the analysis's rule; a re-pick: the recorded ones). Adds the second strokes
 /// to the targets that are snare close mics, records the version and the outcome in their `detector`, refreshes their
@@ -229,115 +456,10 @@ pub(crate) fn run_step(svc: &Service, op: &Shared, targets: &[(String, FlamTarge
         return None; // no rule (a store wrote a new record without `flam_rule`)
     }
     let p = FlamParams::default();
-    // the sources' envelopes, once for every target (only when a target runs the rule)
-    let run_any = tgt.iter().any(|t| t.version >= 1 && t.on);
-    let src_env: Vec<(String, u32, Vec<f64>)> = if run_any {
-        crate::steps::in_order(srcs.len(), |i| {
-            let m = &srcs[i];
-            let d = m.audio.decode(&svc.inner.media, mix_mode(&m.mix)).ok()?;
-            Some((m.name.clone(), d.sr, attack_env(&d.samples, d.sr, &p).0))
-        })
-        .into_iter()
-        .flatten()
-        .collect()
-    } else {
-        Vec::new()
-    };
+    let outs = outcomes(svc, &p, &tgt, &srcs);
     let mut tracks = Map::new();
     let mut used_all: Vec<String> = Vec::new();
     let mut changed = Vec::new();
-    // #959: a target's outcome reads its own audio, the envelopes above and the hits captured
-    // above, so the targets run side by side; the results are stored in track order below
-    let outs = crate::steps::in_order(tgt.len(), |i| -> (Option<Vec<Event>>, Value) {
-        let t = &tgt[i];
-        // the outcome of this target: new events and the record, or the reason it is off
-        if t.version == 0 {
-            (None, Value::Null)
-        } else if !t.on {
-            let kept: Vec<Event> = t.events.iter().filter(|e| !is_flam(e) || edited(e)).cloned().collect();
-            (
-                Some(kept),
-                json!({"on": false, "reason": "Split flams is off for this track", "added": 0, "gated": 0}),
-            )
-        } else {
-            match t.mic.audio.decode(&svc.inner.media, mix_mode(&t.mic.mix)) {
-                Err(e) => (
-                    None,
-                    json!({"on": false, "reason": format!("{} cannot be read: {}", t.mic.name, e.message),
-                           "added": 0, "gated": 0}),
-                ),
-                Ok(d) => {
-                    let base: Vec<&Event> = t.events.iter().filter(|e| !is_flam(e) || edited(e)).collect();
-                    // #438: the stored events carry the Hitpoint shift, the audio does not —
-                    // the detector sees positions in the audio, so the shift comes off
-                    let shift_s = t
-                        .params
-                        .as_ref()
-                        .and_then(|m| m.get("shift_samples"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0)
-                        / f64::from(d.sr);
-                    let hits: Vec<f64> = base
-                        .iter()
-                        .filter(|e| !out_of_output(e))
-                        .map(|e| e.t - shift_s)
-                        .collect();
-                    let (env, hop) = attack_env(&d.samples, d.sr, &p);
-                    let same_rate: Vec<&(String, u32, Vec<f64>)> =
-                        src_env.iter().filter(|(_, sr, _)| *sr == d.sr).collect();
-                    let refs: Vec<&[f64]> = same_rate.iter().map(|(_, _, e)| e.as_slice()).collect();
-                    let gains = transfer_gains(&env, &refs, &hits, d.sr, hop);
-                    let used: Vec<(&[f64], f64)> = refs
-                        .iter()
-                        .zip(&gains)
-                        .filter_map(|(e, g)| g.map(|g| (&e[..e.len().min(env.len())], g)))
-                        .collect();
-                    // the sources with a gain (the others took no part in the gate)
-                    let names: Vec<String> = same_rate
-                        .iter()
-                        .zip(&gains)
-                        .filter(|(_, g)| g.is_some())
-                        .map(|((n, _, _), _)| n.clone())
-                        .collect();
-                    // the late-peak gate: a snare bottom mic peaks after the first stroke's window
-                    let late = late_peak_db(&env, &hits, d.sr, hop, &p);
-                    let share = late_share(&env, &hits, d.sr, hop, &p);
-                    if late_peaking(late, share) {
-                        let kept: Vec<Event> = t.events.iter().filter(|e| !is_flam(e) || edited(e)).cloned().collect();
-                        (
-                            Some(kept),
-                            json!({"on": false, "reason": LATE_REASON, "late_peak_db": late,
-                                   "late_share": share, "added": 0, "gated": 0}),
-                        )
-                    } else {
-                        let found = second_onsets(
-                            &d.samples,
-                            d.sr,
-                            &hits,
-                            &p,
-                            &env,
-                            &used,
-                            Placement {
-                                version: t.version,
-                                rule: t.rule,
-                            },
-                        );
-                        let (events, n) = with_flams(&t.events, &found, &d.samples, d.sr, t.params.as_ref(), p.guard_s);
-                        let gated = found.iter().filter(|s| s.bleed).count();
-                        // #445: the strokes the span bound placed with the version 1 walk (the
-                        // rule's answer was outside the re-rise block)
-                        let fallback = found.iter().filter(|s| s.fallback).count();
-                        (
-                            Some(events),
-                            json!({"on": true, "reason": Value::Null, "late_peak_db": late, "late_share": share,
-                                   "added": n, "fallback": fallback,
-                                   "gated": gated, "sources": names}),
-                        )
-                    }
-                }
-            }
-        }
-    });
     for (t, (events, rec)) in tgt.iter().zip(outs) {
         for nm in rec.get("sources").and_then(Value::as_array).into_iter().flatten() {
             let Some(nm) = nm.as_str() else { continue };

@@ -1,5 +1,6 @@
 //! #959: the results of the slow passes of the session steps, kept between the analysis jobs of one service: the
-//! re-detection of the cross-track bleed rule and of the ghost gate, and the two measures of the tom bleed rule. A
+//! re-detection of the cross-track bleed rule and of the ghost gate, the two measures of the tom bleed rule, and what
+//! the flam rule reads from the attack envelopes (never the envelopes). A
 //! later job whose audio, hits and settings of a pass did not change takes the kept result (a removed hat leaves the
 //! toms and the snares as they were). The steps themselves run in every job: only these pure calls of the core are
 //! answered from here.
@@ -12,10 +13,12 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, Weak};
 
 use drumspike_core::detect::attribution::AttributionError;
+use drumspike_core::detect::flam::{FlamParams, Second};
 use drumspike_core::detect::onset::{self, Candidate, OnsetError, OnsetHit, OnsetParams};
 use drumspike_core::detect::tom_bleed::{
     PairMic, SourceMic, TomBleed, TomBleedParams, TomMic, tom_bleed_with, tom_pairs,
 };
+use drumspike_core::refine::RefineRule;
 use drumspike_core::rules::{ResearchOverrides, RuleSet};
 use sha2::{Digest, Sha256};
 
@@ -31,12 +34,30 @@ const CHUNK: usize = 1 << 20;
 /// The most threads one signal digest uses.
 const DIGEST_WORKERS: usize = 4;
 
-type Key = [u8; 32];
+pub(crate) type Key = [u8; 32];
 
 type Kept = Arc<dyn Any + Send + Sync>;
 
 /// What a re-detection pass answers.
 pub(crate) type Onsets = (Vec<OnsetHit>, Vec<Candidate>, f32);
+
+/// What the flam rule reads from one target's own audio and hits.
+#[derive(Clone)]
+pub(crate) struct FlamPass {
+    pub(crate) late_db: Option<f64>,
+    pub(crate) share: Option<f64>,
+    /// The second strokes with no source (`bleed` false); empty on a late-peaking mic.
+    pub(crate) strokes: Vec<Second>,
+}
+
+/// What one source says about the strokes of a [`FlamPass`].
+#[derive(Clone)]
+pub(crate) struct FlamSource {
+    /// Its transfer gain into the target; `None`: it takes no part.
+    pub(crate) gain: Option<f64>,
+    /// Per stroke: the source explains it.
+    pub(crate) bleed: Vec<bool>,
+}
 
 /// The SHA-256 of a key: every part goes in with its length, so no two lists of parts give the same bytes.
 struct KeyHash(Sha256);
@@ -150,6 +171,47 @@ impl StepMemo {
         while total > BUDGET_BYTES && !entries.is_empty() {
             total -= entries.remove(0).bytes;
         }
+    }
+
+    /// The key of a target's [`FlamPass`]: its audio, the hits the rule looks at, the parameters and the placement.
+    pub(crate) fn flam_key(
+        &self,
+        dec: &Arc<Decoded>,
+        hits: &[f64],
+        p: &FlamParams,
+        version: u32,
+        rule: RefineRule,
+    ) -> Key {
+        let mut h = KeyHash::new("flam");
+        h.part(&self.digest(dec));
+        h.part(format!("{p:?}|{version}|{rule:?}").as_bytes());
+        h.part(format!("{hits:?}").as_bytes());
+        h.done()
+    }
+
+    /// The key of a [`FlamSource`]: everything of the target's pass, and the source's audio.
+    pub(crate) fn flam_source_key(&self, pass: &Key, source: &Arc<Decoded>) -> Key {
+        let mut h = KeyHash::new("flam-source");
+        h.part(pass);
+        h.part(&self.digest(source));
+        h.done()
+    }
+
+    pub(crate) fn flam_pass(&self, key: &Key) -> Option<FlamPass> {
+        self.get(key)
+    }
+
+    pub(crate) fn keep_flam_pass(&self, key: Key, pass: &FlamPass) {
+        let bytes = 1024 + pass.strokes.len() * size_of::<Second>();
+        self.put(key, bytes, Arc::new(pass.clone()));
+    }
+
+    pub(crate) fn flam_source(&self, key: &Key) -> Option<FlamSource> {
+        self.get(key)
+    }
+
+    pub(crate) fn keep_flam_source(&self, key: Key, source: &FlamSource) {
+        self.put(key, 1024 + source.bleed.len(), Arc::new(source.clone()));
     }
 
     /// [`onset::detect_onsets_and_cands_excluding`], or with `soft`
