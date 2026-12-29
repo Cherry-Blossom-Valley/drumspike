@@ -519,7 +519,7 @@ function bindRowResize(row, name, hd) {   // hd: the handle; the row's lower bor
     if (ev.button !== 0) return;
     if (VL.on) { vlResize(ev); return; }   // #437: with the velocity lane on, the handle is at its bottom edge and drags the lane's height
     const wv = row.querySelector("canvas.wave");
-    drag = { y: ev.clientY, f0: rowHeightOf(name), px0: HT.waveFill && wv ? wv.clientHeight : rowHeightPx(name), f: rowHeightOf(name) };   // #652: in a DAW the height of a filled row is the measured one
+    drag = { y: ev.clientY, f0: rowHeightOf(name), px0: (HT.waveFill || HT.low) && wv ? wv.clientHeight : rowHeightPx(name), f: rowHeightOf(name) };   // #652: in a DAW the height of a filled row is the measured one
     hd.setPointerCapture(ev.pointerId);
     ev.preventDefault(); ev.stopPropagation();
   });

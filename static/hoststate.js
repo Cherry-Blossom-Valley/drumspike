@@ -224,6 +224,7 @@ HST.paintRows = function () {
   if (cards && !cards.children.length) cards.remove();
   // the cards come in the order of the DAW
   if (cards) { const order = HST.rows().map(r => r.id); [...cards.children].sort((a, b) => order.indexOf(a.dataset.row) - order.indexOf(b.dataset.row)).forEach(c => cards.appendChild(c)); }
+  HT.fill();   // #974: a state strip that goes can leave a lowered row as high as it was, so no size change tells the geometry
 };
 
 /* #872: a cloned clip (a second audio modification of one source) shares the hits, the hit edits and the Learn marks of its original. The

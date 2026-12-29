@@ -800,7 +800,7 @@ body.host #ilFields > .ilf:not(.ilKeep):not(#ilDoubtF) { display: none; }   /* #
 /* the role line of a row header is "snare · D2"; the count and the note number are its tooltip */
 body.host .hostCount { display: none; }
 /* #689: the strip under 260 px: the header strip of a row (a state, Retry) is one line so that two rows stay whole */
-body.host.hostStrip .hostState { margin-top: 0; padding: 1px 6px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.host.hostStrip .hostState, body.host #lanesScroll.hostLowRows .hostState { margin-top: 0; padding: 1px 6px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.host.hostStrip #topbar { padding: 1px 6px; }
 body.host.hostStrip #topbar .btn.icon { height: 26px; }
 
@@ -866,6 +866,6 @@ body.host .laneState[data-state="empty"] { color: var(--warn); }
   body.host #exportModal .exActions { flex-wrap: wrap; }
 }
 @media (max-width: 480px) { body.host { --thead-w: 150px; } }
-/* #943: under 260 px of height a small row holds the name, the role and the handle only side by side */
-body.host.hostStrip #lanesScroll[data-height="small"] .tdel { left: auto; right: 6px; }
-body.host.hostStrip #lanesScroll[data-height="small"] .thead :is(.tname, .tnote, .hostState) { margin-right: 36px; }
+/* #943: under 260 px of height a small row holds the name, the role and the handle only side by side (#974: a lowered row too) */
+body.host.hostStrip #lanesScroll[data-height="small"] .tdel, body.host #lanesScroll.hostLowRows .tdel { left: auto; right: 6px; }
+body.host.hostStrip #lanesScroll[data-height="small"] .thead :is(.tname, .tnote, .hostState), body.host #lanesScroll.hostLowRows .thead :is(.tname, .tnote, .hostState) { margin-right: 36px; }
