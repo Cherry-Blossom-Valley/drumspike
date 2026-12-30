@@ -2383,6 +2383,7 @@ fn main() {
         "version" => run_version(bundle),
         "state" => run_state(bundle),
         "note-ports" => run_note_ports(bundle),
+        "ports" => run_ports(bundle),
         "grow" => run_grow(bundle, &files, &rest),
         "clone-mod" => run_clone_mod(bundle, &files, &rest),
         "split" => run_split(bundle, &files),
@@ -4501,6 +4502,198 @@ fn run_note_ports(bundle: &str) -> i32 {
         ((*lib.entry).deinit.expect("deinit"))();
     }
     0
+}
+
+/// One `process` call of the pass-through with the given channel pointers (no transport, no events). The input and the
+/// output may share their pointers: the host processes in place.
+unsafe fn ports_call(
+    plugin: *const clap_plugin,
+    steady: i64,
+    input: &mut [*mut f32],
+    output: &mut [*mut f32],
+    frames: usize,
+) {
+    use clap_sys::audio_buffer::clap_audio_buffer;
+    let in_buf = clap_audio_buffer {
+        data32: input.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: input.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: output.as_mut_ptr(),
+        data64: std::ptr::null_mut(),
+        channel_count: output.len() as u32,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let in_events = clap_sys::events::clap_input_events {
+        ctx: std::ptr::null_mut(),
+        size: Some(in_events_size),
+        get: Some(in_events_get),
+    };
+    let out_events = clap_sys::events::clap_output_events {
+        ctx: std::ptr::null_mut(),
+        try_push: Some(out_events_try_push),
+    };
+    let process = clap_process {
+        steady_time: steady,
+        frames_count: frames as u32,
+        transport: std::ptr::null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    let _ = ((*plugin).process.expect("process"))(plugin, &process);
+}
+
+/// A test signal: every channel and every frame of a block is its own value, so a swapped, dropped or shifted channel shows.
+fn ports_signal(channels: usize, frames: usize, block: usize) -> Vec<Vec<f32>> {
+    (0..channels)
+        .map(|c| {
+            (0..frames)
+                .map(|i| (((block * frames + i) * (c + 3) + c * 101) % 1009) as f32 / 1009.0 - 0.5)
+                .collect()
+        })
+        .collect()
+}
+
+/// #994 `ports`: the stereo port configuration, as a host applies it. Instance A gets stereo (`configurable-audio-ports`),
+/// instance B stays mono. Both are activated and process in turn, the pass-through of A once with separate buffers and
+/// once in place. One JSON row `ports` with the port info of both, the number of samples that differ from the input in each
+/// pass, and `ok`; rc 0 only when all of it holds.
+fn run_ports(bundle: &str) -> i32 {
+    use clap_sys::ext::audio_ports::*;
+    use clap_sys::ext::configurable_audio_ports::*;
+    const FRAMES: usize = 480;
+    const BLOCKS: usize = 40;
+    unsafe fn info_of(plugin: *const clap_plugin) -> Result<[(u32, String); 2], String> {
+        let ext = ((*plugin).get_extension.expect("get_extension"))(plugin, CLAP_EXT_AUDIO_PORTS.as_ptr())
+            as *const clap_plugin_audio_ports;
+        if ext.is_null() {
+            return Err("no audio ports extension".into());
+        }
+        let mut both = [(0u32, String::new()), (0u32, String::new())];
+        for (k, is_input) in [true, false].into_iter().enumerate() {
+            let mut info: clap_audio_port_info = std::mem::zeroed();
+            if !(*ext).get.expect("get")(plugin, 0, is_input, &mut info) {
+                return Err("no port 0".into());
+            }
+            both[k] = (
+                info.channel_count,
+                CStr::from_ptr(info.port_type).to_string_lossy().into_owned(),
+            );
+        }
+        Ok(both)
+    }
+    let rc = (|| -> Result<(), String> {
+        unsafe {
+            let lib = load(bundle)?;
+            let a = clap_plugin_of(&lib)?;
+            let b = clap_plugin_of(&lib)?;
+            let ext = ((*a).get_extension.expect("get_extension"))(a, CLAP_EXT_CONFIGURABLE_AUDIO_PORTS.as_ptr())
+                as *const clap_plugin_configurable_audio_ports;
+            if ext.is_null() {
+                return Err("no configurable-audio-ports extension".into());
+            }
+            let mono_before = info_of(a)?;
+            let stereo_request = |is_input: bool| clap_audio_port_configuration_request {
+                is_input,
+                port_index: 0,
+                channel_count: 2,
+                port_type: CLAP_PORT_STEREO.as_ptr(),
+                port_details: std::ptr::null(),
+            };
+            let requests = [stereo_request(true), stereo_request(false)];
+            let can = (*ext).can_apply_configuration.expect("can_apply")(a, requests.as_ptr(), 2);
+            let applied = (*ext).apply_configuration.expect("apply")(a, requests.as_ptr(), 2);
+            let (a_ports, b_ports) = (info_of(a)?, info_of(b)?);
+            for pl in [a, b] {
+                if !((*pl).activate.expect("activate"))(pl, SAMPLE_RATE, 64, 4096)
+                    || !((*pl).start_processing.expect("start_processing"))(pl)
+                {
+                    return Err("activate or start_processing refused".into());
+                }
+            }
+            let (mut stereo_bad, mut inplace_bad, mut mono_bad, mut compared) = (0usize, 0usize, 0usize, 0usize);
+            for block in 0..BLOCKS {
+                // A: stereo, separate buffers
+                let mut inp = ports_signal(2, FRAMES, block);
+                let mut out = vec![vec![9.0f32; FRAMES]; 2];
+                let mut ip: Vec<*mut f32> = inp.iter_mut().map(|v| v.as_mut_ptr()).collect();
+                let mut op: Vec<*mut f32> = out.iter_mut().map(|v| v.as_mut_ptr()).collect();
+                ports_call(a, block as i64, &mut ip, &mut op, FRAMES);
+                for c in 0..2 {
+                    stereo_bad += out[c]
+                        .iter()
+                        .zip(&inp[c])
+                        .filter(|(x, y)| x.to_bits() != y.to_bits())
+                        .count();
+                    compared += FRAMES;
+                }
+                // B: mono, between two calls of A
+                let mut minp = ports_signal(1, FRAMES, block + 7);
+                let mut mout = vec![vec![9.0f32; FRAMES]; 1];
+                let mut mip: Vec<*mut f32> = minp.iter_mut().map(|v| v.as_mut_ptr()).collect();
+                let mut mop: Vec<*mut f32> = mout.iter_mut().map(|v| v.as_mut_ptr()).collect();
+                ports_call(b, block as i64, &mut mip, &mut mop, FRAMES);
+                mono_bad += mout[0]
+                    .iter()
+                    .zip(&minp[0])
+                    .filter(|(x, y)| x.to_bits() != y.to_bits())
+                    .count();
+                // A: stereo, in place (the same two buffers are the input and the output)
+                let want = ports_signal(2, FRAMES, block + 3);
+                let mut buf = want.clone();
+                let mut ptrs: Vec<*mut f32> = buf.iter_mut().map(|v| v.as_mut_ptr()).collect();
+                let mut same = ptrs.clone();
+                ports_call(a, block as i64, &mut ptrs, &mut same, FRAMES);
+                for c in 0..2 {
+                    inplace_bad += buf[c]
+                        .iter()
+                        .zip(&want[c])
+                        .filter(|(x, y)| x.to_bits() != y.to_bits())
+                        .count();
+                }
+            }
+            for pl in [a, b] {
+                ((*pl).stop_processing.expect("stop_processing"))(pl);
+                ((*pl).deactivate.expect("deactivate"))(pl);
+                ((*pl).destroy.expect("destroy"))(pl);
+            }
+            let stereo = (2, "stereo".to_string());
+            let mono = (1, "mono".to_string());
+            let ports_ok = mono_before == [mono.clone(), mono.clone()]
+                && a_ports == [stereo.clone(), stereo.clone()]
+                && b_ports == [mono.clone(), mono.clone()];
+            let ok = can && applied && ports_ok && compared > 0 && stereo_bad == 0 && inplace_bad == 0 && mono_bad == 0;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "event": "ports", "can_apply": can, "applied": applied, "ports_ok": ports_ok,
+                    "mono_before": format!("{mono_before:?}"), "a_ports": format!("{a_ports:?}"), "b_ports": format!("{b_ports:?}"),
+                    "frames": FRAMES * BLOCKS, "compared": compared,
+                    "stereo_mismatches": stereo_bad, "inplace_mismatches": inplace_bad, "mono_mismatches": mono_bad, "ok": ok
+                })
+            );
+            if ok {
+                Ok(())
+            } else {
+                Err("ports: the ports or the audio differ from the expected".into())
+            }
+        }
+    })();
+    match rc {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
 }
 
 fn run_state(bundle: &str) -> i32 {
