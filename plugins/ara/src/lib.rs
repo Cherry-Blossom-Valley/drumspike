@@ -4384,7 +4384,10 @@ impl Session {
                     s.life.retry_at.store(0, Ordering::SeqCst);
                     s.life.retry_only.store(false, Ordering::SeqCst);
                 }
+                // #984: `reanalyse` alone does not say "the audio changed": a host can report a content change before the
+                // first read. Only a source with a finished analysis (`was_complete`) has something to say.
                 if fresh
+                    && was_complete
                     && s.reanalyse.load(Ordering::SeqCst)
                     && crate::test_switch("DS_ARA_LEFTOVER_FAULT").as_deref() != Ok("no-audio-reason")
                 {
@@ -13524,6 +13527,85 @@ mod tests {
         let mut st = WorkerState::default();
         assert!(!session().absorb(Msg::Reading(src.clone()), &mut st));
         assert_eq!(st.requested.len(), 1, "the read of the new audio queues it");
+    }
+
+    /// #984: the page is told "audio changed" only for a track that had a finished analysis. A host can report a content
+    /// change before the first read of a source: the first analysis of the track says nothing.
+    #[test]
+    fn a_content_change_before_the_first_analysis_is_not_reported_and_one_after_it_is() {
+        let cache = std::env::temp_dir().join(format!("ds-ara-984-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let doc = DocShared::new_in(cache.clone());
+        let src = bare_source(&doc, 0);
+        {
+            let mut p = src.props.lock().unwrap();
+            p.name = "kick.wav".into();
+            p.persistent_id = "kick".into();
+            p.sample_rate = 48000.0;
+            p.sample_count = 96000;
+        }
+        doc.members.lock().unwrap().push(Arc::downgrade(&src));
+        let host_ref = SyncPtr(src.clone());
+        let change = || unsafe {
+            dc_updateAudioSourceContent(
+                std::ptr::null_mut(),
+                std::ptr::addr_of!(host_ref) as ARAAudioSourceRef,
+                std::ptr::null(),
+                0,
+            );
+        };
+        // what a read of the host's samples commits: a WAV of the generation of now, with clicks at `hits`
+        let read = |hits: &[usize]| {
+            let path = doc.wav_path(0, "kick.wav", src.audio_gen.load(Ordering::SeqCst));
+            let mut samples = vec![0.0f32; 96000];
+            for &at in hits {
+                for i in 0..2400 {
+                    samples[at + i] = 0.9 * (-(i as f32) / 400.0).exp() * (i as f32 * 0.02).sin();
+                }
+            }
+            let mut w = wav::WavWriter::create(&path, 48000, 1, samples.len()).unwrap();
+            w.write_interleaved_f32(&samples).unwrap();
+            w.commit().unwrap();
+            src.wav_len.store(wav::file_len(samples.len(), 1), Ordering::SeqCst);
+            *src.wav.lock().unwrap() = Some(path);
+        };
+        let round = || {
+            session().run_job(
+                &doc,
+                std::slice::from_ref(&src),
+                "request",
+                false,
+                false,
+                std::time::Duration::ZERO,
+            )
+        };
+        let mut seen = 0;
+        let mut reported = || {
+            let poll = doc.page.log.poll(seen, std::time::Duration::from_millis(1));
+            let events = poll["events"].as_array().unwrap().clone();
+            seen = poll["next"].as_u64().unwrap_or(seen);
+            events
+                .iter()
+                .filter(|e| e["event"] == "plugin-reload")
+                .map(|e| e["payload"]["audio"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        change(); // before the first read
+        read(&[9600, 48000]);
+        round();
+        assert!(src.has_events.load(Ordering::SeqCst), "the first analysis ended");
+        let first = reported();
+        assert!(!first.is_empty(), "the page is told to reload");
+        assert!(first.iter().all(|a| *a == json!([])), "no track changed: {first:?}");
+
+        change(); // the track has a finished analysis: this one is real
+        read(&[24000, 72000]);
+        round();
+        let track = src.track.lock().unwrap().clone().expect("a track");
+        let second = reported();
+        assert!(second.contains(&json!([track])), "{second:?}");
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]
