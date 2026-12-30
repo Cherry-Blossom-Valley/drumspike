@@ -870,6 +870,7 @@ function rulerDown(ev) {   // the time ruler and the Bars|Beats ruler (P4-8): a 
   } catch(e) {
     setMsg(`init failed: ${e.message}`, "error");
   }
+  await HV.init();   // #983: the view the plugin window had when it closed (returns at once with the mode off)
   await DSShell.boot();   // P3-4b: menu events, Finder paths (app only)
   B.appReady().catch(() => {});   // P3-17: the first layout is done; the shell shows the window and closes the splash
 })();
