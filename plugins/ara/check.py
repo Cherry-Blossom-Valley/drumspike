@@ -193,6 +193,11 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  plist, the generic tag alone, a wrong subtype)
   au-midi        #805: the plugin takes no MIDI: ara-host note-ports on the gate CLAP and the delivery CLAP finds no clap.note-ports
                  extension (so the AU has no MIDI input); fault: DS_ARA_NOTE_PORTS_FAULT=input must be seen and refused
+  stereo-source  #994: a stereo source whose two channels differ gives the events of its mono sum (the mean of the channels): the same hits
+  ports-stereo   #994: an instance with the stereo port configuration applied (`ara-host ports`) passes both channels of `process` on
+                 unchanged, with separate buffers and in place; gate CLAP and delivery CLAP
+  ports-mono     #994: a mono instance next to a stereo instance keeps one channel (port info and `process`)
+  ports-fault    #994: DS_ARA_PORTS_FAULT=swap and =drop must be seen and refused by the same run (the check can fail)
   au-conformance #787: the five ARATestHost cases of `conformance` on the AUv2 (-au aufx DsAr CBVl; the component is registered
                  for the test host's own process only, no plug-in folder is written; patches/ara-examples-2.3.0-au-local.patch)
                  on the gate AU and the delivery AU (fault: a subtype of no component, an AU without its CLAP)
@@ -6108,6 +6113,160 @@ def stage_au_midi_fault() -> bool:
         bool(row) and row.get("inputs") == 1 and bool(problems) and clean,
         f"the check refuses the planted input port ({'; '.join(problems)[:110]}), and passes with the switch off (inputs={row0.get('inputs') if row0 else None})",
     )
+
+
+# ---- #994: a stereo source and a stereo port
+
+PAIR_GAINS = (1.0, 0.5)  # the two channels of the stereo source differ, so a swapped or dropped channel shows
+
+
+def pair_wavs() -> tuple[Path, Path]:
+    """The snare figure as a stereo file whose channels differ (left 1.0, right 0.5) and the same audio as a mono file: the
+    mean of the two channels, sample by sample (the mono sum). Written below out/ports-fixtures, not into the fixture set."""
+    _name, rate, _ch, secs, hits, bleed = SPEC[1]
+    n = int(rate * secs)
+    wdir = OUT / "ports-fixtures"
+    wdir.mkdir(parents=True, exist_ok=True)
+    stereo, mono = wdir / "m994_pair_stereo.wav", wdir / "m994_pair_mono.wav"
+    tmp = wdir / "figure.wav"
+    make_wav(tmp, rate, 1, secs, hits, bleed)  # the figure, one channel of 16 bit
+    raw = tmp.read_bytes()
+    at = raw.index(b"data") + 8
+    figure = struct.unpack_from(f"<{n}h", raw, at)
+    left = [int(v * PAIR_GAINS[0]) for v in figure]
+    right = [int(v * PAIR_GAINS[1]) for v in figure]
+    mean = [(a + b) // 2 for a, b in zip(left, right)]
+
+    def write(path: Path, channels: list) -> None:
+        data = bytearray()
+        for frame in zip(*channels):
+            for v in frame:
+                data += struct.pack("<h", v)
+        c = len(channels)
+        fmt = struct.pack("<HHIIHH", 1, c, rate, rate * c * 2, c * 2, 16)
+        body = (
+            b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+            + b"data" + struct.pack("<I", len(data)) + bytes(data)
+            + b"iXML" + struct.pack("<I", len(IXML_CHUNK)) + IXML_CHUNK
+        )
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+    write(stereo, [left, right])
+    write(mono, [mean])
+    return stereo, mono
+
+
+def pair_events(label: str, wav: Path) -> tuple[int, list | None]:
+    """The events of the one track of a plugin run on `wav` (rc, the list; None when the run gave none)."""
+    rc, _text, _lines = host_run(label, CLAP, ["session", "--files", str(wav)], f"cache-{label}")
+    if rc != 0:
+        return rc, None
+    ok, raw = plugin_service_row(label)
+    if not ok:
+        return rc, None
+    try:
+        events = json.loads(raw)
+    except ValueError:
+        return rc, None
+    tracks = list(events.values()) if isinstance(events, dict) else []
+    return rc, tracks[0] if len(tracks) == 1 else None
+
+
+def stage_stereo_source() -> bool:
+    """#994: a stereo audio source (the two channels differ) is analysed by the plugin and gives the hits of its mono sum:
+    the same events, the same times and velocities, as a mono file that holds the mean of the two channels."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("stereo-source", False, "no host or no CLAP: run check.sh build first")
+    stereo, mono = pair_wavs()
+    rc_s, got = pair_events("stereo-source-stereo", stereo)
+    rc_m, want = pair_events("stereo-source-mono", mono)
+    if got is None or want is None:
+        return pass_fail("stereo-source", False, f"no events: stereo run rc={rc_s}, mono run rc={rc_m} (out/host-stereo-source-*.log)")
+    same = got == want
+    return pass_fail(
+        "stereo-source",
+        same and len(got) >= 3,
+        f"the stereo source (channels at gain {PAIR_GAINS[0]} and {PAIR_GAINS[1]}) gives {len(got)} events, its mono sum gives {len(want)}: "
+        + ("the same events" if same else "the events differ"),
+    )
+
+
+def ports_row(label: str, clap: Path, extra: dict | None = None) -> tuple[int, dict]:
+    """One `ara-host ports` run: the rc and the `ports` row ({} when the host printed none)."""
+    rc, _text, lines = host_run(label, clap, ["ports"], f"cache-{label}", extra=extra)
+    rows = [r for r in lines if r.get("event") == "ports"]
+    return rc, (rows[-1] if rows else {})
+
+
+def stage_ports_stereo() -> bool:
+    """#994: an instance with the stereo configuration applied (`configurable-audio-ports`) has a stereo input and a stereo
+    output, and `process` gives both channels back unchanged: every sample of the output is the sample of the input, with
+    separate buffers and in place (one buffer as input and output)."""
+    if not HOST.exists():
+        return pass_fail("ports-stereo", False, "no host: run check.sh build first")
+    ok = True
+    for label, clap in (("gate CLAP", CLAP), ("delivery CLAP", DELIVERY_CLAP)):
+        if not clap.exists():
+            ok = pass_fail("ports-stereo", False, f"no {label} at {clap} (run check.sh build first)") and ok
+            continue
+        rc, row = ports_row(f"ports-stereo-{label.split()[0]}", clap)
+        good = (
+            rc == 0 and row.get("ok") is True and row.get("can_apply") is True and row.get("applied") is True
+            and row.get("a_ports") == "[(2, \"stereo\"), (2, \"stereo\")]"
+            and row.get("stereo_mismatches") == 0 and row.get("inplace_mismatches") == 0 and row.get("compared", 0) > 0
+        )
+        ok = pass_fail(
+            "ports-stereo",
+            good,
+            f"{label}: stereo applied (ports {row.get('a_ports')}); {row.get('frames')} frames x 2 channels: "
+            f"{row.get('stereo_mismatches')} samples differ from the input, in place {row.get('inplace_mismatches')} (rc={rc})",
+        ) and ok
+    return ok
+
+
+def stage_ports_mono() -> bool:
+    """#994: a mono instance next to a stereo one keeps one channel: its port info stays mono, the stereo of the other instance
+    changes nothing for it, and its `process` gives the one channel back unchanged while both instances process in turn."""
+    if not HOST.exists():
+        return pass_fail("ports-mono", False, "no host: run check.sh build first")
+    ok = True
+    for label, clap in (("gate CLAP", CLAP), ("delivery CLAP", DELIVERY_CLAP)):
+        if not clap.exists():
+            ok = pass_fail("ports-mono", False, f"no {label} at {clap} (run check.sh build first)") and ok
+            continue
+        rc, row = ports_row(f"ports-mono-{label.split()[0]}", clap)
+        mono = "[(1, \"mono\"), (1, \"mono\")]"
+        good = (
+            rc == 0 and row.get("ok") is True and row.get("mono_before") == mono and row.get("b_ports") == mono
+            and row.get("mono_mismatches") == 0 and row.get("compared", 0) > 0
+        )
+        ok = pass_fail(
+            "ports-mono",
+            good,
+            f"{label}: a new instance is {row.get('mono_before')}, next to the stereo instance it is {row.get('b_ports')}; "
+            f"{row.get('frames')} frames: {row.get('mono_mismatches')} samples differ from the input (rc={rc})",
+        ) and ok
+    return ok
+
+
+def stage_ports_fault() -> bool:
+    """The ports stages can fail: with DS_ARA_PORTS_FAULT=swap (the channels change places) and =drop (the second channel is
+    silent) the run of the gate CLAP must end with a non-zero rc and samples that differ, in the stereo pass and in place; with
+    the switch off the same run passes."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("ports-fault", False, "no host or no CLAP: run check.sh build first")
+    rc0, row0 = ports_row("ports-fault-off", CLAP)
+    ok = pass_fail("ports-fault-off", rc0 == 0 and row0.get("ok") is True, f"with the switch off the run passes (rc={rc0})")
+    for fault in ("swap", "drop"):
+        rc, row = ports_row(f"ports-fault-{fault}", CLAP, {"DS_ARA_PORTS_FAULT": fault})
+        seen = row.get("stereo_mismatches", 0) > 0 and row.get("inplace_mismatches", 0) > 0
+        ok = pass_fail(
+            f"ports-fault-{fault}",
+            rc != 0 and row.get("ok") is False and seen,
+            f"DS_ARA_PORTS_FAULT={fault}: {row.get('stereo_mismatches')} samples differ in the stereo pass and {row.get('inplace_mismatches')} in place, "
+            f"and the check refused it (rc={rc})",
+        ) and ok
+    return ok
 
 
 def au_run(bundle: Path, test: str, names: list, log: str, subtype: str | None = None) -> tuple[int, str]:
@@ -14289,6 +14448,10 @@ STAGES = {
     "au-tag-fault": stage_au_tag_fault,
     "au-midi": stage_au_midi,
     "au-midi-fault": stage_au_midi_fault,
+    "stereo-source": stage_stereo_source,
+    "ports-stereo": stage_ports_stereo,
+    "ports-mono": stage_ports_mono,
+    "ports-fault": stage_ports_fault,
     "au-conformance": stage_au_conformance,
     "au-conformance-fault": stage_au_conformance_fault,
     "files": stage_files,
@@ -14472,7 +14635,7 @@ ORDER = [
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "display", "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
-    "conformance", "au-tag", "au-tag-fault", "au-midi", "au-midi-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
+    "conformance", "au-tag", "au-tag-fault", "au-midi", "au-midi-fault", "stereo-source", "ports-stereo", "ports-mono", "ports-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
     "crate", "workspace",
 ]
 

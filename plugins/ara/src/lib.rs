@@ -9555,6 +9555,14 @@ unsafe extern "C" fn p_activate(p: *const clap_plugin, sr: f64, _min: u32, _max:
         PROCESS_RATE_BITS.store(sr.to_bits(), Ordering::Relaxed);
         transport::read_switches(); // off the audio thread: the process call reads atomics only
         render::read_switches();
+        PORTS_FAULT.store(
+            match test_switch("DS_ARA_PORTS_FAULT").as_deref() {
+                Ok("swap") => 1,
+                Ok("drop") => 2,
+                _ => 0,
+            },
+            Ordering::Relaxed,
+        );
         // #666: the sources are converted to this rate (off the audio thread; a clip added before the activation too)
         if let Some(r) = plugin.render.get() {
             r.rebuild();
@@ -9914,6 +9922,10 @@ static STATE_EXT: clap_sys::ext::state::clap_plugin_state = clap_sys::ext::state
     load: Some(state_load),
 };
 
+/// #994: the fault switch `DS_ARA_PORTS_FAULT` of the pass-through: 1 = `swap`, 2 = `drop`, 0 = off. Set by `activate`,
+/// off the audio thread; `process` reads the atomic only.
+static PORTS_FAULT: AtomicU32 = AtomicU32::new(0);
+
 /// The audio thread. An instance with the playback renderer role plays the clips the host added to it at the song
 /// position of the block (#640; silence when the transport does not play or gives no seconds); an instance without it
 /// passes the main input through, channel by channel (silence without an input). Nothing else is touched. The analysis runs on its
@@ -9982,15 +9994,24 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
                     }
                     continue;
                 }
-                let src: *const f32 = if !input.is_null() && ((*input).channel_count as usize) > c {
-                    *(*input).data32.add(c)
+                // #994: the fault switch `DS_ARA_PORTS_FAULT` (read at `activate`): the second channel goes to the first
+                // output and the other way round (`swap`), or the second output is silent (`drop`)
+                let from = match (PORTS_FAULT.load(Ordering::Relaxed), c) {
+                    (1, 0) => 1,
+                    (1, 1) => 0,
+                    _ => c,
+                };
+                let src: *const f32 = if !input.is_null() && ((*input).channel_count as usize) > from {
+                    *(*input).data32.add(from)
                 } else {
                     std::ptr::null()
                 };
-                if src.is_null() {
+                if src.is_null() || (PORTS_FAULT.load(Ordering::Relaxed) == 2 && c == 1) {
                     std::ptr::write_bytes(dst, 0, frames);
-                } else {
-                    std::ptr::copy_nonoverlapping(src, dst, frames);
+                } else if !std::ptr::eq(src, dst) {
+                    // a host may process in place (the same buffer in and out): nothing to copy then, and the
+                    // two ranges of one buffer must never go to `copy_nonoverlapping`
+                    std::ptr::copy(src, dst, frames);
                 }
             }
         }
