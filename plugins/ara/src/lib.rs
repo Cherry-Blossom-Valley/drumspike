@@ -14009,7 +14009,7 @@ mod port_tests {
         /// The channel count and the port type of the input and of the output.
         fn ports(&self) -> [(u32, String); 2] {
             let ext = unsafe { p_get_extension(self.0, CLAP_EXT_AUDIO_PORTS.as_ptr()) };
-            let ports = unsafe { &*ext.cast::<clap_plugin_audio_ports>() };
+            let ports = unsafe { ext.cast::<clap_plugin_audio_ports>().as_ref() }.expect("the audio ports");
             [true, false].map(|is_input| unsafe {
                 let mut info: clap_audio_port_info = std::mem::zeroed();
                 assert!(ports.get.unwrap()(self.0, 0, is_input, &mut info));
