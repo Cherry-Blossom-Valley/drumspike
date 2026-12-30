@@ -1,0 +1,187 @@
+--- /dev/null
++++ b/src/detail/aax/extension.h
+@@ -0,0 +1,79 @@
++#pragma once
++/*
++    Optional extension points of the AAX wrapper.
++
++    A build can add its own sources with the CMake variable
++    CLAP_WRAPPER_AAX_EXTENSION_SOURCES (include paths:
++    CLAP_WRAPPER_AAX_EXTENSION_INCLUDE_DIRS). That defines
++    CLAP_WRAPPER_AAX_EXTENSION, and the sources implement the functions below.
++    Without it every function is an empty inline default and the wrapper behaves
++    as before.
++*/
++
++#include <cstdint>
++#include <memory>
++
++#include <clap/clap.h>
++
++#include "AAX.h"
++
++class IACFUnknown;
++class AAX_ICollection;
++class AAX_IEffectDescriptor;
++class AAX_IPropertyMap;
++
++namespace Clap
++{
++class Library;
++}
++
++namespace CLAPAAX
++{
++namespace extension
++{
++#if defined(CLAP_WRAPPER_AAX_EXTENSION)
++
++// Before the base class initializes the effect parameters object. The extension
++// can keep per instance data in `state`; it lives as long as the object.
++void initialize(IACFUnknown *controller, std::shared_ptr<void> &state);
++
++// At the end of EffectInit: the CLAP plugin is initialized, not activated, and
++// has no state and no GUI yet. An error fails EffectInit.
++AAX_Result pluginInitialized(void *state, const clap_plugin_t *plugin);
++
++// False leaves this plugin out of the collection.
++bool acceptEffect(AAX_ICollection *collection, const Clap::Library *library, uint32_t index);
++
++// Once per effect, after the wrapper described it.
++AAX_Result describeEffect(AAX_IEffectDescriptor *descriptor, const Clap::Library *library,
++                          uint32_t index);
++
++// Once per component, after the generic properties: a property added here wins.
++AAX_Result describeComponent(AAX_IPropertyMap *properties, const Clap::Library *library,
++                             uint32_t index);
++
++#else
++
++inline void initialize(IACFUnknown *, std::shared_ptr<void> &)
++{
++}
++inline AAX_Result pluginInitialized(void *, const clap_plugin_t *)
++{
++  return AAX_SUCCESS;
++}
++inline bool acceptEffect(AAX_ICollection *, const Clap::Library *, uint32_t)
++{
++  return true;
++}
++inline AAX_Result describeEffect(AAX_IEffectDescriptor *, const Clap::Library *, uint32_t)
++{
++  return AAX_SUCCESS;
++}
++inline AAX_Result describeComponent(AAX_IPropertyMap *, const Clap::Library *, uint32_t)
++{
++  return AAX_SUCCESS;
++}
++
++#endif
++}  // namespace extension
++}  // namespace CLAPAAX
+--- a/src/detail/aax/wrapper.h
++++ b/src/detail/aax/wrapper.h
+@@ -192,6 +192,7 @@
+   ClapAsAAX();
+   ClapAsAAX(const char *effectid, int busconfig);
+   virtual ~ClapAsAAX();
++  AAX_Result Initialize(IACFUnknown *iController) override;
+   AAX_Result EffectInit() override;
+   AAX_Result ResetFieldData(AAX_CFieldIndex iFieldIndex, void *oData, uint32_t iDataSize) const override;
+   AAX_Result TimerWakeup() override;
+@@ -333,6 +334,7 @@
+   ParamChangeQueue _paramsToProcess;
+ 
+  private:
++  std::shared_ptr<void> _extension;  // owned by the build's extension sources, see extension.h
+   std::string _predetermined_effectid;
+   int _predetermined_busconfig = 0;
+ 
+--- a/src/detail/aax/wrapper.cpp
++++ b/src/detail/aax/wrapper.cpp
+@@ -49,6 +49,7 @@
+ #include <unordered_set>
+ 
+ #include "audioconfig.h"
++#include "extension.h"
+ 
+ // #include <mutex>
+ // #include <functional>
+@@ -277,6 +278,8 @@
+   err = properties->AddProperty(AAX_eProperty_PlugInID_Native, pluginID);
+   err =
+       properties->AddProperty(AAX_eProperty_Constraint_Location, AAX_eConstraintLocationMask_DataModel);
++
++  err = CLAPAAX::extension::describeComponent(properties, clapFactory, plugindex);
+ 
+   // Register Native callback
+   err = outDesc->AddProcessProc_Native<SAAX_Wrapper_AlgorithmicContext>(
+@@ -447,11 +450,17 @@
+         continue;
+       }
+ 
++      if (!CLAPAAX::extension::acceptEffect(outCollection, factory, i))
++      {
++        continue;
++      }
++
+       AAX_IEffectDescriptor *const effectDescriptor = outCollection->NewDescriptor();
+ 
+       if (effectDescriptor)
+       {
+         AAX_SWALLOW_MULT(err = DescribeEffectFromClap(effectDescriptor, factory, i, businfo);
++                         err = CLAPAAX::extension::describeEffect(effectDescriptor, factory, i);
+ 
+                          // using the clap-plugin id to get it back from the host controller
+                          err = outCollection->AddEffect(factory->plugins[i]->id, effectDescriptor););
+@@ -538,6 +547,12 @@
+   }
+ }
+ 
++AAX_Result ClapAsAAX::Initialize(IACFUnknown *iController)
++{
++  CLAPAAX::extension::initialize(iController, _extension);
++  return AAX_CEffectParameters::Initialize(iController);
++}
++
+ AAX_Result ClapAsAAX::EffectInit()
+ {
+   using namespace Clap;
+@@ -648,6 +663,10 @@
+       _plugin->setBlockSizes(gAAXMinBlockSizeInSamples, gAAXMaxBlockSizeInSamples);
+       // set signallatency
+       _aax_ctrl->SetSignalLatency(0);
++
++      const auto extended =
++          CLAPAAX::extension::pluginInitialized(_extension.get(), _plugin->_plugin);
++      if (extended != AAX_SUCCESS) return extended;
+     }
+   }
+   AAX_ASSERT(_activated == false);
+--- a/cmake/wrap_aax.cmake
++++ b/cmake/wrap_aax.cmake
+@@ -18,6 +18,7 @@
+     target_sources(${tg} PRIVATE
+ 
+            ${sd}/src/detail/aax/entry.cpp
++           ${sd}/src/detail/aax/extension.h
+            ${sd}/src/detail/aax/factory.cpp
+            ${sd}/src/detail/aax/factory.h
+            ${sd}/src/detail/aax/wrapper.cpp
+@@ -37,6 +38,15 @@
+            # ${sd}/src/detail/aax/araaax.h - later
+             )
+ 
++    # optional extension points, see src/detail/aax/extension.h
++    set(CLAP_WRAPPER_AAX_EXTENSION_SOURCES "" CACHE STRING "Sources that implement the AAX extension points")
++    set(CLAP_WRAPPER_AAX_EXTENSION_INCLUDE_DIRS "" CACHE STRING "Include paths for these sources")
++    if (CLAP_WRAPPER_AAX_EXTENSION_SOURCES)
++        target_sources(${tg} PRIVATE ${CLAP_WRAPPER_AAX_EXTENSION_SOURCES})
++        target_include_directories(${tg} PRIVATE ${CLAP_WRAPPER_AAX_EXTENSION_INCLUDE_DIRS} ${sd}/src)
++        target_compile_definitions(${tg} PRIVATE CLAP_WRAPPER_AAX_EXTENSION=1)
++    endif()
++
+     target_include_directories(${AX_TARGET}-clap-wrapper-aax-lib PRIVATE "${sd}/include")
+ 
+ endfunction(private_add_aax_wrapper_sources)

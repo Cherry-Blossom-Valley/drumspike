@@ -56,7 +56,10 @@ seal covers the page. A real identity and the notarization are part of M2.
 `./check.sh deps` fetches the third-party parts into `.deps` (or `$DS_ARA_DEPS`): the ARA
 SDK 2.3.0 API headers, the ARA examples (with `ARA_Library` and the CLAP 1.1.9 and
 VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent conformance
-host), clap-wrapper 0.18.0 (pinned by commit, two local patches that change AAX files only.
+host), clap-wrapper 0.18.0 (pinned by commit, three local patches that change AAX files only.
+`patches/clap-wrapper-0.18.0-aax-extension-points.patch`: optional extension points of the AAX
+wrapper (`extension.h`): a build can add its own sources by a CMake variable; without them the
+wrapper behaves as before.
 `patches/clap-wrapper-0.18.0-aax-instantiate.patch`: optional CLAP extensions (latency, params,
 state) are checked before use, and a MIDI node is used only if the description declared it, so a
 plugin without them runs, also in a host without ARA.
