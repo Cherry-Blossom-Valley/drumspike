@@ -10008,7 +10008,7 @@ unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_proce
                 };
                 if src.is_null() || (PORTS_FAULT.load(Ordering::Relaxed) == 2 && c == 1) {
                     std::ptr::write_bytes(dst, 0, frames);
-                } else if src != dst as *const f32 {
+                } else if !std::ptr::eq(src, dst) {
                     // a host may process in place (the same buffer in and out): nothing to copy then, and the
                     // two ranges of one buffer must never go to `copy_nonoverlapping`
                     std::ptr::copy(src, dst, frames);

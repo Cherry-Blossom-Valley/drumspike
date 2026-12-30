@@ -4585,7 +4585,7 @@ fn run_ports(bundle: &str) -> i32 {
             }
             both[k] = (
                 info.channel_count,
-                CStr::from_ptr(info.port_type).to_string_lossy().into_owned(),
+                std::ffi::CStr::from_ptr(info.port_type).to_string_lossy().into_owned(),
             );
         }
         Ok(both)
