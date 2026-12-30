@@ -15,6 +15,13 @@ agent API in `docs/agent-api.md`. Read other documents only for the item you wor
   ticket comment or report. Public text carries aggregates and "Session A", "Session B". Before
   `done`: `uv run python tools/check_private.py --diff origin/main` and
   `--text-file <draft>`. Exit 2 means `DRUMSPIKE_PRIVATE_WORDS` is unset on this host.
+- A vendor SDK under a non-disclosure licence (the AAX SDK, the material of a DAW's developer
+  programme, its documents and examples) stays outside the repo: no file, no copied line, no
+  private interface name, no fact from its documents in a commit, PR body, ticket or report.
+  On a host that has such a package, before `done` also:
+  `uv run python tools/check_vendor_leak.py --diff origin/main` and `--text-file <draft>`
+  (exit 2: `DRUMSPIKE_VENDOR_PRIVATE_DIRS` is unset). `tests/test_no_vendor_material.py` reads
+  every tracked file on every host.
 - Kill only processes you started, by PID. Never `pkill` by name: the owner's installed app and
   sessions run on the same Macs.
 - Documents use plain hyphens, no em-dashes (`tests/test_docs_wording.py` fails on one).
@@ -61,7 +68,7 @@ of a command, a session rule, a hit mark, a page feature and a menu item.
 3. Never delete or weaken: `tests/test_golden.py`, `tests/frozen.py`, `tests/golden/*`,
    `tests/test_exports.py`, `tests/test_layer_exports.py`, the identity snapshot, the ENST gate,
    the real-session check, the tests of source-audio safety and of project format 1 loading, and
-   `tools/check_private.py`.
+   `tools/check_private.py`, `tools/check_vendor_leak.py` and `tests/test_no_vendor_material.py`.
 4. JS coverage is gated per file: 70 % of the lines of each file in `JS_FILES`
    (`tests/jscov.py`), measured by `tests/e2e_app`. A new script in `static/` enters `JS_FILES`.
 5. Every public Tauri command and every core entry point has a test. A script in `tools/` has a
