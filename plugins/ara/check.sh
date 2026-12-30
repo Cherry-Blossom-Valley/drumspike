@@ -4,7 +4,7 @@
 #
 #   ./check.sh deps    fetch the third-party parts into .deps (the ARA SDK 2.3.0 API
 #                      headers for bindgen, the ARA examples with their companion SDKs
-#                      for the independent test host, clap-wrapper 0.18.0 (pinned commit; the #923/#927 patch)
+#                      for the independent test host, clap-wrapper 0.18.0 (pinned commit; the two AAX patches)
 #                      and the ARA examples patch of patches/, pluginval 1.0.4 with a pinned SHA-256,
 #                      clap-validator 0.4.1) and both macOS Rust targets. DS_ARA_DEPS
 #                      overrides the folder.
@@ -126,17 +126,21 @@ deps() {
     git clone --depth 1 --branch v0.18.0 https://github.com/free-audio/clap-wrapper $DEPS/clap-wrapper || return 1
   fi
   [[ $(git -C $DEPS/clap-wrapper rev-parse HEAD) == $CLAP_WRAPPER_COMMIT ]] || { echo "clap-wrapper: HEAD is not $CLAP_WRAPPER_COMMIT (0.18.0)"; return 1; }
-  # #923, #927: every AAX transport flag is cleared on each block and set only if its host call
-  # succeeded; the view path has null checks. AAX files only: the VST3 and AU builds do not compile
-  # them. Applied once; the grep is the check.
-  # an older form of this patch in the tree: back to the original files (no other patch touches them)
-  if ! grep -q 'is set only if its host call succeeded' $DEPS/clap-wrapper/src/detail/aax/process.cpp; then
-    git -C $DEPS/clap-wrapper checkout -q -- src/detail/aax/process.cpp src/detail/aax/plugview.cpp || return 1
+  # Two patches of the AAX wrapper files (the VST3 and AU builds do not compile them):
+  # #923, #927: every transport flag is cleared on each block and set only if its host call
+  # succeeded; the view path has null checks. Then: a CLAP without optional extensions (latency,
+  # params) and without note ports, so also one in a host without ARA, neither crashes at the
+  # instance init nor on the render path. Applied once, in this order; the greps are the check.
+  # A tree with an older form or only one of them: back to the original files first.
+  local cw=$DEPS/clap-wrapper
+  if ! grep -q 'is set only if its host call succeeded' $cw/src/detail/aax/process.cpp ||
+     ! grep -q 'latency extension is optional' $cw/src/detail/aax/wrapper.cpp; then
+    git -C $cw checkout -q -- src/detail/aax || return 1
+    git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch || return 1
+    git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-instantiate.patch || return 1
   fi
-  if git -C $DEPS/clap-wrapper apply --check $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch 2>/dev/null; then
-    git -C $DEPS/clap-wrapper apply $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch || return 1
-  fi
-  grep -q 'is set only if its host call succeeded' $DEPS/clap-wrapper/src/detail/aax/process.cpp || { echo "clap-wrapper: the AAX patch is neither applicable nor applied"; return 1; }
+  grep -q 'is set only if its host call succeeded' $cw/src/detail/aax/process.cpp &&
+    grep -q 'latency extension is optional' $cw/src/detail/aax/wrapper.cpp || { echo "clap-wrapper: the AAX patches are not applied"; return 1; }
   # Apple's AudioUnitSDK 1.1.0 (Apache-2.0) for the AUv2 wrapper, pinned by the commit of the tag
   if [[ ! -d $DEPS/AudioUnitSDK ]]; then
     git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK $DEPS/AudioUnitSDK || return 1
