@@ -92,6 +92,12 @@ Under Rosetta (Get Info of Logic Pro: "Open using Rosetta", or one run with `arc
 its own process and binds ARA: the page shows the track with its role, note and hits. The first start under Rosetta
 scans all Audio Units again. Checked with Logic Pro 13.0.1; save and reopen under Rosetta are not yet checked.
 
+## Channel formats (#989)
+
+The plugin has one main input and one main output, both mono or both stereo. A new instance is mono. The host changes
+the format with the CLAP extension `clap.configurable-audio-ports`, only while the instance is not active. Every other
+configuration is refused. The AAX factory info lists two versions, mono (`DsA1`) and stereo (`DsA2`).
+
 ## The editor (M1b2)
 
 The plugin has the CLAP extension `clap.gui` (cocoa, embedded). The editor is the Drum Spike
