@@ -22,6 +22,10 @@ pub const PRODUCT: u32 = fourcc(b"DsAr");
 pub const PLUGIN_MONO: u32 = fourcc(b"DsA1");
 /// Mono as a stem format: the index (0) in the high half, the number of channels (1) in the low half.
 const STEM_MONO: u32 = 1;
+/// The code of the stereo version of the plugin.
+pub const PLUGIN_STEREO: u32 = fourcc(b"DsA2");
+/// Stereo as a stem format: the index (1) in the high half, the number of channels (2) in the low half.
+const STEM_STEREO: u32 = (1 << 16) | 2;
 
 #[repr(C)]
 pub struct StemConfig {
@@ -57,13 +61,21 @@ unsafe impl Sync for StemConfig {}
 unsafe impl Sync for PluginInfo {}
 unsafe impl Sync for FactoryInfo {}
 
-/// The port of the plugin is mono (`AUDIO_PORTS`), so mono is the only stem format.
-static STEMS: [StemConfig; 1] = [StemConfig {
-    name: c"Mono".as_ptr(),
-    format_in: STEM_MONO,
-    format_out: STEM_MONO,
-    plugin_id: PLUGIN_MONO,
-}];
+/// The two port configurations of the plugin (`requested_channels`): mono and stereo, each with its own code.
+static STEMS: [StemConfig; 2] = [
+    StemConfig {
+        name: c"Mono".as_ptr(),
+        format_in: STEM_MONO,
+        format_out: STEM_MONO,
+        plugin_id: PLUGIN_MONO,
+    },
+    StemConfig {
+        name: c"Stereo".as_ptr(),
+        format_in: STEM_STEREO,
+        format_out: STEM_STEREO,
+        plugin_id: PLUGIN_STEREO,
+    },
+];
 static PLUGIN_INFO: PluginInfo = PluginInfo {
     aax_features: 0,
     id_manufacturer: MANUFACTURER,
@@ -115,9 +127,11 @@ unsafe extern "C" fn info_get(_f: *const FactoryInfo, index: u32) -> *const Plug
         }
     })
 }
-/// The ports are fixed: no other configuration can be applied.
-unsafe extern "C" fn can_apply(_p: *const c_void, _r: *const c_void, _n: u32) -> bool {
-    false
+/// The same answer as `can_apply_configuration` of the CLAP extension.
+unsafe extern "C" fn can_apply(_p: *const c_void, r: *const c_void, n: u32) -> bool {
+    guard("aax can_apply", false, move || {
+        super::requested_channels(r.cast(), n).is_some()
+    })
 }
 
 #[cfg(test)]
@@ -151,19 +165,51 @@ mod tests {
             assert_eq!(i.id_product, 0x4473_4172, "DsAr: a saved session holds it");
             assert!(i.midi_in_name.is_null() && i.midi_out_name.is_null());
             let n = i.get_num_stem_configs.unwrap()();
-            assert_eq!(n, 1);
+            assert_eq!(n, 2);
             let stem = i.get_stem_config.unwrap();
             let s = &*stem(0);
             assert_eq!(CStr::from_ptr(s.name).to_str().unwrap(), "Mono");
             assert_eq!((s.format_in, s.format_out), (1, 1));
             assert_eq!(s.plugin_id, 0x4473_4131, "DsA1: a saved session holds it");
             assert!(stem(n).is_null());
-            assert!(!f.can_apply_configuration.unwrap()(
-                std::ptr::null(),
-                std::ptr::null(),
-                0
-            ));
         }
+    }
+
+    #[test]
+    fn the_stem_list_has_mono_and_stereo_with_their_own_codes() {
+        let p = factory(c"clap.plugin-factory-info-as-aax/1") as *const FactoryInfo;
+        unsafe {
+            let i = &*(*p).get_aax_info.unwrap()(p, 0);
+            assert_eq!(i.get_num_stem_configs.unwrap()(), 2);
+            let get = i.get_stem_config.unwrap();
+            let (mono, stereo) = (&*get(0), &*get(1));
+            assert_eq!(CStr::from_ptr(stereo.name).to_str().unwrap(), "Stereo");
+            assert_eq!((stereo.format_in, stereo.format_out), (0x0001_0002, 0x0001_0002));
+            assert_eq!(stereo.plugin_id, 0x4473_4132, "DsA2: a saved session holds it");
+            assert_ne!(mono.plugin_id, stereo.plugin_id);
+        }
+    }
+
+    #[test]
+    fn the_factory_info_accepts_the_configurations_of_the_stem_list() {
+        use clap_sys::ext::audio_ports::{CLAP_PORT_MONO, CLAP_PORT_STEREO};
+        use clap_sys::ext::configurable_audio_ports::clap_audio_port_configuration_request as Request;
+        let p = factory(c"clap.plugin-factory-info-as-aax/1") as *const FactoryInfo;
+        let can = unsafe { (*p).can_apply_configuration.unwrap() };
+        let ask = |channels: u32, port_type: &CStr| {
+            let r = [true, false].map(|is_input| Request {
+                is_input,
+                port_index: 0,
+                channel_count: channels,
+                port_type: port_type.as_ptr(),
+                port_details: std::ptr::null(),
+            });
+            unsafe { can(std::ptr::null(), r.as_ptr().cast(), 2) }
+        };
+        assert!(ask(1, CLAP_PORT_MONO));
+        assert!(ask(2, CLAP_PORT_STEREO));
+        assert!(!ask(3, c"surround"));
+        assert!(!unsafe { can(std::ptr::null(), std::ptr::null(), 0) });
     }
 
     #[test]

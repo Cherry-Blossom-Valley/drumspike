@@ -64,6 +64,7 @@ pub mod wav;
 
 use ara::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::configurable_audio_ports::*;
 use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
@@ -9277,6 +9278,10 @@ struct Plugin {
     shown: AtomicBool,
     /// #640: the playback renderer of this instance, set by the bind when the host assigned the role (the audio thread reads it).
     render: std::sync::OnceLock<Arc<RenderInstance>>,
+    /// #989: the channels of the main input and of the main output: 1 (mono) or 2 (stereo).
+    channels: AtomicU32,
+    /// #989: between `activate` and `deactivate`: the ports cannot be changed.
+    active: AtomicBool,
 }
 
 impl Plugin {
@@ -9390,7 +9395,7 @@ unsafe extern "C" fn ports_count(_p: *const clap_plugin, _is_input: bool) -> u32
 }
 
 unsafe extern "C" fn ports_get(
-    _p: *const clap_plugin,
+    p: *const clap_plugin,
     index: u32,
     is_input: bool,
     info: *mut clap_audio_port_info,
@@ -9403,17 +9408,78 @@ unsafe extern "C" fn ports_get(
         for (i, b) in (if is_input { "In" } else { "Out" }).bytes().enumerate() {
             name[i] = b as c_char;
         }
+        let channels = (*((*p).plugin_data as *const Plugin)).channels.load(Ordering::SeqCst);
         *info = clap_audio_port_info {
             id: if is_input { 0 } else { 1 },
             name,
             flags: CLAP_AUDIO_PORT_IS_MAIN,
-            channel_count: 1,
-            port_type: CLAP_PORT_MONO.as_ptr(),
+            channel_count: channels,
+            port_type: if channels == 2 {
+                CLAP_PORT_STEREO.as_ptr()
+            } else {
+                CLAP_PORT_MONO.as_ptr()
+            },
             in_place_pair: if is_input { 1 } else { 0 },
         };
         true
     })
 }
+
+/// #989: the channel count a port configuration asks for, when the plugin can take it: the main input and the main
+/// output, both mono or both stereo. `None`: refused. The one rule of the CLAP extension and of the AAX factory info.
+unsafe fn requested_channels(requests: *const clap_audio_port_configuration_request, count: u32) -> Option<u32> {
+    if requests.is_null() || count != 2 {
+        return None;
+    }
+    let both = std::slice::from_raw_parts(requests, 2);
+    let channels = both[0].channel_count;
+    let port_type = match channels {
+        1 => CLAP_PORT_MONO,
+        2 => CLAP_PORT_STEREO,
+        _ => return None,
+    };
+    let fits = |r: &clap_audio_port_configuration_request| {
+        r.port_index == 0
+            && r.channel_count == channels
+            && !r.port_type.is_null()
+            && CStr::from_ptr(r.port_type) == port_type
+    };
+    (both[0].is_input != both[1].is_input && both.iter().all(fits)).then_some(channels)
+}
+
+unsafe extern "C" fn ports_can_apply(
+    _p: *const clap_plugin,
+    requests: *const clap_audio_port_configuration_request,
+    count: u32,
+) -> bool {
+    guard("ports_can_apply", false, move || {
+        requested_channels(requests, count).is_some()
+    })
+}
+
+/// The host asked for the change, so it gets no rescan call (`clap/ext/configurable-audio-ports.h`).
+unsafe extern "C" fn ports_apply(
+    p: *const clap_plugin,
+    requests: *const clap_audio_port_configuration_request,
+    count: u32,
+) -> bool {
+    guard("ports_apply", false, move || {
+        let plugin: &Plugin = &*((*p).plugin_data as *const Plugin);
+        if plugin.active.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(channels) = requested_channels(requests, count) else {
+            return false;
+        };
+        plugin.channels.store(channels, Ordering::SeqCst);
+        true
+    })
+}
+
+static CONFIGURABLE_AUDIO_PORTS: clap_plugin_configurable_audio_ports = clap_plugin_configurable_audio_ports {
+    can_apply_configuration: Some(ports_can_apply),
+    apply_configuration: Some(ports_apply),
+};
 
 /// #805: the plugin takes no MIDI, so it offers no `clap.note-ports`: the AU wrapper then has no MIDI input to show. Only the
 /// gate build, with the test switch `DS_ARA_NOTE_PORTS_FAULT=input`, offers one input port, so the stage `au-midi` can be shown to fail.
@@ -9494,12 +9560,17 @@ unsafe extern "C" fn p_activate(p: *const clap_plugin, sr: f64, _min: u32, _max:
             r.rebuild();
         }
         let _ = transport::now_us(); // makes the clock the process call stamps with
+        plugin.active.store(true, Ordering::SeqCst);
         true
     })
 }
 
 unsafe extern "C" fn p_deactivate(p: *const clap_plugin) {
-    guard("deactivate", (), move || transport::clear(p as u64))
+    guard("deactivate", (), move || {
+        let plugin: &Plugin = &*((*p).plugin_data as *mut Plugin);
+        plugin.active.store(false, Ordering::SeqCst);
+        transport::clear(p as u64)
+    })
 }
 unsafe extern "C" fn p_start(_p: *const clap_plugin) -> bool {
     guard("start_processing", true, move || true)
@@ -9845,7 +9916,7 @@ static STATE_EXT: clap_sys::ext::state::clap_plugin_state = clap_sys::ext::state
 
 /// The audio thread. An instance with the playback renderer role plays the clips the host added to it at the song
 /// position of the block (#640; silence when the transport does not play or gives no seconds); an instance without it
-/// passes the first mono pair through (silence without an input). Nothing else is touched. The analysis runs on its
+/// passes the main input through, channel by channel (silence without an input). Nothing else is touched. The analysis runs on its
 /// own threads and is never reached here, except under the fault switch, which runs it inside `process` on purpose
 /// (the overrun proof).
 unsafe extern "C" fn p_process(p: *const clap_plugin, process: *const clap_process) -> clap_process_status {
@@ -9935,6 +10006,11 @@ unsafe extern "C" fn p_get_extension(_p: *const clap_plugin, id: *const c_char) 
         let id = CStr::from_ptr(id).to_bytes();
         if id == CLAP_EXT_AUDIO_PORTS.to_bytes() {
             return &AUDIO_PORTS as *const _ as *const c_void;
+        }
+        if id == CLAP_EXT_CONFIGURABLE_AUDIO_PORTS.to_bytes()
+            || id == CLAP_EXT_CONFIGURABLE_AUDIO_PORTS_COMPAT.to_bytes()
+        {
+            return &CONFIGURABLE_AUDIO_PORTS as *const _ as *const c_void;
         }
         if id == clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS.to_bytes() && offers_note_input() {
             return &NOTE_PORTS_FAULT as *const _ as *const c_void;
@@ -10277,6 +10353,8 @@ unsafe extern "C" fn f_create(
             attached: Mutex::new(None),
             shown: AtomicBool::new(false),
             render: std::sync::OnceLock::new(),
+            channels: AtomicU32::new(1),
+            active: AtomicBool::new(false),
         }));
         (*p).clap.plugin_data = p as *mut c_void;
         &(*p).clap
@@ -13886,5 +13964,146 @@ mod tests {
     fn a_clean_name_still_matches() {
         let stored = [entry("", "kick.wav")];
         assert!(find_archived(&stored, "", "kick.wav", &[]).is_some());
+    }
+}
+
+/// #989: the port configurations, asked the way a host asks: through the extensions of an instance.
+#[cfg(test)]
+mod port_tests {
+    use super::{f_create, p_activate, p_deactivate, p_destroy, p_get_extension, PLUGIN_ID, PROCESS_RATE_BITS};
+    use clap_sys::ext::audio_ports::*;
+    use clap_sys::ext::configurable_audio_ports::*;
+    use clap_sys::plugin::clap_plugin;
+    use std::ffi::CStr;
+    use std::sync::atomic::Ordering;
+
+    struct Instance(*const clap_plugin);
+    impl Drop for Instance {
+        fn drop(&mut self) {
+            unsafe { p_destroy(self.0) }
+        }
+    }
+
+    impl Instance {
+        fn new() -> Self {
+            Instance(unsafe { f_create(std::ptr::null(), std::ptr::null(), PLUGIN_ID) })
+        }
+
+        fn config(&self) -> &'static clap_plugin_configurable_audio_ports {
+            let id = CLAP_EXT_CONFIGURABLE_AUDIO_PORTS;
+            let ext = unsafe { p_get_extension(self.0, id.as_ptr()) };
+            unsafe { ext.cast::<clap_plugin_configurable_audio_ports>().as_ref() }.expect("the extension")
+        }
+
+        /// What `can_apply_configuration` and `apply_configuration` answer.
+        fn ask(&self, requests: &[clap_audio_port_configuration_request]) -> (bool, bool) {
+            let (c, n) = (self.config(), requests.len() as u32);
+            unsafe {
+                (
+                    c.can_apply_configuration.unwrap()(self.0, requests.as_ptr(), n),
+                    c.apply_configuration.unwrap()(self.0, requests.as_ptr(), n),
+                )
+            }
+        }
+
+        /// The channel count and the port type of the input and of the output.
+        fn ports(&self) -> [(u32, String); 2] {
+            let ext = unsafe { p_get_extension(self.0, CLAP_EXT_AUDIO_PORTS.as_ptr()) };
+            let ports = unsafe { &*ext.cast::<clap_plugin_audio_ports>() };
+            [true, false].map(|is_input| unsafe {
+                let mut info: clap_audio_port_info = std::mem::zeroed();
+                assert!(ports.get.unwrap()(self.0, 0, is_input, &mut info));
+                let kind = CStr::from_ptr(info.port_type).to_string_lossy().into_owned();
+                (info.channel_count, kind)
+            })
+        }
+    }
+
+    fn request(is_input: bool, channels: u32) -> clap_audio_port_configuration_request {
+        let port_type = match channels {
+            1 => CLAP_PORT_MONO.as_ptr(),
+            2 => CLAP_PORT_STEREO.as_ptr(),
+            _ => c"surround".as_ptr(),
+        };
+        clap_audio_port_configuration_request {
+            is_input,
+            port_index: 0,
+            channel_count: channels,
+            port_type,
+            port_details: std::ptr::null(),
+        }
+    }
+
+    fn pair(input: u32, output: u32) -> [clap_audio_port_configuration_request; 2] {
+        [request(true, input), request(false, output)]
+    }
+
+    fn mono() -> [(u32, String); 2] {
+        [(1, "mono".into()), (1, "mono".into())]
+    }
+
+    fn stereo() -> [(u32, String); 2] {
+        [(2, "stereo".into()), (2, "stereo".into())]
+    }
+
+    #[test]
+    fn a_host_can_set_stereo_and_mono_again_and_the_port_info_follows() {
+        let a = Instance::new();
+        assert_eq!(a.ports(), mono(), "a new instance is mono");
+        assert_eq!(a.ask(&pair(2, 2)), (true, true));
+        assert_eq!(a.ports(), stereo());
+        assert_eq!(a.ask(&pair(1, 1)), (true, true));
+        assert_eq!(a.ports(), mono());
+    }
+
+    #[test]
+    fn every_other_configuration_is_refused_and_changes_nothing() {
+        let a = Instance::new();
+        assert_eq!(a.ask(&pair(2, 2)), (true, true));
+        let mut side = pair(2, 2);
+        side[0].port_index = 1;
+        let mut wrong_type = pair(2, 2);
+        wrong_type[1].port_type = CLAP_PORT_MONO.as_ptr();
+        let mut no_type = pair(1, 1);
+        no_type[0].port_type = std::ptr::null();
+        let two_inputs = [request(true, 1), request(true, 1)];
+        let three = [request(true, 1), request(false, 1), request(false, 1)];
+        for (what, r) in [
+            ("3 channels", &pair(3, 3)[..]),
+            ("no channel", &pair(0, 0)[..]),
+            ("mono in, stereo out", &pair(1, 2)[..]),
+            ("stereo in, mono out", &pair(2, 1)[..]),
+            ("a second port", &side[..]),
+            ("a type that does not fit", &wrong_type[..]),
+            ("no type", &no_type[..]),
+            ("two inputs", &two_inputs[..]),
+            ("the output only", &pair(1, 1)[1..]),
+            ("three requests", &three[..]),
+        ] {
+            assert_eq!(a.ask(r), (false, false), "{what}");
+            assert_eq!(a.ports(), stereo(), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_active_instance_keeps_its_ports() {
+        let a = Instance::new();
+        // the current rate again: other tests read this process-global value
+        let rate = f64::from_bits(PROCESS_RATE_BITS.load(Ordering::Relaxed));
+        assert!(unsafe { p_activate(a.0, rate, 1, 512) });
+        assert!(!a.ask(&pair(2, 2)).1);
+        assert_eq!(a.ports(), mono());
+        unsafe { p_deactivate(a.0) };
+        assert!(a.ask(&pair(2, 2)).1);
+        assert_eq!(a.ports(), stereo());
+    }
+
+    #[test]
+    fn each_instance_keeps_its_own_channel_count() {
+        let (a, b) = (Instance::new(), Instance::new());
+        assert_eq!(a.ask(&pair(2, 2)), (true, true));
+        assert_eq!((a.ports(), b.ports()), (stereo(), mono()));
+        let c = Instance::new();
+        assert_eq!(c.ports(), mono(), "a later instance starts mono");
     }
 }
