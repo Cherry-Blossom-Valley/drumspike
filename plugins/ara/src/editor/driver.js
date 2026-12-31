@@ -1546,7 +1546,9 @@
     /* #689: the strip of 900 x 180 points: two track rows are whole (the rows lie inside the lanes area). The fault run old-strip puts the lane heights of the
        small height back to the old 34 + 56 px, so one row only is whole. */
     hostAsk("host-strip"); var strip = await until(function () { return innerHeight < 260; }, 30000);
-    if (T.fault === "old-strip") { STRIP_LANES.spike = 34; STRIP_LANES.wave = 56; setTrackHeight("small", false); }
+    if (T.fault === "old-strip") {   // the page before #689 and #999: the old lane heights, and no compact rows
+      STRIP_LANES.spike = 34; STRIP_LANES.wave = 56; HT.tooMany = () => false; HT.setCompact(false); setTrackHeight("small", false);
+    }
     await rec("window-strip");
     var lanesBox = document.getElementById("lanesScroll").getBoundingClientRect(), stripRows = [].map.call(document.querySelectorAll(".track"), function (e) { var r = e.getBoundingClientRect(); return { t: r.top, b: r.bottom, shown: r.height > 0 }; })
       .filter(function (r) { return r.shown; });
