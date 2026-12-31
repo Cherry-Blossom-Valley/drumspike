@@ -255,12 +255,16 @@ import io
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 # the trailing iXML chunk of the fixtures (the S1 pattern): even length, keeps the
@@ -6792,6 +6796,30 @@ MEMORY_LIMIT_MB = 50.0
 FRAME_LIMIT_MS = 33.0
 
 
+# #1003: the fault stages start one host for each fault. The runs do not depend on each other, so some run at the same time.
+FAULT_JOBS = 4
+_SLOT = threading.local()   # the window place of the host run of this thread (0: the usual place)
+
+
+def fan_out(calls: list) -> list:
+    """Makes the host runs of a fault stage, FAULT_JOBS at a time, and returns their results in the order of `calls`. Each run has its own
+    label, so its own report, log, cache and defaults folder. Each window has its own place (`--slot`): no window covers another one
+    completely (the page of a covered window is not visible and draws nothing). The caller judges the results one by one."""
+    slots: queue.SimpleQueue = queue.SimpleQueue()
+    for n in range(FAULT_JOBS):
+        slots.put(n)
+
+    def one(call):
+        _SLOT.n = slots.get()
+        try:
+            return call()
+        finally:
+            slots.put(_SLOT.n)
+
+    with ThreadPoolExecutor(FAULT_JOBS) as pool:
+        return list(pool.map(one, calls))
+
+
 def editor_run(
     label: str, mode: str, bundle: Path | None = None, cycles: int = 1, env: dict | None = None,
     args: list | None = None, timeout: int = 1500, files: list | None = None,
@@ -6809,6 +6837,8 @@ def editor_run(
     srcs = [str(FIXTURES / f) for f in FILES] if files is None else files
     cmd = [str(HOST), str(bundle or CLAP), "editor", *(["--files", *srcs] if srcs else []),
            "--editor-mode", mode, "--cycles", str(cycles), *(args or [])]
+    if getattr(_SLOT, "n", 0):
+        cmd += ["--slot", str(_SLOT.n)]
     rc, text = run(cmd, env=e, log=f"host-{label}.log", timeout=timeout)
     summary: dict = {}
     for ln in text.splitlines():
@@ -9126,7 +9156,7 @@ def stage_editor_selection_fault() -> bool:
     sel = lambda v: {"DS_ARA_SELECTION_FAULT": v}
     page = lambda v: {"DS_ARA_EDITOR_FAULT": v}
     # (run name, env, [(part, what the fault breaks, the text that the failing evidence must hold)])
-    for label, env, checks in (
+    faults = (
         ("no-track", sel("no-track"), [("editor-selection-track", "the plugin never gives the page the track", f"selected {K!r} (want {S_!r})")]),
         ("no-pull", sel("no-pull"), [("editor-selection-open", "the page that opens later is told nothing of the selection that came before", f"opens with {K!r} selected (want {T_!r})")]),
         ("no-others", sel("no-others"), [("editor-selection-several", "only the first track is given: the others are not marked", "the other is marked ([]")]),
@@ -9143,8 +9173,10 @@ def stage_editor_selection_fault() -> bool:
                                               ("editor-selection-track", "nothing scrolls the selected track into view", "lanes area (False)")]),
         ("no-switch", page("sel-no-switch"), [("editor-selection-switch", "the switch of the menu does not stop the follow", "band shown True")]),
         ("no-note", page("sel-no-note"), [("editor-selection-hidden", "the hidden rows have no text", "text ''")]),
-    ):
-        parts = selection_parts(selection_run(f"editor-fault-selection-{label}", env))
+    )
+    runs = fan_out([partial(selection_run, f"editor-fault-selection-{label}", env) for label, env, _ in faults])
+    for (label, env, checks), res in zip(faults, runs):
+        parts = selection_parts(res)
         for part, what, reason in checks:
             ok = fault_reason(f"editor-selection-fault-{label}-{part.rsplit('-', 1)[-1]}", parts, part, what, reason) and ok
     parts = selection_parts({"rc": 2, "rows": [], "rep": {}, "ready": {}})
@@ -10372,28 +10404,26 @@ def stage_editor_firstopen() -> bool:
 
 
 def stage_editor_firstopen_fault() -> bool:
+    env = lambda v: {"DS_ARA_FIRSTOPEN_FAULT": v}
+    run_of = lambda make, label, *a: partial(make, f"editor-firstopen-fault-{label}", *a)
+    # (stage name, the host run, parts, part, what the fault breaks, the text that the failing evidence must hold)
+    faults = (
+        ("left-key", run_of(fo_flow, "left-key", env("left-key")), flow_parts, "editor-firstopen-analysing", "a row names the machine name of its source", "holds the key"),
+        ("no-reading", run_of(fo_flow, "no-reading", env("no-reading")), flow_parts, "editor-firstopen-reading", "a read shows as waiting", "no reading state"),
+        ("old-empty", run_of(fo_flow, "old-empty", env("old-empty")), flow_parts, "editor-firstopen-reading", "a source with no track gives no state: the old empty page", "no reading state"),
+        ("announce", run_of(fo_flow, "announce", None, "first-announce"), flow_parts, "editor-firstopen-once", "the page writes the line at every poll", "announced more than once"),
+        ("old-empty-waiting", run_of(fo_offline, "old-empty-waiting", env("old-empty")), offline_parts, "editor-firstopen-waiting", "a source with no track gives no state", "the old empty state"),
+        ("no-limit", run_of(fo_offline, "no-limit", env("no-limit")), offline_parts, "editor-firstopen-offline", "no time limit fires", "still waiting after the limit"),
+        ("retry-dead-end", run_of(fo_offline, "retry-dead-end", env("retry-dead-end")), offline_parts, "editor-firstopen-retry-offline", "a press of Retry never ends", "a dead end if it started nothing"),
+        ("no-reason", run_of(fo_failed, "no-reason", env("no-reason")), failed_parts, "editor-firstopen-failed", "a failed row says no reason", "no reason if it says only failed"),
+        ("retry-all", run_of(fo_failed, "retry-all", env("retry-all-tracks")), failed_parts, "editor-firstopen-retry-one", "Retry runs for every track", "other tracks touched"),
+        ("handle-early", run_of(fo_stale, "handle-early", env("handle-early")), stale_parts, "editor-firstopen-handles", "a drag handle is ready before its row is done", "ready handle before done"),
+        ("no-limit-read", run_of(fo_limit, "no-limit-read", env("no-limit")), fo_limit_parts, "editor-firstopen-limit", "no time limit fires", "still reading after the limit"),
+    )
+    runs = fan_out([call for _, call, *_ in faults])
     ok = True
-    flow = {"left-key": ({"DS_ARA_FIRSTOPEN_FAULT": "left-key"}, "editor-firstopen-analysing", "a row names the machine name of its source", "holds the key"),
-            "no-reading": ({"DS_ARA_FIRSTOPEN_FAULT": "no-reading"}, "editor-firstopen-reading", "a read shows as waiting", "no reading state"),
-            "old-empty": ({"DS_ARA_FIRSTOPEN_FAULT": "old-empty"}, "editor-firstopen-reading", "a source with no track gives no state: the old empty page", "no reading state")}
-    for label, (env, part, what, reason) in flow.items():
-        ok = fault_reason(f"editor-firstopen-fault-{label}", flow_parts(fo_flow(f"editor-firstopen-fault-{label}", env)), part, what, reason) and ok
-    ok = fault_reason("editor-firstopen-fault-announce", flow_parts(fo_flow("editor-firstopen-fault-announce", None, "first-announce")), "editor-firstopen-once",
-                      "the page writes the line at every poll", "announced more than once") and ok
-    ok = fault_reason("editor-firstopen-fault-old-empty-waiting", offline_parts(fo_offline("editor-firstopen-fault-old-empty", {"DS_ARA_FIRSTOPEN_FAULT": "old-empty"})),
-                      "editor-firstopen-waiting", "a source with no track gives no state", "the old empty state") and ok
-    ok = fault_reason("editor-firstopen-fault-no-limit", offline_parts(fo_offline("editor-firstopen-fault-no-limit", {"DS_ARA_FIRSTOPEN_FAULT": "no-limit"})),
-                      "editor-firstopen-offline", "no time limit fires", "still waiting after the limit") and ok
-    ok = fault_reason("editor-firstopen-fault-retry-dead-end", offline_parts(fo_offline("editor-firstopen-fault-retry-dead-end", {"DS_ARA_FIRSTOPEN_FAULT": "retry-dead-end"})),
-                      "editor-firstopen-retry-offline", "a press of Retry never ends", "a dead end if it started nothing") and ok
-    ok = fault_reason("editor-firstopen-fault-no-reason", failed_parts(fo_failed("editor-firstopen-fault-no-reason", {"DS_ARA_FIRSTOPEN_FAULT": "no-reason"})),
-                      "editor-firstopen-failed", "a failed row says no reason", "no reason if it says only failed") and ok
-    ok = fault_reason("editor-firstopen-fault-retry-all", failed_parts(fo_failed("editor-firstopen-fault-retry-all", {"DS_ARA_FIRSTOPEN_FAULT": "retry-all-tracks"})),
-                      "editor-firstopen-retry-one", "Retry runs for every track", "other tracks touched") and ok
-    ok = fault_reason("editor-firstopen-fault-handle-early", stale_parts(fo_stale("editor-firstopen-fault-handle-early", {"DS_ARA_FIRSTOPEN_FAULT": "handle-early"})),
-                      "editor-firstopen-handles", "a drag handle is ready before its row is done", "ready handle before done") and ok
-    ok = fault_reason("editor-firstopen-fault-no-limit-read", fo_limit_parts(fo_limit("editor-firstopen-fault-no-limit-read", {"DS_ARA_FIRSTOPEN_FAULT": "no-limit"})),
-                      "editor-firstopen-limit", "no time limit fires", "still reading after the limit") and ok
+    for (label, _, parts_of, part, what, reason), res in zip(faults, runs):
+        ok = fault_reason(f"editor-firstopen-fault-{label}", parts_of(res), part, what, reason) and ok
     parts = flow_parts({"rc": 2, "rows": [], "rep": None})
     return pass_fail("editor-firstopen-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()), "a run with no page report fails with 'no usable run'") and ok
 
@@ -11174,7 +11204,7 @@ def stage_editor_focus_fault() -> bool:
 
 def stage_editor_keys_fault() -> bool:
     ok = True
-    for label, env, part, what, reason in (
+    faults = (
         ("pass", {"DS_ARA_EDITOR_FAULT": "keys-pass"}, "editor-keys-host-record", "the rule is off: every key goes on to the host", "reached the host"),
         ("pass-field", {"DS_ARA_EDITOR_FAULT": "keys-pass"}, "editor-keys-field", "the rule is off: a key typed with a field in focus goes on", "reached the host"),
         ("pass-focus", {"DS_ARA_EDITOR_FAULT": "keys-pass"}, "editor-keys-focus", "the rule is off: the key after a click in the page goes on", "did not follow the clicks"),
@@ -11191,8 +11221,9 @@ def stage_editor_keys_fault() -> bool:
         ("no-system", {"DS_ARA_EDITOR_FAULT": "no-system-keys"}, "editor-keys-system", "the system keys are taken too", "did not reach the host"),
         ("no-text", {"DS_ARA_EDITOR_FAULT": "no-key-text"}, "editor-keys-text", "the page does not show the text of an absent command's key", "missing or wrong"),
         ("space", {"DS_ARA_PLAYBACK_FAULT": "skip"}, "editor-keys-space", "the plugin makes no call to the host and says it did", "no play request"),
-    ):
-        rc, _s, rows, rec, krec = hostkeys_run(f"editor-fault-keys-{label}", CLAP, env)
+    )
+    runs = fan_out([partial(hostkeys_run, f"editor-fault-keys-{label}", CLAP, env) for label, env, *_ in faults])
+    for (label, env, part, what, reason), (rc, _s, rows, rec, krec) in zip(faults, runs):
         ok = fault_reason(f"editor-keys-fault-{label}", hostkeys_parts(rc, rows, rec, krec), part, what, reason) and ok
     parts = hostkeys_parts(2, [], {}, {})
     ok = pass_fail("editor-keys-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
@@ -12200,24 +12231,23 @@ def stage_export_rows() -> bool:
 
 
 def stage_export_rows_fault() -> bool:
-    d = export_rows_run("fault-no-late-check", {"DS_ARA_PREPARE_FAULT": "slow-copy,no-late-check"}, late=True)
-    ok = fault_part("export-rows-fault-no-late-check", export_rows_late_parts(d), "export-rows-late", "the hits are not checked again after the copy: the old files are delivered although a hit changed")
-    d = export_rows_run("fault-no-signal", {"DS_ARA_PREPARE_FAULT": "slow-copy,no-copied-signal"}, late=True)
-    ok = fault_part("export-rows-fault-no-signal", export_rows_late_parts(d), "export-rows-late", "the plugin never says that the copy is done: the stage finds no signal and does not edit at a guessed time") and ok
-    d = export_rows_run("fault-no-thread-guard", {"DS_ARA_PREPARE_FAULT": "slow-copy-long,no-thread-guard"}, unload=True)
-    ok = fault_part("export-rows-fault-no-thread-guard", export_rows_unload_parts(d), "export-rows-unload", "the request thread of the export is not counted: the unload sees one guard, not two") and ok
-    d = export_rows_run("fault-no-export-wait", {"DS_ARA_PREPARE_FAULT": "slow-copy-long,no-export-wait"}, unload=True)
-    ok = fault_part("export-rows-fault-no-export-wait", export_rows_unload_parts(d), "export-rows-unload", "the unload does not wait for a running copy (the state before #597): a thread of the export still runs after it") and ok
-    for label, env, part, what in (
-        ("per-source", {"DS_ARA_PREPARE_FAULT": "per-source"}, "export-rows-files", "one file per audio file, as the old dialog made them: the file set is not one file per DAW track"),
-        ("stale-ok", {"DS_ARA_PREPARE_FAULT": "stale-ok,no-late-check"}, "export-rows-wait", "a copy that ignores the state of the hits, before and after the copy, writes the old file after an edit"),
-        ("any-dest", {"DS_ARA_EDITOR_FAULT": "any-dest"}, "export-rows-forged-dest", "any folder is allowed: a file lands in a folder that was never chosen"),
-        ("prefix-dest", {"DS_ARA_EDITOR_FAULT": "prefix-dest"}, "export-rows-forged-dest", "a subfolder of the chosen folder is allowed"),
-        ("trust-name", {"DS_ARA_PREPARE_FAULT": "trust-name"}, "export-rows-forged-name", "a name that the page sends is used: a file lands outside the folder"),
-        ("any-row", {"DS_ARA_PREPARE_FAULT": "any-row"}, "export-rows-forged-row", "a row id that is no live row is accepted"),
-    ):
-        d = export_rows_run(f"fault-{label}", env)
-        ok = fault_part(f"export-rows-fault-{label}", export_rows_parts(d), part, what) and ok
+    # (run name, env, arguments of export_rows_run, parts, part, what the fault breaks)
+    faults = (
+        ("no-late-check", {"DS_ARA_PREPARE_FAULT": "slow-copy,no-late-check"}, {"late": True}, export_rows_late_parts, "export-rows-late", "the hits are not checked again after the copy: the old files are delivered although a hit changed"),
+        ("no-signal", {"DS_ARA_PREPARE_FAULT": "slow-copy,no-copied-signal"}, {"late": True}, export_rows_late_parts, "export-rows-late", "the plugin never says that the copy is done: the stage finds no signal and does not edit at a guessed time"),
+        ("no-thread-guard", {"DS_ARA_PREPARE_FAULT": "slow-copy-long,no-thread-guard"}, {"unload": True}, export_rows_unload_parts, "export-rows-unload", "the request thread of the export is not counted: the unload sees one guard, not two"),
+        ("no-export-wait", {"DS_ARA_PREPARE_FAULT": "slow-copy-long,no-export-wait"}, {"unload": True}, export_rows_unload_parts, "export-rows-unload", "the unload does not wait for a running copy (the state before #597): a thread of the export still runs after it"),
+        ("per-source", {"DS_ARA_PREPARE_FAULT": "per-source"}, {}, export_rows_parts, "export-rows-files", "one file per audio file, as the old dialog made them: the file set is not one file per DAW track"),
+        ("stale-ok", {"DS_ARA_PREPARE_FAULT": "stale-ok,no-late-check"}, {}, export_rows_parts, "export-rows-wait", "a copy that ignores the state of the hits, before and after the copy, writes the old file after an edit"),
+        ("any-dest", {"DS_ARA_EDITOR_FAULT": "any-dest"}, {}, export_rows_parts, "export-rows-forged-dest", "any folder is allowed: a file lands in a folder that was never chosen"),
+        ("prefix-dest", {"DS_ARA_EDITOR_FAULT": "prefix-dest"}, {}, export_rows_parts, "export-rows-forged-dest", "a subfolder of the chosen folder is allowed"),
+        ("trust-name", {"DS_ARA_PREPARE_FAULT": "trust-name"}, {}, export_rows_parts, "export-rows-forged-name", "a name that the page sends is used: a file lands outside the folder"),
+        ("any-row", {"DS_ARA_PREPARE_FAULT": "any-row"}, {}, export_rows_parts, "export-rows-forged-row", "a row id that is no live row is accepted"),
+    )
+    runs = fan_out([partial(export_rows_run, f"fault-{label}", env, **kw) for label, env, kw, *_ in faults])
+    ok = True
+    for (label, env, kw, parts_of, part, what), d in zip(faults, runs):
+        ok = fault_part(f"export-rows-fault-{label}", parts_of(d), part, what) and ok
         for p in (d["base"] / "escape.mid", d["pick"] / "escape.mid"):
             p.unlink(missing_ok=True)
     return ok
@@ -12515,31 +12545,29 @@ def stage_deliver() -> bool:
 
 
 def stage_deliver_fault() -> bool:
+    seqs = lambda x, y, arg: ["--seq-names", x, y, "--seq-of", "0", "0", "1", "0", "--regions-all", "0,1.5,0", "--regions-step", "2", "--arg", arg]
+    one = lambda label, fault, args=None, env=None: partial(deliver_run, f"fault-{label}", {"DS_ARA_PREPARE_FAULT": fault, **(env or {})}, args)
+    close = lambda label, fault, **kw: partial(deliver_close_run, f"fault-{label}", {"DS_ARA_PREPARE_FAULT": fault}, **kw)
+    # (stage name, the host run, parts, part, what the fault breaks)
+    faults = (
+        ("per-source", one("per-source", "per-source", DELIVER_ARGS + ["--arg", "noedit"]), deliver_parts, "deliver-rows", "one file per source, as the dialog makes them: the sources of a DAW track give several files"),
+        ("two-tracks", one("two-tracks", "two-tracks", DELIVER_ARGS + ["--arg", "noedit"]), deliver_parts, "deliver-merged", "the merged file has one MIDI track per drum"),
+        ("stale-ok", one("stale-ok", "stale-ok,user-file"), deliver_edit_parts, "deliver-stale", "a take ignores the state of the hits: an old set is taken"),
+        ("link-exports", one("link-exports", "user-file,link-exports"), deliver_edit_parts, "deliver-user-file", "the old behaviour: the worker links its file into Exports/ and replaces a file of the user"),
+        ("all-rows", one("all-rows", "all-rows,user-file"), deliver_edit_parts, "deliver-cost", "every row is made again after an edit in one row"),
+        ("no-debounce", one("no-debounce", "no-debounce,user-file"), deliver_edit_parts, "deliver-cost", "the files are made again at every edit, with no quiet time"),
+        ("fp-no-name", one("late", "late-row,fp-no-name,no-held-check", seqs("Snare", "Snare_audio", "late")), deliver_late_parts, "deliver-name-clash", "the final name is not in fp and a name held by another set is overwritten: the audio set of one row delivers the spike content of another"),
+        ("no-file-numbering", one("names", "no-file-numbering", seqs("Snare", "Snare_audio", "noedit")), deliver_names_parts, "deliver-file-names", "two sets get one file name: the later one replaces the first"),
+        ("no-watchdog", one("watchdog", "forever,no-watchdog", DELIVER_ARGS + ["--arg", "short"], {"DS_ARA_PREPARE_WAIT_MS": "3000"}), deliver_watchdog_parts, "deliver-watchdog", "a job that never ends and no watchdog: the handle stays preparing"),
+        ("no-release", close("no-release", "no-release"), deliver_close_parts, "deliver-close-gone", "the last editor closes and the audio sets stay on the disk"),
+        ("no-grace", close("no-grace", "no-grace", arg="close-quick", grace_ms="5000"), deliver_grace_parts, "deliver-grace-kept", "the sets are removed at once at the close: an editor that opens again 600 ms later finds them rewritten"),
+        ("no-reopen", close("no-reopen", "no-reopen"), deliver_close_parts, "deliver-close-back", "the editor opens again and the audio sets are not made again (the handles would stay preparing)"),
+        ("raw-name", one("raw-name", "raw-name", seqs("../evil", "/abs", "short")), deliver_hostile_parts, "deliver-hostile-name", "the row name goes into the file name as it is: the name reaches the path and the plugin refuses to write it (the state is an error, no file outside the folder)"),
+    )
+    runs = fan_out([call for _, call, *_ in faults])
     ok = True
-    for label, fault, parts_of, args, part, what in (
-        ("per-source", "per-source", deliver_parts, DELIVER_ARGS + ["--arg", "noedit"], "deliver-rows", "one file per source, as the dialog makes them: the sources of a DAW track give several files"),
-        ("two-tracks", "two-tracks", deliver_parts, DELIVER_ARGS + ["--arg", "noedit"], "deliver-merged", "the merged file has one MIDI track per drum"),
-        ("stale-ok", "stale-ok,user-file", deliver_edit_parts, None, "deliver-stale", "a take ignores the state of the hits: an old set is taken"),
-        ("link-exports", "user-file,link-exports", deliver_edit_parts, None, "deliver-user-file", "the old behaviour: the worker links its file into Exports/ and replaces a file of the user"),
-        ("all-rows", "all-rows,user-file", deliver_edit_parts, None, "deliver-cost", "every row is made again after an edit in one row"),
-        ("no-debounce", "no-debounce,user-file", deliver_edit_parts, None, "deliver-cost", "the files are made again at every edit, with no quiet time"),
-    ):
-        parts = parts_of(deliver_run(f"fault-{label}", {"DS_ARA_PREPARE_FAULT": fault}, args))
-        ok = fault_part(f"deliver-fault-{label}", parts, part, what) and ok
-    d = deliver_run("fault-late", {"DS_ARA_PREPARE_FAULT": "late-row,fp-no-name,no-held-check"}, ["--seq-names", "Snare", "Snare_audio", "--seq-of", "0", "0", "1", "0", "--regions-all", "0,1.5,0", "--regions-step", "2", "--arg", "late"])
-    ok = fault_part("deliver-fault-fp-no-name", deliver_late_parts(d), "deliver-name-clash", "the final name is not in fp and a name held by another set is overwritten: the audio set of one row delivers the spike content of another") and ok
-    d = deliver_run("fault-names", {"DS_ARA_PREPARE_FAULT": "no-file-numbering"}, ["--seq-names", "Snare", "Snare_audio", "--seq-of", "0", "0", "1", "0", "--regions-all", "0,1.5,0", "--regions-step", "2", "--arg", "noedit"])
-    ok = fault_part("deliver-fault-no-file-numbering", deliver_names_parts(d), "deliver-file-names", "two sets get one file name: the later one replaces the first") and ok
-    d = deliver_run("fault-watchdog", {"DS_ARA_PREPARE_FAULT": "forever,no-watchdog", "DS_ARA_PREPARE_WAIT_MS": "3000"}, DELIVER_ARGS + ["--arg", "short"])
-    ok = fault_part("deliver-fault-no-watchdog", deliver_watchdog_parts(d), "deliver-watchdog", "a job that never ends and no watchdog: the handle stays preparing") and ok
-    d = deliver_close_run("fault-no-release", {"DS_ARA_PREPARE_FAULT": "no-release"})
-    ok = fault_part("deliver-fault-no-release", deliver_close_parts(d), "deliver-close-gone", "the last editor closes and the audio sets stay on the disk") and ok
-    d = deliver_close_run("fault-no-grace", {"DS_ARA_PREPARE_FAULT": "no-grace"}, arg="close-quick", grace_ms="5000")
-    ok = fault_part("deliver-fault-no-grace", deliver_grace_parts(d), "deliver-grace-kept", "the sets are removed at once at the close: an editor that opens again 600 ms later finds them rewritten") and ok
-    d = deliver_close_run("fault-no-reopen", {"DS_ARA_PREPARE_FAULT": "no-reopen"})
-    ok = fault_part("deliver-fault-no-reopen", deliver_close_parts(d), "deliver-close-back", "the editor opens again and the audio sets are not made again (the handles would stay preparing)") and ok
-    d = deliver_run("fault-raw-name", {"DS_ARA_PREPARE_FAULT": "raw-name"}, ["--seq-names", "../evil", "/abs", "--seq-of", "0", "0", "1", "0", "--regions-all", "0,1.5,0", "--regions-step", "2", "--arg", "short"])
-    ok = fault_part("deliver-fault-raw-name", deliver_hostile_parts(d), "deliver-hostile-name", "the row name goes into the file name as it is: the name reaches the path and the plugin refuses to write it (the state is an error, no file outside the folder)") and ok
+    for (label, _, parts_of, part, what), d in zip(faults, runs):
+        ok = fault_part(f"deliver-fault-{label}", parts_of(d), part, what) and ok
     return ok
 
 

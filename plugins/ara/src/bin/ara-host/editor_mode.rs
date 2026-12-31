@@ -928,7 +928,18 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 "quiet (the app cannot be made active, window ordered front, never key)"
             }
         );
-        let rect = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(1000.0, 640.0));
+        // `--slot N`: the gate runs some hosts at the same time; each window has its own place, so no window covers
+        // another one completely (the page of a covered window is not visible and draws nothing)
+        let slot_step = rest
+            .iter()
+            .position(|a| a == "--slot")
+            .and_then(|i| rest.get(i + 1))
+            .and_then(|v| v.parse::<u8>().ok())
+            .map_or(0.0, |n| f64::from(n) * 60.0);
+        let rect = NSRect::new(
+            NSPoint::new(120.0 + slot_step, 120.0 + slot_step),
+            NSSize::new(1000.0, 640.0),
+        );
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
         let window: Retained<NSWindow> = if mode == "hostkeys" {
             // M1b12: the key stages use a window that records the keys that end at it
