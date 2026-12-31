@@ -93,3 +93,8 @@ def test_documents_select_the_smoke_list_only():
 def test_a_fault_stage_brings_the_stage_it_needs():
     data = {**DATA, "smoke": [], "map": [["x", ["page"]]], "stages": {"archive-paths-fault": ["page"]}}
     assert sel.select(["x"], ORDER, data)["stages"] == ["fixture", "reference", "archive", "archive-paths-fault"]
+
+
+def test_every_stage_of_the_table_is_in_the_full_run():
+    # a stage outside ORDER runs in no gate; make-fixture is a helper that only writes the fixture
+    assert sorted(set(TABLE) - set(ORDER) - {"make-fixture"}) == []
