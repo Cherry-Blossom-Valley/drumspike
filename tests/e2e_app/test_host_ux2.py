@@ -291,8 +291,8 @@ def test_the_hit_count_is_in_the_row_header_and_the_ready_line_takes_no_room(fir
 
 def test_a_line_that_is_not_ready_keeps_its_row(firstopen):
     host = firstopen
-    rows = [{"id": "q1", "name": "Drums", "srcs": [NAMES[0]], "state": "analysing", "text": "Drums: analysing", "hits": 0, "old_hits": False, "retry": False}]
-    host.evaluate("p => HST.take(p)", {"gen": 1, "doc_id": "d1", "doc": {"state": "analysing", "text": "Analysing: 0 of 1 track.", "n": 0, "m": 1, "hits": 0, "attention": 0}, "rows": rows})
+    rows = [{"id": "q1", "name": "Drums", "srcs": [NAMES[0]], "state": "analysing", "text": "Drums: analyzing", "hits": 0, "old_hits": False, "retry": False}]
+    host.evaluate("p => HST.take(p)", {"gen": 1, "doc_id": "d1", "doc": {"state": "analysing", "text": "Analyzing: 0 of 1 track.", "n": 0, "m": 1, "hits": 0, "attention": 0}, "rows": rows})
     idle(host)
     assert host.evaluate("() => document.getElementById('hstLine').getBoundingClientRect().height") > 10
 

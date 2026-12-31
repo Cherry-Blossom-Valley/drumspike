@@ -115,7 +115,12 @@ HST.paintLine = function () {
   else if (t.textContent !== text) { hstSet(t, text); HST.lineWrites++; }
   el.dataset.state = HST.error ? "error" : d ? d.state : "unknown";
   t.title = text;   // #943: in a narrow editor the line is an icon; this is its sentence
-  const quiet = d && d.state === "done" && HST.doneAt && performance.now() - HST.doneAt > HST.fadeMs;
+  // #998: a job of the service (after a restore: the candidates of the restored tracks) locks the hits while the rows are all done:
+  // the line does not say "ready" beside the progress text of that job; at its end it says so again, for the fade time
+  const held = !!d && d.state === "done" && analysisRunning && !HST.error;
+  if (HST.held && !held && d && d.state === "done") HST.doneAt = performance.now();
+  HST.held = held;
+  const quiet = held || (d && d.state === "done" && HST.doneAt && performance.now() - HST.doneAt > HST.fadeMs);
   // #700: a finished document is not asked again, so no paint came after the fade time and the line stayed (hand check 2026-12-14): the paint is timed
   clearTimeout(HST.fadeT); HST.fadeT = null;
   if (d && d.state === "done" && HST.doneAt && !quiet && !HST.error) HST.fadeT = setTimeout(() => HST.paintLine(), Math.max(0, HST.fadeMs - (performance.now() - HST.doneAt)) + 20);
