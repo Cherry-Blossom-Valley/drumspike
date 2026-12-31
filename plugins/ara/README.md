@@ -32,6 +32,7 @@ ARA SDK 2.3.0 has its IPC code switched off (`ARA_ENABLE_IPC 0`) and no `ARA_Lib
     ./check.sh all        # deps, build, check
     ./check.sh build      # the bundles, both test hosts, service_tool
     ./check.sh check      # the gate: check.py all
+    ./check.sh affected   # deps, build, and only the stages the change needs ("Targeted gate")
 
 The build makes two variants of the bundle. The gate variant (`.deps/DrumSpikeAra.clap` and
 `.deps/build-wrapper/DrumSpikeAra.vst3`) is built with the cargo feature `test-switches`; the
@@ -625,6 +626,33 @@ no seconds. An instance without the renderer role keeps the pass-through. The de
   --no-compare`) and measures it: tone level within 0.1 dB, content above the output Nyquist frequency (30 kHz in
   the 96 kHz file) and everything but the tones at least 60 dB down, first sample and length of each clip exact.
   The fault run `render-rate-fault` uses `DS_ARA_RENDER_FAULT=nearest` (no conversion): both files must fail.
+
+## Targeted gate
+
+A full run takes about two hours. `./check.sh affected [<ref>]` (default `origin/main`) does `deps` and
+`build` as `all`, then runs only the stages that the change needs, plus the smoke list. To see the
+selection without a run: `uv run python check.py select --base <ref>`. The changed files are those of
+the commits since the merge base with `<ref>`, plus the changes in the working tree and the new files.
+
+The data is one file, `gate_areas.json`: the areas of every stage, the map from paths to areas, the smoke
+list and the stages that another stage needs. A new stage needs its areas there, and a new source file
+or host script needs a map entry (`tests/test_plugin_gate_select.py` fails without them). The selector is
+`gate_select.py`.
+
+`affected` is allowed while you work and before a hand-back, when `select` names areas. A change of
+documents only runs the smoke list.
+
+The full gate (`./check.sh all`) is required:
+
+- for shared code: `src/lib.rs`, `src/service.rs`, the test host `src/bin/`, `build.rs`, `Cargo.*`,
+  `crates/`, `check.py`, `check.sh`, the gate data and `switches.json`;
+- for a path the map does not know (the app, `static/` beyond the host scripts and the style sheets,
+  and every other file);
+- before every release.
+
+In the first two cases `affected` itself runs all stages.
+
+Every run prints `time <stage>: <seconds> s` after each stage and the ten slowest stages at the end.
 
 ## The check
 

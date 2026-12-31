@@ -14768,10 +14768,50 @@ def double_names() -> list[str]:
     return sorted({n for n in names if names.count(n) > 1})
 
 
+def gate_select():
+    """gate_select.py, loaded by its path: under `python3 -I` the folder of this script is not on the import path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("gate_select", HERE / "gate_select.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def select_main(args: list) -> int:
+    """`check.py select --base <ref> [--stages]`: the stages a change needs. It runs no stage.
+    `--stages` prints only the stage names on one line, or "all" (check.sh affected)."""
+    names_only = "--stages" in args
+    rest = [a for a in args if a != "--stages"]
+    if len(rest) != 2 or rest[0] != "--base":
+        print("usage: check.py select --base <ref> [--stages]", file=sys.stderr)
+        return 64
+    sel = gate_select()
+    try:
+        files = sel.changed_files(ROOT, rest[1])
+    except subprocess.CalledProcessError as e:
+        print(f"select: git failed: {e.stderr.strip()}", file=sys.stderr)
+        return 2
+    result = sel.select(files, ORDER, sel.load())
+    if names_only:
+        print(result["stages"] if result["stages"] == "all" else " ".join(result["stages"]))
+    else:
+        print(sel.report(result, len(ORDER), rest[1]))
+    return 0
+
+
+def slowest_lines(times: list, count: int = 10) -> list:
+    """The `count` slowest stages of a run, slowest first."""
+    ranked = sorted(times, key=lambda t: -t[1])[:count]
+    return [f"slowest {i}: {name} {secs:.1f} s" for i, (name, secs) in enumerate(ranked, 1)]
+
+
 def main() -> int:
     if double_names():
         sys.exit(f"check.py defines a name twice: {', '.join(double_names())}")
     stages = sys.argv[1:] or ["all"]
+    if stages[0] == "select":
+        return select_main(stages[1:])
     front_log()
     display_watch()
     if stages == ["write-readme"]:
@@ -14793,6 +14833,7 @@ def main_stages(stages: list) -> int:
     if (OUT / "t0").exists() and "fixture" not in stages:
         T0 = float((OUT / "t0").read_text())
     global STAGE_T0
+    times = []
     for s in stages:
         STAGE_T0 = time.time()
         if s == "reference":
@@ -14802,6 +14843,10 @@ def main_stages(stages: list) -> int:
         else:
             FAILURES.append(s)
             print(f"FAIL {s}: unknown stage")
+        times.append((s, time.time() - STAGE_T0))
+        print(f"time {s}: {times[-1][1]:.1f} s", flush=True)
+    for line in slowest_lines(times):
+        print(line)
     if FAILURES:
         print(f"M1A CHECK: FAIL ({', '.join(FAILURES)})")
         return 1
