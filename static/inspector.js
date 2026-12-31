@@ -317,11 +317,13 @@ const HEIGHT_ORDER = ["small", "medium", "large"];
 /* #689: a DAW strip under HOST_STRIP_H (state.js) is so low that the small height (34 + 56 px) fits one row only; the strip gives the small height its own, lower lanes so two rows fit
    at 900 x 180. Host mode only (HOST_FIT.strip is false with the mode off). */
 const STRIP_LANES = { spike: 16, wave: 34 };
+const COMPACT_LANES = { spike: 10, wave: 17 };   // #999: with the border a row of 28 px (host mode only)
 function baseHeights(name) {
   return hostMode() && HOST_FIT.strip && name === "small" ? STRIP_LANES : TRACK_HEIGHTS[name] || TRACK_HEIGHTS.medium;
 }
 function laneHeights() {
   const h = baseHeights(S.trackHeight);
+  if (HT.compact) return COMPACT_LANES;   // #999
   if (HT.low) return HT.low;   // #974
   return HT.waveFill > h.wave ? { spike: h.spike, wave: HT.waveFill } : h;   // #652: in a DAW the rows may fill the panel (HT.fill; 0 with the mode off)
 }
@@ -333,6 +335,7 @@ function setTrackHeight(name, save) {
   st.setProperty("--spike-h", `${h.spike}px`); st.setProperty("--wave-h", `${h.wave}px`);
   st.setProperty("--tart-size", name === "large" ? "65px" : "54px");   // #9: the header drawing scales with the height
   HT.fillReset();   // #652, #974: the fill and the lowered rows are measured again after the new height (the observer of the geometry)
+  if (HT.compact) HT.setLanes(COMPACT_LANES.spike, COMPACT_LANES.wave);   // #999: compact rows stay as they are under a new Track Height
   if (Object.keys(S.rowH).length) setRowHeights(S.rowH);   // #167: the factors follow the new global height (the zoom scales every lane)
   $("#lanesScroll").dataset.height = name;
   if (save !== false && B.appSettingsSet) B.appSettingsSet("track_height", name).catch(e => setMsg(`settings: ${errText(e)}`));

@@ -1,7 +1,8 @@
 """#974 (DAW plugin page): at the small Track Height the rows get lower when they do not fit, so that more tracks are whole (host mode only).
 
 The numbers: the small row is a spike lane of 34 px, a wave lane of 56 px and 1 px of border; the floor is the strip lanes (STRIP_LANES: 16 and 34).
-At 1600 x 330 two small rows are whole, and four fit at the floor. The standalone page keeps every size."""
+At 1600 x 440 more rows are whole at the floor than at the small height. The standalone page keeps every size.
+Under HOST_COMPACT_H (420 px) the compact rows of #999 take over (test_host_compact_rows.py)."""
 import pytest
 
 from app_support import open_project
@@ -40,11 +41,11 @@ def host(host_app):
     host_app.set_viewport_size({"width": 1600, "height": 800})
 
 
-def test_nine_rows_get_lower_so_that_four_are_whole(host, make_project):
-    g = nine(host, make_project(tracks=NINE, seconds=6.0), 330)
-    assert g["whole"] == 4, g   # two at the small height of 91 px
+def test_nine_rows_get_lower_so_that_six_are_whole(host, make_project):
+    g = nine(host, make_project(tracks=NINE, seconds=6.0), 440)
+    assert g["whole"] == 6, g   # fewer at the small height of 91 px
     assert all(34 <= w < 56 for w in g["wave"]) and all(16 <= s < 34 for s in g["spike"]), g
-    assert g["store"][:4] == g["wave"][:4], "the canvases in view have the new size (a row out of view has none)"
+    assert g["store"][:6] == g["wave"][:6], "the canvases in view have the new size (a row out of view has none)"
     assert g["lowered"], g
 
 
@@ -67,7 +68,7 @@ def test_medium_keeps_its_heights_and_small_is_lowered_again(host, make_project)
 
 
 def test_a_row_with_its_own_height_switches_the_rule_off(host, make_project):
-    g = nine(host, make_project(tracks=NINE, seconds=6.0), 330)
+    g = nine(host, make_project(tracks=NINE, seconds=6.0), 440)
     assert g["lowered"], g
     host.evaluate("n => setRowHeights({ [n]: 1.5 })", NINE[0][0])
     host.wait_for_function("() => !document.getElementById('lanesScroll').classList.contains('hostLowRows')")
@@ -106,10 +107,10 @@ CLASH = """() => { const out = [];
 
 
 def test_lowered_row_headers_with_handles_and_states_cut_and_cover_nothing(host, make_project):
-    nine(host, make_project(tracks=NINE, seconds=6.0), 330)
+    nine(host, make_project(tracks=NINE, seconds=6.0), 440)
     host.evaluate(DAW)
     g = settled(host)
-    assert g["lowered"] and g["whole"] == 4, g
+    assert g["lowered"] and g["whole"] == 6, g
     assert host.evaluate("() => [document.querySelectorAll('.tdel').length, document.querySelectorAll('.hostState').length]") == [9, 2]
     res = audit(host, root="#lanesScroll")
     assert res["checked"] > 8 and not res["findings"], describe(res)
@@ -117,7 +118,7 @@ def test_lowered_row_headers_with_handles_and_states_cut_and_cover_nothing(host,
 
 
 def test_the_lowered_heights_stay(host, make_project):
-    g = nine(host, make_project(tracks=NINE, seconds=6.0), 330)
+    g = nine(host, make_project(tracks=NINE, seconds=6.0), 440)
     assert g["lowered"], g
     seen = host.evaluate("""async () => { const out = [], sc = document.getElementById('lanesScroll'), st = document.documentElement.style;
       for (let i = 0; i < 10; i++) { await new Promise(r => requestAnimationFrame(r)); out.push([st.getPropertyValue('--spike-h'), st.getPropertyValue('--wave-h'), sc.className, sc.clientHeight, sc.clientWidth].join()); }

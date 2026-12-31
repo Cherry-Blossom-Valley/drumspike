@@ -874,3 +874,17 @@ body.host #statusbar #hostCopyNote { flex: none; white-space: nowrap; color: var
 /* #943: under 260 px of height a small row holds the name, the role and the handle only side by side (#974: a lowered row too) */
 body.host.hostStrip #lanesScroll[data-height="small"] .tdel, body.host #lanesScroll.hostLowRows .tdel { left: auto; right: 6px; }
 body.host.hostStrip #lanesScroll[data-height="small"] .thead :is(.tname, .tnote, .hostState), body.host #lanesScroll.hostLowRows .thead :is(.tname, .tnote, .hostState) { margin-right: 36px; }
+
+/* #999: compact rows in a low DAW view (host mode only; static/hosttime.js sets the class). A row is 28 px: the header is one line (name, role ring,
+   state, handles); the role and note text stay in the tooltips. The rows' borders are not draggable: the height is not the user's here. */
+body.host.hostCompact #lanesScroll::-webkit-scrollbar { width: 8px; }   /* a bar that shows, also where the system hides bars */
+body.host.hostCompact #lanesScroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+body.host.hostCompact #lanesScroll .thead { height: 27px; box-sizing: border-box; flex-direction: row; align-items: center; gap: 4px; padding: 0 6px 0 12px; }
+body.host.hostCompact #lanesScroll .thead .tname { flex: 1 1 0; }
+body.host.hostCompact #lanesScroll .thead .tnote { flex: none; font-size: 0; }
+body.host.hostCompact #lanesScroll .thead.thead :is(.tname, .tnote, .hostState) { margin: 0; }   /* over the margins of the small rows (#943) */
+body.host.hostCompact #lanesScroll .thead .roleOpen { margin: 0; }
+body.host.hostCompact #lanesScroll .thead .hostState { flex: none; padding: 0 3px; }
+body.host.hostCompact #lanesScroll .thead .tdel { position: static; flex: none; margin: 0; }
+body.host.hostCompact #lanesScroll .thead :is(.tctl, .meter, .tart), body.host.hostCompact #lanesScroll :is(.rowResize, .rowEdge) { display: none; }
+body.host.hostCompact #lanesScroll .laneState { top: 1px; }

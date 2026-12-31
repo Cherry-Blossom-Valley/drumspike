@@ -292,6 +292,9 @@ function hostAudioChanged(keys) {
 const HOST_LOW_H = 520;
 /* #689: under HOST_STRIP_H (a strip of 180 points in LUNA) the small height gets lower lanes (STRIP_LANES, inspector.js) and the header strips are one line, so two rows are whole. */
 const HOST_STRIP_H = 260;
+/* #999: under HOST_COMPACT_H (the dock of a DAW edit window) rows that do not fit are compact: one header line and two low lanes (HT.fill, hosttime.js). */
+const HOST_COMPACT_H = 420;
+const HOST_COMPACT_MIN_W = 481;   // in a narrower window the header is 150 px (style.css): one line cannot hold its controls
 const HOST_FIT = { low: false, strip: false, mem: null, busy: false, touched: {} };
 function hostFitTouch(what) { if (hostMode() && HOST_FIT.low && !HOST_FIT.busy) HOST_FIT.touched[what] = true; }   // the user changed it while the window was low
 function hostFit() {
