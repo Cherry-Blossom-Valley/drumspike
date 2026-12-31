@@ -51,8 +51,9 @@ def restore(page):
     page.evaluate("() => { setRowHeights({}); HT.waveFill = 0; setTrackHeight('medium', false); }")
 
 
-@pytest.mark.parametrize("mode", ["host", "plain"])
-@pytest.mark.parametrize("height", [400, 300])
+# #999: under 420 px the rows of a DAW page are compact when they do not all fit, and a compact row has no border to drag
+# (test_host_compact_rows.py). The DAW page is dragged in the lowest views that keep the full rows.
+@pytest.mark.parametrize("mode,height", [("host", 500), ("host", 440), ("plain", 400), ("plain", 300)])
 @pytest.mark.parametrize("dy", [40, 120])
 def test_the_last_row_follows_the_pointer_and_the_list_scrolls_with_it(request, make_project, mode, height, dy):
     page = opened(request, make_project, mode, height, SIX)
