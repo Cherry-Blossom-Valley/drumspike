@@ -14604,7 +14604,7 @@ ORDER = [
     "archive-paths-fault", "archive-restore-pathname",
     "threads", "doc-service", "doc-service-fault", "doc-tracks", "doc-tracks-fault", "doc-rounds", "doc-rounds-fault", "doc-serial", "doc-serial-fault", "doc-two", "doc-two-fault",
     "doc-archive", "doc-archive-fault", "doc-archive-old", "doc-archive-old-fault", "doc-archive-old-reopen", "doc-archive-old-reopen-fault", "doc-archive-export", "doc-archive-export-fault", "doc-archive-export-store", "doc-archive-export-store-fault",
-    "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault",
+    "doc-archive-document", "doc-archive-document-fault", "doc-archive-document-store", "doc-archive-document-store-fault", "doc-archive-document-pending", "doc-archive-document-pending-fault",
     "doc-archive-document-read-fail", "doc-archive-document-page", "doc-archive-document-page-fault", "doc-tempo-delivery", "doc-tempo-delivery-fault",
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "restore-read-in-flight", "restore-read-in-flight-fault", "doc-readd-removed", "doc-readd-removed-fault",
@@ -14632,7 +14632,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault", "editor-cycle", "editor-cycle-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-page-analyze", "editor-page-analyze-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "display", "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
@@ -14768,10 +14768,50 @@ def double_names() -> list[str]:
     return sorted({n for n in names if names.count(n) > 1})
 
 
+def gate_select():
+    """gate_select.py, loaded by its path: under `python3 -I` the folder of this script is not on the import path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("gate_select", HERE / "gate_select.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def select_main(args: list) -> int:
+    """`check.py select --base <ref> [--stages]`: the stages a change needs. It runs no stage.
+    `--stages` prints only the stage names on one line, or "all" (check.sh affected)."""
+    names_only = "--stages" in args
+    rest = [a for a in args if a != "--stages"]
+    if len(rest) != 2 or rest[0] != "--base":
+        print("usage: check.py select --base <ref> [--stages]", file=sys.stderr)
+        return 64
+    sel = gate_select()
+    try:
+        files = sel.changed_files(ROOT, rest[1])
+    except subprocess.CalledProcessError as e:
+        print(f"select: git failed: {e.stderr.strip()}", file=sys.stderr)
+        return 2
+    result = sel.select(files, ORDER, sel.load())
+    if names_only:
+        print(result["stages"] if result["stages"] == "all" else " ".join(result["stages"]))
+    else:
+        print(sel.report(result, len(ORDER), rest[1]))
+    return 0
+
+
+def slowest_lines(times: list, count: int = 10) -> list:
+    """The `count` slowest stages of a run, slowest first."""
+    ranked = sorted(times, key=lambda t: -t[1])[:count]
+    return [f"slowest {i}: {name} {secs:.1f} s" for i, (name, secs) in enumerate(ranked, 1)]
+
+
 def main() -> int:
     if double_names():
         sys.exit(f"check.py defines a name twice: {', '.join(double_names())}")
     stages = sys.argv[1:] or ["all"]
+    if stages[0] == "select":
+        return select_main(stages[1:])
     front_log()
     display_watch()
     if stages == ["write-readme"]:
@@ -14793,6 +14833,7 @@ def main_stages(stages: list) -> int:
     if (OUT / "t0").exists() and "fixture" not in stages:
         T0 = float((OUT / "t0").read_text())
     global STAGE_T0
+    times = []
     for s in stages:
         STAGE_T0 = time.time()
         if s == "reference":
@@ -14802,6 +14843,10 @@ def main_stages(stages: list) -> int:
         else:
             FAILURES.append(s)
             print(f"FAIL {s}: unknown stage")
+        times.append((s, time.time() - STAGE_T0))
+        print(f"time {s}: {times[-1][1]:.1f} s", flush=True)
+    for line in slowest_lines(times):
+        print(line)
     if FAILURES:
         print(f"M1A CHECK: FAIL ({', '.join(FAILURES)})")
         return 1

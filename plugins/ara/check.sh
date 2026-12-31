@@ -24,6 +24,9 @@
 #                      clap-validator, universal, standalone, crate trio, workspace trio).
 #   ./check.sh stage <stage>...   only these stages of check.py, with the environment of `check`
 #   ./check.sh all     deps, build, check
+#   ./check.sh affected [<ref>]   deps, build, then only the stages that the change against <ref>
+#                      (default origin/main) needs, plus the smoke list (gate_areas.json; README.md,
+#                      "Targeted gate"). Not for a release.
 #   DS_ARA_FRONT_LOG=<file> ./check.sh ...   (#670, diagnosis) a line in <file> at every change of the app in front
 #   DS_ARA_BUSY_USER=1 ./check.sh stage <stage>...   (#670) the busy-user mode: a helper process of the gate (ara-host busy-user)
 #                      is the active app with the key window while the stages run (README.md, "The test window and the keyboard")
@@ -306,6 +309,17 @@ build() {
   echo "build: ok ($CLAP, $VST3 with the CLAP inside, $PWD/target/release/ara-host, $DEPS/build-examples/bin/Debug/ARATestHost)"
 }
 
+# The targeted gate: the selection first (a bad ref fails before the build), then as `all`.
+affected() {
+  local ref=$1 stages
+  /usr/bin/python3 -I check.py select --base $ref || return 2
+  stages=$(/usr/bin/python3 -I check.py select --base $ref --stages) || return 2
+  [[ -n $stages ]] || { echo "FAIL: select gave no stage"; return 2; }
+  deps || return 1
+  build || return 1
+  if [[ $stages == all ]]; then check; else check ${=stages}; fi
+}
+
 check() {
   # TOOLS and WS_TARGET pass through: check.py must see the workspace release dir even
   # though the exported CARGO_TARGET_DIR above points the plugin at its own ./target.
@@ -338,7 +352,7 @@ guard || exit $?
 # waits for its timeout). A keep-awake hold stops system sleep, not display sleep: the script holds the display
 # itself for the whole run (caffeinate -d -i -s, ended with the script). DS_ARA_NO_DISPLAY_HOLD=1 runs without it.
 case ${1:-all} in
-  check|stage|all)
+  check|stage|all|affected)
     if [[ ${DS_ARA_DISPLAY_HELD:-} != 1 && ${DS_ARA_NO_DISPLAY_HOLD:-} != 1 ]]; then
       DS_ARA_DISPLAY_HELD=1 exec /usr/bin/caffeinate -dis "$PWD/check.sh" "$@"
     fi ;;
@@ -351,6 +365,7 @@ case ${1:-all} in
   check) check || rc=1 ;;
   stage) shift; [[ $# -gt 0 ]] || { echo "usage: check.sh stage <stage>..."; exit 64; }; check "$@" || rc=1 ;;
   all) deps || rc=1; [[ $rc = 0 ]] && build || rc=1; [[ $rc = 0 ]] && check || rc=1 ;;
-  *) echo "usage: check.sh deps|build|check|all|guard"; rc=64 ;;
+  affected) affected ${2:-origin/main} || rc=1 ;;
+  *) echo "usage: check.sh deps|build|check|all|affected|guard"; rc=64 ;;
 esac
 exit $rc

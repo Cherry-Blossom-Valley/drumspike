@@ -113,10 +113,14 @@ def test_a_step_scrolls_the_row_into_view_and_a_click_does_not(project):
     app = project
     # #889: the rows of a DAW page fill the panel and are short in a low window, so Tom 1 was in view there once the layout had settled;
     # a taller Snare Top row (the user's drag of a row) holds it out of view in both modes
-    app.evaluate("() => setRowHeights({ 'Snare Top': 3 })")
-    app.set_viewport_size({"width": 1280, "height": 300})
+    # #999: under 420 px the rows of a DAW page are compact and all in view, so the DAW page gets the lowest view that keeps the full rows,
+    # and a second taller row
+    host = app.evaluate("() => hostMode()")
+    low = 440 if host else 300
+    app.evaluate("h => setRowHeights(h)", {"Kick In": 3, "Snare Top": 3} if host else {"Snare Top": 3})
+    app.set_viewport_size({"width": 1280, "height": low})
     # the layout of the low window is settled when the observer measured the lanes at their size (false until then)
-    app.wait_for_function("() => innerHeight === 300 && GEO.scH === document.getElementById('lanesScroll').clientHeight && GEO.scH < 300")
+    app.wait_for_function("h => innerHeight === h && GEO.scH === document.getElementById('lanesScroll').clientHeight && GEO.scH < h", arg=low)
     app.evaluate("() => { document.getElementById('lanesScroll').scrollTop = 0; }")
     app.wait_for_function(IDLE)
     # the row is in view when its top is inside the lanes area (a row taller than the area shows its top, as for the DAW selection)
