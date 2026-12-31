@@ -1,0 +1,55 @@
+diff --git a/src/detail/aax/wrapper.cpp b/src/detail/aax/wrapper.cpp
+index 0ca93d6..f6d23b8 100644
+--- a/src/detail/aax/wrapper.cpp
++++ b/src/detail/aax/wrapper.cpp
+@@ -309,6 +309,41 @@ static void DescribeAlgorithmComponent(AAX_IComponentDescriptor *outDesc,
+ 
+ */
+ 
++// ds-short-names begin
++// A narrow host field shows one of the listed names. Offer the clean ones (without a trailing
++// word " ARA", with and without spaces) before the generated short forms, each name once.
++static std::vector<std::string> cleanNamesFirst(const std::string &full,
++                                                const std::vector<std::string> &generated)
++{
++  std::string clean = full;
++  const std::string tail = " ARA";
++  if (clean.size() > tail.size() &&
++      clean.compare(clean.size() - tail.size(), tail.size(), tail) == 0)
++  {
++    clean.resize(clean.size() - tail.size());
++  }
++  std::string joined;
++  for (const char c : clean)
++  {
++    if (c != ' ') joined += c;
++  }
++
++  std::vector<std::string> names{full};
++  auto add = [&names](const std::string &name)
++  {
++    for (const auto &have : names)
++    {
++      if (have == name) return;
++    }
++    names.push_back(name);
++  };
++  add(clean);
++  add(joined);
++  for (const auto &name : generated) add(name);
++  return names;
++}
++// ds-short-names end
++
+ static AAX_Result DescribeEffectFromClap(AAX_IEffectDescriptor *outDescriptor,
+                                          const Clap::Library *clapFactory, uint32_t plugindex,
+                                          const CLAPAAX::plugin_bus_info_t &businfo)
+@@ -333,7 +368,7 @@ static AAX_Result DescribeEffectFromClap(AAX_IEffectDescriptor *outDescriptor,
+ 
+   // add the plugin name(s)
+   LOGDETAIL("generating names:");
+-  auto list = generateShortStrings(clapDescriptor->name);
++  auto list = cleanNamesFirst(clapDescriptor->name, generateShortStrings(clapDescriptor->name));
+   for (const auto &e : list)
+   {
+     LOGDETAIL(e.c_str());

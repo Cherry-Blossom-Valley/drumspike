@@ -111,7 +111,7 @@ function measureGeo() {
     const tr = row.querySelector(".tlanes").getBoundingClientRect(), wt = tr.top + w.offsetTop;
     rows[row.dataset.name] = { top: r.top + y0, bottom: r.bottom + y0, wave: wt + y0, waveH: w.clientHeight };   // P4-27: a row can be taller than the others (waveH of its own)
     GEO.waveX = tr.left - GEO.scX; GEO.laneX = tr.left; GEO.spikeH = s.clientHeight;
-    if (!S.rowH || !S.rowH[row.dataset.name] || GEO.waveH === undefined) GEO.waveH = w.clientHeight;   // GEO.waveH = the height of a row without an override
+    if (HT.compact || !S.rowH || !S.rowH[row.dataset.name] || GEO.waveH === undefined) GEO.waveH = w.clientHeight;   // GEO.waveH = the height of a row without an override
   });
   GEO.rows = rows; GEO.dpr = window.devicePixelRatio || 1; GEO.ok = true; GEO.n++;
 }

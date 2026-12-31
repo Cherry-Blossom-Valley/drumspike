@@ -285,6 +285,19 @@ HT.infoTip = function () {
 const HT_FILL_MAX = 400;
 HT.waveFill = 0;   // 0 = no fill: the lanes are as high as the Track Height says
 HT.low = null;     // #974: {spike, wave} while the rows are lower than the small height
+HT.compact = false;   // #999: the rows are compact. A display state: the Track Height and S.rowH stay as they are
+/* #999: in a view under HOST_COMPACT_H the rows are compact when they do not all fit at the small height (a few rows still share the panel). */
+HT.tooMany = function (sc, rows) {
+  const small = baseHeights("small");
+  return innerHeight < HOST_COMPACT_H && innerWidth >= HOST_COMPACT_MIN_W && rows.length * (small.spike + small.wave + 1) > sc.clientHeight;
+};
+HT.setCompact = function (on) {
+  if (HT.compact === on) return false;
+  HT.compact = on;
+  document.body.classList.toggle("hostCompact", on);
+  setRowHeights(S.rowH);   // the rows drop their own heights, or take them again
+  return true;
+};
 /* #974: the lane heights that make the most rows whole, or null when the small height does it as well. A row is as high as its lanes or, when that
    is more (a state strip), as its header. The answer depends on the free height and the height of the headers only, never on the lane heights of now: a lowered row cannot raise itself again. */
 HT.lowFit = function (sc, rows, free) {
@@ -311,8 +324,21 @@ HT.fill = function () {
   if (!sc) return false;
   const base = baseHeights(S.trackHeight), nominal = base.wave;
   let want = 0, low = null;
+  const rows = [...sc.querySelectorAll(".track")].filter(r => !r.classList.contains("hostHidden") && !r.classList.contains("hostMerged"));
+  const compact = HT.tooMany(sc, rows);
+  if (compact) {
+    HT.fillReset();
+    const changed = HT.setCompact(true);
+    HT.setLanes(COMPACT_LANES.spike, COMPACT_LANES.wave);
+    if (changed) invalidate(F.SIZE | F.GL | F.NEAR);
+    return changed;
+  }
+  if (HT.setCompact(false)) {
+    HT.setLanes(base.spike, nominal);
+    invalidate(F.SIZE | F.GL | F.NEAR);
+    return true;   // the geometry is measured again, then the rows are filled or lowered
+  }
   if (!Object.keys(S.rowH || {}).length) {
-    const rows = [...sc.querySelectorAll(".track")].filter(r => !r.classList.contains("hostHidden") && !r.classList.contains("hostMerged"));
     if (rows.length) {
       let free = sc.clientHeight - (parseFloat(getComputedStyle(sc).paddingBottom) || 0);   // #655: the room below the last row is not for the rows
       for (const c of sc.children) if (!c.classList.contains("track")) free -= c.offsetHeight;   // the state cards of the first open

@@ -475,11 +475,12 @@ function renderPresetRows(body) {   // one row per own preset: the name (renamed
 const ZOOM_TOGGLE_SPAN = 0.005;
 function rowHKey() { return S.rowH ? Object.entries(S.rowH).map(([n, h]) => n + "=" + h).join("|") : ""; }
 function setRowHeights(map) {   // map: track name -> factor of the global wave height (an override), {} = every row as the Track Height says; #167
-  if (Object.values(map).some(Boolean)) HT.fillOff();   // #652: a row with its own height is the user's choice: the rows of a DAW do not fill the panel
+  if (!HT.compact && Object.values(map).some(Boolean)) HT.fillOff();   // #652: a row with its own height is the user's choice: the rows of a DAW do not fill the panel
   S.rowH = {};
   for (const row of document.querySelectorAll("#lanesScroll .track")) {
     const f = map[row.dataset.name];
-    if (f) { S.rowH[row.dataset.name] = f; row.style.setProperty("--wave-h", `${Math.round(laneHeights().wave * f)}px`); }
+    if (f) S.rowH[row.dataset.name] = f;
+    if (f && !HT.compact) row.style.setProperty("--wave-h", `${Math.round(laneHeights().wave * f)}px`);   // #999: compact rows keep the factor and do not show it
     else row.style.removeProperty("--wave-h");
     setHeadTartFit(row);   // #172: a row dragged below the header drawing's height hides the drawing
   }
@@ -506,7 +507,7 @@ function rowHeightsSave() {   // #167: the factor map into the project document 
   if (!S.sid || !B.rowHeightsSet) return;
   B.rowHeightsSet(S.sid, S.rowH).catch(e => setMsg(`Row heights: ${errText(e)}`, "error"));
 }
-function rowHeightOf(name) { return S.rowH[name] || 1; }   // the factor of a row (1 = as the Track height says)
+function rowHeightOf(name) { return (!HT.compact && S.rowH[name]) || 1; }   // the factor of a row (1 = as the Track height says)
 function rowHeightPx(name) { return Math.round(laneHeights().wave * rowHeightOf(name)); }
 /* #167: the lower border of a row is a drag handle for that row's wave lane. The drag stores a
    factor of the global wave height (the Track Height zoom scales every lane, the dragged one

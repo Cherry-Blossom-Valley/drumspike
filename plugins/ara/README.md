@@ -56,7 +56,9 @@ seal covers the page. A real identity and the notarization are part of M2.
 `./check.sh deps` fetches the third-party parts into `.deps` (or `$DS_ARA_DEPS`): the ARA
 SDK 2.3.0 API headers, the ARA examples (with `ARA_Library` and the CLAP 1.1.9 and
 VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent conformance
-host), clap-wrapper 0.18.0 (pinned by commit, three local patches that change AAX files only.
+host), clap-wrapper 0.18.0 (pinned by commit, four local patches that change AAX files only.
+`patches/clap-wrapper-0.18.0-aax-short-names.patch`: #998: the AAX name list has "Drum Spike" and
+"DrumSpike" right after the full name, for a narrow host field; CLAP, VST3 and AU names do not change.
 `patches/clap-wrapper-0.18.0-aax-extension-points.patch`: optional extension points of the AAX
 wrapper (`extension.h`): a build can add its own sources by a CMake variable; without them the
 wrapper behaves as before.

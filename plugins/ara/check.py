@@ -10271,7 +10271,8 @@ def offline_parts(run: dict) -> dict:
     ans = rep.get("answers") or [{}, {}]
     ask = fo_first(tl, lambda s: s["t"] >= rep.get("press_at", 0) and fo_row_text(s, f"{nm}: asking the DAW for the audio"))
     off2 = fo_first(tl, lambda s: ask is not None and s["t"] > ask["t"] and any(r["text"] == off_text for r in s.get("rows", [])))
-    two = (len(ans) == 2 and len(ans[0].get("started", [])) == 1 and ans[1].get("started") == [])
+    # the two presses go out in one go: which of the two the plugin takes first is not fixed, so the order of the answers is free
+    two = (len(ans) == 2 and sorted(len(x.get("started") or []) for x in ans) == [0, 1])
     ans2 = rep.get("answers2") or [{}]
     again = ans2[0].get("started") == [rep.get("pressed")]
     parts["editor-firstopen-retry-offline"] = (
@@ -10322,8 +10323,8 @@ def failed_parts(run: dict) -> dict:
             kept = False
     started = [a.get("started") for a in ans]
     parts["editor-firstopen-retry-one"] = (
-        started == [[rep.get("pressed")], []] and same and kept and set(analysed) <= {key} and rounds == 1,
-        f"Retry started {started} (want only the failed row, then a refusal for the second press); the events of the {len(others)} other tracks are byte for byte the same before and after ({same}), "
+        sorted(started, key=lambda x: len(x or [])) == [[], [rep.get("pressed")]] and same and kept and set(analysed) <= {key} and rounds == 1,
+        f"Retry started {started} (want only the failed row once, and one refusal); the events of the {len(others)} other tracks are byte for byte the same before and after ({same}), "
         f"the hit that the user moved on a finished track is still there ({kept}); the round after the press analysed {analysed} (want only {key!r}: other tracks touched if more) "
         f"in {rounds} round(s) (want 1)")
     return parts

@@ -146,7 +146,7 @@ function lanesNear() {
   return near;
 }
 function sizeLaneCanvas(c, live) {
-  const dpr = GEO.dpr, W = laneWidth(), hh = laneHeights(), row = c.closest(".track"), own = row && S.rowH && S.rowH[row.dataset.name];
+  const dpr = GEO.dpr, W = laneWidth(), hh = laneHeights(), row = c.closest(".track"), own = row && !HT.compact && S.rowH && S.rowH[row.dataset.name];
   const vel = c.classList.contains("vel");   // #208: the velocity lane has its own height (VL.h), not the wave height
   const h = c.classList.contains("spike") ? hh.spike : vel ? VL.h : (own ? Math.round(hh.wave * own) : hh.wave);   // P3-14c; P4-27/#167: a row with its own factor
   c.style.width = W + "px";   // the CSS height comes from the variables of setTrackHeight (an inline height would win over them)
