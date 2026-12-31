@@ -58,8 +58,9 @@ seal covers the page. A real identity and the notarization are part of M2.
 SDK 2.3.0 API headers, the ARA examples (with `ARA_Library` and the CLAP 1.1.9 and
 VST3 SDK v3.8.0_build_66 companions, patched like S1, for the independent conformance
 host), clap-wrapper 0.18.0 (pinned by commit, four local patches that change AAX files only.
-`patches/clap-wrapper-0.18.0-aax-short-names.patch`: #998: the AAX name list has "Drum Spike" and
-"DrumSpike" right after the full name, for a narrow host field; CLAP, VST3 and AU names do not change.
+`patches/clap-wrapper-0.18.0-aax-short-names.patch`: #998, #1005: the AAX name list is made from the clean name
+"Drum Spike" ("DrumSpike" and its short forms follow); it has no name with the word "ARA", because a host
+shortens the longest name by itself where the field is narrow. CLAP, VST3 and AU names do not change.
 `patches/clap-wrapper-0.18.0-aax-extension-points.patch`: optional extension points of the AAX
 wrapper (`extension.h`): a build can add its own sources by a CMake variable; without them the
 wrapper behaves as before.

@@ -1,16 +1,16 @@
 diff --git a/src/detail/aax/wrapper.cpp b/src/detail/aax/wrapper.cpp
-index 0ca93d6..f6d23b8 100644
+index 0ca93d6..ad5caa0 100644
 --- a/src/detail/aax/wrapper.cpp
 +++ b/src/detail/aax/wrapper.cpp
-@@ -309,6 +309,41 @@ static void DescribeAlgorithmComponent(AAX_IComponentDescriptor *outDesc,
+@@ -309,6 +309,40 @@ static void DescribeAlgorithmComponent(AAX_IComponentDescriptor *outDesc,
  
  */
  
 +// ds-short-names begin
-+// A narrow host field shows one of the listed names. Offer the clean ones (without a trailing
-+// word " ARA", with and without spaces) before the generated short forms, each name once.
-+static std::vector<std::string> cleanNamesFirst(const std::string &full,
-+                                                const std::vector<std::string> &generated)
++// A host shows the longest listed name that fits its field, and shortens the longest name by itself
++// where it takes no listed one. The names are made from the clean name: without a trailing word
++// " ARA" (in this format the plugin has no other form), with and without spaces, then its short forms.
++static std::vector<std::string> cleanNames(const std::string &full)
 +{
 +  std::string clean = full;
 +  const std::string tail = " ARA";
@@ -25,7 +25,7 @@ index 0ca93d6..f6d23b8 100644
 +    if (c != ' ') joined += c;
 +  }
 +
-+  std::vector<std::string> names{full};
++  std::vector<std::string> names{clean};
 +  auto add = [&names](const std::string &name)
 +  {
 +    for (const auto &have : names)
@@ -34,9 +34,8 @@ index 0ca93d6..f6d23b8 100644
 +    }
 +    names.push_back(name);
 +  };
-+  add(clean);
 +  add(joined);
-+  for (const auto &name : generated) add(name);
++  for (const auto &name : generateShortStrings(clean)) add(name);
 +  return names;
 +}
 +// ds-short-names end
@@ -44,12 +43,12 @@ index 0ca93d6..f6d23b8 100644
  static AAX_Result DescribeEffectFromClap(AAX_IEffectDescriptor *outDescriptor,
                                           const Clap::Library *clapFactory, uint32_t plugindex,
                                           const CLAPAAX::plugin_bus_info_t &businfo)
-@@ -333,7 +368,7 @@ static AAX_Result DescribeEffectFromClap(AAX_IEffectDescriptor *outDescriptor,
+@@ -333,7 +367,7 @@ static AAX_Result DescribeEffectFromClap(AAX_IEffectDescriptor *outDescriptor,
  
    // add the plugin name(s)
    LOGDETAIL("generating names:");
 -  auto list = generateShortStrings(clapDescriptor->name);
-+  auto list = cleanNamesFirst(clapDescriptor->name, generateShortStrings(clapDescriptor->name));
++  auto list = cleanNames(clapDescriptor->name);
    for (const auto &e : list)
    {
      LOGDETAIL(e.c_str());

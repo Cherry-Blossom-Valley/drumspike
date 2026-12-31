@@ -135,14 +135,14 @@ deps() {
   # params) and without note ports, so also one in a host without ARA, neither crashes at the
   # instance init nor on the render path. Then: optional extension points (extension.h): a build
   # can add its own sources; without them the wrapper behaves as before. Then: #998, clean short
-  # names ("Drum Spike", "DrumSpike") for a narrow host field. Applied once, in this
+  # names ("Drum Spike", "DrumSpike") for a narrow host field; #1005: no name longer than these. Applied once, in this
   # order; the greps are the check. A tree with an older form or only some of them: back to the
   # original files first.
   local cw=$DEPS/clap-wrapper
   if ! grep -q 'is set only if its host call succeeded' $cw/src/detail/aax/process.cpp ||
      ! grep -q 'latency extension is optional' $cw/src/detail/aax/wrapper.cpp ||
      ! grep -q 'CLAPAAX::extension::initialize' $cw/src/detail/aax/wrapper.cpp ||
-     ! grep -q 'ds-short-names' $cw/src/detail/aax/wrapper.cpp; then
+     ! grep -q 'cleanNames(clapDescriptor->name)' $cw/src/detail/aax/wrapper.cpp; then
     git -C $cw checkout -q -- src/detail/aax cmake/wrap_aax.cmake || return 1
     git -C $cw clean -q -f -- src/detail/aax/extension.h
     git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch || return 1
@@ -153,7 +153,7 @@ deps() {
   grep -q 'is set only if its host call succeeded' $cw/src/detail/aax/process.cpp &&
     grep -q 'latency extension is optional' $cw/src/detail/aax/wrapper.cpp &&
     grep -q 'CLAPAAX::extension::initialize' $cw/src/detail/aax/wrapper.cpp &&
-    grep -q 'ds-short-names' $cw/src/detail/aax/wrapper.cpp || { echo "clap-wrapper: the AAX patches are not applied"; return 1; }
+    grep -q 'cleanNames(clapDescriptor->name)' $cw/src/detail/aax/wrapper.cpp || { echo "clap-wrapper: the AAX patches are not applied"; return 1; }
   # Apple's AudioUnitSDK 1.1.0 (Apache-2.0) for the AUv2 wrapper, pinned by the commit of the tag
   if [[ ! -d $DEPS/AudioUnitSDK ]]; then
     git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK $DEPS/AudioUnitSDK || return 1

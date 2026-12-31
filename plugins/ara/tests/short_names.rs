@@ -79,11 +79,11 @@ fn narrow_host_field_gets_the_clean_short_names() {
         text[start..start + len].to_string()
     };
     let wrapper = read("src/detail/aax/wrapper.cpp");
-    assert!(wrapper.contains("cleanNamesFirst(clapDescriptor->name, generateShortStrings("));
+    assert!(wrapper.contains("auto list = cleanNames(clapDescriptor->name);"));
     let main = format!(
         "#include <algorithm>\n#include <iostream>\n#include <sstream>\n#include <string>\n\
          #include <vector>\n{}{}\nint main(int, char **argv) {{\n\
-         for (const auto &n : cleanNamesFirst(argv[1], generateShortStrings(argv[1])))\n\
+         for (const auto &n : cleanNames(argv[1]))\n\
          std::cout << n << '\\n';\n}}\n",
         cut(
             &read("src/detail/aax/util.cpp"),
@@ -105,8 +105,14 @@ fn narrow_host_field_gets_the_clean_short_names() {
     };
 
     let ara = names("Drum Spike ARA");
-    assert_eq!(ara[..3], ["Drum Spike ARA", "Drum Spike", "DrumSpike"]);
-    assert!(ara.contains(&"DrumSpikeARA".to_string()), "{ara:?}");
+    assert_eq!(ara[..2], ["Drum Spike", "DrumSpike"]);
+    // #1005: no listed name is longer than the clean name or carries the suffix: a host that takes the longest
+    // name shows "Drum Spike" and does not shorten "Drum Spike ARA" by itself
+    assert!(
+        ara.iter().all(|n| n.len() <= "Drum Spike".len() && !n.contains("ARA")),
+        "{ara:?}"
+    );
+    assert!(ara.len() > 4, "{ara:?}");
     // without the suffix nothing is listed twice by the added names
     let plain = names("Drum Spike");
     assert_eq!(plain[..2], ["Drum Spike", "DrumSpike"]);
