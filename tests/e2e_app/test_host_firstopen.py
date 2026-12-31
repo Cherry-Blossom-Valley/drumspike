@@ -258,7 +258,7 @@ def test_the_standalone_page_has_no_element_and_nothing_focusable_of_it(app, mak
 
 
 def test_the_line_never_says_ready_while_a_job_of_the_service_runs(host):
-    """#998: after a restore every row is done while the service still works (the candidates of the restored tracks): the status bar
+    """#1009: after a restore every row is done while the service still works (the candidates of the restored tracks): the status bar
     showed "All N tracks are ready" beside "Analyzing 7/14". The line waits for the end of the job, then says it."""
     rows = [row("q1", "Kick In", "done", "Kick In: 12 hits", [K], hits=12)]
     host.evaluate("""() => { window.__job = { state: 'running', tracks: {} }; window.__realJob = B.job; B.job = async () => window.__job; }""")
