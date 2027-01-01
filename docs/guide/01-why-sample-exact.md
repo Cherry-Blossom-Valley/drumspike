@@ -19,4 +19,27 @@ hits and nothing else.
 
 ![The same hit with the trigger on the first sample of the attack; the two attacks line up.](img/01-attack-aligned.png)
 
+## Install
+
+Drum Spike comes as one installer, `Drum-Spike_<version>.pkg`, on the
+[release page](https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest). It is for a
+Mac with Apple silicon. Double-click the file. On the Customize page, there are four choices.
+All are on by default, and you can switch off each one alone:
+
+- Drum Spike app (in /Applications)
+- Plugin for Pro Tools (AAX)
+- Plugin for VST3 hosts (for example LUNA)
+- Plugin for Logic (AU)
+
+The app works without the plugins. Each plugin works without the app.
+
+To open the plugin in Pro Tools, select the drum tracks. Then choose Track > ARA Plugins >
+Drum Spike.
+
+To remove the app, move it to the Trash. To remove a plugin, delete its file:
+
+- `DrumSpikeAra.aaxplugin` in `/Library/Application Support/Avid/Audio/Plug-Ins`
+- `DrumSpikeAra.vst3` in `/Library/Audio/Plug-Ins/VST3`
+- `DrumSpikeAra.component` in `/Library/Audio/Plug-Ins/Components`
+
 Next: [bring in a session](02-add-tracks.md).
