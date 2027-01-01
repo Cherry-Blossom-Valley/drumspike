@@ -289,7 +289,7 @@ fn reason_short(fail: Option<Fail>) -> &'static str {
         Some(Fail::AccessOff) => "the DAW stopped giving audio",
         Some(Fail::Round) => "the analysis did not finish",
         Some(Fail::Stopped) => "the analysis stopped unexpectedly",
-        Some(Fail::TimedOut) => "reading or analysing took too long",
+        Some(Fail::TimedOut) => "reading or analyzing took too long",
         _ => "the audio did not arrive in time",
     }
 }
@@ -303,7 +303,7 @@ fn reason(fail: Option<Fail>) -> &'static str {
         Some(Fail::AccessOff) => "the DAW stopped giving audio to the plugin. Press Retry.",
         Some(Fail::Round) => "the analysis did not finish. Press Retry.",
         Some(Fail::Stopped) => "the analysis stopped unexpectedly. Press Retry.",
-        Some(Fail::TimedOut) => "reading or analysing took too long. Press Retry.",
+        Some(Fail::TimedOut) => "reading or analyzing took too long. Press Retry.",
         _ => "the audio did not arrive in time. Press Retry.",
     }
 }
@@ -315,7 +315,7 @@ pub fn row_body(r: &Row, fault: Fault) -> String {
         State::Waiting => "waiting for the audio from your DAW".to_string(),
         State::Asking => "asking the DAW for the audio".to_string(),
         State::Reading => "reading the audio".to_string(),
-        State::Analysing => "analysing".to_string(),
+        State::Analysing => "analyzing".to_string(),
         State::Done if r.hits == 0 => "no hits found: check the role and the threshold".to_string(),
         State::Done => plural(r.hits, "hit", "hits"),
         State::Offline => "the DAW gives no audio".to_string(),
@@ -455,7 +455,7 @@ impl States {
             ("reading", format!("Reading the audio: {n} of {tracks}."), n)
         } else if count(&[State::Analysing]) > 0 {
             let n = count(&[State::Done]);
-            ("analysing", format!("Analysing: {n} of {tracks}."), n)
+            ("analysing", format!("Analyzing: {n} of {tracks}."), n)
         } else if count(&[State::Waiting]) > 0 {
             ("waiting", format!("Waiting for the audio from your DAW ({tracks})."), 0)
         } else if m == 1 {
@@ -650,7 +650,7 @@ mod tests {
         b.done = true;
         b.hits = 7;
         let an = build(&[a.clone(), b.clone()], &Limits::default(), Fault::default());
-        assert_eq!(an.doc().text, "Analysing: 1 of 2 tracks.");
+        assert_eq!(an.doc().text, "Analyzing: 1 of 2 tracks.");
         a.done = true;
         a.hits = 3;
         let d = build(&[a.clone(), b.clone()], &Limits::default(), Fault::default());

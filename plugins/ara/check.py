@@ -10178,7 +10178,7 @@ def fo_limit_parts(run: dict) -> dict:
         return bad
     tl, rep = run["rep"]["timeline"], run["rep"]
     nm = FO_NAMES[1]
-    text = f"{nm}: reading or analysing took too long"   # #689: the strip is short; the tooltip has "Press Retry."
+    text = f"{nm}: reading or analyzing took too long"   # #689: the strip is short; the tooltip has "Press Retry."
     seen = fo_first(tl, lambda s: any(r["text"] == text and r["retry"] for r in s.get("rows", [])))
     reading = fo_first(tl, lambda s: fo_row_text(s, f"{nm}: reading the audio"))
     ans = rep.get("answers") or [{}]
@@ -10253,14 +10253,14 @@ def flow_parts(run: dict) -> dict:
         reading is not None and n_reading is not None,
         f"while the host reads the audio of the second source slowly the page shows {FO_NAMES[1]!r} as {'reading the audio' if reading else 'no reading state: no row said reading'} "
         f"and the line {(n_reading or {}).get('line')!r} (want 'Reading the audio: n of 4 tracks.'); lines seen: {sorted({s.get('line') for s in tl if s.get('line')})[:6]}")
-    ana = [s for s in tl if re.fullmatch(r"Analysing: \d of 4 tracks\.", s.get("line") or "")]
+    ana = [s for s in tl if re.fullmatch(r"Analyzing: \d of 4 tracks\.", s.get("line") or "")]
     ns = [int(re.search(r"(\d) of", s["line"]).group(1)) for s in ana]
     texts = [t for s in tl for t in fo_texts(s)]
     holds = sorted({k for k in keys for t in texts if k in t})
     named = all(any(n in t for t in texts) for n in FO_NAMES)
     parts["editor-firstopen-analysing"] = (
         bool(ana) and ns == sorted(ns) and not holds and named,
-        f"the page showed {len(ana)} sample(s) of 'Analysing: n of 4 tracks.' (n never goes back: {ns == sorted(ns)}); every row text names the DAW track ({named}: {FO_NAMES}); "
+        f"the page showed {len(ana)} sample(s) of 'Analyzing: n of 4 tracks.' (n never goes back: {ns == sorted(ns)}); every row text names the DAW track ({named}: {FO_NAMES}); "
         f"texts that hold the machine name of a source: {holds or 'none'} (holds the key if listed)" + ("" if ana else "; no analysing line was shown"))
     last = tl[-1]
     want = f"All 4 tracks are ready: {last.get('hits')} hits."

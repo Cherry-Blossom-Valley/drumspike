@@ -56,8 +56,8 @@ def test_the_line_is_a_polite_live_region_and_says_what_the_document_does(host):
     give(host, payload(rows, "reading", "Reading the audio: 1 of 2 tracks."))
     ln = line(host)
     assert ln["text"] == "Reading the audio: 1 of 2 tracks." and ln["role"] == "status" and ln["live"] == "polite" and ln["atomic"] == "true"
-    give(host, payload(rows, "analysing", "Analysing: 0 of 2 tracks.", gen=2))
-    assert line(host)["text"] == "Analysing: 0 of 2 tracks."
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 2 tracks.", gen=2))
+    assert line(host)["text"] == "Analyzing: 0 of 2 tracks."
 
 
 def test_a_row_that_is_not_done_has_a_strip_in_its_header_with_the_text_of_the_plugin(host):
@@ -124,8 +124,8 @@ def test_a_track_on_two_daw_rows_has_one_strip_for_each_row_with_its_own_name_an
 
 def test_a_request_of_the_state_that_never_answers_ends_and_the_poll_goes_on(host):
     """#593: a hostStates call that never returns used to end the poll of the page for ever."""
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [K])]
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=3))
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])]
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=3))
     res = host.evaluate("""async () => { clearTimeout(HST.poll); HST.reqMs = 150; const n0 = HST.pulls;
       B.hostStates = () => new Promise(() => {});
       const r = await HST.pull();
@@ -136,44 +136,44 @@ def test_a_request_of_the_state_that_never_answers_ends_and_the_poll_goes_on(hos
 
 def test_an_answer_that_comes_after_the_limit_is_still_used_when_it_is_newer(host):
     """#593 round 2 (N9): a slow plugin must still update the page."""
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [K])]
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=3))
-    newer = payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=4)
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])]
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=3))
+    newer = payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=4)
     host.evaluate("""async p => { clearTimeout(HST.poll); HST.reqMs = 80; B.hostStates = () => new Promise(ok => setTimeout(() => ok(p), 300)); await HST.pull(); }""", newer)
     host.wait_for_function("() => HST.st.gen === 4")
     host.evaluate("() => { HST.reqMs = 5000; clearTimeout(HST.poll); }")
 
 
 def test_a_state_change_is_written_once_not_at_every_poll(host):
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [K])]
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track."))
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])]
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track."))
     n = host.evaluate("() => HST.writes")
     for g in range(2, 8):
-        give(host, payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=g))
+        give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=g))
     assert host.evaluate("() => HST.writes") == n, "the same state again writes nothing, so a screen reader says nothing"
-    give(host, payload([row("q1", "Kick In", "analysing", "Kick In: analysing", [K])], "analysing", "Analysing: 1 of 2 tracks.", gen=9))
+    give(host, payload([row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])], "analysing", "Analyzing: 1 of 2 tracks.", gen=9))
     assert host.evaluate("() => HST.writes") == n + 1
 
 
 def test_the_fault_run_that_writes_at_every_poll_is_caught_by_the_same_count(host):
     host.evaluate("() => { HST.fault = 'first-announce'; }")
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [K])]
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track."))
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])]
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track."))
     n = host.evaluate("() => HST.writes")
     for g in range(2, 6):
-        give(host, payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=g))
+        give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=g))
     assert host.evaluate("() => HST.writes") > n + 3, "with the fault the line is written every time (the check above would fail)"
 
 
 def test_an_older_answer_is_dropped_and_an_error_keeps_the_list_and_shows_one_line(host):
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [K])]
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=5))
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])]
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=5))
     give(host, payload(rows, "reading", "Reading the audio: 0 of 1 track.", gen=3))
-    assert line(host)["text"] == "Analysing: 0 of 1 track."
+    assert line(host)["text"] == "Analyzing: 0 of 1 track."
     host.evaluate("() => HST.take({ error: 'The plugin could not read the state of the tracks. Close and open the window again.' })")
     assert line(host)["text"].startswith("The plugin could not read the state") and line(host)["state"] == "error"
-    assert strips(host)[0]["text"] == "Kick In: analysing", "the last good list stays"
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track.", gen=6))
+    assert strips(host)[0]["text"] == "Kick In: analyzing", "the last good list stays"
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track.", gen=6))
     assert line(host)["state"] == "analysing"
 
 
@@ -216,14 +216,14 @@ def test_a_host_that_does_not_answer_the_command_keeps_the_old_texts_and_shows_n
 
 
 def test_one_error_does_not_end_the_poll_and_a_later_answer_brings_the_list_back(host):
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [K])]
-    give(host, payload(rows, "analysing", "Analysing: 0 of 1 track."))
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])]
+    give(host, payload(rows, "analysing", "Analyzing: 0 of 1 track."))
     host.evaluate("() => HST.take({ error: 'The plugin could not read the state of the tracks.' })")
     assert host.evaluate("() => HST.poll !== null"), "S2: the poll goes on after an error answer"
     host.evaluate("""() => { clearTimeout(HST.poll); HST.poll = null; B.hostStates = async () => { throw new Error('one rejected answer'); }; return HST.pull(); }""")
     assert host.evaluate("() => HST.poll !== null"), "S2: and after a rejected call"
-    host.evaluate("""p => { clearTimeout(HST.poll); B.hostStates = async () => p; return HST.pull(); }""", payload(rows, "analysing", "Analysing: 1 of 1 track.", gen=9))
-    host.wait_for_function("() => document.querySelector('#hstLine .hstText').textContent === 'Analysing: 1 of 1 track.'")
+    host.evaluate("""p => { clearTimeout(HST.poll); B.hostStates = async () => p; return HST.pull(); }""", payload(rows, "analysing", "Analyzing: 1 of 1 track.", gen=9))
+    host.wait_for_function("() => document.querySelector('#hstLine .hstText').textContent === 'Analyzing: 1 of 1 track.'")
     assert host.evaluate("() => HST.error") == ""
 
 
@@ -245,7 +245,7 @@ def test_the_focus_stays_in_the_row_strip_when_the_retry_button_goes(host):
     give(host, payload(failed, "attention", "1 of 1 track needs attention.", attention=1))
     host.evaluate("() => document.querySelector('#lanesScroll .hostState .hstRetry').focus()")
     assert host.evaluate("() => document.activeElement.className.includes('hstRetry')")
-    give(host, payload([row("q1", "Kick In", "analysing", "Kick In: analysing", [K])], "analysing", "Analysing: 0 of 1 track.", gen=2))
+    give(host, payload([row("q1", "Kick In", "analysing", "Kick In: analyzing", [K])], "analysing", "Analyzing: 0 of 1 track.", gen=2))
     assert host.evaluate("() => document.activeElement !== document.body && document.activeElement.classList.contains('hostState')"), "N2: the focus never falls to the body"
 
 
@@ -255,3 +255,23 @@ def test_the_standalone_page_has_no_element_and_nothing_focusable_of_it(app, mak
     assert app.evaluate("() => document.querySelectorAll('#hstLine, .hostState, .hostCard, .hstRetry, .hstRetryAll').length") == 0
     assert app.evaluate("() => typeof B.hostStates === 'function'") is True, "the call exists but nothing calls it"
     assert app.evaluate("() => HST.pulls") == 0
+
+
+def test_the_line_never_says_ready_while_a_job_of_the_service_runs(host):
+    """#1009: after a restore every row is done while the service still works (the candidates of the restored tracks): the status bar
+    showed "All N tracks are ready" beside "Analyzing 7/14". The line waits for the end of the job, then says it."""
+    rows = [row("q1", "Kick In", "done", "Kick In: 12 hits", [K], hits=12)]
+    host.evaluate("""() => { window.__job = { state: 'running', tracks: {} }; window.__realJob = B.job; B.job = async () => window.__job; }""")
+    try:
+        give(host, payload(rows, "done", "The track is ready: 12 hits."))
+        assert line(host)["quiet"] is False
+        host.evaluate("() => hostWatchAnalysis()")
+        host.wait_for_function("() => document.querySelector('#progressText').textContent.startsWith('Analyzing')")
+        assert line(host)["quiet"] is True, "ready and analyzing at once"
+        give(host, payload(rows, "done", "The track is ready: 12 hits.", gen=2))
+        assert line(host)["quiet"] is True, "a new answer of the plugin while the job runs"
+        host.evaluate("() => { HST.doneAt = performance.now() - HST.fadeMs - 1000; window.__job = { state: 'done', tracks: {} }; }")
+        host.wait_for_function("() => !analysisRunning")
+        assert line(host)["quiet"] is False, "the end of the job says ready, also when the fade time passed during the job"
+    finally:
+        host.evaluate("() => { B.job = window.__realJob; }")

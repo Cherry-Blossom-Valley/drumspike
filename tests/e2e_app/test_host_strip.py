@@ -110,14 +110,14 @@ def test_with_no_track_exactly_one_text_is_visible(host_app, make_project):
 
 
 def test_the_document_line_is_a_text_of_the_status_bar_and_the_row_texts_are_short(strip):
-    rows = [row("q1", "Kick In", "analysing", "Kick In: analysing", [FOUR[0][0]]), row("q2", "Snare Top", "failed", "Snare Top: the analysis did not finish", [FOUR[1][0]], retry=True)]
+    rows = [row("q1", "Kick In", "analysing", "Kick In: analyzing", [FOUR[0][0]]), row("q2", "Snare Top", "failed", "Snare Top: the analysis did not finish", [FOUR[1][0]], retry=True)]
     rows[1]["tip"] = "Snare Top: the analysis did not finish. Press Retry."
     strip.evaluate("() => { B.hostStates = async () => window.__answer || null; B.hostRetry = async ids => ({ ok: true, started: ids, refused: [] }); HST.init(); }")
-    strip.evaluate("p => HST.take(p)", payload(rows, "analysing", "Analysing: 0 of 2 tracks."))
+    strip.evaluate("p => HST.take(p)", payload(rows, "analysing", "Analyzing: 0 of 2 tracks."))
     settle(strip)
     assert strip.evaluate("() => document.getElementById('hstLine').parentNode.id") == "statusbar"   # not a row over the lanes
     line = strip.locator("#hstLine")
-    assert line.is_visible() and "Analysing" in line.inner_text()
+    assert line.is_visible() and "Analyzing" in line.inner_text()
     assert strip.evaluate("() => document.getElementById('hstLine').getBoundingClientRect().top >= document.getElementById('statusbar').getBoundingClientRect().top - 1")
     # the long explanation of a track error is the tooltip of its strip
     tip = strip.evaluate("() => document.querySelector('.hostState[data-row=q2]').title")

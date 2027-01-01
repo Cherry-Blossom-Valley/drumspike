@@ -270,6 +270,7 @@ function hostLanesRefresh() {
 function hostStateRefresh() {   // the Analyze button and the lanes follow the tracks and the job (updateStatus and setAnalysisButtons call this)
   if (!hostMode() || window.__hostStateFault) return;   // __hostStateFault: the fault run of the tests (the icons stay as they were)
   hostLanesRefresh(); hostAnalyzeIcon();
+  if (typeof HST !== "undefined" && HST.on()) HST.paintLine();   // #1009
 }
 function refreshCounts(track) {   // the header counts of one track, or of every track
   if (hostMode()) HT.paintCounts();   // #652: the count of the DAW track in its header

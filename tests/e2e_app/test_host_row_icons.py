@@ -13,7 +13,7 @@ from test_host_strip import settle, shoot
 SIZES = [(900, 180), (1316, 420)]
 STATES = [
     ("waiting", "Kick In: waiting for the audio", False),
-    ("analysing", "Kick In: analysing", False),
+    ("analysing", "Kick In: analyzing", False),
     ("failed", "Kick In: the analysis did not finish", True),
     ("offline", "Kick In: the DAW is offline", True),
     ("done", "Kick In: no hit found", False),
@@ -43,7 +43,7 @@ def show(page, state, text, retry, w, h):
     page.set_viewport_size({"width": w, "height": h})
     r = row("q1", "Kick In", state, text, [FOUR[0][0]], retry=retry)
     r["tip"] = text + ". Long explanation in the tooltip."
-    page.evaluate("p => HST.take(p)", payload([r], "analysing", "Analysing: 0 of 1 track.", gen=page.evaluate("() => (window.__gen = (window.__gen || 100) + 1)")))   # a rising number: an older answer is dropped
+    page.evaluate("p => HST.take(p)", payload([r], "analysing", "Analyzing: 0 of 1 track.", gen=page.evaluate("() => (window.__gen = (window.__gen || 100) + 1)")))   # a rising number: an older answer is dropped
     settle(page)
 
 
