@@ -2661,11 +2661,15 @@ impl Editor {
     fn open(&self, backend: Backend, reload: bool) -> Result<(), String> {
         let page = page_dir();
         let n = NEXT_EDITOR.fetch_add(1, Ordering::SeqCst);
+        // #1042: where the audio files of a drag go in this host (the folder of the cache is not named)
+        let (drag_dir, drag_how) = crate::hostfiles::drag_audio_dir(Path::new(""));
+        let drag_dir = (drag_how != crate::hostfiles::How::Cache).then(|| drag_dir.display().to_string());
         session().log(
             json!({"event": "editor_open", "editor": n, "doc": backend.doc_id, "view_reused": reload,
                 "page_dir": page.as_ref().map(|(d, _)| d.display().to_string()),
                 "page_found_by": page.as_ref().map(|(_, how)| *how),
-                "main_thread": on_main_thread()})
+                "main_thread": on_main_thread(),
+                "drag_audio": drag_how.word(), "drag_audio_folder": drag_dir})
             .to_string(),
         );
         if on_main_thread() {
