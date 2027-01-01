@@ -9,7 +9,7 @@ import pytest
 from app_support import open_project
 from test_host_page import FOUR, host_open
 
-TIPS = {"new": "Not analysed yet", "busy": "Analysing", "ready": "1 hit.", "empty": "no hit found"}
+TIPS = {"new": "Not analyzed yet", "busy": "Analyzing", "ready": "1 hit.", "empty": "no hit found"}
 GESTURE = "press U to hear it"
 
 PUT = """([events, running, analysed]) => {
@@ -52,9 +52,9 @@ def test_each_state_has_its_icon_and_its_tooltip(host, state, button):
     if button == "busy":
         assert "running" in title
     elif button == "done":
-        assert "every track is analysed" in title
+        assert "every track is analyzed" in title
     else:
-        assert "not every track is analysed" in title
+        assert "not every track is analyzed" in title
 
 
 def test_the_icons_differ_in_form(host):

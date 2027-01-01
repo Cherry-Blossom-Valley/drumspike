@@ -157,7 +157,7 @@ function hostAnalyzeIcon() {
   const st = analysisRunning ? "busy" : S.order.length && S.order.every(n => hostLaneState(n) === "ready" || hostLaneState(n) === "empty") ? "done" : "idle";
   ab.dataset.state = st;
   ab.title = st === "busy" ? "Analyze All: an analysis is running. Wait for it, or stop it with Cancel in the status bar."
-    : st === "done" ? `${ab.dataset.base} (every track is analysed; a press detects the hits again)` : `${ab.dataset.base} (not every track is analysed yet)`;
+    : st === "done" ? `${ab.dataset.base} (every track is analyzed; a press detects the hits again)` : `${ab.dataset.base} (not every track is analyzed yet)`;
 }
 let pendingKeep = false;   // B4, P4-9: the analysis keeps the edited hits (the service merges them); only for the message
 function startAnalysisGo(tracks) {

@@ -116,11 +116,11 @@ def test_compare_says_why_it_does_nothing(host):
     btn = host.locator("#compareBtn")
     assert btn.is_disabled() and btn.get_attribute("title") == "Analyze once to compare"
     host.evaluate("() => CMP.apply({ available: true, on: false, tracks: 4, edits: 0, reason: 'busy' })")
-    assert not btn.is_disabled() and btn.get_attribute("title") == "Compare: the plugin was analysing. Press to try again."
+    assert not btn.is_disabled() and btn.get_attribute("title") == "Compare: the plugin was analyzing. Press to try again."
     # a press that the plugin answers with a reason says it in the status line, and Compare stays off
     host.evaluate("() => { CMP.apply({ available: true, on: false, tracks: 4, edits: 0, reason: '' }); B.hostCompare = async () => ({ available: true, on: false, tracks: 4, edits: 0, reason: 'busy' }); }")
     host.click("#compareBtn")
-    host.wait_for_function("() => document.querySelector('#stMsg').textContent === 'Compare: the plugin is analysing'")
+    host.wait_for_function("() => document.querySelector('#stMsg').textContent === 'Compare: the plugin is analyzing'")
     assert btn.get_attribute("aria-pressed") == "false"
     # a refused call is an error line
     host.evaluate("() => { CMP.apply({ available: true, on: false, tracks: 4, edits: 0, reason: '' }); B.hostCompare = async () => { throw new Error('500: no service'); }; }")
@@ -136,9 +136,9 @@ def test_a_busy_answer_does_not_keep_compare_disabled_when_the_round_ends(host):
       B.hostCompare = async () => { B.hostCompare = real; return { available: true, on: false, tracks: 4, edits: 1, reason: 'busy' }; }; }""")
     btn = host.locator("#compareBtn")
     btn.click()
-    host.wait_for_function("() => document.querySelector('#stMsg').textContent === 'Compare: the plugin is analysing'")
+    host.wait_for_function("() => document.querySelector('#stMsg').textContent === 'Compare: the plugin is analyzing'")
     assert not btn.is_disabled(), "the button takes the next press"
-    assert btn.get_attribute("title") == "Compare: the plugin was analysing. Press to try again."
+    assert btn.get_attribute("title") == "Compare: the plugin was analyzing. Press to try again."
     btn.click()
     host.wait_for_function("() => document.body.classList.contains('cmpOn') && !FR.raf && FR.flags === 0")
     btn.click()
@@ -149,7 +149,7 @@ def test_the_plugin_ends_compare_by_itself_when_it_analyses_again(host):
     host.evaluate("() => CMP.apply({ available: true, on: true, tracks: 4, edits: 1, reason: '' })")
     assert host.evaluate("() => document.body.classList.contains('cmpOn')")
     host.evaluate("() => { setMsg(''); CMP.event({ available: true, on: false, tracks: 4, edits: 0, reason: 'a round of the plugin started: Compare is off' }); }")
-    assert host.evaluate("() => document.querySelector('#stMsg').textContent") == "Compare is off: the plugin analysed again."
+    assert host.evaluate("() => document.querySelector('#stMsg').textContent") == "Compare is off: the plugin analyzed again."
     assert not host.evaluate("() => document.body.classList.contains('cmpOn')") and host.locator("#compareBtn").get_attribute("aria-pressed") == "false"
     # an answer that is no state changes nothing
     assert host.evaluate("() => CMP.apply(null) || CMP.apply({ on: 'yes' })") is False

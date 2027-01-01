@@ -250,10 +250,10 @@ const LANE_ICONS = {
 };
 function hostLaneTip(name, st) {
   const n = (S.events[name] || []).length;
-  const why = st === "busy" ? "Analysing: the hits of this track appear when the analysis is done."
+  const why = st === "busy" ? "Analyzing: the hits of this track appear when the analysis is done."
     : st === "ready" ? `${n} ${n === 1 ? "hit" : "hits"}.`
-    : st === "empty" ? "Analysed: no hit found. Raise the Sensitivity of this track, or check its role."
-    : "Not analysed yet: Hits > Analyze All finds the hits of this track.";
+    : st === "empty" ? "Analyzed: no hit found. Raise the Sensitivity of this track, or check its role."
+    : "Not analyzed yet: Hits > Analyze All finds the hits of this track.";
   return `${why} Click a hit to select it, press U to hear it (Shift+U loops); double-click the spike lane to add a hit.`;
 }
 function hostLanesRefresh() {
