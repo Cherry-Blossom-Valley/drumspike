@@ -163,6 +163,8 @@
     "content-notice-edit-fault": ["analysis", "page"],
     "content-notice-restore": ["restore"],
     "content-notice-restore-fault": ["restore"],
+    "content-grade": ["analysis", "page"],
+    "content-grade-fault": ["analysis", "page"],
     "archive-progress-store": ["restore"],
     "archive-progress-store-fault": ["restore"],
     "archive-progress-restore": ["restore"],

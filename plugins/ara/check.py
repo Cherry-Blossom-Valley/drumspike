@@ -129,6 +129,8 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  (fault: DS_ARA_CONTENT_FAULT=no-first-notice, a host that asked is not told)
   content-notice-edit  #908: a hit edit gives the three notices again (fault: =no-edit-objects, the source alone)
   content-notice-restore  #908: a restore gives no content notice (fault: =notify-restore)
+  content-grade  #1031: the notes of source, modification and region are detected before a hit edit and adjusted after it,
+                 the tempo stays detected (fault: DS_ARA_GRADE_FAULT=always-detected)
                  survives a store and a restore (fault: it tells nobody)
   doc-restore-guard  #693: a restored track never replaces a live track of another source, unsaved edits and a job of the
                  page stop a restore (unit tests; fault runs: same-name, force-close)
@@ -13571,6 +13573,45 @@ def stage_content_notice_restore_fault() -> bool:
     return notice_stage("content-notice-restore", notice_restore_parts, "notify-restore")
 
 
+# ---- #1031: the grade of the notes
+
+GRADE_DETECTED, GRADE_ADJUSTED = 1, 2
+
+
+def grade_facts(label: str, extra: dict | None = None) -> tuple[bool, str]:
+    """The host reads the grades after the analysis and again after the hit edits of the page (deleted, moved, added)."""
+    rc, lines, _post = notice_edit_run(label, extra)
+    edit = next((r for r in report_rows(label) if r.get("event") == "hand_edit"), {})
+    rows = {r.get("phase"): r for r in lines if r.get("event") == "host_content_grade"}
+    got = {p: [rows.get(p, {}).get(k) for k in ("source", "modification", "region", "tempo")] for p in ("analyse", "edit")}
+    ok = (
+        rc == 0 and bool(edit.get("ok"))
+        and got["analyse"] == [GRADE_DETECTED] * 4
+        and got["edit"] == [GRADE_ADJUSTED] * 3 + [GRADE_DETECTED]
+    )
+    return ok, (
+        f"grades of source, modification, region (notes) and source (tempo): before the edit {got['analyse']} (want all "
+        f"{GRADE_DETECTED}), after the edit ({bool(edit.get('ok'))}, rc={rc}) {got['edit']} (want {GRADE_ADJUSTED} for the "
+        f"notes, {GRADE_DETECTED} for the tempo)"
+    )
+
+
+def stage_content_grade() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("content-grade", False, "no host or no CLAP: run check.sh build first")
+    good, ev = grade_facts("content-grade")
+    return pass_fail("content-grade", good, ev)
+
+
+def stage_content_grade_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("content-grade-fault", False, "no host or no CLAP: run check.sh build first")
+    good, ev = grade_facts("content-grade-fault", {"DS_ARA_GRADE_FAULT": "always-detected"})
+    # the run must have got as far as the edit: a run that failed for another reason proves nothing
+    seen = not good and "(True, rc=0) [1, 1, 1, 1]" in ev
+    return pass_fail("content-grade-fault", seen, f"the fault switch DS_ARA_GRADE_FAULT=always-detected and the check refused it: {ev}")
+
+
 # ---- #911: the progress of a store and a restore of the archive
 
 
@@ -14484,6 +14525,8 @@ STAGES = {
     "content-notice-edit-fault": stage_content_notice_edit_fault,
     "content-notice-restore": stage_content_notice_restore,
     "content-notice-restore-fault": stage_content_notice_restore_fault,
+    "content-grade": stage_content_grade,
+    "content-grade-fault": stage_content_grade_fault,
     "archive-progress-store": stage_archive_progress_store,
     "archive-progress-store-fault": stage_archive_progress_store_fault,
     "archive-progress-restore": stage_archive_progress_restore,
@@ -14770,7 +14813,7 @@ ORDER = [
     "editor-defaults", "editor-defaults-fault", "defaults-units", "defaults-units-fault", "defaults-new-track", "defaults-new-track-fault", "defaults-hostile", "defaults-hostile-fault", "defaults-real-path", "defaults-real-path-fault", "defaults-writers", "defaults-writers-fault", "defaults-standalone-control", "doc-destroy", "doc-destroy-fault", "doc-close", "doc-close-fault", "doc-home", "doc-home-fault",
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "restore-read-in-flight", "restore-read-in-flight-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
-    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "content-notice-analysis", "content-notice-analysis-fault", "content-notice-edit", "content-notice-edit-fault", "content-notice-restore", "content-notice-restore-fault", "archive-progress-store", "archive-progress-store-fault", "archive-progress-restore", "archive-progress-restore-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
+    "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "content-notice-analysis", "content-notice-analysis-fault", "content-notice-edit", "content-notice-edit-fault", "content-notice-restore", "content-notice-restore-fault", "content-grade", "content-grade-fault", "archive-progress-store", "archive-progress-store-fault", "archive-progress-restore", "archive-progress-restore-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
     "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-early", "render-early-fault", "render-early-limit", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",

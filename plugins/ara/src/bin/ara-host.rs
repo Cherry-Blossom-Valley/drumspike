@@ -4258,6 +4258,28 @@ fn run_restore_order(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     }
 }
 
+/// #1031: one `host_content_grade` row: the grade of the notes of the first source, its modification and its region, and
+/// the grade of the tempo of the source (1 detected, 2 adjusted).
+unsafe fn print_grades(d: &HostDoc, phase: &str) {
+    let dc = iface_of(d.inst);
+    let dc_ref = dc_ref_of(d.inst);
+    let notes = kARAContentTypeNotes as ARAContentType;
+    let (Some((s, m)), Some(r)) = (d.pairs.first(), (*d.state).regions.first()) else {
+        return;
+    };
+    println!(
+        "{{\"event\":\"host_content_grade\",\"phase\":\"{phase}\",\"source\":{},\"modification\":{},\"region\":{},\"tempo\":{}}}",
+        (dc.getAudioSourceContentGrade.expect("getAudioSourceContentGrade"))(dc_ref, *s, notes),
+        (dc.getAudioModificationContentGrade.expect("getAudioModificationContentGrade"))(dc_ref, *m, notes),
+        (dc.getPlaybackRegionContentGrade.expect("getPlaybackRegionContentGrade"))(dc_ref, *r, notes),
+        (dc.getAudioSourceContentGrade.expect("getAudioSourceContentGrade"))(
+            dc_ref,
+            *s,
+            kARAContentTypeTempoEntries as ARAContentType
+        ),
+    );
+}
+
 /// `edit-notice` (#693): see the header.
 fn run_edit_notice(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     let (Some(pre), Some(post)) = (args_value(rest, "--out-pre"), args_value(rest, "--out-post")) else {
@@ -4271,6 +4293,7 @@ fn run_edit_notice(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             d.add_and_analyse(files, "analyse")?;
             // the notices of the round are over; the ones that follow are the ones of the edits
             pump_for(d.inst, 300);
+            print_grades(&d, "analyse");
             set_phase("edit");
             let t0 = Instant::now();
             let row = args_value(rest, "--row").unwrap_or_else(|| "settings_edit".to_string());
@@ -4278,6 +4301,7 @@ fn run_edit_notice(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 pump_for(d.inst, 50);
             }
             pump_for(d.inst, 700);
+            print_grades(&d, "edit");
             let after = d.store()?;
             std::fs::write(&post, &after).map_err(|e| format!("{post}: {e}"))?;
             let _ = pre;
