@@ -67,6 +67,10 @@ wrapper behaves as before.
 `patches/clap-wrapper-0.18.0-aax-instantiate.patch`: optional CLAP extensions (latency, params,
 state) are checked before use, and a MIDI node is used only if the description declared it, so a
 plugin without them runs, also in a host without ARA.
+`patches/clap-wrapper-0.18.0-aax-stopped-position.patch`: #1032: while the host is stopped, the song position is the
+start of the timeline selection (the place the next play starts from). The last play position does not follow a move
+of the cursor, so the playhead of the page went back after each move and Tab stayed on one hit.
+
 `patches/clap-wrapper-0.18.0-aax-transport.patch`: #923 and #927: every
 transport flag is cleared on each block and set only if its host call succeeded (the beat position
 also needs the meter), and a plugin without a GUI gets no view), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
@@ -334,6 +338,11 @@ folder of the temporary document id; the report row is `temp_folder_removed`). S
   `notifyAudioSourceContentChanged` for exactly those sources, and serves the new notes. The first result of a source is told too,
   also to a host that asked for the analysis, and each change of the hits is told for the audio modifications and the playback
   regions of the source as well (#908, `docs/design/daw-plugin/m908-content-notices.md`).
+- The grade of the notes (#1031) is `kARAContentGradeAdjusted` while an edit of the user is in force: a hit of the track
+  is added, moved, edited or switched (`is_kept` of the app), or a hit of its detected list is gone (a delete, also one
+  that a later round keeps away: `deletes_kept`). A follower has the grade of its leader's edits. An undone edit, or a
+  new analysis that leaves none, gives `kARAContentGradeDetected`. The tempo and the bars are always detected. A change
+  of the sensitivity that takes detected hits away counts as a delete; a review mark and a Learn Forget do not.
 - `destroyAudioSource` removes the source from the controller's list at once; its track
   leaves the project (and its cached audio the cache) on the worker thread, and the tracks
   that are left are analysed together again.
@@ -687,6 +696,7 @@ The stages `preserving` and `preserving-fault` (#866) read `isAudioModificationP
 
 The stages `progress` and `progress-fault` (#867) read the `notifyAudioSourceAnalysisProgress` calls of the host for every source of the four-source fixture: Started (0), Updated values that do not fall, Completed (1.0), sent inside `notifyModelUpdates` only (never from the audio thread); a failed or cancelled analysis ends with Completed too, and a host that never calls `notifyModelUpdates` gets its analysis without progress; `DS_ARA_CONTENT_FAULT=no-completed` must be refused.
 The stages `content-notice-analysis`, `content-notice-edit` and `content-notice-restore` (#908, each with a fault run) count the content notices the host gets for the source, the audio modification and the playback region: one of each after a requested analysis (`no-first-notice`), again after a hit edit (`no-edit-objects`), none after a restore (`notify-restore`).
+The stages `content-grade` and `content-grade-fault` (#1031) read the grade of the notes of the source, the audio modification and the playback region before a hit edit (detected) and after it (adjusted); the tempo stays detected; `DS_ARA_GRADE_FAULT=always-detected` must be refused.
 The stages `archive-progress-store` and `archive-progress-restore` (#911, each with a fault run, `DS_ARA_PROGRESS_FAULT`) count the archive progress calls the host gets, with the current and the older archive calls: from 0 to 1, never back (`docs/design/daw-plugin/m911-archive-progress.md`).
 The M1b1 stages
 (`doc-*`, each with a fault run) drive the host modes `grow` (sources arrive in batches, one
@@ -801,6 +811,7 @@ variants, because the hand checks in a DAW need them.
 | `DS_ARA_CUT_FAULT` | fault | segments | the analysis uses only the clip ranges of the audio (the cut segments of #837), so a trim changes the hits inside the other clips |
 | `DS_ARA_TRIM_FAULT` | fault | analyse | a change of the clips alone (a trim, a split, a tempo change of the host) analyses every track again, as before #840 |
 | `DS_ARA_PROGRESS_FAULT` | fault | no-store, no-restore | (#911) no-store: a store of the archive sends the host no progress; no-restore: a restore sends none (the stages archive-progress-* must refuse them) |
+| `DS_ARA_GRADE_FAULT` | fault | always-detected | (#1031) the notes keep the grade detected after an edit of the user (the stage content-grade must refuse it) |
 | `DS_ARA_CONTENT_FAULT` | fault | source-time, tempo-time, not-preserving, no-completed, single-modification, alias-edge, alias-stale, split-edge, resize-edge, stretch-edge, no-first-notice, no-edit-objects, notify-restore | (#908) no-first-notice: the first result of a source is not told; no-edit-objects: a hit edit tells the source alone; notify-restore: a restore tells every restored source as changed (the stages content-notice-* must refuse them); (#884) alias-stale: an update of a playback region does not count the overlapping clips again, so a clip moved onto another one stays unshared (the stage region-alias-move must refuse it); (#880) alias-edge: the ranges of two clips are closed and need no overlap of half a clip, so the two parts of a split clip show as shared (the stage region-alias must refuse it); (#878) stretch-edge: the end of a clip is taken in song time, so a stretched clip ends at the wrong hit (the stage region-stretch must refuse it); (#878) resize-edge: the hit exactly on the start of a trimmed clip is left out (the stage region-resize must refuse it); (#876) split-edge: the end of a clip is inclusive, so a hit exactly on a split point is in both parts of a split region (the stage region-split must refuse it); (#872) single-modification: only the first audio modification of a source is counted, so a cloned clip leaves the count of the track at 1 (the stage modification-clone must refuse it); (#867) no-completed: the analysis progress of a source never ends with Completed; (#852) source-time: the notes of a playback region are in source time (not mapped to the song time of the clip); (#854) tempo-time: the tempo entries of a playback region are in source time; (#866) not-preserving: a modification says it changes the sound of its source |
 | `DS_ARA_TOUCH_FAULT` | fault | ignore, playback-time | a change of the regions or the properties of a source is not seen, or a move in playback time alone starts a round |
 | `DS_ARA_GUARD_FAULT` | fault | off | the reader thread and the worker thread run without the panic guard |

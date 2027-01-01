@@ -1323,6 +1323,36 @@ impl DocShared {
         }
     }
 
+    /// #1031: a job of the page ended: the detected lists of the sources follow it, as those of the service did (#692).
+    /// A source whose notes get another grade by that is told to the host: the record of the job's events may have told
+    /// it while the old list still stood.
+    fn follow_detected(&self, lists: Vec<(usize, Vec<f64>)>) {
+        let members: Vec<Arc<SourceState>> = self
+            .members
+            .lock()
+            .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+            .unwrap_or_default();
+        for (seq, list) in lists {
+            let Some(s) = members.iter().find(|s| s.seq == seq) else {
+                continue;
+            };
+            let before = user_edit_in_force(s);
+            *s.detected.lock().unwrap_or_else(|e| e.into_inner()) = Some(list);
+            if user_edit_in_force(s) == before
+                || !s.has_events.load(Ordering::SeqCst)
+                || s.removed.load(Ordering::SeqCst)
+            {
+                continue;
+            }
+            mark_hits_edited(s);
+            if let Ok(mut p) = self.pending.lock() {
+                if !p.iter().any(|x| Arc::ptr_eq(x, s)) {
+                    p.push(s.clone());
+                }
+            }
+        }
+    }
+
     /// A sync of the page's edits found new events and notes: they become the document's (F5 #572: under the locks of a store, events
     /// then settings). Returns the names of the sources whose notes changed and the events as a line.
     fn apply_synced(
@@ -4860,9 +4890,13 @@ impl Session {
                     .to_string(),
                 );
             }
-            ended?;
-            svc.sync_page_edits()
+            let lists = svc.detected_of(&ended?);
+            svc.sync_page_edits().map(|synced| (lists, synced))
         });
+        let (lists, outcome) = match outcome {
+            Ok((lists, synced)) => (lists, Ok(synced)),
+            Err(e) => (Vec::new(), Err(e)),
+        };
         match outcome {
             Ok((None, saved)) => {
                 // R3: the events were already in the document (the request thread recorded them);
@@ -6133,11 +6167,13 @@ unsafe extern "C" fn dc_isAudioModificationContentAvailable(
     })
 }
 unsafe extern "C" fn dc_getAudioModificationContentGrade(
-    _c: ARADocumentControllerRef,
-    _m: ARAAudioModificationRef,
+    c: ARADocumentControllerRef,
+    m: ARAAudioModificationRef,
     t: ARAContentType,
 ) -> ARAContentGrade {
-    guard("getAudioModificationContentGrade", 0, move || content_grade(t))
+    guard("getAudioModificationContentGrade", 0, move || {
+        content_grade(modification_source(c, m).as_deref(), t)
+    })
 }
 unsafe extern "C" fn dc_createAudioModificationContentReader(
     c: ARADocumentControllerRef,
@@ -6174,10 +6210,13 @@ unsafe extern "C" fn dc_isPlaybackRegionContentAvailable(
 }
 unsafe extern "C" fn dc_getPlaybackRegionContentGrade(
     _c: ARADocumentControllerRef,
-    _r: ARAPlaybackRegionRef,
+    r: ARAPlaybackRegionRef,
     t: ARAContentType,
 ) -> ARAContentGrade {
-    guard("getPlaybackRegionContentGrade", 0, move || content_grade(t))
+    guard("getPlaybackRegionContentGrade", 0, move || {
+        let region: &PlaybackRegion = &*(r as *const PlaybackRegion);
+        content_grade(region.src.as_deref(), t)
+    })
 }
 unsafe extern "C" fn dc_createPlaybackRegionContentReader(
     _c: ARADocumentControllerRef,
@@ -7258,11 +7297,15 @@ unsafe extern "C" fn dc_isAudioSourceContentAvailable(
 
 unsafe extern "C" fn dc_getAudioSourceContentGrade(
     _c: ARADocumentControllerRef,
-    _s: ARAAudioSourceRef,
-    _t: ARAContentType,
+    s: ARAAudioSourceRef,
+    t: ARAContentType,
 ) -> ARAContentGrade {
     guard("getAudioSourceContentGrade", 0, move || {
-        kARAContentGradeDetected as ARAContentGrade
+        if t == kARAContentTypeNotes as ARAContentType {
+            state_of(s).map_or(kARAContentGradeDetected as ARAContentGrade, |src| notes_grade(&src))
+        } else {
+            kARAContentGradeDetected as ARAContentGrade
+        }
     })
 }
 
@@ -7271,13 +7314,60 @@ fn is_tempo_type(t: ARAContentType) -> bool {
     t == kARAContentTypeTempoEntries as ARAContentType || t == kARAContentTypeBarSignatures as ARAContentType
 }
 
-/// #854: the grade of a content type: detected for the notes and the tempo, none for the others.
-fn content_grade(t: ARAContentType) -> ARAContentGrade {
-    if t == kARAContentTypeNotes as ARAContentType || is_tempo_type(t) {
+/// #854: the grade of a content type: detected for the tempo, none for the types the plugin has not; the notes have the
+/// grade of their source (#1031).
+fn content_grade(src: Option<&SourceState>, t: ARAContentType) -> ARAContentGrade {
+    if t == kARAContentTypeNotes as ARAContentType {
+        src.map_or(kARAContentGradeDetected as ARAContentGrade, notes_grade)
+    } else if is_tempo_type(t) {
         kARAContentGradeDetected as ARAContentGrade
     } else {
         0
     }
+}
+
+/// #1031: the grade of the notes of a source: adjusted while an edit of the user is in force, else detected.
+/// (`DS_ARA_GRADE_FAULT=always-detected`, the fault run: the way before.)
+fn notes_grade(src: &SourceState) -> ARAContentGrade {
+    let fault = crate::test_switch("DS_ARA_GRADE_FAULT").as_deref() == Ok("always-detected");
+    if !fault && user_edit_in_force(src) {
+        kARAContentGradeAdjusted as ARAContentGrade
+    } else {
+        kARAContentGradeDetected as ARAContentGrade
+    }
+}
+
+/// #1031: whether the hits of the source hold an edit of the user (see [`service::edit_in_force`]). A follower has the
+/// hits of its leader and no detected list of its own, so the leader answers for it.
+fn user_edit_in_force(src: &SourceState) -> bool {
+    let Some(own) = src.track.lock().ok().and_then(|t| t.clone()) else {
+        return false;
+    };
+    let members: Vec<Arc<SourceState>> = src
+        .doc
+        .members
+        .lock()
+        .map(|m| m.iter().filter_map(std::sync::Weak::upgrade).collect())
+        .unwrap_or_default();
+    // the order of the locks of a store: events, then settings, then the list of a source
+    let events = src.doc.events.lock().unwrap_or_else(|e| e.into_inner());
+    let settings = src.doc.settings.lock().unwrap_or_else(|e| e.into_inner());
+    let leader = settings
+        .get(&own)
+        .and_then(|s| s["follows"].as_str())
+        .filter(|f| !f.is_empty());
+    let track = leader.unwrap_or(&own);
+    let Some(list) = events.get(track).and_then(Value::as_array) else {
+        return false;
+    };
+    let detected = match leader {
+        None => src.detected.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        Some(_) => members
+            .iter()
+            .find(|s| s.track.lock().is_ok_and(|t| t.as_deref() == Some(track)))
+            .and_then(|s| s.detected.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+    };
+    service::edit_in_force(list, detected.as_deref())
 }
 
 /// #854: a detection with its input: the notes, the rate and the role it was computed from, and the result.
@@ -11794,6 +11884,51 @@ mod tests {
         let stored_now = store_blob(ctl, blob);
         let a = stored_now.sources.iter().find(|s| s.persistent_id == "A").unwrap();
         assert_eq!(a.track, "kick");
+    }
+
+    /// #1031: the notes are adjusted while an edit is in force, also on a follower of the edited track; the tempo stays
+    /// detected; a new list of a job that has the hits as they are gives detected again and tells the host.
+    #[test]
+    fn the_notes_grade_follows_the_edits_of_the_user() {
+        let doc = DocShared::new();
+        let (kick, sub) = (bare_source(&doc, 0), bare_source(&doc, 1));
+        *doc.members.lock().unwrap() = vec![Arc::downgrade(&kick), Arc::downgrade(&sub)];
+        for (s, name) in [(&kick, "kick"), (&sub, "sub")] {
+            *s.track.lock().unwrap() = Some(name.to_string());
+            s.has_events.store(true, Ordering::SeqCst);
+        }
+        *kick.detected.lock().unwrap() = Some(vec![1.0, 2.0]);
+        doc.settings
+            .lock()
+            .unwrap()
+            .insert("sub".into(), json!({"follows": "kick"}));
+        let set = |list: Value| {
+            let mut ev = doc.events.lock().unwrap();
+            ev.insert("kick".into(), list.clone());
+            ev.insert("sub".into(), list);
+        };
+        let r = Box::into_raw(Box::new(SyncPtr(kick.clone()))) as ARAAudioSourceRef;
+        let grade = |t: ARAContentType| unsafe { dc_getAudioSourceContentGrade(std::ptr::null_mut(), r, t) };
+        let notes = kARAContentTypeNotes as ARAContentType;
+        let (detected, adjusted) = (
+            kARAContentGradeDetected as ARAContentGrade,
+            kARAContentGradeAdjusted as ARAContentGrade,
+        );
+
+        set(json!([{"t": 1.0}, {"t": 2.0}]));
+        assert_eq!((grade(notes), notes_grade(&sub)), (detected, detected));
+        set(json!([{"t": 1.0}])); // a delete
+        assert_eq!((grade(notes), notes_grade(&sub)), (adjusted, adjusted));
+        assert_eq!(grade(kARAContentTypeTempoEntries as ARAContentType), detected);
+        assert!(doc.pending.lock().unwrap().is_empty());
+
+        doc.follow_detected(vec![(0, vec![1.0])]);
+        assert_eq!((grade(notes), notes_grade(&sub)), (detected, detected));
+        assert!(
+            doc.pending.lock().unwrap().iter().any(|x| Arc::ptr_eq(x, &kick)),
+            "the host is told that the content changed"
+        );
+        unsafe { drop(Box::from_raw(r as *mut SyncPtr<Arc<SourceState>>)) };
     }
 
     /// #930: after a new sample rate the hits of the old audio are not served at the new rate.

@@ -402,6 +402,14 @@ pub fn deletes_of(detected: &[f64], user: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// #1031: whether the events of a track hold an edit of the user: a hit that the user placed, moved, edited or
+/// switched (`is_kept` of the app), or a hit of the detected list that is gone (a delete). An undone edit leaves
+/// neither; `detected` `None` (no list): only the hits themselves tell.
+#[must_use]
+pub fn edit_in_force(events: &[Value], detected: Option<&[f64]>) -> bool {
+    events.iter().any(is_hand_hit) || detected.is_some_and(|d| !deletes_of(d, &times_of(events)).is_empty())
+}
+
 /// #678: the events of a round without the hits the user had deleted: a hit within the merge window of the app
 /// (20 ms) of a delete leaves, unless the user placed or keeps it (`is_kept`) or the user's events held a hit at
 /// exactly its time before the round. Returns the list and the count of removed hits.
@@ -2124,6 +2132,16 @@ impl DocService {
         Ok(ended)
     }
 
+    /// #1031: the detected lists of the named tracks, by the creation index of their source.
+    #[must_use]
+    pub fn detected_of(&self, tracks: &[String]) -> Vec<(usize, Vec<f64>)> {
+        self.tracks
+            .iter()
+            .filter(|(n, _)| tracks.contains(n))
+            .filter_map(|(_, seq)| Some((*seq, self.detected.get(seq)?.clone())))
+            .collect()
+    }
+
     /// The page changed the project (an edit, a job of the page): read the events of every
     /// track again and save the project. `Some((events, notes))` when the events differ from
     /// the last known ones; the notes follow the events.
@@ -3229,6 +3247,58 @@ pub fn events_line(events: &serde_json::Map<String, Value>) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// #1031: each edit of the page is in force, its undo is not, and a new analysis that has the hits of the list is not.
+    #[test]
+    fn an_edit_of_the_user_is_in_force_until_it_is_undone_or_a_new_analysis_replaces_it() {
+        let detected = [1.0, 2.0, 3.0];
+        let round: Vec<Value> = detected.iter().map(|t| json!({"t": t, "v": 90})).collect();
+        let edited = |op: Value| {
+            drumspike_app::edit::apply_ops(round.clone(), &[op], Some(48_000), None)
+                .unwrap()
+                .0
+        };
+        let in_force = |events: &[Value]| edit_in_force(events, Some(&detected));
+        assert!(!in_force(&round), "the hits of the round");
+        for (name, op) in [
+            ("add", json!({"op": "add", "t": 1.5})),
+            ("delete", json!({"op": "delete", "index": 1})),
+            ("move", json!({"op": "move", "index": 1, "t": 2.01})),
+            (
+                "velocity",
+                json!({"op": "velocity", "index": 1, "v": 5, "edited": true}),
+            ),
+            (
+                "switch off",
+                json!({"op": "toggle", "index": 1, "keep": false, "deactivated": true}),
+            ),
+        ] {
+            assert!(in_force(&edited(op)), "{name}");
+        }
+        let moved = edited(json!({"op": "move", "index": 1, "t": 2.01}));
+        let (back, _) = drumspike_app::edit::apply_ops(
+            moved,
+            &[json!({"op": "move", "index": 1, "t": 2.0, "was": {"orig": null}})],
+            Some(48_000),
+            None,
+        )
+        .unwrap();
+        assert!(!in_force(&back), "the undo of a move");
+        let off = edited(json!({"op": "toggle", "index": 1, "keep": false, "deactivated": true}));
+        let (on, _) = drumspike_app::edit::apply_ops(
+            off,
+            &[json!({"op": "toggle", "index": 1, "keep": false, "deactivated": false})],
+            Some(48_000),
+            None,
+        )
+        .unwrap();
+        assert!(!in_force(&on), "the undo of a switch");
+        assert!(
+            !edit_in_force(&edited(json!({"op": "delete", "index": 1})), Some(&[1.0, 3.0])),
+            "a new analysis without the hit"
+        );
+        assert!(!edit_in_force(&round, None), "no list: only the hits tell");
+    }
+
     /// #745: the detected copy of a track keeps no hit the user placed, a re-analysis of a selection replaces only the part inside its range,
     /// and a track that is forgotten has no copy.
     #[test]

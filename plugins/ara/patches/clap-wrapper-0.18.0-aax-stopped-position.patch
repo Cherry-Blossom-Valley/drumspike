@@ -1,0 +1,14 @@
+--- a/src/detail/aax/process.cpp
++++ b/src/detail/aax/process.cpp
+@@ -272,6 +272,11 @@
+       int64_t samplelocation;
+       if (aax_transport->GetCurrentNativeSampleLocation(&samplelocation) == AAX_SUCCESS)
+       {
++        // a stopped host keeps an old position here (seen: a move of the cursor does not change it).
++        // The place the next play starts from is the start of the timeline selection
++        int64_t selstart = 0;
++        if (!playing && aax_transport->GetTimelineSelectionStartPosition(&selstart) == AAX_SUCCESS)
++          samplelocation = selstart;
+         double loc = (double)samplelocation;
+         _transport.song_pos_seconds = doubleToSecTime(loc / this->_samplerate);
+         _transport.flags |= CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
