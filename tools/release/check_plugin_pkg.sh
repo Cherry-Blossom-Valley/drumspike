@@ -1,20 +1,21 @@
 #!/bin/sh
-# #511 #993: check the installer package of the DAW plugin. It never installs: the package is expanded into
-# a temp folder (pkgutil --expand-full) and read there.
+# #511 #993: check the installer package of Drum Spike (the DAW plugin and, optionally, the app). It never
+# installs: the package is expanded into a temp folder (pkgutil --expand-full) and read there.
 #   tools/release/check_plugin_pkg.sh [--unsigned-ok] [--arch arm64] [--version X.Y.Z] [--sums SHA256SUMS] <file.pkg>
-# The package holds one component for each bundle: DrumSpikeAra.vst3 (required), DrumSpikeAra.component
-# (AU) and DrumSpikeAra.aaxplugin (AAX). Checks (every line prints what it found; an empty match is a
-# FAIL, never a pass):
+# The package holds one component for each bundle, at least one of: Drum Spike.app,
+# DrumSpikeAra.aaxplugin, DrumSpikeAra.vst3, DrumSpikeAra.component (AU). Every component that is present
+# is checked. Checks (every line prints what it found; an empty match is a FAIL, never a pass):
 #   1 payload   the product definition has a title, one choice for each component, the wanted
 #               hostArchitectures and no script; per component: its install location, a payload of
 #               its bundle and nothing else, no install script, not relocatable, no symlink that
 #               leaves the bundle
 #   2 signature pkgutil --check-signature names a Developer ID Installer certificate, spctl -a -t install
 #               accepts, stapler validate passes; the VST3 and the AU (and the CLAP inside) have a
-#               Developer ID Application signature with the hardened runtime and a secure timestamp.
+#               Developer ID Application signature with the hardened runtime and a secure timestamp;
+#               the app has one with the hardened runtime, and stapler validate passes on it.
 #               The AAX bundle is signed elsewhere: line 3 verifies it and prints what it found
 #   3 bundle    codesign --verify --deep --strict passes on each bundle; lipo names arm64 and x86_64 for
-#               every binary (with --arch arm64 or DRUMSPIKE_PLUGIN_ARCHS=arm64: exactly arm64)
+#               every binary (with --arch arm64 or DRUMSPIKE_PLUGIN_ARCHS=arm64: at least arm64)
 #   4 version   the version of each component package, bundle and CLAP equals the app version (default:
 #               apps/desktop/src-tauri/tauri.conf.json; --version X.Y.Z names it, for a package
 #               checked away from the repository), and plugins/ara/Cargo.toml says the same
@@ -78,6 +79,7 @@ kind_of() {
     vst3) name=DrumSpikeAra.vst3; location=/Library/Audio/Plug-Ins/VST3 ;;
     au) name=DrumSpikeAra.component; location=/Library/Audio/Plug-Ins/Components ;;
     aax) name=DrumSpikeAra.aaxplugin; location="/Library/Application Support/Avid/Audio/Plug-Ins" ;;
+    app) name="Drum Spike.app"; location=/Applications ;;
   esac
 }
 # of <kind>: sets name, location, comp (the expanded component), info, payload, b (the bundle), clap
@@ -99,15 +101,16 @@ kinds=""
 comp_vst3=""
 comp_au=""
 comp_aax=""
+comp_app=""
 while IFS= read -r pi; do
   dir=$(dirname "$pi")
   found=""
-  for k in vst3 au aax; do
+  for k in vst3 au aax app; do
     kind_of "$k"
     if [ -e "$dir/Payload/$name" ]; then found=$k; break; fi
   done
   if [ -z "$found" ]; then
-    fail "1 payload: component $(basename "$dir") holds none of the three bundles (top: $(ls "$dir/Payload" 2>/dev/null | tr '\n' ' '))"
+    fail "1 payload: component $(basename "$dir") holds none of the four bundles (top: $(ls "$dir/Payload" 2>/dev/null | tr '\n' ' '))"
     continue
   fi
   eval "have=\$comp_$found"
@@ -115,7 +118,7 @@ while IFS= read -r pi; do
   eval "comp_$found=\$dir"
   kinds="$kinds $found"
 done <"$tmp/comps"
-[ -n "$comp_vst3" ] || fail "1 payload: no component holds DrumSpikeAra.vst3"
+[ -n "$kinds" ] || fail "1 payload: no component holds the app or a plugin bundle"
 
 dist="$tmp/x/Distribution"
 if [ -f "$dist" ]; then
@@ -161,7 +164,7 @@ for k in $kinds; do
   # an empty <relocate/> is the normal case; a <relocate> with bundles inside lets the installer move to a copy elsewhere
   if grep -q '<relocate>' "$info" 2>/dev/null; then fail "1 payload: the bundle is relocatable (the installer could update a copy elsewhere): $name"; else ok "$name: the bundle is not relocatable"; fi
   [ -d "$b" ] || fail "1 payload: no $name directory in the payload"
-  if [ "$k" != aax ]; then [ -d "$clap" ] || fail "1 payload: no CLAP inside $name ($clap)"; fi
+  if [ "$k" = vst3 ] || [ "$k" = au ]; then [ -d "$clap" ] || fail "1 payload: no CLAP inside $name ($clap)"; fi
 done
 
 # ---- 2 signature
@@ -185,6 +188,16 @@ else
   for k in $kinds; do
     [ "$k" != aax ] || continue
     of "$k"
+    if [ "$k" = app ]; then
+      ci=$(codesign -dvv "$b" 2>&1)
+      if need_value "2 signature: codesign -dvv $name" "$ci"; then
+        printf '%s\n' "$ci" | grep -q 'Authority=Developer ID Application' && ok "$name: Developer ID Application" || fail "2 signature: $name is not signed with a Developer ID Application certificate"
+        printf '%s\n' "$ci" | grep -q 'flags=.*runtime' && ok "$name: hardened runtime" || fail "2 signature: $name has no hardened runtime flag"
+      fi
+      st=$(xcrun stapler validate "$b" 2>&1); strc=$?
+      if [ $strc = 0 ] && need_value "2 signature: stapler on $name" "$st"; then ok "stapler on $name: $(printf '%s\n' "$st" | tail -n 1)"; else fail "2 signature: stapler validate failed (rc=$strc) on $name: $(printf '%s\n' "$st" | tail -n 1)"; fi
+      continue
+    fi
     for code in "$b" "$clap"; do
       ci=$(codesign -dvv "$code" 2>&1)
       what="$name $(basename "$code")"
@@ -219,11 +232,11 @@ for k in $kinds; do
     short=${f#"$payload"/}
     good=0
     if [ "$archs" = arm64 ]; then
-      [ "$got" = arm64 ] && good=1
+      printf ' %s ' "$got" | grep -q ' arm64 ' && good=1
     else
       printf ' %s ' "$got" | grep -q ' arm64 ' && printf ' %s ' "$got" | grep -q ' x86_64 ' && good=1
     fi
-    if [ "$good" = 1 ]; then ok "lipo: $short is $got"; else fail "3 bundle: lipo names '$got' for $short (want $([ "$archs" = arm64 ] && echo 'exactly arm64' || echo 'arm64 and x86_64'))"; fi
+    if [ "$good" = 1 ]; then ok "lipo: $short is $got"; else fail "3 bundle: lipo names '$got' for $short (want $([ "$archs" = arm64 ] && echo 'arm64' || echo 'arm64 and x86_64'))"; fi
   done <"$tmp/bins"
   [ "$nbin" -gt 0 ] && ok "$name: $nbin binaries checked" || fail "3 bundle: no binary found in $name"
 done
@@ -249,7 +262,7 @@ if [ -n "$want" ]; then
       if [ "$pkgver" = "$want" ]; then ok "package version $pkgver ($name)"; else fail "4 version: the package says $pkgver, the app $want ($name)"; fi
     fi
     set -- "$b"
-    [ "$k" = aax ] || set -- "$b" "$clap"
+    if [ "$k" = vst3 ] || [ "$k" = au ]; then set -- "$b" "$clap"; fi
     for p in "$@"; do
       what=$(basename "$p")
       [ "$p" = "$b" ] || what="$name $what"

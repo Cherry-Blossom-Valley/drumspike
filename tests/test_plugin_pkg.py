@@ -1,4 +1,4 @@
-"""#511 #993: the plugin installer package. build_plugin_pkg.sh and check_plugin_pkg.sh run on small fake
+"""#511 #993: the installer package (the plugins and, optionally, the app). build_plugin_pkg.sh and check_plugin_pkg.sh run on small fake
 VST3, AU and AAX bundles (real Mach-O made with clang, signed ad hoc) and UNSIGNED packages: this host
 has no Developer ID Installer identity, so the signed path is proved only by --dry-run order and by the
 strict check failing on the unsigned package. Every planted fault must FAIL the check; an unsigned
@@ -6,6 +6,7 @@ package passes only with --unsigned-ok, and that run says what it skipped. Nothi
 import hashlib
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -23,13 +24,13 @@ CHECK = ROOT / "tools/release/check_plugin_pkg.sh"
 LOCATION = "/Library/Audio/Plug-Ins/VST3"
 AU_LOCATION = "/Library/Audio/Plug-Ins/Components"
 AAX_LOCATION = "/Library/Application Support/Avid/Audio/Plug-Ins"
+APP_LOCATION = "/Applications"
 FAKE_SIGN = {"DRUMSPIKE_SIGN_IDENTITY": "Developer ID Application: Test Only (TEST000000)",
              "DRUMSPIKE_INSTALLER_IDENTITY": "Developer ID Installer: Test Only (TEST000000)",
              "DRUMSPIKE_NOTARY_PROFILE": "test-only-profile"}
 
 
 def app_version():
-    import re
     text = (ROOT / "apps/desktop/src-tauri/tauri.conf.json").read_text()
     return re.search(r'"version":\s*"([^"]+)"', text).group(1)
 
@@ -313,6 +314,7 @@ def test_dry_run_without_the_installer_identity_makes_an_unsigned_package():
 def test_dry_run_with_three_bundles_never_signs_the_aax_bundle():
     lines = dry("--build", "--aax", "/nowhere/DrumSpikeAra.aaxplugin", "--arch", "arm64")
     au = first(lines, "'codesign'", "'--options' 'runtime'", "DrumSpikeAra.component'")
+    assert not any("Drum Spike.app" in line and "'codesign'" in line for line in lines)
     comp = first(lines, "'pkgbuild'", f"'--install-location' '{AAX_LOCATION}'", after=au)
     first(lines, "'pkgbuild'", f"'--install-location' '{AU_LOCATION}'", after=au)
     first(lines, 'hostArchitectures="arm64"', after=comp)
@@ -339,7 +341,6 @@ def test_the_build_refuses_a_plugin_version_that_is_not_the_app_version(tmp_path
 
 
 def test_the_plugin_version_is_the_app_version():
-    import re
     text = (ROOT / "plugins/ara/Cargo.toml").read_text()
     crate = re.search(r'^\[package\][^\[]*?^version = "([^"]+)"', text, re.M | re.S).group(1)
     assert crate == VERSION
@@ -395,7 +396,7 @@ def test_the_aax_bundle_is_not_changed(built_three, tmp_path):
 def test_a_universal_package_has_a_choice_only_for_a_bundle_that_is_in_it(built, tmp_path):
     dist = (expand(built[1], tmp_path / "x") / "Distribution").read_text()
     assert dist.count("<choice ") == 1 and 'hostArchitectures="arm64,x86_64"' in dist
-    assert "<title>Drum Spike Plugin</title>" in dist
+    assert "<title>Drum Spike</title>" in dist and 'customize="always"' in dist
 
 
 def test_the_au_of_the_delivery_folder_is_taken_when_it_is_there(tmp_path, good_bundle):
@@ -407,10 +408,22 @@ def test_the_au_of_the_delivery_folder_is_taken_when_it_is_there(tmp_path, good_
     assert rc == 0 and "2 choice(s) for 2 component(s)" in text, text
 
 
-def test_fault_universal_bundles_under_the_arm64_check(built):
+def test_universal_binaries_pass_the_arm64_check(tmp_path, good_bundle):
+    build(tmp_path / "out", "--arch", "arm64", "--bundle", good_bundle)
+    rc, text = check(tmp_path / "out" / f"Drum-Spike-Plugin_{VERSION}.pkg", "--unsigned-ok", "--arch", "arm64")
+    assert rc == 0 and "is x86_64 arm64" in text, text
+
+
+def test_fault_a_universal_product_definition_under_the_arm64_check(built):
     rc, text = check(built[1], "--unsigned-ok", "--arch", "arm64")
-    assert rc == 1, text
-    assert "want exactly arm64" in text and "hostArchitectures is 'arm64,x86_64' (want arm64)" in text
+    assert rc == 1 and "hostArchitectures is 'arm64,x86_64' (want arm64)" in text, text
+
+
+def test_fault_an_intel_only_binary_under_the_arm64_check(tmp_path):
+    bundle = make_bundle(tmp_path / "intel" / "DrumSpikeAra.vst3", archs=("x86_64",))
+    build(tmp_path / "out", "--arch", "arm64", "--bundle", bundle)
+    rc, text = check(tmp_path / "out" / f"Drum-Spike-Plugin_{VERSION}.pkg", "--unsigned-ok", "--arch", "arm64")
+    assert rc == 1 and "lipo names 'x86_64'" in text and "(want arm64)" in text, text
 
 
 def test_fault_thin_au_and_aax_bundles_under_the_universal_check(built_three):
@@ -437,3 +450,83 @@ def test_a_named_bundle_that_is_missing_stops_the_build(tmp_path, good_bundle):
     r = run([BUILD, "--bundle", good_bundle, "--aax", tmp_path / "none.aaxplugin", "--out", tmp_path],
             env=clean_env(tmp_path))
     assert r.returncode == 1 and "no bundle:" in r.stderr, r.stderr
+
+
+# ---- the app component
+
+def make_app(dest, version=VERSION, archs=("arm64",)):
+    return make_bundle(dest / "Drum Spike.app", version=version, archs=archs, inner=False)
+
+
+@pytest.fixture(scope="module")
+def built_all(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("all")
+    vst3, au, aax = three(tmp, ("arm64",))
+    app = make_app(tmp / "app")
+    before = (hashes(app), hashes(aax))
+    r = build(tmp / "out", "--arch", "arm64", "--app", app, "--bundle", vst3, "--au", au, "--aax", aax)
+    return tmp / "out" / f"Drum-Spike_{VERSION}.pkg", app, aax, before, r
+
+
+def test_the_one_installer_has_four_choices_and_passes_the_check(built_all, tmp_path):
+    pkg = built_all[0]
+    assert pkg.is_file() and "choices: app aax vst3 au" in built_all[4].stdout
+    rc, text = check(pkg, "--unsigned-ok", "--arch", "arm64")
+    assert rc == 0, text
+    assert f"Drum Spike.app: install location {APP_LOCATION}" in text and "4 choice(s) for 4 component(s)" in text
+    assert "codesign --verify --deep --strict passes on Drum Spike.app" in text
+    assert f"Drum Spike.app CFBundleVersion {VERSION}" in text
+    x = expand(pkg, tmp_path / "x")
+    dist = (x / "Distribution").read_text()
+    titles = ["Drum Spike app", "Plugin for Pro Tools (AAX)", "Plugin for VST3 hosts", "Plugin for Logic (AU)"]
+    assert [t for t in re.findall(r'<choice [^>]*title="([^"]*)"', dist)] == titles
+    assert "<title>Drum Spike</title>" in dist and 'customize="always"' in dist and 'hostArchitectures="arm64"' in dist
+    assert "license" not in dist and "<script" not in dist and "com.cherryblossomvalley.drumspike.app.pkg" in dist
+    readme = (x / "Resources/readme.txt").read_text()
+    for path in (f"{APP_LOCATION}/Drum Spike.app", f"{AAX_LOCATION}/DrumSpikeAra.aaxplugin",
+                 f"{LOCATION}/DrumSpikeAra.vst3", f"{AU_LOCATION}/DrumSpikeAra.component"):
+        assert readme.count(path) == 2, path   # where it goes, and how to remove it
+    assert "Apple silicon" in readme and "Each part works alone" in readme
+    # the app replaces any installed version and never moves to a copy elsewhere
+    info = (x / "app.pkg/PackageInfo").read_text()
+    assert "<relocate>" not in info and re.search(r"<bundle-version\s*/>", info), info
+
+
+def test_the_app_and_the_aax_bundle_are_not_changed_and_no_plugin_enters_the_app(built_all, tmp_path):
+    pkg, app, aax, before, _ = built_all
+    assert (hashes(app), hashes(aax)) == before
+    x = expand(pkg, tmp_path / "x")
+    assert hashes(x / "app.pkg/Payload/Drum Spike.app") == before[0]
+    assert not [f for f in (x / "app.pkg/Payload").rglob("*")
+                if f.suffix in (".vst3", ".component", ".aaxplugin", ".clap")]
+    for comp in ("aax", "vst3", "au"):
+        assert f'install-location="{APP_LOCATION}"' not in (x / f"{comp}.pkg/PackageInfo").read_text()
+
+
+def test_a_package_with_only_the_app_passes(tmp_path):
+    app = make_app(tmp_path / "app")
+    r = build(tmp_path / "out", "--arch", "arm64", "--app", app)
+    assert "no VST3 in the package" in r.stdout
+    rc, text = check(tmp_path / "out" / f"Drum-Spike_{VERSION}.pkg", "--unsigned-ok", "--arch", "arm64")
+    assert rc == 0 and "1 choice(s) for 1 component(s)" in text, text
+    assert "DrumSpikeAra.vst3" not in text and "DrumSpikeAra.component" not in text
+
+
+def test_a_package_with_only_plugins_passes_and_keeps_its_name(built):
+    rc, text = check(built[1], "--unsigned-ok")
+    assert rc == 0 and built[1].name.startswith("Drum-Spike-Plugin_") and "Drum Spike.app" not in text, text
+
+
+def test_fault_an_app_of_another_version_or_thin_under_the_universal_check(tmp_path):
+    app = make_app(tmp_path / "app", version="0.1.0")
+    build(tmp_path / "out", "--app", app)
+    rc, text = check(tmp_path / "out" / f"Drum-Spike_{VERSION}.pkg", "--unsigned-ok")
+    assert rc == 1, text
+    assert "Drum Spike.app CFBundleVersion is 0.1.0" in text and "(want arm64 and x86_64)" in text
+
+
+def test_strict_mode_asks_the_app_for_a_developer_id_and_a_ticket(built_all):
+    rc, text = check(built_all[0], "--arch", "arm64")
+    assert rc == 1, text
+    assert "FAIL: 2 signature: Drum Spike.app is not signed with a Developer ID Application" in text
+    assert "FAIL: 2 signature: stapler validate failed" in text and "on Drum Spike.app" in text
