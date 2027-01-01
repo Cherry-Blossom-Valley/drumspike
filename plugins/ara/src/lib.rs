@@ -5786,12 +5786,7 @@ unsafe extern "C" fn dc_notifyModelUpdates(c: ARADocumentControllerRef) {
                 continue;
             }
             // the notes changed, the signal did not: a null range is the whole source
-            changed(
-                host_ref,
-                s.host_ref.0,
-                std::ptr::null(),
-                kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags,
-            );
+            changed(host_ref, s.host_ref.0, std::ptr::null(), NOTICE_FLAGS);
             // #908: the modifications and the regions give the same hits (#852), so they changed too
             if s.hits_changed.swap(false, Ordering::SeqCst) {
                 let (mods, regions) = objects_of(&ctl.doc, s.seq);
@@ -5800,6 +5795,13 @@ unsafe extern "C" fn dc_notifyModelUpdates(c: ARADocumentControllerRef) {
         }
     })
 }
+
+/// #1017: the scopes that no content notice of the plugin touches: the sound, and the tuning and the harmonies (key,
+/// chords), which the plugin does not give. The notes and the timing count as changed.
+const NOTICE_FLAGS: ARAContentUpdateFlags = (kARAContentUpdateSignalScopeRemainsUnchanged
+    | kARAContentUpdateTuningScopeRemainsUnchanged
+    | kARAContentUpdateHarmonicScopeRemainsUnchanged)
+    as ARAContentUpdateFlags;
 
 /// #908: the host refs of the live audio modifications of source `seq` (not the ones in the undo history) and of its live
 /// playback regions. The lists are copied: no lock is held while the host is called.
@@ -5836,7 +5838,6 @@ unsafe fn tell_objects(
 ) {
     let declared = std::ptr::addr_of!((*iface).structSize).read_unaligned();
     let word = std::mem::size_of::<usize>();
-    let flags = kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags;
     if size_covers(
         declared,
         std::mem::offset_of!(ARAModelUpdateControllerInterface, notifyAudioModificationContentChanged),
@@ -5844,7 +5845,7 @@ unsafe fn tell_objects(
     ) {
         if let Some(call) = (*iface).notifyAudioModificationContentChanged {
             for m in mods {
-                call(host_ref, *m, std::ptr::null(), flags);
+                call(host_ref, *m, std::ptr::null(), NOTICE_FLAGS);
             }
         }
     }
@@ -5855,7 +5856,7 @@ unsafe fn tell_objects(
     ) {
         if let Some(call) = (*iface).notifyPlaybackRegionContentChanged {
             for r in regions {
-                call(host_ref, *r, std::ptr::null(), flags);
+                call(host_ref, *r, std::ptr::null(), NOTICE_FLAGS);
             }
         }
     }
@@ -6312,10 +6313,17 @@ fn touch_all(ctl: &Controller) {
 unsafe extern "C" fn dc_getPlaybackRegionHeadAndTailTime(
     _c: ARADocumentControllerRef,
     _r: ARAPlaybackRegionRef,
-    _head: *mut ARATimeDuration,
-    _tail: *mut ARATimeDuration,
+    head: *mut ARATimeDuration,
+    tail: *mut ARATimeDuration,
 ) {
-    guard("getPlaybackRegionHeadAndTailTime", (), move || {})
+    // #1017: the plugin adds no sound before or after a region
+    guard("getPlaybackRegionHeadAndTailTime", (), move || {
+        for time in [head, tail] {
+            if !time.is_null() {
+                time.write_unaligned(0.0);
+            }
+        }
+    })
 }
 unsafe extern "C" fn dc_getProcessingAlgorithmsCount(_c: ARADocumentControllerRef) -> ARAInt32 {
     guard("getProcessingAlgorithmsCount", 0, move || 0)
@@ -12141,20 +12149,23 @@ mod tests {
     fn a_host_struct_without_the_region_call_gets_no_region_notice() {
         static MODS: AtomicUsize = AtomicUsize::new(0);
         static REGIONS: AtomicUsize = AtomicUsize::new(0);
+        static FLAGS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
         unsafe extern "C" fn a_mod(
             _h: ARAModelUpdateControllerHostRef,
             _m: ARAAudioModificationHostRef,
             _r: *const ARAContentTimeRange,
-            _f: ARAContentUpdateFlags,
+            f: ARAContentUpdateFlags,
         ) {
+            FLAGS.lock().unwrap().push(f);
             MODS.fetch_add(1, Ordering::SeqCst);
         }
         unsafe extern "C" fn a_region(
             _h: ARAModelUpdateControllerHostRef,
             _r: ARAPlaybackRegionHostRef,
             _t: *const ARAContentTimeRange,
-            _f: ARAContentUpdateFlags,
+            f: ARAContentUpdateFlags,
         ) {
+            FLAGS.lock().unwrap().push(f);
             REGIONS.fetch_add(1, Ordering::SeqCst);
         }
         let mut iface: ARAModelUpdateControllerInterface = unsafe { std::mem::zeroed() };
@@ -12174,6 +12185,23 @@ mod tests {
         iface.structSize = std::mem::size_of::<ARAModelUpdateControllerInterface>();
         tell(&iface);
         assert_eq!((MODS.load(Ordering::SeqCst), REGIONS.load(Ordering::SeqCst)), (2, 1));
+        // #1017: the sound (1), the tuning (8) and the harmonies (16) are unchanged; the notes and the timing are not
+        assert_eq!(*FLAGS.lock().unwrap(), vec![25; 3]);
+    }
+
+    /// #1017: the plugin adds no head and no tail to a region; it says so in both values, and takes a missing pointer.
+    #[test]
+    fn a_region_has_no_head_and_no_tail() {
+        let (mut head, mut tail) = (7.0, 7.0);
+        unsafe {
+            let (c, r) = (std::ptr::null_mut(), std::ptr::null_mut());
+            dc_getPlaybackRegionHeadAndTailTime(c, r, &mut head, &mut tail);
+            assert_eq!((head, tail), (0.0, 0.0));
+            (head, tail) = (7.0, 7.0);
+            dc_getPlaybackRegionHeadAndTailTime(c, r, &mut head, std::ptr::null_mut());
+            dc_getPlaybackRegionHeadAndTailTime(c, r, std::ptr::null_mut(), &mut tail);
+        }
+        assert_eq!((head, tail), (0.0, 0.0));
     }
 
     /// #911: a host whose archiving struct ends before a progress call gets no such call.
