@@ -1,17 +1,13 @@
 # Releasing Drum Spike
 
-A release is one `.dmg` file per listed architecture (see "Architectures of a release"), each signed
-with a Developer ID and notarized by Apple, plus `SHA256SUMS` and release notes on the GitHub release page. Only maintainers with
-the signing Mac release; contributors and agents run `--dry-run` only.
+A release is one installer, `Drum-Spike_<version>.pkg` (the app and the DAW plugin choices), signed
+with a Developer ID and notarized by Apple, plus `SHA256SUMS` and release notes on the GitHub release
+page. A release has no disk image (#1021). Only maintainers with the signing Mac release; contributors
+and agents run `--dry-run` only.
 
-| Architecture | Macs | File |
-|---|---|---|
-| `arm64` | Apple silicon (M1 and newer) | `target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_<version>_aarch64.dmg` |
-| `x86_64` | Intel | `target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_<version>_x86_64.dmg` |
-
-The Apple Silicon Mac builds both (the Intel app is a cross build). The app bundles no dynamic
-libraries; `build-dmg.sh` checks that. The scripts handle two names only (the
-signing identity and the notary profile); they never read a password, a certificate or a key.
+The installer holds the Apple silicon app (M1 and newer). The app bundles no dynamic libraries;
+`build-dmg.sh` checks that. The scripts handle names and paths only (the two signing identities and the
+notary profile); they never read a password, a certificate or a key.
 
 ## Architectures of a release
 
@@ -20,11 +16,14 @@ Intel back. `arm64` is always listed. `DRUMSPIKE_RELEASE_ARCHS` overrides the fi
 manual run. `release.sh` stops on an unknown value, on a list without `arm64`, and on `--arch`
 with an unlisted architecture.
 
-While only `arm64` is listed, these are skipped: the Intel build, signing and notarization; the
-x86_64 `.dmg`, its line in `SHA256SUMS`, its upload and its asset in the release; the job
-`intel-check` and "Check the Intel app" below. The sections below that speak of both files apply
-when `x86_64` is listed. Before you add `x86_64` again, make sure the Intel runner (label `x86-mac`)
-is online. The plugin installer is not affected: it stays universal.
+While only `arm64` is listed, these are skipped: the Intel build, signing and notarization, the job
+`intel-check` and "Check the Intel app" below.
+
+There is no Intel installer yet (#1021). With `x86_64` listed, a signed `release.sh` run that builds both
+architectures or publishes stops with a message. `release.sh --arch x86_64` without `--publish` builds and
+notarizes the Intel `.app` only. To release for Intel again, someone has to decide the form of the Intel
+file first; the Intel steps of `release.sh` and `release.yml` are still there. The plugin bundles stay
+universal.
 
 ## Release by tag (the normal way)
 
@@ -53,10 +52,9 @@ Set the variable or fix its value, then run the workflow again.
    missing, or `ci` is not green on the commit (a docs-only commit has no `ci` run; the check then
    looks at its parents).
 4. Job `build` tests that the signing key works (a locked keychain fails here with a clear
-   message), runs `release.sh` for the listed architectures and uploads their `.dmg` files and
-   `SHA256SUMS`.
-5. Job `intel-check` runs the Intel check (below) on the Intel runner (label `x86-mac`), only when
-   `x86_64` is listed.
+   message), runs `release.sh` and uploads the installer and `SHA256SUMS`.
+5. Job `intel-check` runs on the Intel runner (label `x86-mac`) only when the build made an Intel
+   `.dmg`. No build makes one now (#1021), so the job is skipped.
 6. Job `publish` makes a DRAFT release (`release.sh --publish-only --draft`). A maintainer reads
    the draft and presses "Publish release"; deleting the draft publishes nothing.
    `tools/release/cut.py status vX.Y.Z` prints the job times and checks the assets against
@@ -70,49 +68,52 @@ made with that login), and the runner service in the login security session (see
 `errSecInternalComponent`). The first signature from the runner may ask once to let `codesign` use
 the key: choose "Always Allow".
 
-## The plugin installer (#511)
+## The installer (#511, #1021)
 
-A release can carry a third file, `Drum-Spike-Plugin_<version>.pkg`: one signed and notarized
-installer for the DAW plugin (universal by default). `build_plugin_pkg.sh --app <Drum Spike.app>` adds
-the standalone app and names the file `Drum-Spike_<version>.pkg`: one installer for everything. Each
-bundle is its own component with its own choice on the Customize page, all on by default:
+`release.sh` builds, signs, notarizes, staples and checks the `.app` first. Then
+`tools/release/build_plugin_pkg.sh` makes `target/installer/Drum-Spike_<version>.pkg`. Each bundle is its
+own component with its own choice on the Customize page, all on by default:
 
-| Choice | Bundle | Install location | In the package |
+| Part | Choice | Bundle | Install location |
 |---|---|---|---|
-| Drum Spike app | `Drum Spike.app` | `/Applications` | only with `--app <app>` |
-| Plugin for Pro Tools (AAX) | `DrumSpikeAra.aaxplugin` | `/Library/Application Support/Avid/Audio/Plug-Ins` | only with `--aax <bundle>` |
-| Plugin for VST3 hosts | `DrumSpikeAra.vst3` | `/Library/Audio/Plug-Ins/VST3` | always (with `--app`: when there is one) |
-| Plugin for Logic (AU) | `DrumSpikeAra.component` | `/Library/Audio/Plug-Ins/Components` | when `.deps/delivery` has it, or `--au <bundle>` |
+| `app` | Drum Spike app | `Drum Spike.app` | `/Applications` |
+| `vst3` | Plugin for VST3 hosts | `DrumSpikeAra.vst3` | `/Library/Audio/Plug-Ins/VST3` |
+| `au` | Plugin for Logic (AU) | `DrumSpikeAra.component` | `/Library/Audio/Plug-Ins/Components` |
+| `aax` | Plugin for Pro Tools (AAX) | `DrumSpikeAra.aaxplugin` | `/Library/Application Support/Avid/Audio/Plug-Ins` |
 
-The app (signed, notarized and stapled by `release.sh`) and the AAX bundle arrive already signed; the
-script never signs or changes them. The installer shows a short readme with the locations and how to
-remove each part. The package has no install script, no plugin writes into the app, and each part
-works without the others (the standalone rule). The app replaces an installed copy of any version.
-The plugin has the version of the app: `tools/release/cut.py bump`
+The app and the AAX bundle arrive already signed; the scripts never sign or change them. The installer
+shows a short readme with the locations and how to remove each part. The package has no install script,
+no plugin writes into the app, and each part works without the others (the standalone rule). The app
+replaces an installed copy of any version. Every part has the release version: `tools/release/cut.py bump`
 sets `plugins/ara/Cargo.toml` and `plugins/ara/Cargo.lock` together with the four app files.
-`--arch arm64` (or `DRUMSPIKE_PLUGIN_ARCHS=arm64`) on both scripts makes and checks an Apple silicon
-package: each binary must contain arm64. No binary is thinned. `release.sh` does not pass `--app` yet.
+
+### The variables of the installer
+
+| Variable | Meaning | In `release.yml` |
+|---|---|---|
+| `DRUMSPIKE_INSTALLER_IDENTITY` | name of the "Developer ID Installer" certificate. A signed run stops without it | repository variable, must be set |
+| `DRUMSPIKE_INSTALLER_PARTS` | the parts, default `app vst3 au aax`. `app` is always listed; `app` alone gives an app-only installer | repository variable, optional |
+| `DRUMSPIKE_AAX_BUNDLE` | path of a signed AAX bundle at the release version, from outside the repository | repository variable; set this or the next one when `aax` is listed |
+| `DRUMSPIKE_AAX_COMMAND` | executable (no arguments) whose last output line is the path of a signed bundle built for the current source. The path variable wins | repository variable |
+| `DS_ARA_DEPS` | absolute path of the third-party parts of the plugin build (default `plugins/ara/.deps`) | repository variable; set it, outside the checkout (the checkout cleans ignored files) |
+| `DRUMSPIKE_INSTALLER_DIR` | folder of the installer (default `target/installer`) | not passed |
 
 Needs, once, on the signing Mac: a "Developer ID Installer" certificate (next to the "Developer ID
-Application" one) and the third-party parts of `plugins/ara/check.sh deps`. Then
-`release.sh` reads one more name:
+Application" one) and, for `vst3` and `au`, `plugins/ara/check.sh deps` (with the same `DS_ARA_DEPS`).
 
-```sh
-DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
-```
-
-- Order: `release.sh` builds, notarizes and checks both `.dmg` files first. Then it runs
-  `tools/release/build_plugin_pkg.sh --build`: `plugins/ara/check.sh build`, then it signs the CLAP
-  inside and then the bundle, for VST3 and AU (hardened runtime, secure timestamp), makes the
-  package with `pkgbuild` and `productbuild`, signs it, notarizes, staples and runs the strict check.
-- At publish the package must pass `tools/release/check_plugin_pkg.sh --version <version>`; it then
-  goes into `SHA256SUMS` and the release. After the upload, `release.sh --draft` downloads the
-  package and `SHA256SUMS` from the draft and checks them again (checksum, signature, staple, version).
-- A failing plugin build or check prints a `WARNING` and the release goes on with the app files
-  only. It never fails the app release. A draft check that fails prints the command that deletes the
-  package from the draft.
-- The one switch: `DRUMSPIKE_PLUGIN_PKG=off` (also `0`, `no`, `false`) builds and ships no package.
-  Without `DRUMSPIKE_INSTALLER_IDENTITY` the plugin step is skipped with a message.
+- Order: the app first. Then `plugins/ara/check.sh build` (for `vst3` and `au`), then the AAX bundle is
+  taken and checked (version, `codesign --verify`), then `build_plugin_pkg.sh` signs the CLAP inside and
+  then the bundle for VST3 and AU (hardened runtime, secure timestamp), makes the package with `pkgbuild`
+  and `productbuild`, signs it, notarizes, staples and runs the strict check.
+- A listed part that cannot be built or checked stops the run. The message names the part and the value
+  of `DRUMSPIKE_INSTALLER_PARTS` for a rerun without it. No part is left out silently.
+- At publish the installer must pass `check_plugin_pkg.sh --arch arm64 --version <version>` and hold
+  exactly the listed parts. The release text lists them. After the upload, `release.sh --draft` downloads
+  the installer and `SHA256SUMS` from the draft and checks them again; a failure stops the run.
+- Before you publish a draft: `tools/release/check_release_draft.sh vX.Y.Z`. It downloads the assets and
+  checks: a draft; exactly the `.pkg` and `SHA256SUMS`; the sums; the strict package check; the app is in
+  the installer; the text names the version and the installer and passes `tools/check_private.py` (needs
+  `DRUMSPIKE_PRIVATE_WORDS`). The last line is `PASS` or `FAIL`. It installs nothing.
 - `tools/release/check_plugin_pkg.sh [--unsigned-ok] [--arch arm64] [--version X.Y.Z] [--sums SHA256SUMS] <pkg>`
   expands the package into a temp folder and never installs. It checks: the title, choices and
   `hostArchitectures` of the product definition; per component the install location, a payload of
@@ -124,9 +125,6 @@ DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
   packages, bundles, CLAPs and app are the same. `--unsigned-ok` skips ONLY the
   signature checks and says so; use it on a dev machine. A package built without the signing names
   (`build_plugin_pkg.sh` alone) passes only with that flag.
-- Workflow: `release.yml` must upload and download the package between the `build` and the `publish`
-  job. The change is a proposal for the owner: `docs/release-plugin-pkg-workflow.diff` (maintainers
-  only change `.github/workflows`).
 
 ## Before the first manual run (once)
 
@@ -146,12 +144,14 @@ DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
 
 ```sh
 export DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"
+export DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
 export DRUMSPIKE_NOTARY_PROFILE=<profile>
+export DRUMSPIKE_AAX_BUNDLE=<path>                   # or DRUMSPIKE_AAX_COMMAND, or DRUMSPIKE_INSTALLER_PARTS="app vst3 au"
 apps/desktop/scripts/release.sh --dry-run            # prints every command, runs none
-apps/desktop/scripts/release.sh                      # the listed architectures: build, sign, notarize, staple
+apps/desktop/scripts/release.sh                      # the app, then the installer: build, sign, notarize, staple
 ```
 
-Then run the checks below, and the Intel check when `x86_64` is listed. Publish only when they pass:
+Then run the checks below. Publish only when they pass:
 
 ```sh
 uv run --no-project python tools/release/cut.py check-midi   # the full MIDI timing corpus (#174; the pytest run keeps the quick corpus only)
@@ -159,24 +159,20 @@ apps/desktop/scripts/release.sh --publish-only --dry-run
 apps/desktop/scripts/release.sh --publish-only
 ```
 
-For each architecture the script: checks that the identity and the profile exist; builds and signs
-the `.app` with the hardened runtime and a secure timestamp; sends a zip of the `.app` to Apple,
-staples and validates the ticket; makes the `.dmg` of the stapled `.app` and signs it; sends the
-`.dmg` to Apple, staples and validates it; mounts the `.dmg` and checks that the `.app` inside has
-its ticket (so a copied app starts offline). `--arch arm64` or `--arch x86_64` limits a run to one
-architecture.
+The script checks that the identity and the profile exist; builds and signs the `.app` with the hardened
+runtime and a secure timestamp; sends a zip of the `.app` to Apple, staples and validates the ticket; then
+makes, signs, notarizes, staples and checks the installer (so a copied app starts offline).
 
 `--publish-only` checks that `gh` is logged in, the work tree is clean and `HEAD` is pushed; stops
-when the tag or the release exists (`--replace` deletes them first); copies the files with names
-without spaces (`Drum-Spike_<version>_<arch>.dmg`); writes `SHA256SUMS` and the notes
-(`DRUMSPIKE_RELEASE_NOTES=<file>` for your own text); and runs `gh release create`.
-`DRUMSPIKE_GH_REPO=<owner>/<name>` selects another repository (default
-`Cherry-Blossom-Valley/drumspike`).
+when the tag or the release exists (`--replace` deletes them first); checks the installer; writes
+`SHA256SUMS` and the notes (`DRUMSPIKE_RELEASE_NOTES=<file>` for your own text); and runs
+`gh release create` with the `.pkg` and `SHA256SUMS`. `DRUMSPIKE_GH_REPO=<owner>/<name>` selects another
+repository (default `Cherry-Blossom-Valley/drumspike`).
 
 ## Check the Intel app
 
-Under the hardened runtime, library validation needs a Team ID, which only the Developer ID build
-has. On an Intel Mac:
+This applies to an Intel `.dmg`, which no release makes now (#1021). Under the hardened runtime, library
+validation needs a Team ID, which only the Developer ID build has. On an Intel Mac:
 
 ```sh
 v=X.Y.Z
@@ -192,18 +188,17 @@ Pass: `Authority=Developer ID Application` and the team ID, `--app-info` exits 0
 ## What success looks like
 
 ```sh
-spctl -a -t open --context context:primary-signature -v "<file>.dmg"   # accepted, source=Notarized Developer ID
-xcrun stapler validate "<file>.dmg"                                    # The validate action worked!
-shasum -a 256 -c SHA256SUMS                                            # every file: OK
+spctl -a -t install -vv "Drum-Spike_<version>.pkg"   # accepted, source=Notarized Developer ID
+xcrun stapler validate "Drum-Spike_<version>.pkg"     # The validate action worked!
+shasum -a 256 -c SHA256SUMS                          # the installer: OK
 ```
 
 ## Check on a second Mac
 
-Use a Mac without the build tools, the `aarch64` file on Apple silicon and the `x86_64` file on
-Intel. Download the `.dmg` (a download sets the quarantine flag, so Gatekeeper checks it), drag
-"Drum Spike" to Applications and start it: no "cannot be opened" dialog, Drum Spike > About Drum
-Spike shows the version and the licence notice. Offline test: turn Wi-Fi off, copy the app from the `.dmg` again,
-start it.
+Use an Apple silicon Mac without the build tools. Download the `.pkg` (a download sets the quarantine
+flag, so Gatekeeper checks it), open it and install: no "cannot be opened" dialog. Start "Drum Spike" from
+Applications; Drum Spike > About Drum Spike shows the version and the licence notice. Offline test: turn
+Wi-Fi off, start the installed app again.
 
 ## Entitlements
 
@@ -217,8 +212,9 @@ out. Add a key only when a test shows the need, and say why in the file.
 
 Read Apple's reason first: `xcrun notarytool log <submission-id> --keychain-profile drumspike-notary`.
 The script prints it when a submission is not accepted. The submission ID is in
-`target/release-notary-<arch>-app.log` (the `.app`) or `target/release-notary-<arch>-dmg.log`
-(the `.dmg`); `DRUMSPIKE_RELEASE_LOG=<path>.log` moves them to `<path>-<arch>-<app|dmg>.log`.
+`target/release-notary-<arch>-app.log` (the `.app`) or `target/release-notary-plugin-pkg.log`
+(the installer); `DRUMSPIKE_RELEASE_LOG=<path>.log` moves them to `<path>-<arch>-app.log` and
+`<path>-plugin-pkg.log`.
 
 | Message | Cause | Action |
 |---|---|---|
@@ -232,17 +228,18 @@ The script prints it when a submission is not accepted. The submission ID is in
 | `The signature does not include a secure timestamp` | Signed without `--timestamp`, or the timestamp server was not reachable | Check the network. Run the script again; it always passes `--timestamp`. |
 | `The executable does not have the hardened runtime enabled` | Signing step skipped or replaced | Run the script again. Do not sign by hand. |
 | `The binary uses an SDK older than 10.9` or "the binary is not signed" for a nested file | A new nested binary in the bundle | Sign the nested file first, then the `.app`. Change `build-dmg.sh`. |
-| Status `Invalid` for another reason | See the `issues` list in the log | Fix the cause. The dmg is rebuilt on each run. |
+| Status `Invalid` for another reason | See the `issues` list in the log | Fix the cause. The installer is rebuilt on each run. |
 | `Package Invalid` after a long wait, or no answer | Apple service is slow | Run `xcrun notarytool history --keychain-profile drumspike-notary`, wait, and read the log by ID. |
-| `stapler staple` says "Could not find base64 encoded ticket" or error 65 | Ticket not ready yet | Wait one minute and run `xcrun stapler staple` again on the same file (the `.app` or the `.dmg`). |
-| `the app inside ... has no stapled ticket` | The `.dmg` was made from an `.app` without a ticket (an old `.dmg`, or `build-dmg.sh` run by hand without `--dmg-only`) | Run the script again. It staples the `.app` before it makes the `.dmg`. |
-| `no app at ... (run build-dmg.sh --app-only first)` | `build-dmg.sh --dmg-only` found no `.app` | Run the script again; it runs `--app-only` first. |
+| `stapler staple` says "Could not find base64 encoded ticket" or error 65 | Ticket not ready yet | Wait one minute and run `xcrun stapler staple` again on the same file (the `.app` or the `.pkg`). |
+| `installer part '...' failed` | A listed part could not be built or checked | Fix the cause, or rerun with the `DRUMSPIKE_INSTALLER_PARTS` value that the message names. |
+| `DRUMSPIKE_INSTALLER_IDENTITY is not set` | The installer needs its certificate name | Set it (section "The installer"). |
+| `there is no Intel installer` | `x86_64` is listed in `release-archs` | Set the file to `arm64` (section "Architectures of a release"). |
 | `Rust target missing: rustup target add x86_64-apple-darwin` | The Intel target is not installed | Run the command it prints. Never run `rustup default`. |
 | `release or tag v<version> exists on github.com/...: stop` | The version was published before | Raise `"version"` in `tauri.conf.json`, commit, push, run again. Or, to publish the same version again, add `--replace`. |
 | `gh is not logged in` | No `gh` login on the signing Mac | `gh auth login`. |
 | `HEAD ... is not pushed` or `the work tree is not clean` | The release commit is not on GitHub | Commit, `git push`, run again. |
-| `--publish needs a notarized .dmg` | The two variables are not set | Export them (section "Procedure"). |
-| `spctl` says `rejected` and `source=Unnotarized Developer ID` | The `.dmg` was not stapled, or an old file is used | Run the script again and use the new file. |
+| `--publish needs a notarized installer` | The two variables are not set | Export them (section "Procedure"). |
+| `spctl` says `rejected` and `source=Unnotarized Developer ID` | The `.pkg` was not stapled, or an old file is used | Run the script again and use the new file. |
 | Second Mac still shows the dialog | The file came from the ad hoc build, or a different copy | Check `codesign -dvv` shows the Developer ID authority and `TeamIdentifier=2NZX5Q2ESG`. |
 
 ## Rules

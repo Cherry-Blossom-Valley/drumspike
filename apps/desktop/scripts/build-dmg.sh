@@ -12,7 +12,8 @@
 # with <triple>_<arch> = aarch64-apple-darwin_aarch64 or x86_64-apple-darwin_x86_64 (never committed). Environment: DRUMSPIKE_BUNDLE_DIR overrides the output folder.
 # release.sh (P3-8b) calls this script with DS_CODESIGN_IDENTITY set to the Developer ID name and
 # DS_CODESIGN_TIMESTAMP=1 (secure timestamp, needed for notarization). Without them: ad hoc ("-").
-# X-5 (P3-9b): two phases, so that release.sh can notarize and staple the .app before the .dmg is made:
+# X-5 (P3-9b): two phases, so that the .app can be notarized and stapled before a .dmg is made
+# (#1021: release.sh uses --app-only only, a release has no .dmg):
 #   --app-only  the .app: build, sign, verify, compare the resources (no .dmg)
 #   --dmg-only  the .dmg of the .app that is there (stapled by release.sh): make, sign, verify; builds nothing
 # Without a phase flag the script does both (the ad hoc build, CI).

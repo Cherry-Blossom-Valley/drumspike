@@ -109,6 +109,8 @@ step. The `.app` is in `target/aarch64-apple-darwin/release/bundle/macos/Drum Sp
 
 ## 7. Build the ad hoc signed .dmg
 
+This is for local tests only. A release ships one installer `.pkg`, no `.dmg` (section 7a).
+
 ```bash
 apps/desktop/scripts/build-dmg.sh
 ```
@@ -127,8 +129,8 @@ The default architecture is `arm64`. The script does these steps:
 6. Makes the `.dmg` with `hdiutil` and signs it ad hoc.
 
 `--app-only` stops after step 5 (no `.dmg`). `--dmg-only` does only step 6, with the `.app` that is
-there, and builds nothing. `release.sh` uses the two phases to staple the `.app` before the `.dmg` is
-made (section 7a). Without a phase flag the script does all steps.
+there, and builds nothing. `release.sh` uses `--app-only`, then it puts the stapled `.app` into the
+installer (section 7a). Without a phase flag the script does all steps.
 
 The results:
 
@@ -178,34 +180,42 @@ export DRUMSPIKE_SIGN_IDENTITY="<name of the Developer ID Application certificat
 export DRUMSPIKE_NOTARY_PROFILE=<name of the notarytool keychain profile>
 ```
 
+```bash
+export DRUMSPIKE_INSTALLER_IDENTITY="<name of the Developer ID Installer certificate>"
+```
+
+The installer holds the app and the plugin parts of `DRUMSPIKE_INSTALLER_PARTS` (default
+`app vst3 au aax`; `docs/RELEASING.md`, "The installer", has the other variables).
+
 Print the plan without a build, a signature, a keychain call or a `gh` command:
 
 ```bash
 apps/desktop/scripts/release.sh --dry-run
 ```
 
-Build, sign, notarize and staple the architectures in `apps/desktop/scripts/release-archs`
-(`docs/RELEASING.md`, "Architectures of a release"; `--arch` takes one of them). The Intel check and
-the second file below apply only when `x86_64` is listed.
-For each architecture the script notarizes and staples the `.app` first, then makes the `.dmg` of
-the stapled `.app`, then notarizes and staples the `.dmg`:
+Build, sign, notarize and staple the app, then the installer
+`target/installer/Drum-Spike_<version>.pkg`:
 
 ```bash
 apps/desktop/scripts/release.sh
 ```
 
-Then check the Intel app on an Intel Mac (`docs/RELEASING.md`, "Check the Intel app"). Publish only
-when that check passes. Publishing makes the tag `v<version>` (from `tauri.conf.json`) and a GitHub Release with
-both `.dmg` files, `SHA256SUMS` and the notes, through your `gh` login:
+Publishing makes the tag `v<version>` (from `tauri.conf.json`) and a GitHub Release with the installer,
+`SHA256SUMS` and the notes, through your `gh` login:
 
 ```bash
 apps/desktop/scripts/release.sh --publish-only
 ```
 
+Check a draft release before you publish it:
+
+```bash
+tools/release/check_release_draft.sh vX.Y.Z
+```
+
 The script stops when the tag or the release exists (`--replace` deletes the old ones first), when
 the work tree is not clean, or when `HEAD` is not pushed. The tag points to `HEAD`, so publish from
-the commit that you built. `--publish` in the first run does both steps at once, but it skips the
-Intel check.
+the commit that you built. `--publish` in the first run does both steps at once.
 
 The full procedure, the checks on a second Mac, the entitlements and the error table are in
 `docs/RELEASING.md`. In this repository the release workflow (`.github/workflows/release.yml`) runs
@@ -337,8 +347,8 @@ gh workflow run ci.yml -f run_desktop=true --ref <branch>
 
 `.github/workflows/release.yml` runs on a tag `v*`: it checks that the tag equals the version in
 the four version files, that the release notes file exists and that `ci.yml` is green on the
-commit; then it builds, signs and notarizes the listed architectures on the Apple Silicon runner,
-checks the Intel app on the Intel runner (only when `x86_64` is listed) and makes a draft release.
+commit; then it builds, signs and notarizes the installer on the Apple Silicon runner and makes a draft
+release.
 
 ## 10. Self-hosted runners
 
@@ -369,8 +379,9 @@ Only variables that the code reads. "Test" means a variable for tests and script
 | `DRUMSPIKE_JS_FAIL_UNDER` | test: line coverage floor for each JS file (default 70) | `tests/jscov.py` |
 | `DRUMSPIKE_SELFTEST_SESSION`, `_WAVS`, `_SYNTH`, `_TRACKS`, `_DIR`, `_AUDIBLE`, `_APP` | self-test inputs and options | `apps/desktop/scripts/self-test.sh` |
 | `DRUMSPIKE_SIGN_IDENTITY`, `DRUMSPIKE_NOTARY_PROFILE` | owner only: names for the signed release. `DRUMSPIKE_SIGN_IDENTITY` is a repository variable (Settings, Actions, Variables) that the release workflow reads and refuses when it is not a Developer ID Application identity; a manual run exports both names | `.github/workflows/release.yml`, `apps/desktop/scripts/release.sh` |
+| `DRUMSPIKE_INSTALLER_IDENTITY`, `DRUMSPIKE_INSTALLER_PARTS`, `DRUMSPIKE_AAX_BUNDLE`, `DRUMSPIKE_AAX_COMMAND`, `DRUMSPIKE_INSTALLER_DIR`, `DS_ARA_DEPS` | the installer of the release (`docs/RELEASING.md`, "The installer") | `apps/desktop/scripts/release.sh`, `.github/workflows/release.yml` |
 | `DRUMSPIKE_BUNDLE_DIR` | output folder of the bundle and the `.dmg` | `build-dmg.sh`, `release.sh` |
-| `DRUMSPIKE_RELEASE_LOG` | notary log base file of `release.sh` (default `target/release-notary.log`): one log per architecture and step, `<base without .log>-<arch>-<app\|dmg>.log` | `apps/desktop/scripts/release.sh` |
+| `DRUMSPIKE_RELEASE_LOG` | notary log base file of `release.sh` (default `target/release-notary.log`): `<base without .log>-<arch>-app.log` for the app, `<base without .log>-plugin-pkg.log` for the installer | `apps/desktop/scripts/release.sh` |
 | `DS_CODESIGN_IDENTITY`, `DS_CODESIGN_TIMESTAMP` | set by `release.sh` for `build-dmg.sh`; do not set by hand | `apps/desktop/scripts/build-dmg.sh` |
 
 More test-only variables exist for diagnostics and benchmarks (`DRUMSPIKE_TRACKS_BENCH`,
@@ -393,7 +404,7 @@ Only problems that the project reports record.
 | `build-dmg.sh` stops at the third-party check | `THIRD_PARTY.md` is stale. Run `gen_third_party.py` (section 7) and commit the result. |
 | `release.sh`: `identity not found in the keychain` | Run `security find-identity -v -p codesigning` and copy the name exactly. |
 | `release.sh`: `notary profile not usable` | The profile is missing, belongs to another Mac or user, or Apple refused it. Run the check command that the script prints. Make it once with `xcrun notarytool store-credentials <profile>`. |
-| Other notarization errors | Read `docs/RELEASING.md`, section "Errors". The submission ID is in `target/release-notary-<arch>-<app\|dmg>.log` (the log of the step that failed). |
+| Other notarization errors | Read `docs/RELEASING.md`, section "Errors". The submission ID is in `target/release-notary-<arch>-app.log` or `target/release-notary-plugin-pkg.log` (the log of the step that failed). |
 | Self-test: `no animation frames` or a timeout | The screen is locked or asleep. Keep it awake and run again. |
 | The ad hoc `.dmg` shows a Gatekeeper warning on another Mac | This is expected. Only the notarized release runs there without a warning. |
 | A timing test fails once on a busy host | Two timing tests failed once each on a loaded Intel Mac and passed on rerun. Run it again before you look for a bug. |
