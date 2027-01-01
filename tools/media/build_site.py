@@ -13,6 +13,8 @@ videos/tutorial-agent.mp4: copy the render into the --videos folder under that n
 the build (cp ~/.cache/drumspike/media/rec/part-agent.mp4 <videos>/tutorial-agent.mp4) —
 the build copies every videos/ reference of the page from that folder by file name, and the
 site's poster assets/posters/tutorial-agent.jpg expects the video beside the explainers.
+The recorded Pro Tools tutorial (docs/product/scripts/rec-pro-tools.md) is cut by hand from
+screen takes; copy the cut into the --videos folder as tutorial-pro-tools.mp4.
 Every local link and asset of the page must exist in the output;
 a missing file is a FAIL (exit 1), unless --no-videos leaves the videos out on purpose.
 Prints the file count and the total size.
