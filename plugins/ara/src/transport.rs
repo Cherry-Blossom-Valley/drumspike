@@ -313,6 +313,11 @@ pub fn clear(id: u64) {
     }
 }
 
+/// #1037: the instance that owns the slot now (0: none). For the report rows of the editor only.
+pub fn owner() -> u64 {
+    SLOT.owner.load(Ordering::Relaxed)
+}
+
 /// The newest transport the audio thread stored, or `None` when no process call carried one (or
 /// the owner was deactivated since). Never waits long: a reader that meets a writer tries again a
 /// few times, then answers `None` (the next poll reads again).
