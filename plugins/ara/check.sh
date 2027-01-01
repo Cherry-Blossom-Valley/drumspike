@@ -149,9 +149,9 @@ deps() {
     git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-transport.patch || return 1
     git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-instantiate.patch || return 1
     git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-extension-points.patch || return 1
-    git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-short-names.patch || return 1
     # #1032: a stopped host reports the place the next play starts from, not its last play position
     git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-stopped-position.patch || return 1
+    git -C $cw apply $PWD/patches/clap-wrapper-0.18.0-aax-short-names.patch || return 1
   fi
   grep -q 'is set only if its host call succeeded' $cw/src/detail/aax/process.cpp &&
     grep -q 'latency extension is optional' $cw/src/detail/aax/wrapper.cpp &&
