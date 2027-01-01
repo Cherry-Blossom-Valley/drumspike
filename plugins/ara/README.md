@@ -67,6 +67,10 @@ wrapper behaves as before.
 `patches/clap-wrapper-0.18.0-aax-instantiate.patch`: optional CLAP extensions (latency, params,
 state) are checked before use, and a MIDI node is used only if the description declared it, so a
 plugin without them runs, also in a host without ARA.
+`patches/clap-wrapper-0.18.0-aax-stopped-position.patch`: #1032: while the host is stopped, the song position is the
+start of the timeline selection (the place the next play starts from). The last play position does not follow a move
+of the cursor, so the playhead of the page went back after each move and Tab stayed on one hit.
+
 `patches/clap-wrapper-0.18.0-aax-transport.patch`: #923 and #927: every
 transport flag is cleared on each block and set only if its host call succeeded (the beat position
 also needs the meter), and a plugin without a GUI gets no view), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
