@@ -662,6 +662,19 @@ fn poll_transport(sh: &Arc<Shared>, total: std::time::Duration) -> Vec<Value> {
                 );
                 session().write_out();
             }
+            // #1037: each change of state and each jump the page gets, with what the audio thread stored (at most 300 rows)
+            if m.why != tr::Why::Tick && TRANSPORT_CHANGE_ROWS.fetch_add(1, Ordering::Relaxed) < 300 {
+                session().log(
+                    json!({"event": "transport_change", "editor": sh.n, "why": format!("{:?}", m.why),
+                        "playing": m.playing, "page_time": m.pos, "epoch": m.epoch,
+                        "host_position_seconds": snap.map(|s| s.pos_s),
+                        "age_us": snap.map(|s| now.saturating_sub(s.seen_us)),
+                        "generation": snap.map(|s| s.generation), "frames": snap.map(|s| s.frames),
+                        "owner": tr::owner() % 100_000, "at_us": now})
+                    .to_string(),
+                );
+                session().write_out();
+            }
             let mut out = Vec::new();
             out.extend(cycle_msg);
             out.push(
@@ -2493,6 +2506,8 @@ pub(crate) fn window_arrived(who: usize) {
     })
 }
 
+/// #1037: the count of `transport_change` rows of this process.
+static TRANSPORT_CHANGE_ROWS: AtomicUsize = AtomicUsize::new(0);
 static NEXT_EDITOR: AtomicUsize = AtomicUsize::new(1);
 
 impl Editor {
