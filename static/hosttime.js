@@ -424,5 +424,6 @@ HT.init = function () {
   if (!hostMode() || HT.ready) return;
   HT.ready = true;
   if (B.listen) B.listen("plugin-regions", p => HT.take(p)).catch(() => {});
+  if (B.listen) B.listen("plugin-tempo", () => tmHostRefresh()).catch(() => {});   // #1012: a new tempo with no change of the rows
   HT.pull();
 };

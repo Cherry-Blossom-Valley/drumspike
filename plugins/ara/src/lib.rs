@@ -1034,6 +1034,8 @@ struct DocShared {
     /// #640: the instances of this document that hold the playback renderer role.
     renderers: Mutex<Vec<Arc<RenderInstance>>>,
     musical: Mutex<musical::Snapshot>,
+    /// #1012: the tempo map of the host as the page was told last (`None`: no map).
+    tempo_pushed: Mutex<Option<drumspike_core::tempo::TempoMap>>,
     /// M1b13: the refs of the live playback regions (the address of each `PlaybackRegion` the host holds). A selection of the host
     /// names regions by ref; a ref is read only when it is in this set, so a ref of a destroyed region is never read.
     live_regions: Mutex<std::collections::HashSet<usize>>,
@@ -1349,6 +1351,7 @@ impl DocShared {
             timestretch: Mutex::new(std::collections::HashSet::new()),
             host_stretch: Mutex::new(HashMap::new()),
             tempo_ratio: Mutex::new(None),
+            tempo_pushed: Mutex::new(None),
             renderers: Mutex::new(Vec::new()),
             musical: Mutex::new(musical::Snapshot::default()),
             live_regions: Mutex::new(std::collections::HashSet::new()),
@@ -2765,7 +2768,26 @@ impl DocShared {
         }
         *cur = snap;
         drop(cur);
+        self.announce_tempo();
         self.wake_prep();
+    }
+
+    /// #1012: when the tempo map of the host is not the one the page was told last, the page gets the event `plugin-tempo` and
+    /// reads the map again. Called where the ARA timeline is read, and by the transport poll of an open page (the tempo of
+    /// the process call has no event of its own).
+    fn announce_tempo(&self) {
+        if crate::test_switch("DS_ARA_TEMPO_FAULT").as_deref() == Ok("no-event") {
+            return; // the fault run: the page is told of no tempo change
+        }
+        let map = self.song_tempo().map;
+        {
+            let mut last = self.tempo_pushed.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == map {
+                return;
+            }
+            *last = map;
+        }
+        self.page.log.push("plugin-tempo", json!({"doc": self.id()}));
     }
 
     /// M1c1: the regions for the song-time export, `(source index, region)`, and the sources whose clips are all gone.
@@ -5357,6 +5379,10 @@ fn backend_of_doc(doc: &Arc<DocShared>) -> editor::Backend {
             Arc::new(move || p.daw_order())
         },
         tempo: Arc::new(move || p5.song_tempo()),
+        tempo_watch: {
+            let p = doc.clone();
+            Arc::new(move || p.announce_tempo())
+        },
         stretched: Arc::new(move || p6.stretched_tracks()),
         timestretch: Arc::new(move || p6b.timestretch_tracks()),
         export_regions: Arc::new(move || p7.export_region_list()),
@@ -12830,6 +12856,39 @@ mod tests {
         doc.sequences.lock().unwrap().get_mut(&8).unwrap().order = None;
         doc.names_touched();
         assert_eq!(reload_events(&doc), 0);
+    }
+
+    /// #1012: another tempo map of the host tells the page, also with no change of the rows; the same map tells nothing.
+    #[test]
+    fn a_new_tempo_map_of_the_host_is_told_to_the_page_once() {
+        let (doc, _k, _s) = two_track_doc();
+        let told = || {
+            doc.page.log.poll(0, std::time::Duration::from_millis(1))["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "plugin-tempo")
+                .count()
+        };
+        let set = |bpm: f64| {
+            doc.musical.lock().unwrap().tempo = Some(tempo_ara::Converted {
+                map: drumspike_core::tempo::TempoMap {
+                    bpm,
+                    ..Default::default()
+                },
+                notes: Vec::new(),
+                q0: 0.0,
+            });
+            doc.announce_tempo();
+        };
+        let before = told();
+        set(91.0);
+        assert_eq!(told(), before + 1, "a new map");
+        doc.announce_tempo();
+        set(91.0);
+        assert_eq!(told(), before + 1, "the same map");
+        set(92.0);
+        assert_eq!(told(), before + 2, "another map");
     }
 
     fn region_events(doc: &Arc<DocShared>) -> Vec<Value> {

@@ -9624,6 +9624,56 @@ def stage_editor_bars() -> bool:
     return pass_fail("editor-bars-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()), "a missing report fails both parts") and ok
 
 
+# ---- #1012: the bar ruler follows a tempo change of the host that changes no clip
+
+
+def tempo_switch_run(label: str, env: dict | None = None) -> dict:
+    rc, summary, rows = run_phase(label, "song", CLAP, env, ["--seq-names", "Kick", "Snare", "--seq-of", "0", "0", "1", "1", "--regions-all", "0,1.5,0",
+                                                             "--regions-step", "2", "--musical", "tempo", "--tempo-switch", "--arg", "tempo-switch"])
+    return {"rc": rc, "summary": summary, "rows": rows}
+
+
+def tempo_switch_parts(run_: dict) -> dict:
+    names = ("editor-tempo-before", "editor-tempo-event", "editor-tempo-ruler")
+    a = (page_reports(run_["rows"], "song") or [{}])[0].get("tempo")
+    b = (page_reports(run_["rows"], "song-after") or [{}])[0].get("tempo")
+    if not a or not b:
+        return {n: (False, f"no usable run (rc={run_['rc']}, no report song and song-after with the tempo)") for n in names}
+
+    def bars(t: dict) -> list:
+        return [round(x, 3) for x in t.get("bars") or []]
+
+    # 4/4: a bar is 2 s at 120 BPM and 8/3 s at 90 BPM; 4.25 s is quarter 8.5 before and quarter 6.375 after
+    old, new = [0.0, 2.0, 4.0, 6.0], [0.0, 2.667, 5.333, 8.0]
+    return {
+        "editor-tempo-before": (
+            (a.get("map") or {}).get("bpm") == 120.0 and bars(a) == old and a.get("counter") == "3|  1|  480",
+            f"before the switch the page has {(a.get('map') or {}).get('bpm')} BPM, bars at {bars(a)} and {a.get('counter')!r} at 4.25 s (want 120, {old}, '3|  1|  480')"),
+        "editor-tempo-event": (
+            b.get("tempo_events", 0) > a.get("tempo_events", 0) and b.get("region_events") == a.get("region_events"),
+            f"the page got {b.get('tempo_events', 0) - a.get('tempo_events', 0)} event(s) plugin-tempo after the switch and "
+            f"{(b.get('region_events') or 0) - (a.get('region_events') or 0)} event(s) plugin-regions (want at least 1 and 0)"),
+        "editor-tempo-ruler": (
+            (b.get("map") or {}).get("bpm") == 90.0 and bars(b) == new and b.get("counter") == "2|  3|  360" and b.get("drawn_again") is True,
+            f"after the switch the page has {(b.get('map') or {}).get('bpm')} BPM, bars at {bars(b)}, {b.get('counter')!r} at 4.25 s, bar ruler drawn again "
+            f"{b.get('drawn_again')} (want 90, {new}, '2|  3|  360', True)"),
+    }
+
+
+def stage_editor_tempo_switch() -> bool:
+    if not HOST.exists():
+        return pass_fail("editor-tempo-switch", False, "no host")
+    return print_parts("", tempo_switch_parts(tempo_switch_run("editor-tempo-switch")))
+
+
+def stage_editor_tempo_switch_fault() -> bool:
+    parts = tempo_switch_parts(tempo_switch_run("editor-tempo-switch-fault", {"DS_ARA_TEMPO_FAULT": "no-event"}))
+    ok = fault_reason("editor-tempo-switch-fault", parts, "editor-tempo-ruler", "the plugin tells the page of no tempo change", "after the switch the page has 120 BPM")
+    parts = tempo_switch_parts({"rc": 2, "rows": []})
+    return pass_fail("editor-tempo-switch-fault-norun", all((not g) and "no usable run" in ev for g, ev in parts.values()),
+                     "a run with no page report fails with 'no usable run'") and ok
+
+
 def stage_editor_song_rows_fault() -> bool:
     ok = True
     run_ = song_run("editor-song-fault-round-regions", {"DS_ARA_SONG_FAULT": "round-regions"}, SONG_SHIFT_ARGS)
@@ -14561,6 +14611,8 @@ STAGES = {
     "editor-song-colour": stage_editor_song_colour,
     "editor-song-colour-fault": stage_editor_song_colour_fault,
     "editor-bars": stage_editor_bars,
+    "editor-tempo-switch": stage_editor_tempo_switch,
+    "editor-tempo-switch-fault": stage_editor_tempo_switch_fault,
     "delivery": stage_delivery,
     "host-tempo-exports": stage_host_tempo_exports,
     "host-tempo-exports-fault": stage_host_tempo_exports_fault,
@@ -14660,7 +14712,7 @@ ORDER = [
     "editor-hit", "editor-hit-fault", "editor-geometry", "editor-geometry-fault", "editor-menu", "editor-menu-fault",
     "editor-selection", "editor-selection-fault", "editor-cycle", "editor-cycle-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
-    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-page-analyze", "editor-page-analyze-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
+    "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-tempo-switch", "editor-tempo-switch-fault", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-page-analyze", "editor-page-analyze-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
     "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
     "display", "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",

@@ -12,6 +12,8 @@
   try { window.__TAURI__.event.listen("plugin-reload", function () { reloads++; }); } catch (e) { /* no events */ }
   var selEvents = 0, selLast = null;   // M1b13: the events of the host's selection that the page got
   try { window.__TAURI__.event.listen("plugin-selection", function (e) { selEvents++; selLast = e.payload; }); } catch (e) { /* no events */ }
+  var tempoEvents = 0;   // #1012: the events of a new tempo map of the host
+  try { window.__TAURI__.event.listen("plugin-tempo", function () { tempoEvents++; }); } catch (e) { /* no events */ }
   var regEvents = 0, regLast = null;   // M1b8: the events with the rows of the page in song time
   try { window.__TAURI__.event.listen("plugin-regions", function (e) { regEvents++; regLast = e.payload; }); } catch (e) { /* no events */ }
   document.addEventListener("securitypolicyviolation", function (ev) {
@@ -613,11 +615,35 @@
     }
     post(out);
   }
+  /* Mode song with `--arg tempo-switch` (#1012): the host (`--tempo-switch`) changes its tempo map at the report `song` and changes no clip. The report
+     `song` holds what the page shows before; `song-after` what it shows when its map changed (or after 15 s), with the number of events of each kind. */
+  async function songTempoSwitch(first) {
+    function sleepM(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    var epoch = 1000;
+    async function look() {
+      appOnPlayhead({ sid: S.sid, epoch: ++epoch, t_ns: performance.now() * 1e6, pos: 4.25, playing: false });
+      for (var w = 0; w < 30 && (FR.raf || FR.flags !== 0 || Math.abs(PH.v - 4.25) > 1e-9); w++) await sleepM(100);
+      var c = document.querySelector('#mapRulers .mrow[data-ruler="beats"] canvas'), g = TM.map ? tmGrid() : null;
+      return { map: TM.map, bars: g ? g.bars.slice(0, 4) : null, counter: document.getElementById("timeDisplay").textContent, ruler: c ? c.toDataURL() : null,
+        tempo_events: tempoEvents, region_events: regEvents };
+    }
+    for (var w0 = 0; w0 < 150 && !TM.map; w0++) await sleepM(100);
+    setView(0, 10); invalidate(F.VIEW);
+    var before = await look();
+    post(Object.assign({ kind: "song" }, first, { tempo: Object.assign({}, before, { ruler: undefined }) }));
+    var bpm = before.map && before.map.bpm, t0 = performance.now();
+    while (performance.now() - t0 < 15000 && (!TM.map || TM.map.bpm === bpm)) await sleepM(100);
+    var after = await look();
+    after.drawn_again = after.ruler !== before.ruler;
+    delete after.ruler;
+    post({ kind: "song-after", tempo: after, waited_ms: Math.round(performance.now() - t0) });
+  }
   async function songRun() {
     function sleepM(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     songFaults();
     await sleepM(600);
     var first = await songSnap(8);
+    if (T.arg === "tempo-switch") { await songTempoSwitch(first); return; }
     post(Object.assign({ kind: "song" }, first));
     if (T.arg === "bars") { await songBars(); return; }
     if (T.arg === "edit" || T.arg === "base") {   // the edit run: a double click in the second clip of the first DAW track, then one in the gap; `base`: no edit (the notes to compare with)

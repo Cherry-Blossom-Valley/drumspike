@@ -368,6 +368,8 @@
     "editor-song-colour": ["page"],
     "editor-song-colour-fault": ["page"],
     "editor-bars": ["export", "page"],
+    "editor-tempo-switch": ["export", "page"],
+    "editor-tempo-switch-fault": ["export", "page"],
     "delivery": ["export", "page"],
     "host-tempo-exports": ["export", "page"],
     "host-tempo-exports-fault": ["export", "page"],

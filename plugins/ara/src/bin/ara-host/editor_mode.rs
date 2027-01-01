@@ -781,6 +781,8 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     // of the editor boots, so its record races the apply of the worker
     let restore_archive = args_value(rest, "--restore-archive");
     let restore_first = arg_flag(rest, "--restore-first");
+    // #1012 (mode `song`): after the page's report `song` the host changes its tempo map and no clip
+    let tempo_switch = arg_flag(rest, "--tempo-switch");
     let no_ara = arg_flag(rest, "--no-ara");
     let late_files = args_list(rest, "--late-files");
     let wait_sync = arg_flag(rest, "--wait-sync");
@@ -1675,6 +1677,9 @@ pub fn run(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 }
                 if mode == "song" && !song_handled && count_rows("page_report", Some("song")) > song_before {
                     song_handled = true;
+                    if tempo_switch {
+                        switch_tempo(doc.inst);
+                    }
                     for (j, name) in &renames {
                         rename_sequence(doc.inst, doc.state, *j, name);
                     }

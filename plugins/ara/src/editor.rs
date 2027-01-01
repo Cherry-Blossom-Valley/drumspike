@@ -237,6 +237,8 @@ pub struct Backend {
     pub daw_order: Arc<dyn Fn() -> std::collections::HashMap<String, i32> + Send + Sync>,
     /// M1c1: the tempo the export uses and where it came from (the ARA timeline, the process call, or none).
     pub tempo: Arc<dyn Fn() -> crate::tempo_ara::Answer + Send + Sync>,
+    /// #1012: looks whether the tempo map of the host changed, and then tells the page (`plugin-tempo`).
+    pub tempo_watch: Arc<dyn Fn() + Send + Sync>,
     /// M1c1: the tracks with a region that the host stretches in time.
     pub stretched: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// #640 part 3: the tracks with a region that has the timestretch flag (a subset of `stretched`).
@@ -591,9 +593,15 @@ fn poll_transport(sh: &Arc<Shared>, total: std::time::Duration) -> Vec<Value> {
     let end = std::time::Instant::now() + total;
     let invent = transport_fault() == "invent";
     let keep_playing = transport_fault() == "keep-playing";
+    let mut tempo_looked: Option<std::time::Instant> = None;
     loop {
         if sh.closed.load(Ordering::SeqCst) {
             return Vec::new();
+        }
+        // #1012: this poll runs while the page is open, with or without a process call or a job of the worker
+        if tempo_looked.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(100)) {
+            tempo_looked = Some(std::time::Instant::now());
+            (sh.backend.tempo_watch)();
         }
         let mut snap = tr::read();
         if snap.is_none() && invent {
@@ -2885,6 +2893,7 @@ fn backend_of(plugin: &Plugin) -> Backend {
                 daw_names: Arc::new(std::collections::HashMap::new),
                 daw_order: Arc::new(std::collections::HashMap::new),
                 tempo: Arc::new(|| crate::tempo_ara::choose(None, "no-document", None)),
+                tempo_watch: Arc::new(|| {}),
                 stretched: Arc::new(Vec::new),
                 timestretch: Arc::new(Vec::new),
                 export_regions: Arc::new(crate::deliver::ExportRegions::default),
