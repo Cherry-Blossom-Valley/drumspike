@@ -13410,8 +13410,9 @@ def notice_counts(got: dict) -> str:
 
 
 def signal_kept_whole(got: dict) -> bool:
-    """The modification and region notices say: the sound is the same (flag 1) and the whole object changed (no range)."""
-    return all(r.get("flags") == 1 and r.get("range_null") for level in ("modification", "region") for r in got[level])
+    """The modification and region notices say: sound (1), tuning (8) and harmonies (16) are the same (#1017) and the
+    whole object changed (no range)."""
+    return all(r.get("flags") == 25 and r.get("range_null") for level in ("modification", "region") for r in got[level])
 
 
 def notice_analysis_parts(label: str, extra: dict | None = None) -> tuple[bool, str]:
