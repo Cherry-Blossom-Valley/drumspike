@@ -1654,6 +1654,11 @@ fn start_drag_command(sh: &Arc<Shared>, args: &Value) -> Answer {
             if let Ok(c) = std::fs::canonicalize(exports.join(crate::prepare::DRAGGED_DIR)) {
                 roots.push(c);
             }
+            // #1042: the folder in the session of the DAW that a take puts its audio files into
+            let (dir, _) = crate::hostfiles::drag_audio_dir(&exports.join(crate::prepare::DRAGGED_DIR));
+            if let Ok(c) = std::fs::canonicalize(&dir) {
+                roots.push(c);
+            }
         }
     }
     let written = sh.written.lock().unwrap_or_else(|e| e.into_inner()).clone();
