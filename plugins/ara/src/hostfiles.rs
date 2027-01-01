@@ -194,7 +194,7 @@ mod tests {
     fn a_session_file_names_its_folder() {
         let open = p(&[
             "/Applications/Host.app/Contents/Resources/x.ptx",
-            "/Users/u/Library/Caches/DrumSpike/ARA/documents/a/audio/k.wav",
+            "/Volumes/H/u/Library/Caches/DrumSpike/ARA/documents/a/audio/k.wav",
             "/Volumes/D/Song/Audio Files/Kick.wav",
             "/Volumes/D/Song/Song.ptx",
             "/Volumes/D/Song/WaveCache.wfm",
@@ -238,8 +238,8 @@ mod tests {
     #[test]
     fn a_path_in_a_cache_a_library_or_an_application_is_never_a_session() {
         let open = p(&[
-            "/Users/u/Library/Application Support/X/last.ptx",
-            "/Users/u/Library/Caches/X/Audio Files/a.wav",
+            "/Volumes/H/u/Library/Application Support/X/last.ptx",
+            "/Volumes/H/u/Library/Caches/X/Audio Files/a.wav",
             "/Applications/Host.app/Contents/Demo/Demo.ptx",
         ]);
         assert_eq!(session_dir_from(&open), None);
