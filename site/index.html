@@ -120,7 +120,13 @@ section.alt { background: var(--soft); border-block: 1px solid var(--line); }
 .vgrid { display: grid; grid-template-columns: minmax(0, 720px); justify-content: center; gap: 24px; margin-top: 32px; }
 .shot { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 8px; }
 .vgrid > * { min-width: 0; }
-.vcap { font-size: 0.82rem; color: var(--dim); margin-top: 8px; }
+.vcap { font-size: 0.86rem; color: var(--dim); margin-top: 10px; line-height: 1.45; }
+.vcap b { color: var(--ink); font-weight: 600; font-size: 0.95rem; }
+.vdur { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.78rem; margin-left: 6px; }
+.vgroup { margin-top: 48px; }
+.vgroup h3 { text-align: center; }
+.vgroup .sub { text-align: center; margin-top: 6px; font-size: 0.95rem; }
+.vgroup .vgrid { margin-top: 20px; }
 .pguide { font-size: 0.85rem; }
 .pguide a { color: var(--rose); font-weight: 500; }
 
@@ -293,10 +299,10 @@ footer .here { color: #fff; }
       </div>
     </div>
     <figure class="slot-fig">
-      <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-01.jpg" aria-label="Explainer 1, Why one millisecond matters: a snare plus its copy, 1 ms late, then the delay moves to zero.">
+      <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-01.jpg" aria-label="Why one millisecond matters. Hear a snare with its own copy 1 ms late. Then the delay moves to zero and the holes in the sound close.">
         <source src="videos/explainer-01.mp4" type="video/mp4">
       </video>
-      <figcaption class="vcap">Explainer 1, "Why one millisecond matters": a snare plus its copy, 1&nbsp;ms late, then the delay moves to zero.</figcaption>
+      <figcaption class="vcap"><b>Why one millisecond matters</b> <span class="vdur">2:53</span><br>Hear a snare with its own copy 1&nbsp;ms late. Then the delay moves to zero and the holes in the sound close.</figcaption>
     </figure>
   </div>
 </section>
@@ -304,30 +310,50 @@ footer .here { color: #fff; }
 <section id="how">
   <div class="wrap split">
     <figure class="slot-fig">
-      <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-03.jpg" aria-label="Explainer 3, How Drum Spike hears a hit: the level meter fails, the spectrogram and the spectral flux find the hits, the gates drop the bleed.">
+      <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-03.jpg" aria-label="How Drum Spike hears a hit. Why a level meter misses hits, and how the spectrum of each drum finds them and drops the bleed.">
         <source src="videos/explainer-03.mp4" type="video/mp4">
       </video>
-      <figcaption class="vcap">Explainer 3, "How Drum Spike hears a hit": the spectrogram and the spectral flux find the hits, the gates drop the bleed.</figcaption>
-    </figure>
-  </div>
-  <div class="wrap split" style="margin-top:48px">
-    <figure class="slot-fig">
-      <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-04.jpg" aria-label="Explainer 4, Finding the first sample: the threshold and the walk back, sample by sample.">
-        <source src="videos/explainer-04.mp4" type="video/mp4">
-      </video>
-      <figcaption class="vcap">Explainer 4, "Finding the first sample": the threshold and the walk back, sample by sample.</figcaption>
+      <figcaption class="vcap"><b>How Drum Spike hears a hit</b> <span class="vdur">1:32</span><br>Why a level meter misses hits, and how the spectrum of each drum finds them and drops the bleed.</figcaption>
     </figure>
     <div>
       <div class="eyebrow">How it works</div>
       <h2>The spectrum finds the hits. The waveform gives the sample.</h2>
       <p style="margin-top:16px">Drum Spike watches each close mic for a sudden rise of energy in its drum's own frequency bands, and keeps a hit only when it sounds like that drum.</p>
+    </div>
+  </div>
+  <div class="wrap split" style="margin-top:48px">
+    <div>
       <p>Drum Spike finds the steep edge of the stroke and goes back to the last quiet sample before the stroke's first motion. A polarity flip does not move the hit.</p>
       <p>The result is the start of the attack, not the moment a level is crossed.</p>
+    </div>
+    <figure class="slot-fig">
+      <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-04.jpg" aria-label="Finding the first sample. From the steep edge of the stroke back to its first motion, sample by sample.">
+        <source src="videos/explainer-04.mp4" type="video/mp4">
+      </video>
+      <figcaption class="vcap"><b>Finding the first sample</b> <span class="vdur">2:49</span><br>From the steep edge of the stroke back to its first motion, sample by sample.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="pro-tools" class="alt">
+  <div class="wrap split">
+    <figure class="slot-fig">
+      <video class="vslot" controls preload="metadata" poster="assets/posters/tutorial-pro-tools.jpg" aria-label="Drum Spike in Pro Tools. The full job in one take: from the drum tracks to aligned MIDI and spike audio.">
+        <source src="videos/tutorial-pro-tools.mp4" type="video/mp4">
+      </video>
+      <figcaption class="vcap"><b>Drum Spike in Pro Tools</b> <span class="vdur">2:01</span><br>The full job in one take: from the drum tracks to aligned MIDI and spike audio.</figcaption>
+    </figure>
+    <div>
+      <div class="eyebrow">In your DAW</div>
+      <h2>The same editor, inside Pro Tools.</h2>
+      <p style="margin-top:16px">Select the drum tracks and add Drum Spike from the menu Track, ARA Plugins. The plugin reads the audio of the tracks and shows the hits below them.</p>
+      <p>Step through the hits with Tab, zoom in to single samples, and correct a hit with the keyboard.</p>
+      <p>Then drag the MIDI or the spike audio of a row to a track, at the start of the session. The notes and the spikes stand on the strokes of the recording.</p>
     </div>
   </div>
 </section>
 
-<section id="features" class="alt">
+<section id="features">
   <div class="wrap">
     <div class="section-head">
       <h2>Learn it in four steps</h2>
@@ -368,79 +394,81 @@ footer .here { color: #fff; }
       <img class="shot" src="assets/editor.jpg" width="1280" height="800" alt="The Drum Spike editor: the Inspector on the left, kick and snare close mics with their detected hits as spikes above each waveform, and the tempo, meter and bar rulers on top.">
       <figcaption class="vcap">The editor: one lane per close mic, every detected hit as a spike above the waveform, the Inspector for the selected track.</figcaption>
     </figure>
-    <div class="vgrid">
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-10.jpg" aria-label="Explainer 10, Is it a hit or is it bleed?: how the tom mics hear the snare, and the rules that turn bleed grey, keep ghost notes and split a flam.">
-          <source src="videos/explainer-10.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 10, "Is it a hit or is it bleed?": the rules that keep the other drums out, keep the ghost notes and split a flam.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-09.jpg" aria-label="Explainer 9, Doubtful hits first: how the app rates every hit, and the review queue that takes you to the few it is least sure of.">
-          <source src="videos/explainer-09.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 9, "Doubtful hits first": you do not check every hit, only the few the app is least sure of.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-11.jpg" aria-label="Explainer 11, Learn: teach by example: the unwanted ghosts and the similar bleed go grey with Forget This, the hit the detector missed comes in with Learn This, and the marks are kept in the project.">
-          <source src="videos/explainer-11.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 11, "Learn: teach by example": the unwanted ghosts and the similar bleed go grey, the missed hits come in, and the marks are kept in the project.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-08.jpg" aria-label="Explainer 8, From waveform to velocity.">
-          <source src="videos/explainer-08.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 8, "From waveform to velocity": how hard each hit was played.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-13.jpg" aria-label="Explainer 13, Tempo, bars and beats: how the app finds the tempo from your kick and snare, where bar 1 goes, and how the export lands on the same bars in your DAW.">
-          <source src="videos/explainer-13.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 13, "Tempo, bars and beats": the app finds the tempo from your kick and snare, and the export lands on the same bars in your DAW.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-05.jpg" aria-label="Explainer 5, The body of the hit: the low tone under the attack, its swings counted, the snippet cut at the zero crossing.">
-          <source src="videos/explainer-05.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 5, "The body of the hit": what the Audio spike holds and why.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-15.jpg" aria-label="Explainer 15, Let an agent fine-tune a song: what the agent sees at sample zoom, where its judgement stops, and how its moves and your corrections become the truth list.">
-          <source src="videos/explainer-15.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 15, "Let an agent fine-tune a song": what the agent sees, where its judgement stops, and how its moves and your corrections become the truth list.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/tutorial-agent.jpg" aria-label="Tutorial, an agent fine-tunes a song: one real run from the prompt to a hit moved by two samples and the counts per track.">
-          <source src="videos/tutorial-agent.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Tutorial, "An agent fine-tunes a song": one real run, from the prompt to a hit moved by two samples and the counts per track.</figcaption>
-      </figure>
-      <figure class="slot-fig">
-        <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-16.jpg" aria-label="Explainer 16, Training Mode: why it exists and the process from your side, from the first correction to the measure of the next placement rule.">
-          <source src="videos/explainer-16.mp4" type="video/mp4">
-        </video>
-        <figcaption class="vcap">Explainer 16, "Training Mode": why it exists, and how the hits you correct become the truth the placement is measured against.</figcaption>
-      </figure>
+    <div class="section-head" style="margin-top:64px">
+      <h2>Watch how it works</h2>
+      <p class="sub">Short videos, in the order of the steps above. Each one stands on its own.</p>
     </div>
-  </div>
-</section>
-
-<section id="pro-tools">
-  <div class="wrap split">
-    <figure class="slot-fig">
-      <video class="vslot" controls preload="metadata" poster="assets/posters/tutorial-pro-tools.jpg" aria-label="Tutorial, Drum Spike in Pro Tools: add the plugin to the kick and the snare track, step through the hits, correct two of them, drag MIDI and spike audio to tracks, and see them on one line with the audio.">
-        <source src="videos/tutorial-pro-tools.mp4" type="video/mp4">
-      </video>
-      <figcaption class="vcap">Tutorial, "Drum Spike in Pro Tools": from the drum tracks to aligned MIDI and spike audio, in two minutes.</figcaption>
-    </figure>
-    <div>
-      <div class="eyebrow">In your DAW</div>
-      <h2>The same editor, inside Pro Tools.</h2>
-      <p style="margin-top:16px">Select the drum tracks and add Drum Spike from the menu Track, ARA Plugins. The plugin reads the audio of the tracks and shows the hits below them.</p>
-      <p>Step through the hits with Tab, zoom in to single samples, and correct a hit with the keyboard.</p>
-      <p>Then drag the MIDI or the spike audio of a row to a track, at the start of the session. The notes and the spikes stand on the strokes of the recording.</p>
+    <div class="vgroup">
+      <h3>Check and fix</h3>
+      <p class="sub">Step 2: find the few hits that need you, and correct many hits with one example.</p>
+      <div class="vgrid">
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-09.jpg" aria-label="Doubtful hits first. You do not check every hit. The review queue takes you to the few the app is least sure of.">
+            <source src="videos/explainer-09.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>Doubtful hits first</b> <span class="vdur">1:32</span><br>You do not check every hit. The review queue takes you to the few the app is least sure of.</figcaption>
+        </figure>
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-11.jpg" aria-label="Learn: teach by example. Mark one unwanted hit and the similar ones go grey. Mark one missed hit and the similar ones come in. The marks stay in the project.">
+            <source src="videos/explainer-11.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>Learn: teach by example</b> <span class="vdur">2:20</span><br>Mark one unwanted hit and the similar ones go grey. Mark one missed hit and the similar ones come in. The marks stay in the project.</figcaption>
+        </figure>
+      </div>
+    </div>
+    <div class="vgroup">
+      <h3>What the app decides for you</h3>
+      <p class="sub">Step 3: bleed, velocity, tempo and the audio of each spike.</p>
+      <div class="vgrid">
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-10.jpg" aria-label="Is it a hit or is it bleed?. How the tom mics hear the snare, and the rules that keep the other drums out, keep the ghost notes and split a flam.">
+            <source src="videos/explainer-10.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>Is it a hit or is it bleed?</b> <span class="vdur">3:03</span><br>How the tom mics hear the snare, and the rules that keep the other drums out, keep the ghost notes and split a flam.</figcaption>
+        </figure>
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-08.jpg" aria-label="From waveform to velocity. How the app measures how hard each hit was played, and what goes into the MIDI velocity.">
+            <source src="videos/explainer-08.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>From waveform to velocity</b> <span class="vdur">2:09</span><br>How the app measures how hard each hit was played, and what goes into the MIDI velocity.</figcaption>
+        </figure>
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-13.jpg" aria-label="Tempo, bars and beats. The app finds the tempo from your kick and snare, and the export lands on the same bars in your DAW.">
+            <source src="videos/explainer-13.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>Tempo, bars and beats</b> <span class="vdur">1:19</span><br>The app finds the tempo from your kick and snare, and the export lands on the same bars in your DAW.</figcaption>
+        </figure>
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-05.jpg" aria-label="The body of the hit. What the Audio spike holds: the low tone under the attack, cut at a zero crossing.">
+            <source src="videos/explainer-05.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>The body of the hit</b> <span class="vdur">1:26</span><br>What the Audio spike holds: the low tone under the attack, cut at a zero crossing.</figcaption>
+        </figure>
+      </div>
+    </div>
+    <div class="vgroup">
+      <h3>Automate it</h3>
+      <p class="sub">Step 4: an AI agent does the fine work, and your corrections make the next version better.</p>
+      <div class="vgrid">
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-15.jpg" aria-label="Let an agent fine-tune a song. What the agent sees at sample zoom, where its judgement stops, and what becomes of its moves and your corrections.">
+            <source src="videos/explainer-15.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>Let an agent fine-tune a song</b> <span class="vdur">2:03</span><br>What the agent sees at sample zoom, where its judgement stops, and what becomes of its moves and your corrections.</figcaption>
+        </figure>
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/tutorial-agent.jpg" aria-label="An agent fine-tunes a song: one real run. From the prompt to a hit moved by two samples, with the counts per track.">
+            <source src="videos/tutorial-agent.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>An agent fine-tunes a song: one real run</b> <span class="vdur">3:21</span><br>From the prompt to a hit moved by two samples, with the counts per track.</figcaption>
+        </figure>
+        <figure class="slot-fig">
+          <video class="vslot" controls preload="metadata" poster="assets/posters/explainer-16.jpg" aria-label="Training Mode. Why it exists, and how the hits you correct become the truth that the placement is measured against.">
+            <source src="videos/explainer-16.mp4" type="video/mp4">
+          </video>
+          <figcaption class="vcap"><b>Training Mode</b> <span class="vdur">2:08</span><br>Why it exists, and how the hits you correct become the truth that the placement is measured against.</figcaption>
+        </figure>
+      </div>
     </div>
   </div>
 </section>
