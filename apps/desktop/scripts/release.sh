@@ -1,7 +1,9 @@
 #!/bin/sh
-# P3-8b, P3-10, P3-11 (arm64-mac, run by the OWNER): signed and notarized "Drum Spike" .dmg files, one per
-# listed architecture, and optionally the GitHub Release.
+# P3-8b, P3-10, P3-11, #1021 (the Apple silicon Mac, run by the OWNER): one signed and notarized installer,
+# Drum-Spike_<version>.pkg (the app and the DAW plugin choices), and optionally the GitHub Release.
+# A release has no disk image.
 #   DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \
+#   DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)" \
 #   DRUMSPIKE_NOTARY_PROFILE=drumspike-notary \
 #   apps/desktop/scripts/release.sh [--dry-run] [--arch arm64|x86_64|both] [--publish | --publish-only] [--draft] [--replace]
 #   apps/desktop/scripts/release.sh --print-archs
@@ -9,26 +11,32 @@
 # "arm64 x86_64"; arm64 = Apple silicon, x86_64 = Intel). DRUMSPIKE_RELEASE_ARCHS overrides the file (tests,
 # manual runs). --print-archs prints the checked list and does nothing else (release.yml reads it).
 # --arch: default both = every listed architecture (build-dmg.sh --arch); an unlisted one is refused.
-# Without both variables: builds the ad hoc .dmg files and prints "unsigned: B1/B2 missing".
-# With both: checks them (read-only queries), then per architecture builds and signs the .app with the
-# hardened runtime, notarizes and staples the .app, makes the .dmg of the stapled .app, notarizes and staples
-# the .dmg, validates both (X-5, P3-9b: an .app copied out of the .dmg starts offline too). --dry-run prints every command and runs none of the build,
+# #1021: the installer holds the Apple silicon app. There is no Intel installer: a signed run that
+# builds both architectures or publishes with x86_64 listed stops. "--arch x86_64" without --publish
+# builds and notarizes the Intel .app only.
+# Without DRUMSPIKE_SIGN_IDENTITY or DRUMSPIKE_NOTARY_PROFILE: builds the ad hoc .dmg files for local
+# use and prints "unsigned: B1/B2 missing". These are never released.
+# With both: checks them (read-only queries), builds and signs the .app with the hardened runtime,
+# notarizes, staples and checks it, then builds the installer with tools/release/build_plugin_pkg.sh
+# (signed, notarized, stapled, strict check). --dry-run prints every command and runs none of the build,
 # signing, notary, keychain or gh commands. The script never reads or prints a credential: it handles
-# only the two names.
-# P3-10: --publish runs after the notarization of all architectures: tag v<version> (tauri.conf.json) and a
-# GitHub Release through the owner's gh login with the .dmg files, SHA256SUMS and short notes.
-# --publish-only does the same with .dmg files that an earlier run notarized (it checks the tickets).
+# only the names.
+# #1021 DRUMSPIKE_INSTALLER_PARTS (default "app vst3 au aax") names the parts; "app" gives an app-only
+# installer. The app is built and checked first. A listed part that fails stops the run with the part
+# and the value for a rerun without it; no part is left out silently.
+#   vst3, au: plugins/ara/check.sh build ("check.sh deps" once before; DS_ARA_DEPS, an absolute path,
+#             moves plugins/ara/.deps)
+#   aax:      a bundle from outside the repository, already signed, at the release version:
+#             DRUMSPIKE_AAX_BUNDLE=<path>, or DRUMSPIKE_AAX_COMMAND=<executable that prints the path of
+#             a signed bundle built for the current source>
+# DRUMSPIKE_INSTALLER_DIR moves the folder of the installer (default target/installer).
+# P3-10: --publish runs after the installer: tag v<version> (tauri.conf.json) and a GitHub Release
+# through the owner's gh login with the .pkg, SHA256SUMS and short notes.
+# --publish-only does the same with the installer that an earlier run notarized (it checks it).
 # The script stops when the tag or the release exists; --replace deletes the old release and tag first.
 # --draft (P4-41, with --publish or --publish-only): the release is created as a draft, visible only to collaborators;
 #   the owner publishes it in GitHub. A tag that already exists on origin at HEAD (the tag that started the
 #   release workflow) is then not an error; a tag at another commit still is.
-# #511: after the app files, the DAW plugin installer (one signed and notarized .pkg, next to the
-# app) is built by tools/release/build_plugin_pkg.sh and goes into SHA256SUMS and the release. It needs
-# DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)" as well. The app release
-# does not depend on it: the app files are built and checked first, and a failing plugin build or
-# check prints a WARNING and the release goes on without the .pkg. ONE SWITCH turns the plugin off:
-# DRUMSPIKE_PLUGIN_PKG=off (also 0, no, false). Without the installer identity the plugin step is skipped.
-# DRUMSPIKE_PLUGIN_PKG_DIR moves the folder of the package (default target/plugin-pkg).
 # Agents run only --dry-run.
 set -eu
 
@@ -79,6 +87,24 @@ set +f
 listed=arm64
 [ "$has_intel" = 0 ] || listed="arm64 x86_64"
 if [ "$print_archs" = 1 ]; then echo "$listed"; exit 0; fi
+# #1021: the parts of the installer, in the order of the choices
+p_app=0 p_vst3=0 p_au=0 p_aax=0
+set -f
+for p in ${DRUMSPIKE_INSTALLER_PARTS:-app vst3 au aax}; do
+  case "$p" in
+    app) p_app=1 ;;
+    vst3) p_vst3=1 ;;
+    au) p_au=1 ;;
+    aax) p_aax=1 ;;
+    *) echo "DRUMSPIKE_INSTALLER_PARTS: unknown part '$p' (app, vst3, au, aax)" >&2; exit 64 ;;
+  esac
+done
+set +f
+[ "$p_app" = 1 ] || { echo "DRUMSPIKE_INSTALLER_PARTS: app must be listed" >&2; exit 64; }
+parts=app
+[ "$p_vst3" = 0 ] || parts="$parts vst3"
+[ "$p_au" = 0 ] || parts="$parts au"
+[ "$p_aax" = 0 ] || parts="$parts aax"
 case "$arch" in
   both) archs=$listed ;;
   arm64) archs=arm64 ;;
@@ -100,30 +126,61 @@ version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' apps/desktop/src-tauri/ta
 tag="v$version"
 log=${DRUMSPIKE_RELEASE_LOG:-$root/target/release-notary.log}
 out="$root/target/release-$version"
-# #511: the plugin installer package (the switch is DRUMSPIKE_PLUGIN_PKG=off)
+# #1021: the installer, the one release file
 inst=${DRUMSPIKE_INSTALLER_IDENTITY:-}
-pkg_dir=${DRUMSPIKE_PLUGIN_PKG_DIR:-$root/target/plugin-pkg}
-pkg_asset="Drum-Spike-Plugin_${version}.pkg"
+pkg_dir=${DRUMSPIKE_INSTALLER_DIR:-$root/target/installer}
+pkg_asset="Drum-Spike_${version}.pkg"
 pkg="$pkg_dir/$pkg_asset"
 pkg_tool=tools/release/build_plugin_pkg.sh
 pkg_check=tools/release/check_plugin_pkg.sh
-plugin_on() { case "${DRUMSPIKE_PLUGIN_PKG:-on}" in off|0|no|false) return 1 ;; *) return 0 ;; esac; }
-include_pkg=0
+delivery="${DS_ARA_DEPS:-$root/plugins/ara/.deps}/delivery"
 
-# The triple and the file suffix of an architecture (the names of build-dmg.sh).
+has_part() { case " $parts " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+bundle_name() {
+  case "$1" in
+    app) echo "Drum Spike.app" ;;
+    vst3) echo DrumSpikeAra.vst3 ;;
+    au) echo DrumSpikeAra.component ;;
+    aax) echo DrumSpikeAra.aaxplugin ;;
+  esac
+}
+choice_title() {
+  case "$1" in
+    app) echo "Drum Spike app" ;;
+    vst3) echo "Plugin for VST3 hosts" ;;
+    au) echo "Plugin for Logic (AU)" ;;
+    aax) echo "Plugin for Pro Tools (AAX)" ;;
+  esac
+}
+# part_fail <parts> <why>: stop, and name the value for a run without these parts
+part_fail() {
+  _rest=""
+  for _p in $parts; do
+    case " $1 " in *" $_p "*) ;; *) _rest="$_rest $_p" ;; esac
+  done
+  echo "release.sh: installer part '$1' failed: $2" >&2
+  echo "release.sh: no installer was made. For an installer without it, rerun with DRUMSPIKE_INSTALLER_PARTS='${_rest# }'" >&2
+  exit 1
+}
+# check_bundle <part> <bundle>: it is there and has the release version
+check_bundle() {
+  [ -d "$2" ] || part_fail "$1" "no bundle at $2"
+  for _key in CFBundleShortVersionString CFBundleVersion; do
+    _v=$(/usr/libexec/PlistBuddy -c "Print :$_key" "$2/Contents/Info.plist" 2>/dev/null) || _v=""
+    [ "$_v" = "$version" ] || part_fail "$1" "$2: $_key is '$_v', the release is $version"
+  done
+}
+
+# The triple of an architecture (the names of build-dmg.sh).
 triple() { if [ "$1" = x86_64 ]; then echo x86_64-apple-darwin; else echo aarch64-apple-darwin; fi; }
-suffix() { if [ "$1" = x86_64 ]; then echo x86_64; else echo aarch64; fi; }
 bundle_of() {
   if [ -n "${DRUMSPIKE_BUNDLE_DIR:-}" ]; then echo "$DRUMSPIKE_BUNDLE_DIR"; else echo "$root/target/$(triple "$1")/release/bundle"; fi
 }
 app_of() { echo "$(bundle_of "$1")/macos/Drum Spike.app"; }
-dmg_of() { echo "$(bundle_of "$1")/dmg/Drum Spike_${version}_$(suffix "$1").dmg"; }
-# The asset name on GitHub: no spaces (GitHub would turn them into dots).
-asset_of() { echo "Drum-Spike_${version}_$(suffix "$1").dmg"; }
 
 # The zip of the .app that goes to Apple (notarytool takes a zip, a .dmg or a .pkg, not a folder).
 zip_of() { echo "$(bundle_of "$1")/notary/Drum Spike.app.zip"; }
-# The notary log of one file: <log without .log>-<arch>-<app|dmg>.log
+# The notary log of one file: <log without .log>-<arch>-app.log
 log_of() { echo "${log%.log}-$1-$2.log"; }
 
 # Run a command, or only print it with --dry-run.
@@ -139,7 +196,7 @@ step() {
 
 if [ -z "$ident" ] || [ -z "$profile" ]; then
   if [ "$publish" = 1 ]; then
-    echo "--publish needs a notarized .dmg: set DRUMSPIKE_SIGN_IDENTITY and DRUMSPIKE_NOTARY_PROFILE (docs/RELEASING.md)" >&2
+    echo "--publish needs a notarized installer: set DRUMSPIKE_SIGN_IDENTITY and DRUMSPIKE_NOTARY_PROFILE (docs/RELEASING.md)" >&2
     exit 1
   fi
   for a in $archs; do
@@ -153,11 +210,23 @@ if [ -z "$ident" ] || [ -z "$profile" ]; then
   exit 0
 fi
 
+# #1021: one installer with one app, and it is the Apple silicon one
+if { [ "$publish" = 1 ] && [ "$has_intel" = 1 ]; } || [ "$archs" = "arm64 x86_64" ]; then
+  echo "release.sh: there is no Intel installer (#1021): the installer holds the Apple silicon app. Set apps/desktop/scripts/release-archs to arm64." >&2
+  exit 64
+fi
+if [ -z "$inst" ]; then
+  echo "release.sh: DRUMSPIKE_INSTALLER_IDENTITY is not set: the installer needs the name of a \"Developer ID Installer\" certificate (docs/RELEASING.md)" >&2
+  exit 1
+fi
+
 echo "== identity: $ident"
+echo "== installer identity: $inst"
+echo "== installer parts: $parts"
 echo "== notary profile: $profile"
 echo "== architectures: $archs"
 if [ "$publish" = 1 ]; then
-  echo "== publish: $tag to github.com/$repo$([ "$build" = 0 ] && echo ' (existing .dmg files)')"
+  echo "== publish: $tag to github.com/$repo$([ "$build" = 0 ] && echo ' (the existing installer)')"
 fi
 
 echo "== checks (read-only)"
@@ -234,9 +303,10 @@ notarize() {
 }
 
 if [ "$build" = 1 ]; then
+  # #1021: an installer of an earlier run must not stay when this run fails
+  step rm -f "$pkg"
   for a in $archs; do
     app=$(app_of "$a")
-    dmg=$(dmg_of "$a")
     zip=$(zip_of "$a")
     echo "== $a: build and sign the .app (hardened runtime, entitlements, secure timestamp)"
     # The Tauri build must not sign or notarize by itself: remove its signing variables.
@@ -265,111 +335,103 @@ if [ "$build" = 1 ]; then
     step xcrun stapler staple "$app"
     step xcrun stapler validate "$app"
     step rm -f "$zip"
-
-    echo "== $a: make the .dmg of the stapled .app and sign it"
-    step env -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
-      -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
-      DS_CODESIGN_IDENTITY="$ident" DS_CODESIGN_TIMESTAMP=1 "$builder" --arch "$a" --dmg-only
-    step codesign --verify --strict --verbose=2 "$dmg"
-
-    echo "== $a: notarize the .dmg (waits for Apple; log: $(log_of "$a" dmg))"
-    notarize "$dmg" "$(log_of "$a" dmg)"
-
-    echo "== $a: staple and validate the .dmg"
-    step xcrun stapler staple "$dmg"
-    step xcrun stapler validate "$dmg"
-    step spctl -a -t open --context context:primary-signature -v "$dmg"
-    if [ "$dry" = 1 ]; then
-      echo "DRY-RUN would check: the app inside the .dmg has its ticket (hdiutil attach -readonly, stapler validate, hdiutil detach)"
-    else
-      mnt=$(mktemp -d)
-      hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg"
-      ok=0
-      xcrun stapler validate "$mnt/Drum Spike.app" || ok=1
-      hdiutil detach -quiet "$mnt" || true
-      rmdir "$mnt" 2>/dev/null || true
-      [ "$ok" = 0 ] || { echo "the app inside $dmg has no stapled ticket" >&2; exit 1; }
-      echo "the app inside the .dmg has its ticket"
-      shasum -a 256 "$dmg"
-      echo "signed and notarized: $dmg"
-    fi
+    if [ "$dry" = 0 ]; then echo "signed and notarized: $app"; fi
   done
 fi
 
-# #511: the plugin package, after all app files are built, notarized and checked. A failure here is a
-# WARNING: the app release is complete without the package.
-if [ "$build" = 1 ]; then
-  if ! plugin_on; then
-    echo "== plugin package: off (DRUMSPIKE_PLUGIN_PKG=${DRUMSPIKE_PLUGIN_PKG:-}); the release has the app files only"
-  elif [ -z "$inst" ]; then
-    echo "== plugin package: skipped (DRUMSPIKE_INSTALLER_IDENTITY is not set); the release has the app files only"
-  else
-    echo "== plugin package (after the app files; a failure here never fails the app release)"
-    if [ "$dry" = 1 ]; then
-      "$pkg_tool" --dry-run --build --out "$pkg_dir" || echo "WARNING: the dry run of the plugin package failed"
-    elif ! "$pkg_tool" --build --out "$pkg_dir"; then
-      echo "WARNING: the plugin package failed; the release goes on with the app files only (see the output above)" >&2
-      rm -f "$pkg"
+# #1021: the installer, after the app is built, notarized and checked
+if [ "$build" = 1 ] && [ "$archs" = x86_64 ]; then
+  echo "== installer: none for x86_64 (#1021); only the Intel .app was built"
+elif [ "$build" = 1 ]; then
+  echo "== installer: $pkg_asset (parts: $parts)"
+  plugins=""
+  ! has_part vst3 || plugins=vst3
+  ! has_part au || plugins="$plugins au"
+  plugins=${plugins# }
+  if [ -n "$plugins" ]; then
+    echo "== build the plugin bundles ($plugins)"
+    step plugins/ara/check.sh build || part_fail "$plugins" "plugins/ara/check.sh build failed (did plugins/ara/check.sh deps run on this machine?)"
+    if [ "$dry" = 0 ]; then
+      for p in $plugins; do check_bundle "$p" "$delivery/$(bundle_name "$p")"; done
     fi
+  fi
+  aax=""
+  if has_part aax; then
+    if [ -n "${DRUMSPIKE_AAX_BUNDLE:-}" ]; then
+      aax=$DRUMSPIKE_AAX_BUNDLE
+      check_bundle aax "$aax"
+    elif [ -n "${DRUMSPIKE_AAX_COMMAND:-}" ]; then
+      if [ "$dry" = 1 ]; then
+        step "$DRUMSPIKE_AAX_COMMAND"
+        aax="<the bundle that DRUMSPIKE_AAX_COMMAND prints>"
+      else
+        said=$("$DRUMSPIKE_AAX_COMMAND") || part_fail aax "DRUMSPIKE_AAX_COMMAND failed"
+        aax=$(printf '%s\n' "$said" | tail -n 1)
+        check_bundle aax "$aax"
+      fi
+    else
+      part_fail aax "set DRUMSPIKE_AAX_BUNDLE or DRUMSPIKE_AAX_COMMAND"
+    fi
+    step codesign --verify --deep --strict --verbose=2 "$aax" || part_fail aax "codesign --verify failed on $aax"
+  fi
+  set -- --arch arm64 --app "$(app_of arm64)" --out "$pkg_dir"
+  if has_part vst3; then set -- "$@" --bundle "$delivery/DrumSpikeAra.vst3"; else set -- "$@" --no-vst3; fi
+  if has_part au; then set -- "$@" --au "$delivery/DrumSpikeAra.component"; else set -- "$@" --no-au; fi
+  [ -z "$aax" ] || set -- "$@" --aax "$aax"
+  [ "$dry" = 0 ] || set -- --dry-run "$@"
+  if ! "$pkg_tool" "$@"; then
+    rm -f "$pkg"
+    if [ "$parts" = app ]; then
+      echo "release.sh: the installer failed (see the output above)" >&2
+    else
+      echo "release.sh: the installer failed (see the output above). For an app-only installer, rerun with DRUMSPIKE_INSTALLER_PARTS='app'" >&2
+    fi
+    exit 1
   fi
 fi
 
 if [ "$publish" = 0 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN done. Nothing was built, signed or sent."
+  elif [ "$archs" = x86_64 ]; then
+    echo "Next: check the Intel app on the Intel Mac (docs/RELEASING.md)."
   else
-    if [ "$has_intel" = 1 ]; then
-      echo "Next: check on a second Mac and the Intel app on x86-mac (docs/RELEASING.md), then --publish-only."
-    else
-      echo "Next: check on a second Mac (docs/RELEASING.md), then --publish-only."
-    fi
+    echo "Next: check on a second Mac (docs/RELEASING.md), then --publish-only."
   fi
   exit 0
 fi
 
 echo "== publish $tag: assets"
 if [ "$build" = 0 ]; then
-  for a in $archs; do
-    dmg=$(dmg_of "$a")
-    if [ "$dry" = 0 ] && [ ! -f "$dmg" ]; then
-      echo "no .dmg for $a: $dmg (run release.sh without --publish-only first)" >&2
-      exit 1
-    fi
-    step xcrun stapler validate "$dmg"
-    step spctl -a -t open --context context:primary-signature -v "$dmg"
-  done
-fi
-# #511: the plugin package joins the release only when it is there and passes the strict check
-# (checksum is checked after the upload, on the draft). Else the release has the app files only.
-if ! plugin_on; then
-  echo "plugin package: off (DRUMSPIKE_PLUGIN_PKG)"
-elif [ "$dry" = 1 ]; then
-  if [ -n "$inst" ]; then include_pkg=1; echo "DRY-RUN plugin package: $pkg_asset would be checked and included"; fi
-elif [ -f "$pkg" ]; then
-  if "$pkg_check" --version "$version" "$pkg"; then
-    include_pkg=1
-  else
-    echo "WARNING: the plugin package fails its check: it is NOT in this release (the app files are)" >&2
+  if [ "$dry" = 0 ] && [ ! -f "$pkg" ]; then
+    echo "no installer: $pkg (run release.sh without --publish-only first)" >&2
+    exit 1
   fi
+  step xcrun stapler validate "$pkg"
+  step spctl -a -t install -vv "$pkg"
+fi
+# #1021: the installer passes the strict check and holds exactly the named parts, else no release
+if [ "$dry" = 1 ]; then
+  step "$pkg_check" --arch arm64 --version "$version" "$pkg"
 else
-  echo "plugin package: none at $pkg; the release has the app files only"
-fi
-sums=""
-for a in $archs; do
-  dmg=$(dmg_of "$a")
-  if [ -f "$dmg" ]; then
-    h=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
-  else
-    h="(made by the build above)"
+  if ! report=$("$pkg_check" --arch arm64 --version "$version" "$pkg"); then
+    printf '%s\n' "$report"
+    echo "release.sh: the installer fails its check: no release" >&2
+    exit 1
   fi
-  sums="$sums$h  $(asset_of "$a")
-"
-done
-if [ "$include_pkg" = 1 ]; then
-  if [ -f "$pkg" ]; then h=$(shasum -a 256 "$pkg" | cut -d' ' -f1); else h="(made by the build above)"; fi
-  sums="$sums$h  $pkg_asset
-"
+  printf '%s\n' "$report"
+  held=""
+  for p in app vst3 au aax; do
+    if printf '%s\n' "$report" | grep -F -q "ok:   $(bundle_name "$p"): install location"; then held="$held $p"; fi
+  done
+  if [ "${held# }" != "$parts" ]; then
+    echo "release.sh: the installer holds '${held# }', DRUMSPIKE_INSTALLER_PARTS names '$parts': build it again, or name what it holds" >&2
+    exit 1
+  fi
 fi
+if [ -f "$pkg" ]; then h=$(shasum -a 256 "$pkg" | cut -d' ' -f1); else h="(made by the build above)"; fi
+sums="$h  $pkg_asset
+"
 
 notes_text() {
   echo "Drum Spike $version for macOS."
@@ -378,18 +440,10 @@ notes_text() {
   echo
   echo "## Downloads"
   echo
-  for a in $archs; do
-    if [ "$a" = x86_64 ]; then
-      echo "- \`$(asset_of "$a")\`: Intel Macs (x86_64)."
-    else
-      echo "- \`$(asset_of "$a")\`: Apple silicon Macs (M1 and newer)."
-    fi
-  done
+  echo "- \`$pkg_asset\`: the installer for Apple silicon Macs (M1 and newer). It installs these parts (Customize selects them):"
+  for p in $parts; do echo "  - $(choice_title "$p")"; done
   echo
-  if [ "$include_pkg" = 1 ]; then
-    echo "- \`$pkg_asset\`: the plugin installer (VST3 for DAWs, universal). It installs one file, the plugin, in /Library/Audio/Plug-Ins/VST3. The app works without it."
-  fi
-  echo
+  if [ "$parts" != app ]; then echo "The app works without the plugins."; echo; fi
   echo "The files are signed with a Developer ID and notarized by Apple. Check a download with \`shasum -a 256 -c SHA256SUMS\`."
   echo
   echo "## What changed"
@@ -420,19 +474,13 @@ if [ "$dry" = 1 ]; then
 else
   rm -rf "$out"
   mkdir -p "$out"
-  for a in $archs; do cp "$(dmg_of "$a")" "$out/$(asset_of "$a")"; done
-  if [ "$include_pkg" = 1 ]; then cp "$pkg" "$out/$pkg_asset"; fi
-  (cd "$out" && { for a in $archs; do shasum -a 256 "$(asset_of "$a")"; done; \
-    if [ "$include_pkg" = 1 ]; then shasum -a 256 "$pkg_asset"; fi; } > SHA256SUMS)
+  cp "$pkg" "$out/$pkg_asset"
+  (cd "$out" && shasum -a 256 "$pkg_asset" > SHA256SUMS)
   notes_text > "$out/notes.md"
   echo "assets in $out:"
   cat "$out/SHA256SUMS"
 fi
 
-# the asset paths as the positional parameters (the argument parsing is done)
-set --
-for a in $archs; do set -- "$@" "$out/$(asset_of "$a")"; done
-if [ "$include_pkg" = 1 ]; then set -- "$@" "$out/$pkg_asset"; fi
 if [ "$replace" = 1 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN would run (only when the release or tag exists): gh release delete $tag --repo $repo --yes --cleanup-tag"
@@ -444,10 +492,9 @@ fi
 draftflag=""
 [ "$draft" = 0 ] || draftflag="--draft"
 # shellcheck disable=SC2086
-step gh release create "$tag" "$@" "$out/SHA256SUMS" --repo "$repo" --target "$(git rev-parse HEAD)" \
+step gh release create "$tag" "$out/$pkg_asset" "$out/SHA256SUMS" --repo "$repo" --target "$(git rev-parse HEAD)" \
   --title "Drum Spike $version" --notes-file "$out/notes.md" $draftflag
-# #511: the package as downloaded from the draft: checksum, signature, staple, version. A failure is a
-# WARNING with the way out; the app release is not touched.
+# #511 #1021: the installer as downloaded from the draft: checksum, signature, staple, version
 draft_check_pkg() {
   _id=$(gh api "repos/$repo/releases" --paginate --jq ".[] | select(.tag_name==\"$tag\") | .assets[] | select(.name==\"$pkg_asset\") | .id" | head -n 1)
   _sid=$(gh api "repos/$repo/releases" --paginate --jq ".[] | select(.tag_name==\"$tag\") | .assets[] | select(.name==\"SHA256SUMS\") | .id" | head -n 1)
@@ -455,22 +502,21 @@ draft_check_pkg() {
   _d=$(mktemp -d)
   gh api "repos/$repo/releases/assets/$_id" -H "Accept: application/octet-stream" > "$_d/$pkg_asset" || return 1
   gh api "repos/$repo/releases/assets/$_sid" -H "Accept: application/octet-stream" > "$_d/SHA256SUMS" || return 1
-  "$pkg_check" --version "$version" --sums "$_d/SHA256SUMS" "$_d/$pkg_asset"
+  "$pkg_check" --arch arm64 --version "$version" --sums "$_d/SHA256SUMS" "$_d/$pkg_asset"
   _rc=$?
   rm -rf "$_d"
   return $_rc
 }
-if [ "$include_pkg" = 1 ]; then
-  if [ "$dry" = 1 ]; then
-    echo "DRY-RUN would check the draft: download $pkg_asset and SHA256SUMS of the draft; $pkg_check --version $version --sums SHA256SUMS $pkg_asset"
-  elif [ "$draft" = 1 ]; then
-    echo "== check the plugin package as downloaded from the draft"
-    if ! draft_check_pkg; then
-      echo "WARNING: the plugin package of the draft FAILS its check. Delete it before you publish: gh release delete-asset $tag $pkg_asset --repo $repo (and its line in SHA256SUMS). The app files are not affected." >&2
-    fi
-  else
-    echo "plugin package: not downloaded for a check (only a draft is checked after the upload)"
+if [ "$dry" = 1 ]; then
+  echo "DRY-RUN would check the draft: download $pkg_asset and SHA256SUMS of the draft; $pkg_check --arch arm64 --version $version --sums SHA256SUMS $pkg_asset"
+elif [ "$draft" = 1 ]; then
+  echo "== check the installer as downloaded from the draft"
+  if ! draft_check_pkg; then
+    echo "release.sh: the installer of the draft FAILS its check. Do not publish it. Delete the draft: gh release delete $tag --repo $repo --yes" >&2
+    exit 1
   fi
+else
+  echo "installer: not downloaded for a check (only a draft is checked after the upload)"
 fi
 if [ "$dry" = 1 ]; then
   echo "DRY-RUN done. Nothing was built, signed, sent or published."

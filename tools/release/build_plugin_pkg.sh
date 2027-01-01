@@ -11,7 +11,8 @@
 #   DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)" \
 #   DRUMSPIKE_NOTARY_PROFILE=drumspike-notary \
 #   tools/release/build_plugin_pkg.sh [--dry-run] [--build] [--arch arm64] [--app <Drum Spike.app>]
-#     [--bundle <DrumSpikeAra.vst3>] [--au <DrumSpikeAra.component>] [--aax <DrumSpikeAra.aaxplugin>] [--out <folder>]
+#     [--bundle <DrumSpikeAra.vst3>] [--au <DrumSpikeAra.component>] [--aax <DrumSpikeAra.aaxplugin>] [--out <folder>] [--no-vst3] [--no-au]
+# --no-vst3 and --no-au (#1021) leave that part out, also when the delivery folder has it.
 # The VST3 and AU bundles are the DELIVERY bundles of plugins/ara/check.sh build (.deps/delivery;
 # DS_ARA_DEPS moves .deps). The AU is taken from there when it exists and --au names no other. The VST3
 # must exist unless --app is given; with --app a missing delivery VST3 is left out, and the script says so.
@@ -33,7 +34,7 @@
 set -eu
 
 usage() {
-  echo "usage: build_plugin_pkg.sh [--dry-run] [--build] [--arch arm64] [--app <Drum Spike.app>] [--bundle <DrumSpikeAra.vst3>] [--au <DrumSpikeAra.component>] [--aax <DrumSpikeAra.aaxplugin>] [--out <folder>]" >&2
+  echo "usage: build_plugin_pkg.sh [--dry-run] [--build] [--arch arm64] [--app <Drum Spike.app>] [--bundle <DrumSpikeAra.vst3>] [--au <DrumSpikeAra.component>] [--aax <DrumSpikeAra.aaxplugin>] [--out <folder>] [--no-vst3] [--no-au]" >&2
   exit 64
 }
 
@@ -44,11 +45,15 @@ au=""
 aax=""
 app=""
 out=""
+no_vst3=0
+no_au=0
 archs=${DRUMSPIKE_PLUGIN_ARCHS:-arm64 x86_64}
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --build) build=1 ;;
+    --no-vst3) no_vst3=1 ;;
+    --no-au) no_au=1 ;;
     --bundle) [ $# -ge 2 ] || usage; bundle=$2; shift ;;
     --app) [ $# -ge 2 ] || usage; app=$2; shift ;;
     --au) [ $# -ge 2 ] || usage; au=$2; shift ;;
@@ -109,7 +114,7 @@ if [ "$build" = 1 ]; then
   step plugins/ara/check.sh build
 fi
 # the AU default counts only when it is there (a dry run with --build: the build would make it)
-if [ -z "$au" ]; then
+if [ "$no_au" = 1 ]; then au=""; elif [ -z "$au" ]; then
   if [ -d "$delivery/DrumSpikeAra.component" ] || { [ "$dry" = 1 ] && [ "$build" = 1 ]; }; then au="$delivery/DrumSpikeAra.component"; fi
 fi
 # the VST3 is left out only in a package with the app, and only when nobody named or builds one
@@ -118,6 +123,7 @@ if [ -n "$app" ] && [ -z "$vst3_named" ] && [ ! -d "$bundle" ] && [ "$build" = 0
   vst3=0
   echo "no VST3 in the package: there is no $bundle"
 fi
+[ "$no_vst3" = 0 ] || vst3=0
 if [ "$vst3" = 1 ] && [ "$dry" = 0 ] && [ ! -d "$bundle" ]; then
   echo "no bundle: $bundle (run plugins/ara/check.sh build, or use --build)" >&2
   exit 1
