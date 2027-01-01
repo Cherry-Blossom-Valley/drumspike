@@ -75,7 +75,8 @@ def test_links_out_go_to_the_default_browser(app):
     app.evaluate("() => { const a = document.createElement('a'); a.className = 'ext';"
                  " a.href = 'https://drumspike.cherry-blossom-valley.com/'; a.textContent = 'x';"
                  " document.querySelector('#helpPage').appendChild(a); }")
-    app.evaluate("() => document.querySelector('#helpPage a.ext').click()")
+    # the chapter itself may hold links out (the Install section): click the one this test added
+    app.evaluate("() => [...document.querySelectorAll('#helpPage a.ext')].pop().click()")
     app.wait_for_timeout(60)
     got = app.evaluate("() => window.__DS_OPEN_URL__ || []")
     assert got == ["https://drumspike.cherry-blossom-valley.com/"], got

@@ -6,4 +6,11 @@
 <p>Drum Spike finds every drum hit in a close-mic track. It puts one MIDI note and one spike on the first sample of the attack of the hit. It does this per drum track, so a snare mic yields snare hits and nothing else.</p>
 <p><img src="help/img/01-why-sample-exact.png" alt="A close-mic hit against a triggered sample fired 1 ms late; the smeared attack is visible."></p>
 <p><img src="help/img/01-attack-aligned.png" alt="The same hit with the trigger on the first sample of the attack; the two attacks line up."></p>
+<h2>Install</h2>
+<p>Drum Spike comes as one installer, <code>Drum-Spike_&lt;version&gt;.pkg</code>, on the <a class="ext" href="https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest">release page</a>. It is for a Mac with Apple silicon. Double-click the file. On the Customize page, there are four choices. All are on by default, and you can switch off each one alone:</p>
+<ul><li>Drum Spike app (in /Applications)</li><li>Plugin for Pro Tools (AAX)</li><li>Plugin for VST3 hosts (for example LUNA)</li><li>Plugin for Logic (AU)</li></ul>
+<p>The app works without the plugins. Each plugin works without the app.</p>
+<p>To open the plugin in Pro Tools, select the drum tracks. Then choose Track &gt; ARA Plugins &gt; Drum Spike.</p>
+<p>To remove the app, move it to the Trash. To remove a plugin, delete its file:</p>
+<ul><li><code>DrumSpikeAra.aaxplugin</code> in <code>/Library/Application Support/Avid/Audio/Plug-Ins</code></li><li><code>DrumSpikeAra.vst3</code> in <code>/Library/Audio/Plug-Ins/VST3</code></li><li><code>DrumSpikeAra.component</code> in <code>/Library/Audio/Plug-Ins/Components</code></li></ul>
 <p>Next: <a class="chapter" href="02-add-tracks.html">bring in a session</a>.</p>

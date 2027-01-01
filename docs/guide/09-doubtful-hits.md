@@ -37,7 +37,7 @@ estimates that disagree.
 ## With the mouse alone
 
 A DAW can keep `D` and `Y` for itself. The review works with the mouse in the standalone app and in
-the DAW plugin (the plugin is not in the download yet):
+the DAW plugin (the installer includes it):
 
 - The counter in the status bar, for example `0 / 18`, is a button. A click does what `D` does:
   it selects the next doubtful hit. Shift+click does what `Shift+D` does. Hold the pointer over it for
@@ -45,7 +45,7 @@ the DAW plugin (the plugin is not in the download yet):
 - While a doubtful hit that you did not confirm is selected, a small check button stands right of the
   counter. A click confirms the hit and goes to the next one, as `Y` does. One Undo takes the
   confirmation back. The check is hidden in every other state.
-- In the DAW plugin (not in the download yet) the strip shows the reason after Velocity. If the whole text does not fit in the
+- In the DAW plugin the strip shows the reason after Velocity. If the whole text does not fit in the
   strip, the field is not shown, and the tooltip of the strip has the reason.
 
 After a click, `D`, `Y` and Space still work: the click does not take the key focus from the lanes.

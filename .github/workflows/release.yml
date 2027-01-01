@@ -1,8 +1,9 @@
 # P4-41 (owner decision 2026-10-16): release by tag. The controller pushes the tag vX.Y.Z after CI is
 # green on that commit. The jobs run in this order:
 #   check (arm64-mac)       tag = version in four files, release notes file, ci.yml green on the commit
-#   build (arm64-mac)       host lock, release.sh (sign + notarize, the listed architectures), artifacts
-#   intel-check (x86-mac)      the Intel .dmg under the hardened runtime (docs/RELEASING.md); only with x86_64
+#   build (Apple silicon)   host lock, release.sh (sign + notarize, the installer .pkg, #1021), artifacts
+#   intel-check (Intel Mac)    the Intel .dmg under the hardened runtime (docs/RELEASING.md); only with an
+#                              Intel .dmg (#1021: none is made now, so the job is skipped)
 #   publish (arm64-mac)     release.sh --publish-only --draft: a DRAFT release; the owner publishes it in GitHub
 # workflow_dispatch with dry_run runs everything except publish.
 # The architectures come from apps/desktop/scripts/release-archs (job check, output archs). Without x86_64
@@ -43,6 +44,14 @@ env:
   # The signing identity is a repository variable (Settings, Actions, Variables), not a line of this file.
   DRUMSPIKE_SIGN_IDENTITY: ${{ vars.DRUMSPIKE_SIGN_IDENTITY }}
   DRUMSPIKE_NOTARY_PROFILE: drumspike-notary
+  # #1021: the installer. Repository variables, names and paths only, no secret. An empty PARTS means
+  # "app vst3 au aax". See apps/desktop/scripts/release.sh.
+  DRUMSPIKE_INSTALLER_IDENTITY: ${{ vars.DRUMSPIKE_INSTALLER_IDENTITY }}
+  DRUMSPIKE_INSTALLER_PARTS: ${{ vars.DRUMSPIKE_INSTALLER_PARTS }}
+  DRUMSPIKE_AAX_BUNDLE: ${{ vars.DRUMSPIKE_AAX_BUNDLE }}
+  DRUMSPIKE_AAX_COMMAND: ${{ vars.DRUMSPIKE_AAX_COMMAND }}
+  # #1021: the third-party parts of the plugin build; a path outside the checkout (the checkout cleans it)
+  DS_ARA_DEPS: ${{ vars.DS_ARA_DEPS }}
 
 jobs:
   check:
@@ -160,7 +169,11 @@ jobs:
   build:
     needs: check
     runs-on: [self-hosted, arm64-mac]
-    timeout-minutes: 60
+    # #1021: the plugin build and a second notarization
+    timeout-minutes: 90
+    outputs:
+      # #1021: true only when an Intel .dmg exists
+      intel_dmg: ${{ steps.files.outputs.intel_dmg }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -230,27 +243,30 @@ jobs:
         if: always() && steps.lock.outputs.made == 'true'
         run: rm -r "$HOME/.cache/drumspike/heavy.lock.d"
 
-      # release.sh writes target/release-X.Y.Z/SHA256SUMS only on publish (with the asset names); this list
-      # of the .dmg files is for the run page and the Intel check.
+      # release.sh writes target/release-X.Y.Z/SHA256SUMS only on publish; this list is for the run
+      # page. #1021: the one installer.
       - name: Check file names, write SHA256SUMS
+        id: files
         env:
           V: ${{ needs.check.outputs.version }}
-          ARCHS: ${{ needs.check.outputs.archs }}
         run: |
           set -eu
-          set -- "target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_aarch64.dmg"
-          case " $ARCHS " in *" x86_64 "*) set -- "$@" "target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg" ;; esac
-          ls -l "$@"
+          pkg="target/installer/Drum-Spike_${V}.pkg"
+          ls -l "$pkg"
           mkdir -p "target/release-$V"
-          shasum -a 256 "$@" | sed 's#  .*/#  #' > "target/release-$V/SHA256SUMS"
+          shasum -a 256 "$pkg" | sed 's#  .*/#  #' > "target/release-$V/SHA256SUMS"
           cat "target/release-$V/SHA256SUMS"
+          intel=false
+          [ ! -f "target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg" ] || intel=true
+          echo "intel_dmg=$intel" >> "$GITHUB_OUTPUT"
 
       # one artifact per file: the download path of each is then simply the folder
-      - name: Upload arm64 dmg
+      # #1021: the installer replaces the arm64 .dmg
+      - name: Upload installer
         uses: actions/upload-artifact@v7
         with:
-          name: dmg-arm64
-          path: target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${{ needs.check.outputs.version }}_aarch64.dmg
+          name: installer
+          path: target/installer/Drum-Spike_${{ needs.check.outputs.version }}.pkg
           if-no-files-found: error
           retention-days: 7
 
@@ -276,7 +292,8 @@ jobs:
   # $HOME/release-check.
   intel-check:
     needs: [check, build]
-    if: contains(needs.check.outputs.archs, 'x86_64')
+    # #1021: skipped when the build made no Intel .dmg
+    if: needs.build.outputs.intel_dmg == 'true'
     runs-on: [self-hosted, x86-mac]
     timeout-minutes: 20
     env:
@@ -351,11 +368,12 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - name: Download the notarized dmg files
+      # #1021
+      - name: Download the notarized installer
         uses: actions/download-artifact@v8
         with:
-          name: dmg-arm64
-          path: target/aarch64-apple-darwin/release/bundle/dmg
+          name: installer
+          path: target/installer
 
       - name: Download the notarized x86_64 dmg
         if: contains(needs.check.outputs.archs, 'x86_64')
@@ -364,16 +382,14 @@ jobs:
           name: dmg-x86_64
           path: target/x86_64-apple-darwin/release/bundle/dmg
 
+      # #1021: the installer
       - name: Same files as the build and the Intel check
         env:
           V: ${{ needs.check.outputs.version }}
-          ARCHS: ${{ needs.check.outputs.archs }}
         run: |
           set -eu
-          ls -l target/*-apple-darwin/release/bundle/dmg/
-          set -- "target/aarch64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_aarch64.dmg"
-          case " $ARCHS " in *" x86_64 "*) set -- "$@" "target/x86_64-apple-darwin/release/bundle/dmg/Drum Spike_${V}_x86_64.dmg" ;; esac
-          shasum -a 256 "$@"
+          ls -l target/installer/
+          shasum -a 256 "target/installer/Drum-Spike_${V}.pkg"
 
       - name: release.sh --publish-only --draft
         env:
