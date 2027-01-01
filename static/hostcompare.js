@@ -14,8 +14,8 @@ const CMP = { on: false, available: false, edits: 0, reason: "", busy: false, de
 const CMP_BASE = "Compare: show the hits as detected, without your edits. Press again to see your edits (none is lost).";
 const CMP_ON = "Compare is on: the lanes, the preview and the delivery show the hits as detected. Press to see your edits again. You cannot edit while it is on.";
 const CMP_NEEDS = "Analyze once to compare"; // the dim state with no detected copy (#767: the copy is in the archive, so a reopened project has it)
-const CMP_WHY = { busy: "the plugin is analysing" };
-const CMP_AGAIN = "Compare: the plugin was analysing. Press to try again."; // #940: no event follows the end of a round, so "busy" never dims the button
+const CMP_WHY = { busy: "the plugin is analyzing" };
+const CMP_AGAIN = "Compare: the plugin was analyzing. Press to try again."; // #940: no event follows the end of a round, so "busy" never dims the button
 const CMP_DELIVERED = {
   none: "Nothing delivered yet.",
   current: "Delivered: the DAW has the last result.",
@@ -100,7 +100,7 @@ CMP.press = async function () {
 CMP.event = function (p) {
   const ended = CMP.on && p && p.on === false;
   CMP.apply(p);
-  if (ended) setMsg("Compare is off: the plugin analysed again.");
+  if (ended) setMsg("Compare is off: the plugin analyzed again.");
 };
 
 CMP.delivery = function (p) {

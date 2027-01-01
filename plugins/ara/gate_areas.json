@@ -44,6 +44,7 @@
     ["plugins/ara/src/transport.rs", ["audio", "build", "page"]],
     ["plugins/ara/src/userdefaults.rs", ["analysis", "build", "page", "restore"]],
     ["plugins/ara/src/wav.rs", ["analysis", "audio", "build", "export", "restore"]],
+    ["plugins/ara/tests/*", ["build"]],
     ["plugins/ara/patches/*", ["formats"]],
     ["plugins/ara/au/*", ["build", "formats"]],
     ["plugins/ara/Info.plist", ["build", "formats"]],
