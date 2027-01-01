@@ -1,42 +1,63 @@
 #!/bin/sh
-# #511 (the signing Mac, run by the OWNER or by release.sh): the signed and notarized installer package of the
-# DAW plugin (VST3). It installs one thing: the VST3 bundle in /Library/Audio/Plug-Ins/VST3. It writes
-# nothing into the app bundle.
+# #511 #993 (the signing Mac, run by the OWNER or by release.sh): the signed and notarized installer package
+# of the DAW plugin. It installs up to three bundles, each as its own component with its own choice:
+#   DrumSpikeAra.vst3      -> /Library/Audio/Plug-Ins/VST3
+#   DrumSpikeAra.component -> /Library/Audio/Plug-Ins/Components                   (AU)
+#   DrumSpikeAra.aaxplugin -> /Library/Application Support/Avid/Audio/Plug-Ins     (only with --aax)
+# It writes nothing into the app bundle and carries no install script.
 #   DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \
 #   DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)" \
 #   DRUMSPIKE_NOTARY_PROFILE=drumspike-notary \
-#   tools/release/build_plugin_pkg.sh [--dry-run] [--build] [--bundle <DrumSpikeAra.vst3>] [--out <folder>]
-# The bundle is the DELIVERY bundle of plugins/ara/check.sh build (.deps/delivery/DrumSpikeAra.vst3;
-# DS_ARA_DEPS moves .deps). --build runs `plugins/ara/check.sh build` first (the third-party parts of
-# `check.sh deps` must be in place). The output is <out>/Drum-Spike-Plugin_<version>.pkg, default
-# target/plugin-pkg; the version is the app version (tauri.conf.json) and must equal plugins/ara/Cargo.toml.
-# With all three variables: signs the CLAP inside and the VST3 (hardened runtime, secure timestamp),
-# builds the package with pkgbuild and productbuild, signs it with the installer identity, notarizes,
-# staples, and runs check_plugin_pkg.sh (strict) on the result. Without them: an UNSIGNED package for a
-# dev machine (check it with check_plugin_pkg.sh --unsigned-ok); release.sh never ships that one.
+#   tools/release/build_plugin_pkg.sh [--dry-run] [--build] [--arch arm64] [--bundle <DrumSpikeAra.vst3>]
+#     [--au <DrumSpikeAra.component>] [--aax <DrumSpikeAra.aaxplugin>] [--out <folder>]
+# The VST3 and AU bundles are the DELIVERY bundles of plugins/ara/check.sh build (.deps/delivery;
+# DS_ARA_DEPS moves .deps). The AU is taken from there when it exists and --au names no other. The AAX
+# bundle arrives already signed: this script copies it and NEVER signs or changes it.
+# --build runs `plugins/ara/check.sh build` first (the third-party parts of `check.sh deps` must be in
+# place). --arch arm64 (or DRUMSPIKE_PLUGIN_ARCHS=arm64) makes an Apple silicon package; the default is
+# universal (arm64 x86_64). It sets hostArchitectures and what the check demands; it thins no binary.
+# The output is <out>/Drum-Spike-Plugin_<version>.pkg, default target/plugin-pkg; the version is the app
+# version (tauri.conf.json) and must equal plugins/ara/Cargo.toml.
+# With all three variables: signs the CLAP inside and then the bundle for VST3 and AU (hardened runtime,
+# secure timestamp), builds the package with pkgbuild and productbuild, signs it with the installer
+# identity, notarizes, staples, and runs check_plugin_pkg.sh (strict) on the result. Without them: an
+# UNSIGNED package for a dev machine (check it with check_plugin_pkg.sh --unsigned-ok); release.sh never
+# ships that one.
 # --dry-run prints every command and runs none of the build, signing, notary or keychain commands.
 # The script never reads or prints a credential: it handles only the three names.
 set -eu
 
 usage() {
-  echo "usage: build_plugin_pkg.sh [--dry-run] [--build] [--bundle <DrumSpikeAra.vst3>] [--out <folder>]" >&2
+  echo "usage: build_plugin_pkg.sh [--dry-run] [--build] [--arch arm64] [--bundle <DrumSpikeAra.vst3>] [--au <DrumSpikeAra.component>] [--aax <DrumSpikeAra.aaxplugin>] [--out <folder>]" >&2
   exit 64
 }
 
 dry=0
 build=0
 bundle=""
+au=""
+aax=""
 out=""
+archs=${DRUMSPIKE_PLUGIN_ARCHS:-arm64 x86_64}
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --build) build=1 ;;
     --bundle) [ $# -ge 2 ] || usage; bundle=$2; shift ;;
+    --au) [ $# -ge 2 ] || usage; au=$2; shift ;;
+    --aax) [ $# -ge 2 ] || usage; aax=$2; shift ;;
+    --arch) [ $# -ge 2 ] || usage; archs=$2; shift ;;
     --out) [ $# -ge 2 ] || usage; out=$2; shift ;;
     *) usage ;;
   esac
   shift
 done
+
+case "$archs" in
+  arm64) hostarchs=arm64 ;;
+  "arm64 x86_64"|universal) archs="arm64 x86_64"; hostarchs=arm64,x86_64 ;;
+  *) echo "unknown plugin architectures '$archs' (arm64, or the default 'arm64 x86_64')" >&2; exit 64 ;;
+esac
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -47,14 +68,14 @@ version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' apps/desktop/src-tauri/ta
 crate=$(/usr/bin/awk -F'"' '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{print $2; exit}' plugins/ara/Cargo.toml)
 [ -n "$version" ] || { echo "no version in tauri.conf.json" >&2; exit 1; }
 [ "$crate" = "$version" ] || { echo "the plugin version $crate (plugins/ara/Cargo.toml) is not the app version $version: run tools/release/cut.py bump" >&2; exit 1; }
-[ -n "$bundle" ] || bundle="${DS_ARA_DEPS:-$root/plugins/ara/.deps}/delivery/DrumSpikeAra.vst3"
+delivery="${DS_ARA_DEPS:-$root/plugins/ara/.deps}/delivery"
+[ -n "$bundle" ] || bundle="$delivery/DrumSpikeAra.vst3"
 [ -n "$out" ] || out="$root/target/plugin-pkg"
 pkg="$out/Drum-Spike-Plugin_${version}.pkg"
 stage="$out/stage"
 log=${DRUMSPIKE_RELEASE_LOG:-$root/target/release-notary.log}
 log="${log%.log}-plugin-pkg.log"
-location=/Library/Audio/Plug-Ins/VST3
-pkgid=com.cherryblossomvalley.drumspike.ara.pkg
+idbase=com.cherryblossomvalley.drumspike.ara
 checker=tools/release/check_plugin_pkg.sh
 
 step() {
@@ -79,46 +100,108 @@ if [ "$build" = 1 ]; then
   echo "== build the delivery bundle (plugins/ara/check.sh build)"
   step plugins/ara/check.sh build
 fi
+# the AU default counts only when it is there (a dry run with --build: the build would make it)
+if [ -z "$au" ]; then
+  if [ -d "$delivery/DrumSpikeAra.component" ] || { [ "$dry" = 1 ] && [ "$build" = 1 ]; }; then au="$delivery/DrumSpikeAra.component"; fi
+fi
 if [ "$dry" = 0 ] && [ ! -d "$bundle" ]; then
   echo "no bundle: $bundle (run plugins/ara/check.sh build, or use --build)" >&2
   exit 1
 fi
+for named in "$au" "$aax"; do
+  if [ "$dry" = 0 ] && [ -n "$named" ] && [ ! -d "$named" ]; then
+    echo "no bundle: $named" >&2
+    exit 1
+  fi
+done
+kinds=vst3
+[ -z "$au" ] || kinds="$kinds au"
+[ -z "$aax" ] || kinds="$kinds aax"
 
-echo "== stage the bundle (the install root holds the bundle and nothing else)"
-step rm -rf "$stage" "$pkg"
-step mkdir -p "$stage/root" "$out"
-step ditto "$bundle" "$stage/root/DrumSpikeAra.vst3"
+# kind_of <kind>: the bundle, its name in the package, the install location, the choice title, the id
+kind_of() {
+  case "$1" in
+    vst3) src=$bundle; name=DrumSpikeAra.vst3; location=/Library/Audio/Plug-Ins/VST3; title=VST3; pkgid=$idbase.pkg ;;
+    au) src=$au; name=DrumSpikeAra.component; location=/Library/Audio/Plug-Ins/Components; title="Audio Unit"; pkgid=$idbase.au.pkg ;;
+    aax) src=$aax; name=DrumSpikeAra.aaxplugin; location="/Library/Application Support/Avid/Audio/Plug-Ins"; title=AAX; pkgid=$idbase.aax.pkg ;;
+  esac
+}
 
-if [ "$signed" = 1 ]; then
-  echo "== sign the CLAP inside, then the VST3 (hardened runtime, secure timestamp; the inner one first)"
-  step codesign --force --options runtime --timestamp -s "$ident" "$stage/root/DrumSpikeAra.vst3/Contents/PlugIns/DrumSpikeAra.clap"
-  step codesign --force --options runtime --timestamp -s "$ident" "$stage/root/DrumSpikeAra.vst3"
-  step codesign --verify --deep --strict --verbose=2 "$stage/root/DrumSpikeAra.vst3"
-fi
-
-echo "== component package (not relocatable: the installer never updates a copy elsewhere)"
-step pkgbuild --analyze --root "$stage/root" "$stage/component.plist"
-if [ "$dry" = 1 ]; then
-  echo "DRY-RUN would run: PlistBuddy adds BundleIsRelocatable false to the bundle of component.plist"
-else
-  pb=/usr/libexec/PlistBuddy
-  i=0
-  while "$pb" -c "Print :$i:RootRelativeBundlePath" "$stage/component.plist" >/dev/null 2>&1; do
-    "$pb" -c "Delete :$i:BundleIsRelocatable" "$stage/component.plist" >/dev/null 2>&1 || true
-    "$pb" -c "Add :$i:BundleIsRelocatable bool false" "$stage/component.plist"
-    i=$((i + 1))
+# the product definition: one choice for each bundle that is in the package, all on
+write_distribution() {
+  echo '<?xml version="1.0" encoding="utf-8"?>'
+  echo '<installer-gui-script minSpecVersion="2">'
+  echo '  <title>Drum Spike Plugin</title>'
+  echo "  <product id=\"$idbase\" version=\"$version\"/>"
+  echo "  <options customize=\"allow\" require-scripts=\"false\" hostArchitectures=\"$hostarchs\"/>"
+  echo '  <choices-outline>'
+  for k in $kinds; do echo "    <line choice=\"$k\"/>"; done
+  echo '  </choices-outline>'
+  for k in $kinds; do
+    kind_of "$k"
+    echo "  <choice id=\"$k\" title=\"$title\" description=\"$name in $location\" start_selected=\"true\">"
+    echo "    <pkg-ref id=\"$pkgid\"/>"
+    echo '  </choice>'
+    echo "  <pkg-ref id=\"$pkgid\" version=\"$version\">$k.pkg</pkg-ref>"
   done
-  [ "$i" = 1 ] || { echo "component.plist names $i bundles (want 1): the analysis found the wrong thing" >&2; exit 1; }
-fi
-step pkgbuild --root "$stage/root" --component-plist "$stage/component.plist" --identifier "$pkgid" \
-  --version "$version" --install-location "$location" --ownership recommended "$stage/component.pkg"
+  echo '</installer-gui-script>'
+}
 
-echo "== product package"
+echo "== stage the bundles (each install root holds its bundle and nothing else; architectures: $archs)"
+step rm -rf "$stage" "$pkg"
+step mkdir -p "$stage/packages" "$out"
+for kind in $kinds; do
+  kind_of "$kind"
+  step mkdir -p "$stage/$kind/root"
+  step ditto "$src" "$stage/$kind/root/$name"
+done
+
 if [ "$signed" = 1 ]; then
-  step productbuild --package "$stage/component.pkg" --version "$version" --sign "$inst" --timestamp "$pkg"
+  for kind in $kinds; do
+    # the AAX bundle arrives signed and stays as it is
+    [ "$kind" != aax ] || continue
+    kind_of "$kind"
+    echo "== sign the CLAP inside, then $name (hardened runtime, secure timestamp; the inner one first)"
+    step codesign --force --options runtime --timestamp -s "$ident" "$stage/$kind/root/$name/Contents/PlugIns/DrumSpikeAra.clap"
+    step codesign --force --options runtime --timestamp -s "$ident" "$stage/$kind/root/$name"
+    step codesign --verify --deep --strict --verbose=2 "$stage/$kind/root/$name"
+  done
+fi
+
+echo "== component packages (not relocatable: the installer never updates a copy elsewhere)"
+for kind in $kinds; do
+  kind_of "$kind"
+  plist="$stage/$kind/component.plist"
+  step pkgbuild --analyze --root "$stage/$kind/root" "$plist"
+  if [ "$dry" = 1 ]; then
+    echo "DRY-RUN would run: PlistBuddy adds BundleIsRelocatable false to the bundle of component.plist ($name)"
+  else
+    pb=/usr/libexec/PlistBuddy
+    i=0
+    while "$pb" -c "Print :$i:RootRelativeBundlePath" "$plist" >/dev/null 2>&1; do
+      "$pb" -c "Delete :$i:BundleIsRelocatable" "$plist" >/dev/null 2>&1 || true
+      "$pb" -c "Add :$i:BundleIsRelocatable bool false" "$plist"
+      i=$((i + 1))
+    done
+    [ "$i" = 1 ] || { echo "component.plist of $name names $i bundles (want 1): the analysis found the wrong thing" >&2; exit 1; }
+  fi
+  step pkgbuild --root "$stage/$kind/root" --component-plist "$plist" --identifier "$pkgid" \
+    --version "$version" --install-location "$location" --ownership recommended "$stage/packages/$kind.pkg"
+done
+
+echo "== product package (choices: $kinds; hostArchitectures $hostarchs)"
+dist="$stage/distribution.xml"
+if [ "$dry" = 1 ]; then
+  echo "DRY-RUN would write: $dist"
+  write_distribution
+else
+  write_distribution >"$dist"
+fi
+if [ "$signed" = 1 ]; then
+  step productbuild --distribution "$dist" --package-path "$stage/packages" --sign "$inst" --timestamp "$pkg"
   step pkgutil --check-signature "$pkg"
 else
-  step productbuild --package "$stage/component.pkg" --version "$version" "$pkg"
+  step productbuild --distribution "$dist" --package-path "$stage/packages" "$pkg"
 fi
 
 if [ "$signed" = 0 ]; then
@@ -126,7 +209,7 @@ if [ "$signed" = 0 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN done. Nothing was built or signed."
   else
-    echo "unsigned: $pkg (check it with $checker --unsigned-ok)"
+    echo "unsigned: $pkg (check it with $checker --unsigned-ok --arch '$archs')"
   fi
   exit 0
 fi
@@ -149,7 +232,7 @@ step xcrun stapler staple "$pkg"
 step xcrun stapler validate "$pkg"
 step spctl -a -t install -vv "$pkg"
 echo "== check the package (strict)"
-step "$checker" "$pkg"
+step "$checker" --arch "$archs" "$pkg"
 step rm -rf "$stage"
 if [ "$dry" = 1 ]; then
   echo "DRY-RUN done. Nothing was built, signed or sent."

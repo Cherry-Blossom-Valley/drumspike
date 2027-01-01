@@ -1,16 +1,21 @@
 #!/bin/sh
-# #511: check the installer package of the DAW plugin. It never installs: the package is expanded into
+# #511 #993: check the installer package of the DAW plugin. It never installs: the package is expanded into
 # a temp folder (pkgutil --expand-full) and read there.
-#   tools/release/check_plugin_pkg.sh [--unsigned-ok] [--version X.Y.Z] [--sums SHA256SUMS] <file.pkg>
-# Checks (every line prints what it found; an empty match is a FAIL, never a pass):
-#   1 payload   one component, install location /Library/Audio/Plug-Ins/VST3, a payload of the
-#               VST3 bundle and nothing else, no install script, the bundle not relocatable
+#   tools/release/check_plugin_pkg.sh [--unsigned-ok] [--arch arm64] [--version X.Y.Z] [--sums SHA256SUMS] <file.pkg>
+# The package holds one component for each bundle: DrumSpikeAra.vst3 (required), DrumSpikeAra.component
+# (AU) and DrumSpikeAra.aaxplugin (AAX). Checks (every line prints what it found; an empty match is a
+# FAIL, never a pass):
+#   1 payload   the product definition has a title, one choice for each component, the wanted
+#               hostArchitectures and no script; per component: its install location, a payload of
+#               its bundle and nothing else, no install script, not relocatable, no symlink that
+#               leaves the bundle
 #   2 signature pkgutil --check-signature names a Developer ID Installer certificate, spctl -a -t install
-#               accepts, stapler validate passes, the bundle has a Developer ID Application
-#               signature with the hardened runtime and a secure timestamp
-#   3 bundle    codesign --verify --deep --strict passes on the bundle and the CLAP inside it;
-#               lipo names arm64 and x86_64 for every binary
-#   4 version   the version of the package, the VST3 and the CLAP equals the app version (default:
+#               accepts, stapler validate passes; the VST3 and the AU (and the CLAP inside) have a
+#               Developer ID Application signature with the hardened runtime and a secure timestamp.
+#               The AAX bundle is signed elsewhere: line 3 verifies it and prints what it found
+#   3 bundle    codesign --verify --deep --strict passes on each bundle; lipo names arm64 and x86_64 for
+#               every binary (with --arch arm64 or DRUMSPIKE_PLUGIN_ARCHS=arm64: exactly arm64)
+#   4 version   the version of each component package, bundle and CLAP equals the app version (default:
 #               apps/desktop/src-tauri/tauri.conf.json; --version X.Y.Z names it, for a package
 #               checked away from the repository), and plugins/ara/Cargo.toml says the same
 #   5 sums      only with --sums: the sha256 of the package equals its line in SHA256SUMS
@@ -19,7 +24,7 @@
 set -u
 
 usage() {
-  echo "usage: check_plugin_pkg.sh [--unsigned-ok] [--version X.Y.Z] [--sums SHA256SUMS] <file.pkg>" >&2
+  echo "usage: check_plugin_pkg.sh [--unsigned-ok] [--arch arm64] [--version X.Y.Z] [--sums SHA256SUMS] <file.pkg>" >&2
   exit 64
 }
 
@@ -27,23 +32,28 @@ unsigned_ok=0
 want=""
 sums=""
 pkg=""
+archs=${DRUMSPIKE_PLUGIN_ARCHS:-arm64 x86_64}
 while [ $# -gt 0 ]; do
   case "$1" in
     --unsigned-ok) unsigned_ok=1 ;;
     --version) [ $# -ge 2 ] || usage; want=$2; shift ;;
     --sums) [ $# -ge 2 ] || usage; sums=$2; shift ;;
+    --arch) [ $# -ge 2 ] || usage; archs=$2; shift ;;
     -*) usage ;;
     *) [ -z "$pkg" ] || usage; pkg=$1 ;;
   esac
   shift
 done
 [ -n "$pkg" ] || usage
+case "$archs" in
+  arm64) hostarchs=arm64 ;;
+  "arm64 x86_64"|universal) archs="arm64 x86_64"; hostarchs=arm64,x86_64 ;;
+  *) echo "unknown plugin architectures '$archs' (arm64, or the default 'arm64 x86_64')" >&2; exit 64 ;;
+esac
 [ -f "$pkg" ] || { echo "FAIL: no such file: $pkg" >&2; exit 1; }
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 pb=/usr/libexec/PlistBuddy
-location=/Library/Audio/Plug-Ins/VST3
-bundle_name=DrumSpikeAra.vst3
 fails=0
 
 ok() { echo "ok:   $*"; }
@@ -62,49 +72,102 @@ if ! pkgutil --expand-full "$pkg" "$tmp/x" >"$tmp/expand.log" 2>&1; then
   exit 1
 fi
 
+# kind_of <kind>: the bundle name and the install location
+kind_of() {
+  case "$1" in
+    vst3) name=DrumSpikeAra.vst3; location=/Library/Audio/Plug-Ins/VST3 ;;
+    au) name=DrumSpikeAra.component; location=/Library/Audio/Plug-Ins/Components ;;
+    aax) name=DrumSpikeAra.aaxplugin; location="/Library/Application Support/Avid/Audio/Plug-Ins" ;;
+  esac
+}
+# of <kind>: sets name, location, comp (the expanded component), info, payload, b (the bundle), clap
+of() {
+  kind_of "$1"
+  eval "comp=\$comp_$1"
+  info="$comp/PackageInfo"
+  payload="$comp/Payload"
+  b="$payload/$name"
+  clap="$b/Contents/PlugIns/DrumSpikeAra.clap"
+}
+
 # ---- 1 payload
 echo "== 1 payload"
-if [ -f "$tmp/x/PackageInfo" ]; then
-  comps="$tmp/x"
+find "$tmp/x" -maxdepth 2 -name PackageInfo | sort >"$tmp/comps"
+ncomp=$(grep -c . "$tmp/comps")
+if [ "$ncomp" -gt 0 ]; then ok "$ncomp component package(s)"; else fail "1 payload: no component package"; fi
+kinds=""
+comp_vst3=""
+comp_au=""
+comp_aax=""
+while IFS= read -r pi; do
+  dir=$(dirname "$pi")
+  found=""
+  for k in vst3 au aax; do
+    kind_of "$k"
+    if [ -e "$dir/Payload/$name" ]; then found=$k; break; fi
+  done
+  if [ -z "$found" ]; then
+    fail "1 payload: component $(basename "$dir") holds none of the three bundles (top: $(ls "$dir/Payload" 2>/dev/null | tr '\n' ' '))"
+    continue
+  fi
+  eval "have=\$comp_$found"
+  if [ -n "$have" ]; then fail "1 payload: two components hold $name"; continue; fi
+  eval "comp_$found=\$dir"
+  kinds="$kinds $found"
+done <"$tmp/comps"
+[ -n "$comp_vst3" ] || fail "1 payload: no component holds DrumSpikeAra.vst3"
+
+dist="$tmp/x/Distribution"
+if [ -f "$dist" ]; then
+  title=$(sed -n 's/.*<title>\([^<]*\)<\/title>.*/\1/p' "$dist" | head -n 1)
+  if need_value "1 payload: the title of the product definition" "$title"; then ok "title '$title'"; fi
+  ha=$(sed -n 's/.*hostArchitectures="\([^"]*\)".*/\1/p' "$dist" | head -n 1)
+  if need_value "1 payload: hostArchitectures" "$ha"; then
+    got=$(echo "$ha" | tr ',' '\n' | sort | tr '\n' ' ')
+    exp=$(echo "$hostarchs" | tr ',' '\n' | sort | tr '\n' ' ')
+    if [ "$got" = "$exp" ]; then ok "hostArchitectures $ha"; else fail "1 payload: hostArchitectures is '$ha' (want $hostarchs)"; fi
+  fi
+  nchoice=$(grep -c '<choice ' "$dist")
+  if [ "$nchoice" = "$ncomp" ]; then ok "$nchoice choice(s) for $ncomp component(s)"; else fail "1 payload: $nchoice choice(s) for $ncomp component(s)"; fi
+  if grep -q '<script' "$dist"; then fail "1 payload: the product definition carries a script"; else ok "no script in the product definition"; fi
 else
-  comps=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -name PackageInfo -exec dirname {} \;)
+  fail "1 payload: no product definition (Distribution) in the package"
 fi
-ncomp=$(printf '%s\n' "$comps" | grep -c .)
-if [ "$ncomp" = 1 ]; then ok "one component package"; else fail "1 payload: $ncomp component packages (want exactly 1)"; fi
-comp=$(printf '%s\n' "$comps" | head -n 1)
-info="$comp/PackageInfo"
-loc=""
-pkgver=""
-if [ -f "$info" ]; then
+
+for k in $kinds; do
+  of "$k"
   loc=$(sed -n 's/.*install-location="\([^"]*\)".*/\1/p' "$info" | head -n 1)
-  pkgver=$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$info" | head -n 1)
-fi
-if need_value "1 payload: install-location" "$loc"; then
-  if [ "$loc" = "$location" ]; then ok "install location $loc"; else fail "1 payload: install location is '$loc' (want $location)"; fi
-fi
-payload="$comp/Payload"
-entries=""
-if [ -d "$payload" ]; then entries=$(find "$payload" -mindepth 1 -maxdepth 1 | sed "s#^$payload/##" | sort); fi
-if need_value "1 payload: top-level entries" "$entries"; then
-  if [ "$entries" = "$bundle_name" ]; then ok "the payload holds $bundle_name and nothing else at the top"; else fail "1 payload: top-level entries are: $(echo "$entries" | tr '\n' ' ') (want only $bundle_name)"; fi
-fi
-nfiles=$(find "$payload" -type f 2>/dev/null | wc -l | tr -d ' ')
-if [ "${nfiles:-0}" -gt 0 ]; then ok "$nfiles files below the bundle"; else fail "1 payload: no file in the payload"; fi
-if [ -e "$comp/Scripts" ]; then fail "1 payload: the package carries install scripts ($(ls "$comp/Scripts" | tr '\n' ' '))"; else ok "no install script"; fi
-# a symlink that leaves the bundle would write elsewhere on a later copy
-outside=$(find "$payload" -type l -exec sh -c 'for l; do t=$(readlink "$l"); case "$t" in /*|../*) echo "$l -> $t";; esac; done' _ {} + 2>/dev/null)
-if [ -n "$outside" ]; then fail "1 payload: symlink out of the bundle: $outside"; else ok "no symlink leaves the bundle"; fi
-# an empty <relocate/> is the normal case; a <relocate> with bundles inside lets the installer move to a copy elsewhere
-if grep -q '<relocate>' "$info" 2>/dev/null; then fail "1 payload: the bundle is relocatable (the installer could update a copy elsewhere)"; else ok "the bundle is not relocatable"; fi
-b="$payload/$bundle_name"
-clap="$b/Contents/PlugIns/DrumSpikeAra.clap"
-[ -d "$b" ] || fail "1 payload: no $bundle_name directory in the payload"
-[ -d "$clap" ] || fail "1 payload: no CLAP inside the bundle ($clap)"
+  if need_value "1 payload: install-location of $name" "$loc"; then
+    if [ "$loc" = "$location" ]; then ok "$name: install location $loc"; else fail "1 payload: install location is '$loc' (want $location)"; fi
+  fi
+  entries=$(find "$payload" -mindepth 1 -maxdepth 1 | sed "s#^$payload/##" | sort)
+  if need_value "1 payload: top-level entries of $name" "$entries"; then
+    if [ "$entries" = "$name" ]; then ok "the payload holds $name and nothing else at the top"; else fail "1 payload: top-level entries are: $(echo "$entries" | tr '\n' ' ') (want only $name)"; fi
+  fi
+  nfiles=$(find "$payload" -type f | wc -l | tr -d ' ')
+  if [ "${nfiles:-0}" -gt 0 ]; then ok "$name: $nfiles files below the bundle"; else fail "1 payload: no file in the payload of $name"; fi
+  if [ -e "$comp/Scripts" ]; then fail "1 payload: the package carries install scripts ($(ls "$comp/Scripts" | tr '\n' ' '))"; else ok "$name: no install script"; fi
+  # a symlink that leaves the bundle would write or read elsewhere; a dangling one counts as leaving
+  broot=$(cd "$b" 2>/dev/null && pwd -P)
+  find "$b" -type l >"$tmp/links" 2>/dev/null
+  outside=""
+  while IFS= read -r l; do
+    t=$(readlink "$l")
+    real=$(realpath "$l" 2>/dev/null)
+    case "$t" in /*) real="" ;; esac
+    case "$real" in "$broot"|"$broot"/*) ;; *) outside="$outside ${l#"$payload"/} -> $t;" ;; esac
+  done <"$tmp/links"
+  if [ -n "$outside" ]; then fail "1 payload: symlink out of the bundle:$outside"; else ok "$name: no symlink leaves the bundle ($(grep -c . "$tmp/links") symlinks)"; fi
+  # an empty <relocate/> is the normal case; a <relocate> with bundles inside lets the installer move to a copy elsewhere
+  if grep -q '<relocate>' "$info" 2>/dev/null; then fail "1 payload: the bundle is relocatable (the installer could update a copy elsewhere): $name"; else ok "$name: the bundle is not relocatable"; fi
+  [ -d "$b" ] || fail "1 payload: no $name directory in the payload"
+  if [ "$k" != aax ]; then [ -d "$clap" ] || fail "1 payload: no CLAP inside $name ($clap)"; fi
+done
 
 # ---- 2 signature
 echo "== 2 signature"
 if [ "$unsigned_ok" = 1 ]; then
-  echo "SKIPPED (--unsigned-ok): the package signature, spctl, stapler and the Developer ID signature of the bundle were NOT checked."
+  echo "SKIPPED (--unsigned-ok): the package signature, spctl, stapler and the Developer ID signature of the bundles were NOT checked."
   echo "SKIPPED (--unsigned-ok): do not ship this package."
 else
   sig=$(pkgutil --check-signature "$pkg" 2>&1)
@@ -119,33 +182,51 @@ else
   if [ $sprc = 0 ] && need_value "2 signature: spctl" "$sp"; then ok "spctl accepts: $(printf '%s\n' "$sp" | tr '\n' ' ')"; else fail "2 signature: spctl -a -t install refused (rc=$sprc): $(printf '%s\n' "$sp" | tr '\n' ' ')"; fi
   st=$(xcrun stapler validate "$pkg" 2>&1); strc=$?
   if [ $strc = 0 ]; then ok "stapler: $(printf '%s\n' "$st" | tail -n 1)"; else fail "2 signature: stapler validate failed (rc=$strc): $(printf '%s\n' "$st" | tail -n 1)"; fi
-  for code in "$b" "$clap"; do
-    ci=$(codesign -dvv "$code" 2>&1)
-    if need_value "2 signature: codesign -dvv $(basename "$code")" "$ci"; then
-      printf '%s\n' "$ci" | grep -q 'Authority=Developer ID Application' && ok "$(basename "$code"): Developer ID Application" || fail "2 signature: $(basename "$code") is not signed with a Developer ID Application certificate"
-      printf '%s\n' "$ci" | grep -q 'flags=.*runtime' && ok "$(basename "$code"): hardened runtime" || fail "2 signature: $(basename "$code") has no hardened runtime flag"
-      printf '%s\n' "$ci" | grep -q '^Timestamp=' && ok "$(basename "$code"): secure timestamp" || fail "2 signature: $(basename "$code") has no secure timestamp"
-    fi
+  for k in $kinds; do
+    [ "$k" != aax ] || continue
+    of "$k"
+    for code in "$b" "$clap"; do
+      ci=$(codesign -dvv "$code" 2>&1)
+      what="$name $(basename "$code")"
+      [ "$code" = "$b" ] && what=$name
+      if need_value "2 signature: codesign -dvv $what" "$ci"; then
+        printf '%s\n' "$ci" | grep -q 'Authority=Developer ID Application' && ok "$what: Developer ID Application" || fail "2 signature: $what is not signed with a Developer ID Application certificate"
+        printf '%s\n' "$ci" | grep -q 'flags=.*runtime' && ok "$what: hardened runtime" || fail "2 signature: $what has no hardened runtime flag"
+        printf '%s\n' "$ci" | grep -q '^Timestamp=' && ok "$what: secure timestamp" || fail "2 signature: $what has no secure timestamp"
+      fi
+    done
   done
 fi
 
 # ---- 3 bundle
 echo "== 3 bundle"
-if [ -d "$b" ]; then
+for k in $kinds; do
+  of "$k"
+  [ -d "$b" ] || continue
   cs=$(codesign --verify --deep --strict --verbose=2 "$b" 2>&1); csrc=$?
-  if [ $csrc = 0 ]; then ok "codesign --verify --deep --strict passes on $bundle_name"; else fail "3 bundle: codesign --verify failed (rc=$csrc): $(printf '%s\n' "$cs" | head -n 2 | tr '\n' ' ')"; fi
-fi
-nbin=0
-for dir in "$b/Contents/MacOS" "$clap/Contents/MacOS"; do
-  for f in "$dir"/*; do
-    [ -f "$f" ] || continue
+  if [ $csrc = 0 ]; then ok "codesign --verify --deep --strict passes on $name"; else fail "3 bundle: codesign --verify failed (rc=$csrc) on $name: $(printf '%s\n' "$cs" | head -n 2 | tr '\n' ' ')"; fi
+  if [ "$k" = aax ]; then
+    found=$(codesign -dvv "$b" 2>&1 | grep -E 'flags=|^Authority=|^Signature=|^Timestamp=|^TeamIdentifier=')
+    if need_value "3 bundle: codesign -dvv $name" "$found"; then
+      echo "found: $name signature (not demanded): $(printf '%s' "$found" | sed 's/.*\(flags=[^ ]*\).*/\1/' | tr '\n' ' ')"
+    fi
+  fi
+  find "$b" -type f -path '*/Contents/MacOS/*' | sort >"$tmp/bins"
+  nbin=0
+  while IFS= read -r f; do
     nbin=$((nbin + 1))
-    archs=$(lipo -archs "$f" 2>&1)
+    got=$(lipo -archs "$f" 2>&1)
     short=${f#"$payload"/}
-    if printf ' %s ' "$archs" | grep -q ' arm64 ' && printf ' %s ' "$archs" | grep -q ' x86_64 '; then ok "lipo: $short is $archs"; else fail "3 bundle: lipo names '$archs' for $short (want arm64 and x86_64)"; fi
-  done
+    good=0
+    if [ "$archs" = arm64 ]; then
+      [ "$got" = arm64 ] && good=1
+    else
+      printf ' %s ' "$got" | grep -q ' arm64 ' && printf ' %s ' "$got" | grep -q ' x86_64 ' && good=1
+    fi
+    if [ "$good" = 1 ]; then ok "lipo: $short is $got"; else fail "3 bundle: lipo names '$got' for $short (want $([ "$archs" = arm64 ] && echo 'exactly arm64' || echo 'arm64 and x86_64'))"; fi
+  done <"$tmp/bins"
+  [ "$nbin" -gt 0 ] && ok "$name: $nbin binaries checked" || fail "3 bundle: no binary found in $name"
 done
-[ "$nbin" -gt 0 ] && ok "$nbin binaries checked" || fail "3 bundle: no binary found in the bundle"
 
 # ---- 4 version
 echo "== 4 version"
@@ -161,15 +242,23 @@ else
   ok "app version $want (--version)"
 fi
 if [ -n "$want" ]; then
-  if need_value "4 version: PackageInfo version" "$pkgver"; then
-    if [ "$pkgver" = "$want" ]; then ok "package version $pkgver"; else fail "4 version: the package says $pkgver, the app $want"; fi
-  fi
-  for p in "$b" "$clap"; do
-    for key in CFBundleShortVersionString CFBundleVersion; do
-      v=$("$pb" -c "Print :$key" "$p/Contents/Info.plist" 2>/dev/null)
-      if need_value "4 version: $key of $(basename "$p")" "$v"; then
-        if [ "$v" = "$want" ]; then ok "$(basename "$p") $key $v"; else fail "4 version: $(basename "$p") $key is $v, the app $want"; fi
-      fi
+  for k in $kinds; do
+    of "$k"
+    pkgver=$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$info" | head -n 1)
+    if need_value "4 version: PackageInfo version of $name" "$pkgver"; then
+      if [ "$pkgver" = "$want" ]; then ok "package version $pkgver ($name)"; else fail "4 version: the package says $pkgver, the app $want ($name)"; fi
+    fi
+    set -- "$b"
+    [ "$k" = aax ] || set -- "$b" "$clap"
+    for p in "$@"; do
+      what=$(basename "$p")
+      [ "$p" = "$b" ] || what="$name $what"
+      for key in CFBundleShortVersionString CFBundleVersion; do
+        v=$("$pb" -c "Print :$key" "$p/Contents/Info.plist" 2>/dev/null)
+        if need_value "4 version: $key of $what" "$v"; then
+          if [ "$v" = "$want" ]; then ok "$what $key $v"; else fail "4 version: $what $key is $v, the app $want"; fi
+        fi
+      done
     done
   done
 fi
