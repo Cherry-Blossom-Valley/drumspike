@@ -86,6 +86,26 @@ def test_a_tempo_change_of_the_host_is_followed_without_a_new_project(host):
     assert counters(host, 5.0)[0] == "5.000000 s"
 
 
+def test_the_event_plugin_tempo_moves_the_bars_with_no_change_of_the_rows(host):
+    """#1012: the host changes its tempo and no clip: the plugin sends only plugin-tempo. The page reads the map again."""
+    # the listeners that HT.init registers, taken with no second pull of the rows (a pull reads the map too)
+    host.evaluate("""() => { const listen = B.listen, pull = HT.pull, got = {}; B.listen = (n, cb) => { got[n] = cb; return Promise.resolve(() => {}); };
+      HT.pull = () => Promise.resolve(false); HT.ready = false; HT.init(); B.listen = listen; HT.pull = pull; window.__on = got; }""")
+    give_map(host, MAP)
+    host.evaluate("() => setView(0, 12)")
+    idle(host)
+    host.evaluate("m => { window.__map = m; B.hostTransport.tempoMap = async () => window.__map; }", dict(MAP, bpm=90, steps=[]))
+    ruler = "() => document.querySelector('#mapRulers .mrow[data-ruler=\"beats\"] canvas').toDataURL()"
+    drawn = host.evaluate(ruler)
+    assert [round(b, 3) for b in host.evaluate("() => tmGrid().bars.slice(0, 3)")] == [1.0, 3.0, 6.0]
+    host.evaluate("() => window.__on['plugin-tempo']({ doc: 'd' })")
+    host.wait_for_function("() => tmGrid().bars[1] > 3.5")
+    idle(host)
+    # 90 BPM all the way: a bar of 4 beats is 8/3 s
+    assert [round(b, 3) for b in host.evaluate("() => tmGrid().bars.slice(0, 3)")] == [1.0, 3.667, 6.333]
+    assert host.evaluate(ruler) != drawn, "the bar ruler is drawn again"
+
+
 def test_a_clip_that_starts_later_in_the_song_has_its_hit_at_the_bar_of_the_song(host):
     """The row has a clip from source 0 s that lies at song 4.0 s; its hit at source 0.5 s is at song 4.5 s: bar 2 beat 3 and half a beat."""
     give_map(host, MAP)

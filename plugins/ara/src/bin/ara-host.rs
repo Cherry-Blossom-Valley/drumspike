@@ -926,7 +926,53 @@ static TEMPO_ENTRIES_OFFSET: [ARAContentTempoEntry; 3] = [
 const QUARTER_OFFSET: f64 = 4.0;
 static QUARTER_OFFSET_ON: AtomicBool = AtomicBool::new(false);
 
+/// #1012: the tempo after [`switch_tempo`]: 90 BPM all the way.
+static TEMPO_ENTRIES_SWITCHED: [ARAContentTempoEntry; 3] = [
+    ARAContentTempoEntry {
+        timePosition: 0.0,
+        quarterPosition: 0.0,
+    },
+    ARAContentTempoEntry {
+        timePosition: 10.0,
+        quarterPosition: 15.0,
+    },
+    ARAContentTempoEntry {
+        timePosition: 40.0,
+        quarterPosition: 60.0,
+    },
+];
+static TEMPO_SWITCHED: AtomicBool = AtomicBool::new(false);
+/// The plugin's ref of the musical context the host made (0: none).
+static MUSICAL_CONTEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// #1012: the host changes its tempo map in an edit cycle; no source, region or sequence changes.
+unsafe fn switch_tempo(inst: Inst) {
+    let context = MUSICAL_CONTEXT.load(Ordering::SeqCst) as ARAMusicalContextRef;
+    if context.is_null() {
+        eprintln!("--tempo-switch: no musical context (needs --musical tempo)");
+        return;
+    }
+    TEMPO_SWITCHED.store(true, Ordering::SeqCst);
+    let dc = iface_of(inst);
+    let dc_ref = dc_ref_of(inst);
+    if let Some(f) = dc.beginEditing {
+        f(dc_ref);
+    }
+    (dc.updateMusicalContextContent.expect("updateMusicalContextContent"))(
+        dc_ref,
+        context,
+        std::ptr::null(),
+        0, // everything changed
+    );
+    if let Some(f) = dc.endEditing {
+        f(dc_ref);
+    }
+}
+
 fn tempo_entries() -> &'static [ARAContentTempoEntry; 3] {
+    if TEMPO_SWITCHED.load(Ordering::SeqCst) {
+        return &TEMPO_ENTRIES_SWITCHED;
+    }
     if QUARTER_OFFSET_ON.load(Ordering::SeqCst) {
         &TEMPO_ENTRIES_OFFSET
     } else {
@@ -1044,7 +1090,9 @@ unsafe fn make_musical_context(inst: Inst, state: *mut HostState) {
         structSize: std::mem::size_of::<ARAMusicalContextProperties>(),
         ..Default::default()
     };
-    let _ = (dc.createMusicalContext.expect("createMusicalContext"))(dc_ref, state as ARAMusicalContextHostRef, &props);
+    let context =
+        (dc.createMusicalContext.expect("createMusicalContext"))(dc_ref, state as ARAMusicalContextHostRef, &props);
+    MUSICAL_CONTEXT.store(context as usize, Ordering::SeqCst);
     if let Some(f) = dc.endEditing {
         f(dc_ref);
     }
