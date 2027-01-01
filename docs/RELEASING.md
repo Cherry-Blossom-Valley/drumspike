@@ -73,10 +73,25 @@ the key: choose "Always Allow".
 ## The plugin installer (#511)
 
 A release can carry a third file, `Drum-Spike-Plugin_<version>.pkg`: one signed and notarized
-installer for the DAW plugin (VST3, universal). It installs the bundle `DrumSpikeAra.vst3` in
-`/Library/Audio/Plug-Ins/VST3` and nothing else. It writes nothing into the app, and the app works
-without it (the standalone rule). The plugin has the version of the app: `tools/release/cut.py bump`
+installer for the DAW plugin (universal by default). `build_plugin_pkg.sh --app <Drum Spike.app>` adds
+the standalone app and names the file `Drum-Spike_<version>.pkg`: one installer for everything. Each
+bundle is its own component with its own choice on the Customize page, all on by default:
+
+| Choice | Bundle | Install location | In the package |
+|---|---|---|---|
+| Drum Spike app | `Drum Spike.app` | `/Applications` | only with `--app <app>` |
+| Plugin for Pro Tools (AAX) | `DrumSpikeAra.aaxplugin` | `/Library/Application Support/Avid/Audio/Plug-Ins` | only with `--aax <bundle>` |
+| Plugin for VST3 hosts | `DrumSpikeAra.vst3` | `/Library/Audio/Plug-Ins/VST3` | always (with `--app`: when there is one) |
+| Plugin for Logic (AU) | `DrumSpikeAra.component` | `/Library/Audio/Plug-Ins/Components` | when `.deps/delivery` has it, or `--au <bundle>` |
+
+The app (signed, notarized and stapled by `release.sh`) and the AAX bundle arrive already signed; the
+script never signs or changes them. The installer shows a short readme with the locations and how to
+remove each part. The package has no install script, no plugin writes into the app, and each part
+works without the others (the standalone rule). The app replaces an installed copy of any version.
+The plugin has the version of the app: `tools/release/cut.py bump`
 sets `plugins/ara/Cargo.toml` and `plugins/ara/Cargo.lock` together with the four app files.
+`--arch arm64` (or `DRUMSPIKE_PLUGIN_ARCHS=arm64`) on both scripts makes and checks an Apple silicon
+package: each binary must contain arm64. No binary is thinned. `release.sh` does not pass `--app` yet.
 
 Needs, once, on the signing Mac: a "Developer ID Installer" certificate (next to the "Developer ID
 Application" one) and the third-party parts of `plugins/ara/check.sh deps`. Then
@@ -88,8 +103,8 @@ DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
 
 - Order: `release.sh` builds, notarizes and checks both `.dmg` files first. Then it runs
   `tools/release/build_plugin_pkg.sh --build`: `plugins/ara/check.sh build`, then it signs the CLAP
-  inside and the VST3 (hardened runtime, secure timestamp), makes the package with `pkgbuild` and
-  `productbuild`, signs it, notarizes, staples and runs the strict check.
+  inside and then the bundle, for VST3 and AU (hardened runtime, secure timestamp), makes the
+  package with `pkgbuild` and `productbuild`, signs it, notarizes, staples and runs the strict check.
 - At publish the package must pass `tools/release/check_plugin_pkg.sh --version <version>`; it then
   goes into `SHA256SUMS` and the release. After the upload, `release.sh --draft` downloads the
   package and `SHA256SUMS` from the draft and checks them again (checksum, signature, staple, version).
@@ -98,12 +113,15 @@ DRUMSPIKE_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team id>)"
   package from the draft.
 - The one switch: `DRUMSPIKE_PLUGIN_PKG=off` (also `0`, `no`, `false`) builds and ships no package.
   Without `DRUMSPIKE_INSTALLER_IDENTITY` the plugin step is skipped with a message.
-- `tools/release/check_plugin_pkg.sh [--unsigned-ok] [--version X.Y.Z] [--sums SHA256SUMS] <pkg>`
-  expands the package into a temp folder and never installs. It checks: the install location, a
-  payload of the bundle only, no install script, a not relocatable bundle; the Developer ID Installer
+- `tools/release/check_plugin_pkg.sh [--unsigned-ok] [--arch arm64] [--version X.Y.Z] [--sums SHA256SUMS] <pkg>`
+  expands the package into a temp folder and never installs. It checks: the title, choices and
+  `hostArchitectures` of the product definition; per component the install location, a payload of
+  its bundle only, no install script, a not relocatable bundle (at least one component must be
+  present); the Developer ID Installer
   certificate (`pkgutil --check-signature`), `spctl -a -t install`, `stapler validate`, the Developer ID
-  Application signature of the bundle; `codesign --verify --deep --strict`; `lipo` names arm64 and
-  x86_64; the version of package, VST3, CLAP and app are the same. `--unsigned-ok` skips ONLY the
+  Application signature of the VST3, AU and app, and the stapled ticket of the app; `codesign --verify --deep --strict` on each bundle;
+  `lipo` names arm64 and x86_64 (at least arm64 with `--arch arm64`); the versions of the component
+  packages, bundles, CLAPs and app are the same. `--unsigned-ok` skips ONLY the
   signature checks and says so; use it on a dev machine. A package built without the signing names
   (`build_plugin_pkg.sh` alone) passes only with that flag.
 - Workflow: `release.yml` must upload and download the package between the `build` and the `publish`
