@@ -146,6 +146,9 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  missing, and over a clip the host removed; an instance without the role passes its input through; the
                  report names the stretch flags and both lengths of each clip, the input of `process` and the clips
                  added to and removed from the renderer (faults: DS_ARA_RENDER_FAULT=silent, =shift)
+  render-early   #1018: `activate` runs while the read of the source is 400 ms late: it waits, and the render is the
+                 source sample by sample (an `activate_wait` row proves the race; fault: DS_ARA_RENDER_FAULT=no-wait)
+  render-early-limit  a read that is 8 s late: `activate` returns within its limit, the clip is silent, no hang
   render-rate    a source at another rate than the session (96 kHz and 44.1 kHz in a 48 kHz session) is converted with a
                  band-limited filter (#666): tone level within 0.1 dB, content above the output Nyquist frequency at
                  least 60 dB down, position and length of each clip exact (fault: DS_ARA_RENDER_FAULT=nearest)
@@ -4675,6 +4678,80 @@ def stage_render_fault() -> bool:
             f"the fault switch DS_ARA_RENDER_FAULT={fault} made {differs} samples differ from the source audio and the check refused it (rc={rc})",
         ) and ok
     return ok
+
+
+# ---- #1018: a render that starts while the source audio is still read
+
+
+def early_run(label: str, slow_ms: int, extra: dict | None = None) -> tuple[int, dict, list]:
+    """The first render case with `activate` right after the samples access, while the read takes `slow_ms` more.
+    Returns the host's code, its row and the `activate_wait` rows."""
+    name, specs = RENDER_CASES[0]
+    args = ["render", "--file", str(FIXTURES / name), "--frames", "997", "--out-channels", "2",
+            "--early", "--slow-read", f"0:{slow_ms}"]
+    for spec in specs:
+        args += ["--region", spec]
+    rc, _text, lines = host_run(label, CLAP, args, f"cache-{label}", extra=extra)
+    rows = [r for r in lines if r.get("event") == "render"]
+    return rc, (rows[-1] if rows else {}), event_rows(label, "activate_wait")
+
+
+def stage_render_early() -> bool:
+    """#1018: `activate` waits for a read that is 400 ms late; the render that follows is the source from its first sample."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render-early", False, "no host or no CLAP: run check.sh build first")
+    rc, row, waits = early_run("render-early", 400)
+    play = row.get("passes", {}).get("play", {})
+    wait = waits[0] if waits else {}
+    parts = {
+        "rc": rc == 0 and row.get("ok") is True,
+        "play": play.get("mismatches") == 0 and play.get("nonzero", 0) > 0,
+        # without this row the read was done before `activate`, and the stage would prove nothing
+        "waited": len(waits) == 1 and wait.get("reason") == "done" and wait.get("pending") == 0 and wait.get("ms", 0) > 0,
+    }
+    return pass_fail(
+        "render-early",
+        all(parts.values()),
+        f"activate while the read is 400 ms late: {play.get('mismatches')} samples differ ({play.get('nonzero')} are not silent), "
+        f"activate took {row.get('activate_ms')} ms, rows {waits}; parts {parts}",
+    )
+
+
+def stage_render_early_fault() -> bool:
+    """The fault run: with no wait in `activate` the same run plays silence where the source has signal, and is refused."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render-early-fault", False, "no host or no CLAP: run check.sh build first")
+    rc, row, waits = early_run("render-early-fault", 400, {"DS_ARA_RENDER_FAULT": "no-wait"})
+    differs = row.get("passes", {}).get("play", {}).get("mismatches", 0)
+    return pass_fail(
+        "render-early-fault",
+        rc != 0 and row.get("ok") is False and differs > 0 and not waits,
+        f"the fault switch DS_ARA_RENDER_FAULT=no-wait made {differs} samples differ from the source audio and the check refused it "
+        f"(rc={rc}, activate_wait rows {len(waits)})",
+    )
+
+
+def stage_render_early_limit() -> bool:
+    """#1018: a read that is 8 s late does not hold the host: `activate` gives up, and the clip is silent."""
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("render-early-limit", False, "no host or no CLAP: run check.sh build first")
+    rc, row, waits = early_run("render-early-limit", 8000)
+    play = row.get("passes", {}).get("play", {})
+    wait = waits[0] if waits else {}
+    parts = {
+        # the run ends by itself and the host refuses the silent output
+        "ran": row.get("ok") is False and rc == 2,
+        "silent": play.get("nonzero") == 0 and play.get("mismatches", 0) > 0,
+        # the hard cap is 2000 ms; the margin is for a loaded machine
+        "returned": 400 <= row.get("activate_ms", 0) <= 3000,
+        "row": len(waits) == 1 and wait.get("reason") in ("stall", "cap") and wait.get("pending") == 1,
+    }
+    return pass_fail(
+        "render-early-limit",
+        all(parts.values()),
+        f"activate while the read is 8 s late: it took {row.get('activate_ms')} ms, {play.get('nonzero')} samples are not silent, "
+        f"host rc {rc}, rows {waits}; parts {parts}",
+    )
 
 
 # ---- #666: a source at another rate than the session is converted with a band-limited filter
@@ -14477,6 +14554,9 @@ STAGES = {
     "doc-region-move-fault": stage_doc_region_move_fault,
     "render": stage_render,
     "render-fault": stage_render_fault,
+    "render-early": stage_render_early,
+    "render-early-fault": stage_render_early_fault,
+    "render-early-limit": stage_render_early_limit,
     "render-rate": stage_render_rate,
     "render-rate-fault": stage_render_rate_fault,
     "doc-late-audio": stage_doc_late_audio,
@@ -14691,7 +14771,7 @@ ORDER = [
     "doc-id-hostile", "doc-id-hostile-fault", "doc-same-id", "doc-same-id-fault", "doc-restore-busy", "doc-restore-busy-fault", "doc-store-window", "doc-store-window-fault", "doc-store-early-fault", "doc-restore-repair", "doc-restore-repair-fault", "doc-readd", "doc-readd-fault", "doc-restore-empty-cache", "doc-restore-empty-cache-fault", "doc-restore-empty-cache-candidates-fault", "restore-candidates-window", "restore-candidates-window-fault", "doc-restore-empty-cache-closed", "doc-restore-empty-cache-closed-fault", "doc-restore-empty-cache-audio-gone", "doc-restore-empty-cache-audio-gone-fault", "doc-restore-empty-cache-learn", "doc-restore-empty-cache-learn-fault", "doc-restore-empty-cache-late", "doc-restore-empty-cache-late-fault", "doc-readd-unknown-fault", "doc-readd-failed-read", "doc-readd-failed-read-fault", "read-retry-no-notify", "read-retry-no-notify-fault", "restore-read-in-flight", "restore-read-in-flight-fault", "doc-readd-removed", "doc-readd-removed-fault",
     "doc-retry", "doc-retry-fault", "doc-rerequest", "doc-rerequest-fault", "doc-errors", "doc-errors-fault",
     "doc-regions-change", "doc-regions-change-fault", "doc-regions-trim-fault", "doc-deletes", "doc-deletes-fault", "doc-restore-live", "doc-restore-live-fault", "doc-restore-round", "doc-restore-round-fault", "doc-restore-data", "doc-restore-data-fault", "doc-restore-load-order", "doc-restore-load-order-fault", "doc-edit-notice", "doc-edit-notice-fault", "doc-mark-notice", "doc-mark-notice-fault", "content-notice-analysis", "content-notice-analysis-fault", "content-notice-edit", "content-notice-edit-fault", "content-notice-restore", "content-notice-restore-fault", "archive-progress-store", "archive-progress-store-fault", "archive-progress-restore", "archive-progress-restore-fault", "doc-restore-guard", "doc-restore-guard-fault", "doc-deletes-page", "doc-deletes-page-fault", "doc-panic", "doc-panic-fault",
-    "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
+    "doc-source-names", "doc-source-names-fault", "doc-region-move", "doc-region-move-fault", "render", "render-fault", "render-early", "render-early-fault", "render-early-limit", "render-rate", "render-rate-fault", "doc-late-audio", "doc-late-audio-fault", "doc-late-audio-arrives", "doc-late-audio-arrives-fault",
     "no-request", "no-request-fault", "request-order", "request-order-fault", "no-request-group", "no-request-group-fault",
     "no-request-restored", "no-request-restored-fault",
     "no-request-update", "no-request-update-fault", "no-request-retry", "no-request-retry-fault", "no-request-retry-limit", "no-request-retry-limit-fault",

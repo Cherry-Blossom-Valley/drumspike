@@ -766,6 +766,19 @@ fn preview_key(src: &Arc<SourceState>) -> u64 {
     Arc::as_ptr(src) as u64
 }
 
+/// #1018: the shared wait budget of the process. Never held while a thread sleeps.
+static WAIT_BUDGET: Mutex<render::WaitBudget> = Mutex::new(render::WaitBudget::new());
+
+/// #1018: the audio of this source is on its way: its read runs now. A read that failed, or that is only planned for
+/// later (`read_retry_at`), is not waited for. Never call it with the source's audio-file lock held (#933).
+fn read_pending(src: &Arc<SourceState>) -> bool {
+    src.access.load(Ordering::SeqCst)
+        && !src.removed.load(Ordering::SeqCst)
+        && !src.failed.load(Ordering::SeqCst)
+        && src.audio.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        && reader_running(src)
+}
+
 /// #640: the playback renderer of one plugin instance: the clips the host added to it, and the table the audio
 /// thread plays (see `render.rs`).
 #[derive(Default)]
@@ -783,6 +796,59 @@ struct RenderInstance {
 }
 
 impl RenderInstance {
+    /// #1018: wait, bounded, until no clip's audio is still being read, so that a render which starts right after
+    /// `activate` has the signal from its first block. For the host's main thread only. It holds no lock while it
+    /// sleeps. `None`: there was nothing to wait for (or the fault `no-wait`); else the time waited in ms, the reads
+    /// still pending and why the wait ended.
+    fn wait_for_reads(&self) -> Option<(u64, usize, render::WaitEnd)> {
+        if render::fault_no_wait() {
+            return None;
+        }
+        let mut sources: Vec<Arc<SourceState>> = Vec::new();
+        for (_, src) in self.members.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            if !sources.iter().any(|s| Arc::ptr_eq(s, src)) {
+                sources.push(src.clone());
+            }
+        }
+        // the progress stamp of every pending read: a change means that a read moved or ended
+        let look = || -> Vec<u64> {
+            sources
+                .iter()
+                .filter(|s| read_pending(s))
+                .map(|s| s.life.read_progress.load(Ordering::SeqCst))
+                .collect()
+        };
+        let mut last = look();
+        if last.is_empty() {
+            return None;
+        }
+        let started = std::time::Instant::now();
+        let allowance = WAIT_BUDGET.lock().unwrap_or_else(|e| e.into_inner()).allowance(started);
+        let mut moved = started;
+        let end = loop {
+            if let Some(end) = render::wait_end(last.len(), started.elapsed(), moved.elapsed(), allowance) {
+                break end;
+            }
+            std::thread::sleep(render::WAIT_POLL);
+            let now = look();
+            if now != last {
+                moved = std::time::Instant::now();
+                last = now;
+            }
+        };
+        // no budget left: nothing was waited
+        let waited = if allowance.is_zero() {
+            std::time::Duration::ZERO
+        } else {
+            started.elapsed()
+        };
+        WAIT_BUDGET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .charge(waited, std::time::Instant::now());
+        Some((waited.as_millis() as u64, last.len(), end))
+    }
+
     /// Build the table from the members and swap it in. Runs on the host's main thread, the reader thread or the
     /// worker, never on the audio thread. A clip whose audio is not read yet is left out until it is.
     fn rebuild(&self) {
@@ -9599,6 +9665,12 @@ unsafe extern "C" fn p_activate(p: *const clap_plugin, sr: f64, _min: u32, _max:
         );
         // #666: the sources are converted to this rate (off the audio thread; a clip added before the activation too)
         if let Some(r) = plugin.render.get() {
+            // #1018: a render may start right after this call, so the audio still being read is waited for (bounded)
+            if let Some((ms, pending, end)) = r.wait_for_reads() {
+                session().log_deferred(
+                    json!({"event": "activate_wait", "ms": ms, "pending": pending, "reason": end.name()}).to_string(),
+                );
+            }
             r.rebuild();
         }
         let _ = transport::now_us(); // makes the clock the process call stamps with
@@ -11377,6 +11449,27 @@ mod tests {
             assert!(std::time::Instant::now() < until, "timed out: {what}");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn only_a_source_whose_read_runs_and_that_has_no_audio_yet_is_waited_for() {
+        let doc = DocShared::new();
+        let a = bare_source(&doc, 0);
+        a.access.store(true, Ordering::SeqCst);
+        assert!(!read_pending(&a), "no read runs");
+        a.joining.store(1, Ordering::SeqCst); // counts as a running read
+        assert!(read_pending(&a));
+        a.access.store(false, Ordering::SeqCst);
+        assert!(!read_pending(&a), "samples access is off");
+        a.access.store(true, Ordering::SeqCst);
+        a.failed.store(true, Ordering::SeqCst);
+        assert!(!read_pending(&a), "the read failed (a retry is not waited for)");
+        a.failed.store(false, Ordering::SeqCst);
+        a.removed.store(true, Ordering::SeqCst);
+        assert!(!read_pending(&a), "the source is gone");
+        a.removed.store(false, Ordering::SeqCst);
+        *a.audio.lock().unwrap() = Some(Arc::new(render::SourceAudio::default()));
+        assert!(!read_pending(&a), "the audio is here");
     }
 
     #[test]
