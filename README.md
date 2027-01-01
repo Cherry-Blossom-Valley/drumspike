@@ -60,15 +60,21 @@ Drum Spike is free and open source (Apache-2.0).
 
 ## Download and install
 
-Download the `.dmg` from the
-[latest release](https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest):
+Download the installer `Drum-Spike_<version>.pkg` from the
+[latest release](https://github.com/Cherry-Blossom-Valley/drumspike/releases/latest). It is for
+Apple silicon (M1 and newer).
 
-| Your Mac | File |
-|---|---|
-| Apple silicon (M1 and newer) | `Drum-Spike_<version>_aarch64.dmg` |
+Double-click the file. On the Customize page, the installer offers four choices. All are on by
+default, and you can switch off each one alone:
 
-Open the `.dmg`, drag Drum Spike to Applications, and start it. The file is signed with a
-Developer ID and notarized by Apple. Check a download with `shasum -a 256 -c SHA256SUMS`.
+- Drum Spike app (in /Applications)
+- Plugin for Pro Tools (AAX)
+- Plugin for VST3 hosts (for example LUNA)
+- Plugin for Logic (AU)
+
+The app works without the plugins, and each plugin works without the app. The installer is
+signed with a Developer ID and notarized by Apple. Check a download with
+`shasum -a 256 -c SHA256SUMS`.
 Drum Spike needs an Apple silicon Mac. On an Intel Mac,
 [0.9.35](https://github.com/Cherry-Blossom-Valley/drumspike/releases/tag/v0.9.35) is the last version.
 
@@ -155,8 +161,8 @@ security issues go to [SECURITY.md](SECURITY.md). Everyone taking part follows t
 
 Drum Spike is free software provided "as is", without warranty of any kind. Drum Spike reads your audio files and never changes them. It writes only its own project files, its cache and the exports you choose, and an export can replace a file of the same name. Keep backups of your sessions and recordings. Cherry Blossom Valley is not liable for lost or damaged files, lost work or any other damage from using Drum Spike, to the extent the law permits. The full terms are in sections 7 and 8 of the [Apache License 2.0](LICENSE).
 
-Drum Spike is made by [Cherry Blossom Valley](https://cherry-blossom-valley.com). Pro Tools and
-Cubase are trademarks of their owners; Drum Spike is not affiliated with them.
+Drum Spike is made by [Cherry Blossom Valley](https://cherry-blossom-valley.com). Pro Tools,
+Logic, LUNA, Cubase and VST are trademarks of their owners; Drum Spike is not affiliated with them.
 
 If Drum Spike helps you, you can support it through
 [GitHub Sponsors](https://github.com/sponsors/wfrank2509) or
