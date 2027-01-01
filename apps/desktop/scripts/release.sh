@@ -1,5 +1,5 @@
 #!/bin/sh
-# P3-8b, P3-10, P3-11, #1021 (arm64-mac, run by the OWNER): one signed and notarized installer,
+# P3-8b, P3-10, P3-11, #1021 (the Apple silicon Mac, run by the OWNER): one signed and notarized installer,
 # Drum-Spike_<version>.pkg (the app and the DAW plugin choices), and optionally the GitHub Release.
 # A release has no disk image.
 #   DRUMSPIKE_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \
@@ -394,7 +394,7 @@ if [ "$publish" = 0 ]; then
   if [ "$dry" = 1 ]; then
     echo "DRY-RUN done. Nothing was built, signed or sent."
   elif [ "$archs" = x86_64 ]; then
-    echo "Next: check the Intel app on x86-mac (docs/RELEASING.md)."
+    echo "Next: check the Intel app on the Intel Mac (docs/RELEASING.md)."
   else
     echo "Next: check on a second Mac (docs/RELEASING.md), then --publish-only."
   fi

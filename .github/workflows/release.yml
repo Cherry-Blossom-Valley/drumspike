@@ -1,8 +1,8 @@
 # P4-41 (owner decision 2026-10-16): release by tag. The controller pushes the tag vX.Y.Z after CI is
 # green on that commit. The jobs run in this order:
 #   check (arm64-mac)       tag = version in four files, release notes file, ci.yml green on the commit
-#   build (arm64-mac)       host lock, release.sh (sign + notarize, the installer .pkg, #1021), artifacts
-#   intel-check (x86-mac)      the Intel .dmg under the hardened runtime (docs/RELEASING.md); only with an
+#   build (Apple silicon)   host lock, release.sh (sign + notarize, the installer .pkg, #1021), artifacts
+#   intel-check (Intel Mac)    the Intel .dmg under the hardened runtime (docs/RELEASING.md); only with an
 #                              Intel .dmg (#1021: none is made now, so the job is skipped)
 #   publish (arm64-mac)     release.sh --publish-only --draft: a DRAFT release; the owner publishes it in GitHub
 # workflow_dispatch with dry_run runs everything except publish.

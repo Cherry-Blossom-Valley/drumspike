@@ -53,7 +53,7 @@ Set the variable or fix its value, then run the workflow again.
    looks at its parents).
 4. Job `build` tests that the signing key works (a locked keychain fails here with a clear
    message), runs `release.sh` and uploads the installer and `SHA256SUMS`.
-5. Job `intel-check` runs on the Intel runner (label `x86-mac`) only when the build made an Intel
+5. Job `intel-check` runs on the Intel runner only when the build made an Intel
    `.dmg`. No build makes one now (#1021), so the job is skipped.
 6. Job `publish` makes a DRAFT release (`release.sh --publish-only --draft`). A maintainer reads
    the draft and presses "Publish release"; deleting the draft publishes nothing.
