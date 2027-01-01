@@ -10,10 +10,12 @@
 //!   pointer, no lock, no allocation, no file read, no log. The control threads (the host's main thread, the
 //!   reader thread) build a new table and swap it in; the old one is freed when the audio thread is outside
 //!   `process`.
+//! - **Audio not read yet (#1018).** `activate` waits for it, bounded ([`WaitBudget`], [`wait_end`]).
 //! - **Audio.** [`SourceAudio`] holds the samples of one source in memory, made by the reader thread while it
 //!   writes the cache file.
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The samples of one audio source, one vector per channel (all of the same length).
 #[derive(Debug, Default)]
@@ -46,9 +48,111 @@ pub struct Table {
     pub sources: Vec<u64>,
 }
 
+// ---- #1018: `activate` waits, bounded, for the reads of its clips' audio (main thread, never the audio thread)
+
+/// The pause between two looks at the reads.
+pub const WAIT_POLL: Duration = Duration::from_millis(2);
+/// The wait ends when no read has moved for this long: a host that does not answer must not hold its main thread.
+pub const WAIT_STALL: Duration = Duration::from_millis(500);
+/// The longest one `activate` waits, with reads that move.
+pub const WAIT_CAP: Duration = Duration::from_secs(2);
+/// The longest all instances of the process wait together in one load burst (many tracks activate one after another).
+pub const WAIT_BUDGET: Duration = Duration::from_secs(3);
+/// The budget is whole again after this long without a wait.
+pub const WAIT_REFILL: Duration = Duration::from_secs(10);
+
+/// Why a wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitEnd {
+    /// No read is pending any more.
+    Done,
+    /// No read moved for [`WAIT_STALL`].
+    Stall,
+    /// [`WAIT_CAP`] is reached.
+    Cap,
+    /// The rest of the shared [`WAIT_BUDGET`] is used up.
+    Budget,
+}
+
+impl WaitEnd {
+    pub fn name(self) -> &'static str {
+        match self {
+            WaitEnd::Done => "done",
+            WaitEnd::Stall => "stall",
+            WaitEnd::Cap => "cap",
+            WaitEnd::Budget => "budget",
+        }
+    }
+}
+
+/// Whether a wait ends now. `pending` reads are left, `elapsed` since the start, `still` since a read last moved,
+/// `allowance` is what the shared budget had left at the start.
+pub fn wait_end(pending: usize, elapsed: Duration, still: Duration, allowance: Duration) -> Option<WaitEnd> {
+    if pending == 0 {
+        Some(WaitEnd::Done)
+    } else if elapsed >= allowance.min(WAIT_CAP) {
+        Some(if allowance < WAIT_CAP {
+            WaitEnd::Budget
+        } else {
+            WaitEnd::Cap
+        })
+    } else if still >= WAIT_STALL {
+        Some(WaitEnd::Stall)
+    } else {
+        None
+    }
+}
+
+/// The waiting the process has done in the current load burst.
+#[derive(Debug)]
+pub struct WaitBudget {
+    spent: Duration,
+    last_end: Option<Instant>,
+}
+
+impl WaitBudget {
+    pub const fn new() -> WaitBudget {
+        WaitBudget {
+            spent: Duration::ZERO,
+            last_end: None,
+        }
+    }
+
+    /// What a wait that starts at `now` may still use.
+    pub fn allowance(&mut self, now: Instant) -> Duration {
+        if self
+            .last_end
+            .is_some_and(|t| now.saturating_duration_since(t) >= WAIT_REFILL)
+        {
+            self.spent = Duration::ZERO;
+        }
+        WAIT_BUDGET.saturating_sub(self.spent)
+    }
+
+    /// A wait of `waited` ended at `now`. A wait of no time is not counted: it must not delay the refill.
+    pub fn charge(&mut self, waited: Duration, now: Instant) {
+        if !waited.is_zero() {
+            self.spent += waited;
+            self.last_end = Some(now);
+        }
+    }
+}
+
+impl Default for WaitBudget {
+    fn default() -> WaitBudget {
+        WaitBudget::new()
+    }
+}
+
+/// #1018: the fault `no-wait` is on (`activate` does not wait for the reads).
+pub fn fault_no_wait() -> bool {
+    FAULT.load(Ordering::Relaxed) == 4
+}
+
 /// The fault switch `DS_ARA_RENDER_FAULT` (read once at `activate`, off the audio thread): 1 = `silent` (the
 /// renderer writes zeros), 2 = `shift` (every clip plays one sample late), 3 = `nearest` (#666: a source at another
-/// rate is not converted; the renderer picks the nearest sample).
+/// rate is not converted; the renderer picks the nearest sample), 4 = `no-wait` (#1018: `activate` does not wait for
+/// the reads).
 static FAULT: AtomicU32 = AtomicU32::new(0);
 
 /// #666: the fault `nearest` is on (the table is built without the rate conversion).
@@ -81,6 +185,7 @@ pub fn read_switches() {
             "silent" => 1,
             "shift" => 2,
             "nearest" => 3,
+            "no-wait" => 4,
             _ => 0,
         },
         Ordering::Relaxed,
@@ -841,5 +946,34 @@ mod tests {
             50,
             "a window before the start is cut at the start"
         );
+    }
+
+    #[test]
+    fn a_wait_for_reads_ends_when_done_when_nothing_moves_and_at_its_limits() {
+        let ms = Duration::from_millis;
+        assert_eq!(wait_end(0, ms(0), ms(0), Duration::ZERO), Some(WaitEnd::Done));
+        assert_eq!(
+            wait_end(1, ms(1900), ms(10), WAIT_BUDGET),
+            None,
+            "a read that moves is waited for"
+        );
+        assert_eq!(wait_end(1, ms(600), WAIT_STALL, WAIT_BUDGET), Some(WaitEnd::Stall));
+        assert_eq!(wait_end(1, WAIT_CAP, ms(0), WAIT_BUDGET), Some(WaitEnd::Cap));
+        assert_eq!(wait_end(1, ms(300), ms(0), ms(300)), Some(WaitEnd::Budget));
+        assert_eq!(wait_end(1, ms(0), ms(0), Duration::ZERO), Some(WaitEnd::Budget));
+    }
+
+    #[test]
+    fn all_instances_of_a_load_share_one_wait_budget_that_refills_after_a_quiet_time() {
+        let start = Instant::now();
+        let mut b = WaitBudget::new();
+        assert_eq!(b.allowance(start), WAIT_BUDGET);
+        b.charge(WAIT_CAP, start);
+        assert_eq!(b.allowance(start), WAIT_BUDGET - WAIT_CAP);
+        b.charge(WAIT_BUDGET - WAIT_CAP, start);
+        assert_eq!(b.allowance(start), Duration::ZERO);
+        // a wait of no time does not move the refill
+        b.charge(Duration::ZERO, start + WAIT_REFILL / 2);
+        assert_eq!(b.allowance(start + WAIT_REFILL), WAIT_BUDGET);
     }
 }

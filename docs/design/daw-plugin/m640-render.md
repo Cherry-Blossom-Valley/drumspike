@@ -26,6 +26,24 @@ cache WAV. The table is built on the host's main thread (`addPlaybackRegion`, `r
 on the reader thread (the audio of a clip arrives) or on the worker, and swapped in; the old table is freed when the
 counter shows the audio thread outside `process`. A publisher that waits more than 2 s leaks the old table.
 
+## Audio that is not read yet (#1018)
+
+The samples come on a reader thread. A render that starts before the read ends (a bounce right after the load) used to
+play silence for that clip. A role-model ARA plugin has the signal from the first block, so `activate` waits. It runs on
+the host's main thread, before the table is built; `process` and the audio thread do not change.
+
+- Waited for: a source of the instance's clips with samples access, not removed, not failed, no samples yet and its
+  reader thread running. A failed read and a retry that is only planned are not waited for.
+- The wait ends when nothing is pending, when no read moved for 500 ms, or after 2 s.
+- All instances of the process share a budget of 3 s, so a project with many tracks cannot stall the host. The budget
+  is whole again after 10 s without a wait.
+- No lock is held while the thread sleeps. The report row `activate_wait` names the time, the reads still pending and
+  the reason.
+
+Limits: a read that takes longer than these bounds leaves the clip silent until it ends (the reader thread then builds
+the table again, as before). A clip that the host adds, or samples access that it enables, after `activate` is not
+waited for. No DAW was tried; the check uses the test host.
+
 ## What is not done
 
 No stretch algorithm: a clip that the DAW stretches plays 1:1 up to the shorter length.
@@ -48,4 +66,4 @@ The samples of a source stay in memory for the life of the source (planar f32).
 
 ## Check
 
-Stage `render` and `render-fault` of `plugins/ara/check.py`; unit tests in `src/render.rs`. See the README.
+Stage `render`, `render-fault` and the three `render-early` stages (#1018) of `plugins/ara/check.py`; unit tests in `src/render.rs`. See the README.

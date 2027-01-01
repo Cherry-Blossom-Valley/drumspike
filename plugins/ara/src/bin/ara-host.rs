@@ -5117,6 +5117,13 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
     // converted: the check measures the dump instead)
     let dump = args_value(rest, "--dump");
     let compare = !rest.iter().any(|a| a == "--no-compare");
+    // #1018: `--early` binds and activates at once, while the plugin may still read the source
+    let early = rest.iter().any(|a| a == "--early");
+    let mut activate_ms = 0u128;
+    if early {
+        // the reader thread of the plugin may still run when this run ends: the library stays loaded
+        KEEP_LOADED.store(true, Ordering::SeqCst);
+    }
     let mut dumped: Vec<f32> = Vec::new();
     let state_ptr = Box::into_raw(Box::new(HostState::default()));
     let rc = (|| -> Result<(), String> {
@@ -5138,7 +5145,7 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             enable_access(inst, pairs);
             // the audio of the source is read on the plugin's reader thread: wait for the row of the read
             let until = Instant::now() + Duration::from_secs(30);
-            while report_row_count("read") < 1 {
+            while !early && report_row_count("read") < 1 {
                 if Instant::now() > until {
                     return Err("render: the plugin did not read the source in 30 s".into());
                 }
@@ -5179,9 +5186,12 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             }
             let rate = SAMPLE_RATE;
             for pl in [renderer, passer] {
-                if !((*pl).activate.expect("activate"))(pl, rate, 64, 4096)
-                    || !((*pl).start_processing.expect("start_processing"))(pl)
-                {
+                let t = Instant::now();
+                let active = ((*pl).activate.expect("activate"))(pl, rate, 64, 4096);
+                if pl == renderer {
+                    activate_ms = t.elapsed().as_millis();
+                }
+                if !active || !((*pl).start_processing.expect("start_processing"))(pl) {
                     return Err("activate or start_processing refused".into());
                 }
             }
@@ -5282,6 +5292,13 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
             }
             // let the worker write its rows
             pump_for(inst, 600);
+            if early {
+                // the row of the wait of `activate` is written at a wake of the worker (none with the fault `no-wait`)
+                let until = Instant::now() + Duration::from_secs(3);
+                while report_row_count("activate_wait") < 1 && Instant::now() < until {
+                    pump_for(inst, 100);
+                }
+            }
             for pl in [renderer, passer] {
                 ((*pl).destroy.expect("destroy"))(pl);
             }
@@ -5308,7 +5325,7 @@ fn run_render(bundle: &str, files: &[String], rest: &[String]) -> i32 {
                 std::fs::write(path, raw).map_err(|e| format!("render: {path}: {e}"))?;
             }
             println!(
-            "{{\"event\":\"render\",\"clips\":{},\"frames\":{frames},\"out_channels\":{n_out},\"samples\":{total},\"passes\":{{{}}},\"passthrough_mismatches\":{pass_bad},\"ok\":{ok}}}",
+            "{{\"event\":\"render\",\"clips\":{},\"frames\":{frames},\"out_channels\":{n_out},\"samples\":{total},\"activate_ms\":{activate_ms},\"passes\":{{{}}},\"passthrough_mismatches\":{pass_bad},\"ok\":{ok}}}",
             regions.len(),
             row.join(",")
         );
