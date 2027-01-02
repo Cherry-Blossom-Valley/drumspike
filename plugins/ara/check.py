@@ -239,6 +239,10 @@ Stages (`all` runs every one; each prints ok/FAIL with its evidence):
                  an edit, a job that never ends, hostile track names, the audio sets gone after the last editor closed and back after the next
                  open (#599) (faults: one file per source, a stale take, every row again, one MIDI track per drum, no watchdog, the raw
                  track name, no removal, no new make)
+  drag-folder    #1042: where the audio files of a drag go, with DS_ARA_HOST_FILES naming files of the stage's own folder: a
+                 session with `Audio Files`, a session without it (the plugin makes `Drum Spike`), no session (the cache);
+                 the MIDI files stay in Exports/Dragged; the audio files of a session are the same bytes after the cache
+                 folder of the run is removed (fault: a run with no session, and one judged for another folder)
   validate       clap-validator 0.4.1 on the CLAP bundle
   universal      lipo -info names arm64 and x86_64 for the CLAP and the VST3 binary
   standalone     cargo metadata --no-deps at the repo root names no plugin crate; cargo
@@ -12700,6 +12704,113 @@ def stage_deliver_fault() -> bool:
     return ok
 
 
+# ---------------------------------------------------------------- #1042 (#1044): the folder in the DAW session for the audio files of a drag
+
+# case -> (files in the fake "session" folder of the run, paths that the host holds open, the word of the report, the folder of the audio files)
+DRAG_FOLDER_CASES = {
+    "audio-files": (("x.ptx", "Audio Files/"), ("x.ptx",), "audio-files", "Audio Files"),
+    "own-folder": (("x.ptx",), ("x.ptx",), "own-folder", "Drum Spike"),
+    "cache": (("take.wav",), ("take.wav",), "cache", None),
+}
+
+
+def drag_folder_run(label: str, case: str) -> dict:
+    """One run of the mode `deliver` (all files taken and dragged, private pasteboard) with DS_ARA_HOST_FILES naming files of a folder of this
+    stage. After the run the WAV files are read, the cache folder of the run is removed and the same paths are read again."""
+    made, held, _, sub = DRAG_FOLDER_CASES[case]
+    session = (OUT / label / "session").resolve()
+    shutil.rmtree(session.parent, ignore_errors=True)
+    session.mkdir(parents=True)
+    for name in made:
+        if name.endswith("/"):
+            (session / name).mkdir()
+        else:
+            (session / name).write_bytes(b"fake")
+    own_before = (session / "Drum Spike").exists()
+    env = {"DS_ARA_DRAG_PRESSED": "1", "DS_ARA_HOST_FILES": ":".join(str(session / n) for n in held)}
+    rc, _, rows = run_phase(label, "deliver", CLAP, env, DELIVER_ARGS + ["--arg", "noedit"])
+    reps = page_reports(rows, "deliver")
+    rep = reps[0] if reps else {}
+    cache = (OUT / f"cache-{label}").resolve()
+
+    def taken(key: str) -> list:
+        return [Path(f) for f in ((rep.get(key) or {}).get("v") or {}).get("files", [])]
+
+    everything = taken("take_midi") + taken("take_merged") + taken("take_all")
+    wavs = [f for f in taken("take_all") if f.suffix == ".wav"]
+    mids = [f for f in everything if f.suffix == ".mid"]
+    before = {f: f.read_bytes() for f in wavs if f.is_file()}
+    sound = {f: any(v != 0 for v in wav_samples(f)["xs"]) for f in before}
+    mids_ok = [f for f in mids if f.is_file() and f.resolve().is_relative_to(cache) and f.parent.name == "Dragged" and f.parent.parent.name == "Exports"]
+    # the audio files in the cache as well as in the session: a file that is in neither place was never made
+    stray = [str(f) for f in cache.glob("documents/*/project/Exports/Dragged/*.wav")]
+    shutil.rmtree(cache, ignore_errors=True)
+    after = {f: f.read_bytes() for f in wavs if f.is_file()}
+    return {"rc": rc, "rows": rows, "rep": rep, "session": session, "cache": cache, "own_before": own_before, "sub": sub, "wavs": wavs,
+            "mids": mids, "mids_ok": mids_ok, "before": before, "sound": sound, "after": after, "stray": stray, "cache_gone": not cache.exists()}
+
+
+def drag_folder_parts(d: dict, want: str) -> dict:
+    """The run `d`, judged as the case `want` (the fault stage judges a run as another case)."""
+    _, _, word, sub = DRAG_FOLDER_CASES[want]
+    r, wavs, session = d["rep"], d["wavs"], d["session"]
+    opened = [x for x in d["rows"] if x.get("event") == "editor_open"]
+    started = [x for x in d["rows"] if x.get("event") == "drag_started"]
+    dragged = (started[-1].get("files", []) if started else [])
+    parts: dict = {}
+    parts["drag-folder-ran"] = (d["rc"] == 0 and bool(opened) and len(wavs) == 4 and len(d["mids"]) == 5 and len(d["before"]) == 4 and all(d["sound"].values())
+                                and r.get("drag") == "ok" and bool(started) and all(x.get("session") == "test" for x in started) and len(dragged) == 6,
+                                f"the take of all files and their drag on a private pasteboard: rc={d['rc']}, {len(wavs)} audio and {len(d['mids'])} MIDI files, "
+                                f"{len(d['before'])} audio files read with sound, drag {r.get('drag')!r} of {len(dragged)} files")
+    folder = str(session / sub) if sub else None
+    got = [(x.get("drag_audio"), x.get("drag_audio_folder")) for x in opened]
+    parts["drag-folder-row"] = (bool(got) and all(g == (word, folder) for g in got), f"the editor_open row says {got} (want {(word, folder)})")
+    parents = sorted({str(f.parent) for f in wavs})
+    if sub:
+        placed = bool(wavs) and all(f.parent == session / sub for f in wavs) and not d["stray"]
+    else:
+        placed = (bool(wavs) and all(f.resolve().is_relative_to(d["cache"]) and f.parent.name == "Dragged" and f.parent.parent.name == "Exports" for f in wavs)
+                  and not (session / "Audio Files").exists() and not (session / "Drum Spike").exists())
+    in_drag = all(str(f.resolve()) in {str(Path(x).resolve()) for x in dragged} for f in wavs)
+    made = want != "own-folder" or not d["own_before"]
+    parts["drag-folder-audio"] = (placed and in_drag and made,
+                                  f"the audio files of the take are in {parents} (want {folder or 'Exports/Dragged of the cache'}), all in the drag: {in_drag}, "
+                                  f"Drum Spike there before the run: {d['own_before']}, audio files also in Exports/Dragged: {d['stray'] if sub else 'not checked'}")
+    parts["drag-folder-midi"] = (len(d["mids"]) == 5 and len(d["mids_ok"]) == len(d["mids"]),
+                                 f"the MIDI files stay in Exports/Dragged of the cache: {len(d['mids_ok'])} of {len(d['mids'])}")
+    if sub:
+        parts["drag-folder-kept"] = (d["cache_gone"] and len(d["before"]) == 4 and d["after"] == d["before"],
+                                     f"the cache folder of the run is removed ({d['cache_gone']}): {len(d['after'])} of {len(d['before'])} audio files are still there, "
+                                     f"same bytes: {d['after'] == d['before']}")
+    return parts
+
+
+def stage_drag_folder() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("drag-folder", False, "no host or bundle: run check.sh build")
+    ok = True
+    for case in DRAG_FOLDER_CASES:
+        ok = print_parts(f"-{case}", drag_folder_parts(drag_folder_run(f"drag-folder-{case}", case), case)) and ok
+    return ok
+
+
+def stage_drag_folder_fault() -> bool:
+    if not HOST.exists() or not CLAP.exists():
+        return pass_fail("drag-folder-fault", False, "no host or bundle: run check.sh build")
+    off, wrong = fan_out([partial(drag_folder_run, "drag-folder-fault-off", "cache"), partial(drag_folder_run, "drag-folder-fault-wrong", "audio-files")])
+    ok = True
+    for label, d, real, judged, names, what in (
+        ("off", off, "cache", "audio-files", ("row", "audio", "kept"), "the rule finds no session, the files stay in the cache"),
+        ("wrong", wrong, "audio-files", "own-folder", ("row", "audio"), "the files are in another folder of the session than the expected one"),
+    ):
+        ran = drag_folder_parts(d, real)["drag-folder-ran"]
+        ok = pass_fail(f"drag-folder-fault-{label}-ran", ran[0], ran[1]) and ok   # a run that made no file would fail every part for no reason
+        parts = drag_folder_parts(d, judged)
+        for name in names:
+            ok = fault_part(f"drag-folder-fault-{label}-{name}", parts, f"drag-folder-{name}", what) and ok
+    return ok
+
+
 def drag_source_check(src: Path) -> tuple[bool, str]:
     """Round 3 of #579: no gate run may start a system drag session, post an event that leaves the process or touch the general pasteboard.
     A grep-level read of the plugin source: the call of the crate `drag` is in exactly one function, behind the test branch."""
@@ -14746,6 +14857,8 @@ STAGES = {
     "drag-source-fault": stage_drag_source_fault,
     "deliver": stage_deliver,
     "deliver-fault": stage_deliver_fault,
+    "drag-folder": stage_drag_folder,
+    "drag-folder-fault": stage_drag_folder_fault,
     "export-dialog": stage_export_dialog,
     "export-rows": stage_export_rows,
     "export-rows-fault": stage_export_rows_fault,
@@ -14837,7 +14950,7 @@ ORDER = [
     "editor-selection", "editor-selection-fault", "editor-cycle", "editor-cycle-fault",
     "editor-focus", "editor-focus-fault", "editor-keys", "editor-keys-fault", "editor-keys-to-host", "editor-keys-to-host-fault", "editor-keys-twin", "editor-keys-twin-fault",
     "editor-names", "editor-names-fault", "editor-song-rows", "editor-song-rows-fault", "editor-song-colour", "editor-song-colour-fault", "editor-bars", "editor-tempo-switch", "editor-tempo-switch-fault", "editor-leftovers", "editor-leftovers-fault", "editor-audition", "editor-audition-fault", "editor-compare", "editor-compare-fault", "editor-compare-restore", "editor-compare-restore-fault", "editor-page-analyze", "editor-page-analyze-fault", "editor-firstopen", "editor-firstopen-fault", "editor-roles", "editor-roles-fault", "editor-roles-table", "editor-roles-table-fault", "editor-clip-name", "editor-clip-name-fault", "editor-order", "editor-order-fault", "editor-restore-role", "editor-restore-role-fault", "restore-settings", "restore-settings-fault",
-    "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault",
+    "drag-source", "drag-source-fault", "delivery", "delivery-release", "delivery-fault", "host-tempo-exports", "host-tempo-exports-fault", "delivery-midi-identity", "delivery-midi-identity-fault", "export-dialog", "export-dialog-fault", "export-rows", "export-rows-fault", "deliver", "deliver-fault", "drag-folder", "drag-folder-fault",
     "display", "switches", "switches-fault", "no-unwrap", "no-unwrap-fault",
     "delivery-switches", "delivery-switches-fault", "bundle-version", "bundle-version-fault",
     "conformance", "au-tag", "au-tag-fault", "au-midi", "au-midi-fault", "stereo-source", "ports-stereo", "ports-mono", "ports-fault", "au-conformance", "au-conformance-fault", "files", "pluginval", "pluginval-fault", "validate", "universal", "bundle-sign", "bundle-sign-fault", "standalone",
