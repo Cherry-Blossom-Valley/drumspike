@@ -76,6 +76,23 @@ transport flag is cleared on each block and set only if its host call succeeded 
 also needs the meter), and a plugin without a GUI gets no view), Apple AudioUnitSDK 1.1.0 (pinned by commit), pluginval 1.0.4 (pinned SHA-256)
 and clap-validator 0.4.1, and both macOS Rust targets. Heavy: run it under the host lock.
 
+### The registration of the Audio Unit after a hand install (#1049)
+
+macOS keeps a registration of each Audio Unit: its version and its channel sets. macOS reads a bundle again when the
+content of the `Components` folder changes. A copy of new files INTO a bundle that is already there does not change
+the folder, so macOS keeps the old registration until the next login. Logic then shows the old channel sets: after an
+update from a mono-only build, a stereo track listed the plugin only as "Dual Mono" and without ARA, although the new
+binary reported mono and stereo.
+
+- Hand install: move the old bundle out of the folder first, then copy the new bundle in. Do not copy over it.
+- After each install read the line `Component Version` of `auval -v aufx DsAr CBVl`. It must show the version of the
+  build. The line `AU VALIDATION SUCCEEDED` alone does not prove it: the binary is the new one, the registration may
+  be the old one.
+- The installer package is not affected: an update with a test package (a signed copy with a higher version) was
+  registered at once. A bundle with a broken signature is not registered again.
+- In Logic a plugin that is put on a track of an open project gets its region at the first start of playback (or
+  when the project is opened again), not at the insert. It is the same for mono and stereo and for Melodyne (#1050).
+
 ### The three warnings of `auval` (#805)
 
 `auval -v aufx DsAr CBVl` succeeds and gives three warnings. They come from clap-wrapper 0.18.0 and need no change of the
