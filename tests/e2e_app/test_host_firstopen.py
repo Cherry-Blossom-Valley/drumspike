@@ -275,3 +275,36 @@ def test_the_line_never_says_ready_while_a_job_of_the_service_runs(host):
         assert line(host)["quiet"] is False, "the end of the job says ready, also when the fade time passed during the job"
     finally:
         host.evaluate("() => { B.job = window.__realJob; }")
+
+
+NOCIP = "Add a clip to a Drum Spike track. In your DAW, the audio clip must be on a track that has the Drum Spike plugin."
+
+
+def empty_text(page):
+    return page.evaluate("() => { const d = document.createElement('div'); renderHostEmpty(d); return [d.firstChild.textContent, d.firstChild.title]; }")
+
+
+def test_in_logic_pro_the_empty_state_says_to_press_play_once(host):
+    """#1050: Logic Pro hands the audio of a track to a plugin that was put on it in an open project at the next start of playback.
+    The empty state says that step, in at most 8 words, and only in Logic Pro and only with an ARA document."""
+    give(host, payload([], "nocip", NOCIP))
+    assert empty_text(host)[0] == "Add a clip to a Drum Spike track.", "no name of the DAW: the general text"
+    host.evaluate("() => { window.__DS_HOST_NAME__ = 'Pro Tools 2026 (AAX)'; }")
+    assert empty_text(host) == ["Add a clip to a Drum Spike track.", NOCIP], "another DAW: the general text"
+    host.evaluate("() => { window.__DS_HOST_NAME__ = 'Logic Pro 13.0.1 (CLAP-as-AUv2)'; }")
+    short, full = empty_text(host)
+    assert short == "Press Play once in Logic Pro." and len(short.split()) <= 8
+    assert full.startswith(short + " ") and "next start of playback" in full and "audio region" in full
+    # the text on the page follows the name of the DAW (the shell calls hostEmptyRefresh when it knows the name)
+    host.evaluate("""() => { window.__DS_HOST_NAME__ = ''; const s = document.querySelector('#lanesScroll'); s.querySelectorAll('.empty-state.hostEmpty').forEach(e => e.remove());
+      renderHostEmpty(s); }""")
+    assert host.locator("#lanesScroll .empty-state.hostEmpty").inner_text() == "Add a clip to a Drum Spike track."
+    host.evaluate("() => { window.__DS_HOST_NAME__ = 'Logic Pro 13.0.1 (CLAP-as-AUv2)'; hostEmptyRefresh(); }")
+    assert host.locator("#lanesScroll .empty-state.hostEmpty").inner_text() == "Press Play once in Logic Pro."
+    # a track arrives: the state of the plugin decides again
+    give(host, payload([row("q1", "Kick In", "reading", "Kick In: reading the audio", ["missing-key"])], "reading", "Reading the audio: 0 of 1 track."))
+    assert host.evaluate("() => hostEmptyText()") == "Reading the audio: 0 of 1 track."
+    # a plugin with no ARA document (mode no-ara) keeps its own text
+    host.evaluate("p => HST.take(p)", {**payload([], "nocip", "No audio yet.", gen=9, doc_id="unbound"), "mode": "no-ara"})
+    assert host.evaluate("() => hostEmptyText()") == "No audio yet."
+    host.evaluate("() => { delete window.__DS_HOST_NAME__; }")

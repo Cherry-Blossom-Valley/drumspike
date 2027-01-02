@@ -256,7 +256,10 @@ async function appPlay(speed, returnKey) {   // speed: 0.5 is half speed (P3-20b
     setMsg(`playback failed: ${e.message.replace(/^\d+: /, "")}`, "error");
   } finally { AC.starting = false; }
 }
-function appPause() {
+/* own (#1050): the page leaves its playing state by itself (loadProject: a reload after a new track or a finished analysis, a rename, a
+   removal). In a DAW that is no stop of the DAW: only a command of the user stops the host. The DAW plays on, and its next position
+   message puts the page back into the playing state (appOnPlayhead, the branch of #518). Out of a DAW `own` changes nothing. */
+function appPause(own) {
   if (!S.playing) return;
   const p = Math.max(0, Math.min(appPos(performance.now()), maxDur()));
   S.playing = false; AC.stopping = true; AC.active = false; clearInterval(AC.syncTimer); cpStop(); spLeave("pause");
@@ -264,7 +267,7 @@ function appPause() {
   S.playhead = p;
   if (hostMode()) {   // #509: the host stops; its last position message has already re-anchored the page
     const host = B.hostTransport;
-    if (host && typeof host.stop === "function") host.stop(p);
+    if (!own && host && typeof host.stop === "function") host.stop(p);
     AC.stopping = false;
     invalidate(F.HEAD);
     return;

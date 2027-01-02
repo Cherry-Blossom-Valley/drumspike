@@ -237,3 +237,52 @@ def test_a_play_of_the_page_itself_after_a_stop_still_works_with_the_mode_off(ap
     assert app.evaluate("() => document.querySelector('#playBtn').textContent") == "⏸"
     app.evaluate("() => appPause()")
     app.wait_for_function("() => S.playing === false")
+
+
+def calls_after_a_quiet_time(app):
+    """The calls the page made to the host, read after 3 times the least distance of two locates (HL_MIN_MS, 40 ms): a locate
+    that waits on its timer has gone out by then."""
+    app.wait_for_timeout(120)
+    return app.evaluate("() => B.hostTransport.calls")
+
+
+def test_a_reload_of_the_project_while_the_host_plays_is_no_stop_of_the_host(app, make_project):
+    """#1050: a new track of the DAW or the end of an analysis makes the plugin shell load the project again (initSessions and
+    loadProject, plugins/ara/src/editor/shell.js). The DAW plays: the page stops nothing and moves nothing, and the next position
+    of the DAW shows the playing state again. Before the fix loadProject called stop: in Logic, where the region of a new track
+    comes with the first start of playback, the playback ended 0.3 s after its start."""
+    open_project(app, make_project(seconds=30.0))
+    set_host_mode(app)
+    send(app, 3.0, True)
+    app.wait_for_function("() => S.playing === true")
+    app.evaluate("async () => { await initSessions(); await loadProject(); }")
+    assert app.evaluate("() => S.loaded > 0") is True
+    assert calls_after_a_quiet_time(app) == []
+    assert app.evaluate("() => S.playing") is False   # the wait below is false before its action
+    send(app, 4.0, True)   # the DAW plays on
+    app.wait_for_function("() => S.playing === true && PH.v > 4.0 && PH.v < 5.0")
+    assert app.evaluate("() => document.querySelector('#playBtn').textContent") == "⏸"
+    assert calls_after_a_quiet_time(app) == []
+
+
+def test_the_host_that_plays_past_the_last_clip_is_not_stopped_and_not_moved(app, make_project):
+    """#1050: the song of the DAW is longer than the drum clips. At the end of its own timeline the page waits there: it does not
+    stop the DAW and does not send it to the start. Before the fix the page called stop and then locate(0)."""
+    open_project(app, make_project(seconds=12.0))
+    set_host_mode(app)
+    end = app.evaluate("() => maxDur()")
+    assert end == pytest.approx(12.0, abs=0.01)
+    send(app, 11.7, True)
+    app.wait_for_function("() => S.playing === true")
+    app.wait_for_function("() => PH.v >= maxDur() - 1e-9 || !S.playing")   # 0.3 s of playback reach the end
+    assert calls_after_a_quiet_time(app) == []
+    assert app.evaluate("() => S.playing") is True
+    assert app.evaluate("() => PH.v") == pytest.approx(end, abs=1e-9)
+    send(app, 14.0, True)   # the DAW is 2 s past the last clip and plays
+    assert calls_after_a_quiet_time(app) == []
+    assert app.evaluate("() => S.playing") is True
+    assert app.evaluate("() => PH.v") == pytest.approx(end, abs=1e-9)
+    send(app, 15.0, False)   # the DAW stops there
+    app.wait_for_function("() => S.playing === false")
+    assert app.evaluate("() => PH.v") == pytest.approx(end, abs=1e-9)
+    assert calls_after_a_quiet_time(app) == []

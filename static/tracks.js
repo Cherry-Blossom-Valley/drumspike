@@ -11,8 +11,16 @@
    what to do in the DAW; while the first analysis runs it says that it runs. */
 const HOST_EMPTY = "Put Drum Spike on a drum track. In your DAW, choose the Drum Spike plugin for each drum track.";
 const HOST_EMPTY_BUSY = "Analyzing the drum tracks. The hits appear here when it is done.";
+/* #1050: Logic Pro hands the audio of a track to a plugin that was put on it in an open project at the next start of playback, not at the
+   insert. Until then the plugin has no clip, and the general text ("Add a clip…") sends the user the wrong way. The plugin shell gives the
+   name of the DAW (window.__DS_HOST_NAME__, plugins/ara/src/editor/shell.js applyOffer); a plugin with no ARA document keeps its own line. */
+const HOST_EMPTY_LOGIC = "Press Play once in Logic Pro. Logic Pro sends the audio of a track to a new Drum Spike plugin at the next start of playback. If this text stays, put an audio region on the track.";
+function hostEmptyLogic() {
+  const st = typeof HST !== "undefined" && HST.st;
+  return !!st && !st.mode && !!st.doc && st.doc.state === "nocip" && /^Logic Pro/.test(String(window.__DS_HOST_NAME__ || ""));
+}
 function hostEmptyText() {
-  if (typeof HST !== "undefined" && HST.ready && !HST.absent) return HST.error || HST.docText() || "Checking the tracks of your DAW…";   // #578: the plugin says what happens and what to do
+  if (typeof HST !== "undefined" && HST.ready && !HST.absent) return HST.error || (hostEmptyLogic() ? HOST_EMPTY_LOGIC : HST.docText()) || "Checking the tracks of your DAW…";   // #578: the plugin says what happens and what to do
   return analysisRunning ? HOST_EMPTY_BUSY : HOST_EMPTY;
 }
 /* #688: an empty state is at most 8 words: the first sentence; the rest of the text is its tooltip. */
@@ -908,7 +916,7 @@ async function renameTrack(name, to) {
   try { await flushEvents(); await projectChange(B.renameTrack(sid, name, to)); }
   catch (e) { if (sid === S.sid) setMsg(`rename failed: ${errText(e)}`, "error"); return false; }
   if (sid !== S.sid) return false;   // #921
-  if (S.playing) pause();   // P4-1b fix round: loadProject pauses; the playhead to keep is the one of the pause, not one read before it
+  if (S.playing) pause(true);   // P4-1b fix round: loadProject pauses; the playhead to keep is the one of the pause, not one read before it
   const view = { ...S.view }, ph = S.playhead;
   await loadProject();
   if (sid !== S.sid) return false;
@@ -926,7 +934,7 @@ async function renameTrack(name, to) {
    (loadProject empties them); undo and redo keep the stacks they are working on. */
 function trModalOpen() { return !!document.querySelector(".modal:not(.hidden):not(.sheet)"); }
 async function trReload(keepStacks, pick) {
-  if (S.playing) pause();   // loadProject pauses; the playhead to keep is the one of the pause
+  if (S.playing) pause(true);   // loadProject pauses; the playhead to keep is the one of the pause
   const view = { ...S.view }, ph = S.playhead, undo = S.undo, redo = S.redo, sid = S.sid;
   await loadProject();
   if (sid !== S.sid) return false;   // #921: another project opened meanwhile; these stacks and this view are not its own

@@ -135,7 +135,7 @@ async function closeProject(sid, name) {
 /* ---------------- project ---------------- */
 let _gen = 0;   // C5: generation counter — session switches invalidate in-flight loads
 async function loadProject() {
-  if (S.playing) pause();   // the transport plays the project that is leaving
+  if (S.playing) pause(true);   // the transport plays the project that is leaving (#1050: in a DAW the DAW plays on)
   const gen = ++_gen;
   S.loaded = 0; SESSION_HOOKS.GLQ.loadedSeq = 0;
   staleSync();   // #121: the choices belong to the project whose file changed

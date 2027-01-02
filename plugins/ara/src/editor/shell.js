@@ -319,6 +319,10 @@
   function applyOffer(n) {
     invoke("plugin_host_offer", {}).then(function (o) {
       tstate.offer = o;
+      if (window.__DS_HOST_NAME__ === undefined) {   // #1050: the name of the DAW for the page (the empty state of Logic Pro, static/tracks.js)
+        window.__DS_HOST_NAME__ = (o && typeof o.host === "string") ? o.host : "";
+        lex("typeof hostEmptyRefresh === 'function' && hostEmptyRefresh()");
+      }
       var btn = document.getElementById("playBtn"), ruler = document.getElementById("ruler");
       if ((!btn || !ruler) && n < 40) { setTimeout(function () { applyOffer(n + 1); }, 100); return; }
       if (btn && !o.play) { btn.disabled = true; btn.title = o.play_text; }
