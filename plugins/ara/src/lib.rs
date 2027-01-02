@@ -45,6 +45,7 @@ pub mod cycle;
 pub mod deliver;
 pub mod editor;
 pub mod firstopen;
+pub mod hostfiles;
 pub mod keys;
 pub mod musical;
 pub mod names;

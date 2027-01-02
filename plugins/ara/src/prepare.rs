@@ -1441,9 +1441,25 @@ impl Prep {
         }
         let dragged = exports.join(DRAGGED_DIR);
         std::fs::create_dir_all(&dragged).map_err(|e| (500, format!("error: {}: {e}", dragged.display())))?;
+        // #1042: an audio file goes into the session of the DAW (a DAW may link it where it is), never into the cache; a MIDI
+        // file stays in the plugin-owned folder (a DAW copies its notes)
+        let audio = items
+            .iter()
+            .any(|(_, k)| k.is_wav())
+            .then(|| crate::hostfiles::drag_audio_dir(&dragged));
+        if let Some((dir, _)) = &audio {
+            std::fs::create_dir_all(dir).map_err(|e| (500, format!("error: {}: {e}", dir.display())))?;
+        }
+        let is_audio = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"));
         let files: Vec<PathBuf> = picks
             .iter()
-            .map(|p| deliver(p, &dragged).map_err(|e| (500, format!("error: {e}"))))
+            .map(|p| {
+                let dir = audio
+                    .as_ref()
+                    .filter(|_| is_audio(p))
+                    .map_or(dragged.as_path(), |(d, _)| d.as_path());
+                deliver(p, dir).map_err(|e| (500, format!("error: {e}")))
+            })
             .collect::<Result<_, _>>()?;
         self.note_delivered(&fps);
         Ok(files)
@@ -4248,6 +4264,43 @@ mod tests {
             "no source: an error, no copy"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_audio_file_of_a_take_goes_into_the_session_of_the_daw_and_outlives_the_cache() {
+        let (svc, sid, root) = two_tracks("hostdir");
+        svc.events_set(&sid, "lead", &json!([{"t": 0.25, "v": 100}, {"t": 1.25, "v": 100}]))
+            .unwrap();
+        let prep = prep_of(&svc, &sid, &root);
+        prep.lock().used = [true, true];
+        prep.cycle(true, true);
+        let exports = prep.exports_dir().unwrap();
+        // "the host" holds a session file open; the session has no folder `Audio Files` yet
+        let session = root.join("Song");
+        std::fs::create_dir_all(&session).unwrap();
+        let session = std::fs::canonicalize(&session).unwrap(); // a delivered path is the real one
+        let exports = std::fs::canonicalize(&exports).unwrap();
+        crate::hostfiles::set_test_paths(Some(vec![session.join("Song.ptx")]));
+        let own = prep.take(&[("q-lead".to_string(), Kind::Spike)]).unwrap();
+        assert_eq!(
+            own[0].parent().unwrap(),
+            session.join("Drum Spike"),
+            "an own folder in the session"
+        );
+        // with `Audio Files` the files go there
+        std::fs::create_dir_all(session.join("Audio Files")).unwrap();
+        let audio = prep.take(&[("q-lead".to_string(), Kind::Audio)]).unwrap();
+        assert_eq!(audio[0].parent().unwrap(), session.join("Audio Files"));
+        // a MIDI file stays in the plugin-owned folder
+        let midi = prep.take(&[("q-lead".to_string(), Kind::Midi)]).unwrap();
+        assert_eq!(midi[0].parent().unwrap(), exports.join(DRAGGED_DIR));
+        // the cache goes away: the audio files of the session are still there, with their bytes
+        let bytes = std::fs::read(&audio[0]).unwrap();
+        assert!(!own[0].starts_with(&exports) && !audio[0].starts_with(&exports));
+        std::fs::remove_dir_all(&exports).unwrap();
+        assert!(own[0].is_file() && std::fs::read(&audio[0]).unwrap() == bytes && bytes.len() > 44);
+        crate::hostfiles::set_test_paths(None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

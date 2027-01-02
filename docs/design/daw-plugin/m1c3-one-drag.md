@@ -121,6 +121,22 @@ Round 2 (review of 5ef6d03), the rule that holds now: the worker writes ONLY ins
 file in `Exports/` itself, so a file of the user in `Exports/` (the export of the dialog, a file kept by hand) is never touched. A set in `.prepared/`
 is written under a temporary name and renamed, so the old file keeps its inode and its bytes.
 
+### Where the audio files of a drag go (#1042)
+
+A DAW may reference a dropped audio file where it is (it copies only a file of another format). A file in the cache of the plugin goes offline
+when the cache is removed, and a cache may be removed at any time. So since #1042 only the MIDI files of a take go to `Exports/Dragged/`. An audio
+file goes, with the same rules for names and links as below and with a copy when a link is not possible:
+
+1. into the folder `Audio Files` of the DAW session, when the session folder has one;
+2. else into a folder `Drum Spike` that the plugin makes inside the session folder;
+3. else (no session found) into `Music/Drum Spike/Dragged` of the user.
+
+ARA gives the plugin no path of the session. The plugin runs inside the host, and a host holds its session file and the audio of its tracks open:
+`hostfiles.rs` reads the paths of the open files of its own process (no content) and takes the folder of the session file. A path in a cache, a
+library or an application is never a session; two sessions without a decision give no guess. A run whose cache the environment chose
+(`DS_ARA_CACHE`: a check) keeps the audio files in `Exports/Dragged/`, so a check never writes into a folder of the user. The report row
+`editor_open` names the choice (`drag_audio`, `drag_audio_folder`).
+
 A take (the start of a drag, `plugin_deliver_take`) hard-links each prepared file into the fixed plugin-owned folder `Exports/Dragged/` under its final
 name (the same folder tree, so a link works; there is no copy fallback: a failed link is an error with its reason and no drag starts). When the name
 exists there, the same file (the same inode) is reused; another file of that name is never replaced: the new file is numbered (`Snare_spike 2.mid`).
