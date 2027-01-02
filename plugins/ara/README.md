@@ -90,8 +90,8 @@ binary reported mono and stereo.
   be the old one.
 - The installer package is not affected: an update with a test package (a signed copy with a higher version) was
   registered at once. A bundle with a broken signature is not registered again.
-- In Logic a plugin that is put on a track of an open project gets no region until the project is saved and opened
-  again (mono and stereo, #1050).
+- In Logic a plugin that is put on a track of an open project gets its region at the first start of playback (or
+  when the project is opened again), not at the insert. It is the same for mono and stereo and for Melodyne (#1050).
 
 ### The three warnings of `auval` (#805)
 
