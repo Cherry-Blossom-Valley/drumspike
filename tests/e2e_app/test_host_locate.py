@@ -172,14 +172,15 @@ def test_after_a_refused_jump_the_playhead_is_in_view_again(app, make_project):
     app.wait_for_function("() => S.view.t0 <= 2.0 && S.view.t1 >= 2.0")
 
 
-def test_the_end_of_the_song_in_host_mode_stops_then_locates_zero_once(app, make_project):
-    """U7: tick() ends the song with pause(); S.playhead = 0. Order at the host: stop, then locate 0, once."""
+def test_the_end_of_the_song_in_host_mode_sends_no_stop_and_no_locate(app, make_project):
+    """#1050 (was U7: stop, then locate 0): in a DAW the song goes on after the last drum clip. tick() sends
+    nothing to the host; the playhead waits at the end."""
     host_page(app, make_project)
     app.evaluate("() => { B.hostTransport.calls.length = 0; B.hostTransport.send({ sid: S.sid, epoch: 2, t_ns: performance.now() * 1e6, pos: maxDur() - 0.1, playing: true }); }")
-    app.wait_for_function("() => B.hostTransport.calls.some(c => c[0] === 'locate')")
+    app.wait_for_function("() => S.playing && Math.abs(PH.v - maxDur()) < 1e-9")
     app.wait_for_timeout(300)
     kinds = app.evaluate("() => B.hostTransport.calls.map(c => c[0] === 'locate' ? ['locate', c[1]] : [c[0]])")
-    assert kinds == [["stop"], ["locate", 0]], kinds
+    assert kinds == [], kinds
 
 
 def test_a_late_timer_does_not_send_a_second_locate_right_after_a_direct_one(app, make_project):

@@ -510,7 +510,7 @@ function showSpeed(speed) {   // the status bar says "half speed" while the tran
   const el = $("#stSpeed"), half = speed === 0.5;
   if (el.classList.contains("hidden") === half) el.classList.toggle("hidden", !half);
 }
-function pause() { return appPause(); }
+function pause(own) { return appPause(own); }   // own (#1050): see appPause
 
 /* ---------------- follow modes (Pro Tools/Logic style) ----------------
    smooth: timeline glides continuously, playhead pinned at FOLLOW_FRAC of the view
@@ -544,7 +544,10 @@ function tick() {   // one playback frame (the frame scheduler calls it while pl
   if (!S.playing) { cpStop(); spLeave("pause"); flushFrame(); return; }
   PH.v = appTickPos();
   followResume();   // P4-wf10: the 2 s of playback after the edit are over: follow again
-  if (PH.v >= maxDur()) { pause(); S.playhead = 0; invalidate(F.HEAD); flushFrame(); return; }
+  if (PH.v >= maxDur()) {
+    if (!hostMode()) { pause(); S.playhead = 0; invalidate(F.HEAD); flushFrame(); return; }
+    PH.v = maxDur();   // #1050: in a DAW the song goes on after the last drum clip: no stop and no locate of the DAW, the playhead waits at the end
+  }
   const now = AC.tickAt;
   let strip = SP.on && spTick(now);   // P4-1: a strip of the smooth follow moves by itself
   if (!SP.on && SP.req && spEnter(now, true)) strip = spTick(now);   // P4-1b: a strip asked for ahead shows now
