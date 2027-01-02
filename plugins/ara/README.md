@@ -213,6 +213,8 @@ audio callback, never the main thread) looks again after each round and each edi
 to `Exports/.prepared/` of the document: `<DAW track>_spike.mid` (made at once), and `<DAW track>_spike.wav` and `<DAW track>_audio_spike.wav` (made after
 their first use in the session, 3 s of quiet), plus `Drums_merged.mid` (all drums on one note track). A set carries a hash of what it was made from; a
 handle whose set is older than the hits now says `preparing` and is not draggable. The worker writes only in `.prepared/`; a take (the start of a drag) hard-links the prepared file into `Exports/Dragged/` under its name (numbered when another file of that name is there; nothing in `Exports/` or `Exports/Dragged/` is ever replaced or deleted).
+Since #1042 an audio file of a take goes into the folder of the DAW session (`Audio Files`, else `Drum Spike`); the stages `drag-folder` and
+`drag-folder-fault` prove the choice with `DS_ARA_HOST_FILES`.
 The page shows three handles in each row header and four in the toolbar (`static/deliver.js`, host mode only). The shell commands are
 `plugin_deliver_state` (and the page event `plugin-deliver`), `plugin_deliver_take` and `plugin_deliver_want`. `.prepared/` is bounded at 2 GiB.
 A delivered file keeps its content; a new drop after an edit brings a new numbered file. Delete the old clips in the DAW before the new drop.

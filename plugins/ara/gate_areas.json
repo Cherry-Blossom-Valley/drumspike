@@ -385,6 +385,8 @@
     "drag-source-fault": ["export", "page"],
     "deliver": ["analysis", "export", "page", "restore"],
     "deliver-fault": ["analysis", "export", "page", "restore"],
+    "drag-folder": ["export"],
+    "drag-folder-fault": ["export"],
     "export-dialog": ["export", "page"],
     "export-rows": ["export", "page"],
     "export-rows-fault": ["export", "page"],
