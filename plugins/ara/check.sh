@@ -357,7 +357,8 @@ guard || exit $?
 case ${1:-all} in
   check|stage|all|affected)
     if [[ ${DS_ARA_DISPLAY_HELD:-} != 1 && ${DS_ARA_NO_DISPLAY_HOLD:-} != 1 ]]; then
-      DS_ARA_DISPLAY_HELD=1 exec /usr/bin/caffeinate -dis "$PWD/check.sh" "$@"
+      # the re-run inherits the exported CARGO_TARGET_DIR of the plugin: hand it the workspace dir, or the workspace builds a second time in the plugin dir
+      DS_ARA_DISPLAY_HELD=1 WS_CARGO_TARGET_DIR=$WS_TARGET exec /usr/bin/caffeinate -dis "$PWD/check.sh" "$@"
     fi ;;
 esac
 
