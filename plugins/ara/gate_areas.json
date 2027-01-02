@@ -29,6 +29,7 @@
     ["plugins/ara/src/editor/keys.js", ["build", "page"]],
     ["plugins/ara/src/editor/shell.js", ["build", "export", "page"]],
     ["plugins/ara/src/firstopen.rs", ["analysis", "build", "page", "restore"]],
+    ["plugins/ara/src/hostfiles.rs", ["build", "export", "page"]],
     ["plugins/ara/src/keys.rs", ["build", "page"]],
     ["plugins/ara/src/musical.rs", ["analysis", "build", "export"]],
     ["plugins/ara/src/names.rs", ["analysis", "build", "export", "page", "restore"]],
